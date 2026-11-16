@@ -1,0 +1,2665 @@
+Under review as a conference paper at ICLR 2024
+
+# N AVIGATING S CALING L AWS : A CCELERATING V ISION ’ - T RANSFORMER S T RAINING VIA A DAPTIVE S TRATE
+
+## GIES
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+In recent years, the state-of-the-art in deep learning has been dominated by very
+large models that have been pre-trained on vast amounts of data. The paradigm
+is very simple: Investing more computational resources (optimally) leads to better performance, and even predictably so; neural scaling laws have been derived
+that accurately forecast the performance of a network for a desired level of compute. This leads to the notion of a ”compute-optimal” model, i.e. a model that
+allocates a given level of compute during training optimally to maximise performance. In this work, we extend the concept of optimality by allowing for an
+”adaptive” model, i.e. a model that can change its shape during the course of
+training. By allowing the shape to adapt, we can optimally traverse between the
+underlying scaling laws, leading to a significant reduction in required compute
+to reach a given target performance. We focus on vision tasks and the family of
+Vision Transformers, where the patch size as well as the width naturally serve as
+adaptive shape parameters. We demonstrate that, guided by scaling laws, we can
+design compute-optimal adaptive models that beat their ”static” counterparts.
+
+
+1 I NTRODUCTION
+
+
+Deep learning has gradually undergone a shift in paradigm, where instead of training specialized
+models for a given task, a so-called frontier model is fine-tuned. Frontier models are typically
+defined by their large-scale architectures, often rooted in the Transformer architecture (Vaswani
+et al., 2017). Their training process involves exposure to extensive and diverse datasets, yielding
+remarkable advancements in both natural language understanding (OpenAI, 2023; K¨opf et al., 2023)
+and computer vision tasks (Dehghani et al., 2023a; Chen et al., 2023). An inherent and pivotal
+feature of such models lies in their scalability, whereby their performance can be reliably predicted
+as a power law across the number of parameters, the volume of data or computational resources
+utilized (Cortes et al., 1993; Hestness et al., 2017; Rosenfeld et al., 2019; Kaplan et al., 2020).
+These principles are succinctly encapsulated by the _neural scaling laws_ that motivate the choice of a
+particular model and dataset size given a fixed budget of training compute (Hoffmann et al., 2022).
+
+
+The ability to accurately predict performance offers an undeniable reassurance in the often uncertain
+world of deep learning. It nevertheless, introduces an intimidating realization;
+
+
+_Given a training scheme, a fixed further improvement in performance requires exponentially more_
+
+_compute or parameters._
+
+
+While Moore’s Law has been a guiding principle in the semiconductor industry for decades, contemporary advancements in machine learning require computational resources surpassing its projections. This disparity highlights the pressing issue of resource allocation, as staying competitive
+in the realm of deep learning increasingly depends on the availability of substantial computational
+power. Finding solutions to address this issue becomes increasingly paramount. Delving deeper into
+the preceding statement, we highlight a pivotal assumption: _the_ _shape_ _of_ _the_ _model_, and therefore
+the number of FLOPs for a forward-pass remain _fixed throughout the training process_ . By ”shape”
+we refer to any characteristic of a model that can be smoothly varied throughout training without
+leading to strong deterioration in performance (e.g. width, depth or patch size). Such a static ap
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+proach (i.e. where model shape remains fixed) may however not always be optimal. For example, it
+has already been observed that the optimal model size grows smoothly with the loss target and the
+compute budget (Kaplan et al., 2020).
+
+
+This paper challenges the assumption of a static model outlined above and explores adaptable training methodologies designed to _surpass_ _conventional_ _scaling_ _laws_ . In other words, our aim is to
+achieve equivalent performance for a specified model with fewer computational resources (FLOPs)
+than initially projected. To that end, we adapt the shape of the model throughout training, allowing
+it to optimally traverse between different scaling laws. This enables us to leverage the optimality
+of all shape configurations in different regions of compute, leading to a more efficient scaling of
+the model. We train Vision Transformers (Dosovitskiy et al., 2020) and use both model width and
+patch size as adaptive shape parameters throughout training. We practically showcase how such an
+adaptive training scheme can lead to substantial training FLOPs reduction, in cases more than 50%.
+In more detail, our contributions are the following:
+
+
+    - We introduce a simple and effective strategy to traverse scaling laws, opting for the one
+that leads to the faster descent, i.e. maximum performance gain for the same amount of
+compute.
+
+
+    - We showcase the efficiency of our approach by optimally scheduling the patch size, as
+well as the width, of a Vision Transformer, leading to significant reductions in the required
+amount of compute to reach optimal performance.
+
+
+2 R ELATED W ORK
+
+
+Neural scaling laws (Cortes et al., 1993), describe how a neural network’s performance varies as
+a power law _E_ = _a_ ( _P_ + _d_ ) _[b]_ + _c_ where _P_ can be either the number of parameters in the model,
+the number of training samples or simply the number of FLOPs used for training (Rosenfeld et al.,
+2019). Subsequently, scaling laws have been successfully demonstrated in a range of different applications, including language (Kaplan et al., 2020; Hoffmann et al., 2022) and vision (Zhai et al.,
+2022; Bachmann et al., 2023), as well as numerous learning settings, including supervised training,
+generative modelling (Henighan et al., 2020) and transfer learning (Hernandez et al., 2021). The predictive power of scaling laws has also been leveraged to determine compute-optimal models before
+training; the size of the _Chinchilla_ model and the number of training tokens were chosen based on
+the underlying scaling law and indeed, _Chinchilla_ outperformed its larger but sub-optimally trained
+counterpart _Gopher_ (Hoffmann et al., 2022). The training of GPT-4 has also been guided by scaling
+laws built from training runs of smaller models (OpenAI, 2023).
+
+
+In this paper, we focus on vision applications and use Vision Transformers (ViTs) as the family
+of models. Built upon the Transformer architecture used in natural language processing (Vaswani
+et al., 2017), ViTs have established themselves as the predominant vision architecture for large-scale
+pretraining tasks (Dehghani et al., 2023a). Different from convolutions, a ViT initially partitions
+the input image into patches, and processes these through self-attention and MLP blocks. ViTs
+have been observed to outperform convolutional networks at scale, despite arguably possessing less
+inductive bias (Dosovitskiy et al., 2020). This lack of inductive bias can be partially overcome
+through the introduction of ”soft” inductive bias, which proves to be beneficial especially during
+the early phase of their training (d’Ascoli et al., 2021). Similarly to their counterparts in natural
+language processing, ViTs also exhibit predictable scaling behavior (Zhai et al., 2022; Dehghani
+et al., 2023a; Alabdulmohsin et al., 2023).
+
+
+In our work, we are interested in having models equipped with adaptive ”shape” parameters. We
+focus on the patch size used to process images, as well as the underlying model width as the adaptive
+variables. Training with varying patch sizes has been previously considered by Beyer et al. (2023),
+resulting in a model that is robust to the choice of patch size. It is also common practice to pretrain a ViT at a medium resolution and then subsequently finetuning it at a higher resolution while
+keeping the patch sized fixed (thus changing the number of patches) (Dosovitskiy et al., 2020; Zhai
+et al., 2022; Alabdulmohsin et al., 2023). Model (width) expansion under composable functionpreserving operations has been a case of study for a long time in machine learning (Ash, 1989;
+Mitchell et al., 2023). The principal objective in this case is to accelerate training (Kaddour et al.,
+2023; Geiping & Goldstein, 2023). Such expansion operations have also been proposed for the
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) Illustration of the effect of patch size on a given image.
+
+
+
+4
+
+6
+
+8
+
+10
+
+12
+
+15
+
+20
+
+24
+
+30
+
+40
+
+60
+
+
+10 [0] 10 [1] 10 [2]
+
+
+GFLOPs
+
+
+(b) _ViT-B_ FLOPs.
+
+
+
+Figure 1: (Left) Patch sizes affect _how_ ViTs process input images, while (right) having a prominent
+impact on the necessary compute of a forward pass.
+
+
+Transformer architecture (Gesmundo & Maile, 2023; Chen et al., 2022) and have exhibited notable
+training speed-ups Gong et al. (2019); Yao et al. (2023); Wang et al. (2023); Lee et al. (2022);
+Shen et al. (2022); Li et al. (2022). Apart from determining _how_ and _where_ in the model this
+expansion should occur, a primary challenge is to resolve _when_ to add new neurons. We advocate
+that an effective strategy for adjustments to the model shape should be informed by considerations
+of scaling laws and the performance gains achieved per additional unit of computational resources.
+
+
+Orthogonal to our approach, various techniques have been proposed to accelerate both inference and
+training, particularly in the context of Transformer models. These methods encompass a spectrum
+of strategies, including weight quantization (Dettmers et al., 2022; Frantar et al., 2022) and pruning
+weights and context (Frantar & Alistarh, 2023; Anagnostidis et al., 2023) among others. Specifically for ViTs, Bolya et al. (2022) propose to merge tokens at different layers in the architecture
+and Dehghani et al. (2023b) propose to pack sequences of tokens together to optimize hardware
+utilization. Also d’Ascoli et al. (2021) propose to initialize ViTs differently, making them look
+more like convolutions. Other methods have also been proposed to beat scaling laws, including data
+pruning (Sorscher et al., 2022) or shaping models (depth vs width) more optimally (Alabdulmohsin
+et al., 2023). It is noteworthy that these approaches are supplementary to our methodology and
+can be effectively employed in conjunction to further enhance the efficiency of the training process.
+Discovery of optimal architectures have also been explored in the line of work of neural architecture search (Elsken et al., 2019). We want to highlight, however, that we are interested in more
+efficient training for a fixed architecture, the Transformer, that has established itself across different
+modalities.
+
+
+3 V ISION T RANSFORMER AND O PTIMAL P ATCH S IZES
+
+
+In this work, we focus on the family of Vision Transformers as they have become the de-facto
+dominant architecture for vision. ViTs process images **x** _∈_ R _[h][×][w][×][c]_, where _h, w_ are the height
+and width of the image in pixels and _c_ is the number of channels. Images are ”patchified” into a
+sequence of _n_ tokens based on a specified patch size _p_ _∈_ N, where _n_ = _⌊w/p⌋× ⌊h/p⌋_, leading
+to a representation **x** _∈_ R _[n][×][p]_ [2] _[c]_ . We illustrate the effect of different patch sizes in Fig. 1a. For
+simplicity, we only consider the case of equal height and width ( _h_ = _w_ ), although this constraint
+can be readily relaxed, as shown in Dehghani et al. (2023b). Each token is then linearly embedded
+with learnable parameters _**W**_ _emb_ _∈_ R _[p]_ [2] _[c][×][d]_ where we refer to _d_ _∈_ N as the embedding dimension
+or width of the ViT. These embeddings are further enhanced with learnable positional encodings
+_**W**_ _pos_ _∈_ R _[n][×][d]_, enabling a ViT to learn the spatial structure of the tokens. The resulting embeddings
+are then processed by _L_ transformer blocks, consisting of a self-attention layer followed by an MLP
+that is shared across tokens. This specific structure of the architecture allows a ViT to generate
+predictions for token sequences of variable lengths, as is the case when dealing with images of
+different patch sizes.
+
+
+**Fixed patch size training.** Different patch sizes come at different computational costs; the number
+of tokens _n_ scales with _O_ (1 _/p_ [2] ) and thus processing inputs scales with _O_ (1 _/p_ [4] ), due to quadratic
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+0.25
+
+
+0.20
+
+
+0.15
+
+
+
+
+
+0.10
+
+
+0.05
+
+
+0.00
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+
+FLOPs 1e17
+
+
+(a) We optimize batch size, learning rate, and
+weight decay for each model configuration by
+running a greed search, for a small compute
+budget. More details are presented in the Appendix.
+
+
+
+**GFLOPs**
+
+
+_X_ = 8 _X_ = 24
+
+
+_V_ 256 _-_ 6/ _X_ 256 6 8 5 _._ 1 1 _._ 22 0 _._ 120
+
+_V_ 192 _-_ 12/ _X_ 192 12 3 5 _._ 6 1 _._ 43 0 _._ 136
+
+_V_ 256 _-_ 12/ _X_ 256 12 4 9 _._ 9 2 _._ 44 0 _._ 240
+
+_V_ 384 _-_ 12/ _X_ 384 12 6 21 _._ 8 5 _._ 25 0 _._ 538
+
+_V_ 512 _-_ 12/ _X_ 512 12 8 38 _._ 6 9 _._ 13 0 _._ 953
+
+_V_ 640 _-_ 12/ _X_ 640 12 10 60 _._ 0 14 _._ 1 1 _._ 49
+
+_V_ 768 _-_ 12/ _X_ 768 12 12 86 _._ 2 20 _._ 1 2 _._ 14
+
+
+(b) Details on the ViT models we are training. We use the
+standard _s_, _S_, _Ti_, _B_ model sizes, as well as other intermediate model sizes. To simplify and unify notation, we adopt
+the naming convention _Vd-L_ / _X_ for a Vision Transformer
+of depth _L_ and embedding dimension _d_ . Here _X_ refers to
+the patch size.
+
+
+
+Figure 2: (Left) Hyperparameters are optimized across model classes. (Right) The ViT models used
+for this study.
+
+
+dependence on the input sequence length of the self-attention operation [1] . Consequently, a reduction in the patch size results in a substantial increase in the computational requirements for a
+forward pass. We illustrate this increase numerically in Fig. 1b. Using smaller patch sizes on
+the other hand often yields enhanced model performance when paired with enough compute. To
+explore this trade-off, we pre-train variously-sized Vision Transformers (see Fig. 2(b) for a summary) on the public _ImageNet-21k_ dataset (Ridnik et al., 2021) using different patch sizes that are
+_fixed_ throughout training. For computational efficiency and to avoid being bottlenecked by data
+transferring, we resize images to _h_ = _w_ = 120 [2] . This allows us to use a range of patch sizes
+_p_ _∈{_ 120 _,_ 60 _,_ 30 _,_ 24 _,_ 20 _,_ 15 _,_ 12 _,_ 10 _,_ 8 _,_ 6 _,_ 4 _,_ 3 _,_ 2 _,_ 1 _}_ that exactly divide the input resolution. We use
+FFCV (Leclerc et al., 2023) to load images efficiently. During training, we employ data augmentation techniques – random cropping and horizontal flips – and report 10-shot error (denoted as _E_ )
+on _ImageNet-1k_ (Deng et al., 2009), as upstream and downstream performance may not always be
+perfectly aligned (Tay et al., 2022; Zhai et al., 2022). Although doing multiple epochs over the
+same data has been shown to be suboptimal in cases for language modelling tasks (Xue et al., 2023;
+Muennighoff et al., 2023), augmentations, as employed in our study, allow conducting multiple
+epoch training without a noticeable decline in performance, at least for the data and compute scales
+(up to 10 EFLOPs) that we are analysing here (Zhai et al., 2022).
+
+
+When calculating compute _C_, we exclude the computations associated with the ”head” of the network that map the embedding dimension to the number of classes (Kaplan et al., 2020). Additionally, we adopt the approximation that the FLOPs required for the backward pass are approximately
+equivalent to twice the FLOPs incurred during the forward pass. Here, we are optimizing for FLOPs,
+which can be extended across different types of hardware accelerators. FLOPs in general exhibit a
+high degree of correlation with accelerator time (see e.g. Fig. 4 (right) in Alabdulmohsin et al.
+(2023)), given a fixed computational efficiency of the evaluated models (Stani´c et al., 2023). In our
+study, we focus exclusively on Transformer models, which are very hardware-efficient (Dosovitskiy
+et al., 2020). More details regarding the experimental setup are provided in Appendix A.
+
+
+For a fixed model size, we fit power laws in terms of compute (which is proportional to the number
+of examples seen in this case) for every patch size individually. The power law takes the form [3] :
+
+
+1 4 2 2
+In reality, complexity is _O_ (1 _/p_ _× d_ + 1 _/p_ _× d_ ). For most choices of patch size, we have that _d_ _>_ _n_,
+and _O_ (1 _/p_ [2] _× d_ [2] ) is the dominant term.
+
+2 We expect a small decrease in performance compared to reported numbers in the literature due to this
+decreased resolution. For our most compute-intensive models (ViT Base variant) we get – top-1 accuracy on
+_ImageNet-1k_ – 79 _._ 2 % when fine-tuning and 77 _._ 2 %, when training a linear model on top of the extracted
+embeddings. Steiner et al. (2021) report 80 _._ 42% fine-tuning performance for a _ViT-B_ /16 model on 224 _×_ 224
+images trained for 30 epochs on _ImageNet-21k_, which already surpasses our maximum compute budget.
+
+3 As aforementioned our models are bound by data rather than the number of parameters.
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+E
+
+
+
+E = f(C)
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+|||Scaling law: 0<br>Scaling law: 1<br>|
+|||~~Scaling law: 2~~<br>Adaptive scaling law|
+
+
+
+C
+
+
+
+C = g 1 (E)
+
+
+
+
+|g(E)|Col2|
+|---|---|
+|g(E)<br>E|g(E)<br>E|
+|||
+|||
+|||
+|||
+|||
+|||
+
+
+
+Figure 3: (Left) Different scaling law curves (function _f_ in Equation 1) corresponding to different
+training configurations. Arrows indicate points of transition between scaling laws. (Middle) We
+illustrate the inverse of the above function _g_ = _f_ _[−]_ [1] for the same scaling law curves. (Right)
+We visualize the gradient of the inverse _[∂][g]_ _∂E_ [(] _[E]_ [)] for the same scaling laws. Taking the curve that
+
+maximizes the aforementioned gradient, leads to a partition of the space. Based on this partition, we
+can deduce a strategy on which scaling law to ”follow” for each level of performance.
+
+
+_E_ _P_ = _f_ _P_ ( _C_ ) = _a_ _P_ ( _C_ + _d_ _P_ ) _[−][b]_ _[P]_ + _c_ _P_ _._ (1)
+
+
+where the exponent _b_ _P_ dictates the speed of decay of the law and _c_ _P_ corresponds to the maximal reachable performance, i.e. when using infinite compute. We consider such a scaling law
+since we focus on varying solely a single shape parameter throughout training (here the patch
+size) while keeping the other dimensions fixed (e.g. the model size). After fitting the parameters _a_ _P_ _, d_ _P_ _, b_ _P_ _, c_ _P_ _>_ 0, we can predict downstream performance _E_ _P_ ( _ImageNet-1k_ 10-shot top-1
+unless otherwise stated) as a function of compute _C_ in FLOPs. We display the results for the _V_ 640 _-_
+12 model in Fig. 4 and Fig. 5 (we report the same plots for more model sizes in Appendix B). From
+the scaling laws, it is evident that different patch sizes are optimal at different levels of compute. Or
+in other words, _for a given performance level, different patch sizes yield different improvements for_
+_the same additional compute_ . Given that insight, a very natural question emerges:
+
+
+_Can we traverse between the scaling laws more efficiently by allowing for adaptive patch sizes?_
+
+
+4 A DAPTIVE P ATCH S IZES AND T RAVERSING S CALING L AWS
+
+
+In this section, we will detail our strategy to efficiently traverse scaling laws. While we specialise
+the discussion here to the case of adapting the patch size (and leveraging the corresponding scaling
+law), the outlined strategy can in principle be extended to any change in ”shape”. Indeed, we will
+discuss the mechanism of growing a ViT in terms of width in Sec. 5.
+
+
+**Adaptive** **Patch** **Size.** In order to allow for a smooth traversal of different laws, we first need
+a mechanism that enables mapping a ViT _f_ _P_ with patch size _P_ to a ViT _f_ _Q_ with patch size _Q_,
+while ideally not degrading performance, i.e. _f_ _P_ _≈_ _f_ _Q_ . _FlexiViT_ introduced in Beyer et al. (2023)
+achieves precisely that. First, it is important to realise that solely the patch embedding _**W**_ _emb_ and
+the positional encodings _**W**_ _pos_ require adaptation. _FlexiViT_ first defines both _**W**_ _emb_ and _**W**_ _pos_ for
+a fixed base patch size. In every forward pass, depending on the patch size, the base embedding
+parameters _**W**_ _emb_ are resized based on the pseudo inverse of the resizing matrix. Similarly, the base
+positional encodings _**W**_ _pos_ are bi-linearly interpolated, enabling the model to change the patch size
+without a strong performance degradation. We refer to Beyer et al. (2023) for more details.
+
+
+**Traversing Scaling Laws.** Denote the family of scaling laws by _{f_ _P_ _}_ with _P_ denoting the patch
+size. Each law maps a given level of compute _C_ to the predicted downstream performance _E_ _P_ =
+_f_ _P_ ( _C_ ). Consider the inverted laws _g_ _P_ ( _E_ ) := _f_ _P_ _[−]_ [1] [(] _[E]_ [)][,] [predicting] [for] [a] [given] [level] [of] [desired]
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+
+
+
+
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+|||2.5x FLOPs reduct|ion|||
+||**Patch size sche**|**  duler**<br>**Patch s**|** ize decreased**|||
+
+
+
+
+
+30
+
+10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+Figure 4: Downstream performance as a function of compute for the _V_ 640 _-_ 12 model and different patch sizes. We use a log-log scale.
+
+
+
+20
+
+0 2 4 6 8
+
+FLOPs 1e18
+
+
+Figure 5: Downstream performance of the
+_V_ 640 _-_ 12 trained with our patch size scheduler,
+and its potential benefits.
+
+
+
+performance _E_, how much compute _C_ needs to be invested to achieve it. We aim to maximize the
+descent in performance _E_ at the current error level _E_ _[∗]_ . We thus compute the partial derivatives
+
+
+
+
+[(] _[E]_ [)]
+_q_ _P_ ( _E_ _[∗]_ ) := _[∂][g]_ _[P]_
+
+
+
+_∂E_
+
+
+
+(2)
+��� _E_ = _E_ _[∗]_ _[∀][P.]_
+
+
+
+Maximising _q_ _P_ over the patch size _P_ partitions the error space disjointly (we assume _E_ is the
+classification error taking values in [0 _,_ 1]),
+
+
+
+
+[0 _,_ 1] :=
+
+
+
+� _E_ _P_ _,_
+
+
+
+_P_
+
+
+where _E_ _P_ _⊂_ [0 _,_ 1] denotes the set where the patch size _P_ achieves the highest gradient. This
+partition naturally gives rise to a scheduler for the patch size, which empirically turns out to be
+monotonic (i.e. starting from the largest patch size for large classification error values and ending
+with the smallest for small classification errors), which is expected based on the observations in
+Fig. 4. We visualize the strategy in Fig. 3.
+
+
+**Scheduled** **training.** We now test the devised strategy in a practical setting by pre-training
+variously-sized ViTs on _ImageNet-21k_ using our patch size scheduler. We use the same training setup as for the fixed patch size experiments and let the scheduler consider patch sizes
+_P_ _∈{_ 60 _,_ 40 _,_ 30 _,_ 24 _,_ 20 _,_ 15 _,_ 12 _,_ 10 _,_ 8 _}_ . We display _ImageNet-1k_ 10-shot error rate as a function of
+compute _C_ for the model _V_ 640 _-_ 12 in Fig. 5 (we provide results for all models in the Appendix B).
+The crosses denote the points where the scheduler switches patch size. We observe a significant
+improvement in terms of compute-efficiency, allowing for upto a 2 _._ 5 FLOPs reduction to achieve
+the same performance through training. While switching patch sizes might initially lead to a small
+degradation in performance due to changes of the entropy in the self-attention layers, in practice this
+deficit is very quickly overcome as the image is parsed in a more fine-grained manner. Such a degradation is thus not even visible in Fig. 5 [4] . To facilitate a comparison across all model sizes at once,
+we further visualise the compute-optimal barrier for both fixed and scheduled training in Fig. 8. By
+compute-optimal, we refer to a model that optimally trades off model size, patch size and number of
+samples seen for a given level of compute _C_, i.e. achieving the lowest error _E_ . We observe that the
+optimally scheduled models significantly outperform the optimal static models, halfing the required
+compute to optimally train a ViT-Base model (up to our budget of compute).
+
+
+**Is the schedule optimal?** While our scheduler improves over the individual models, it is not clear
+yet that it does so in an optimal sense, i.e. can other schedules achieve similar benefits? Beyer et al.
+(2023) also employ a patch size scheduler but use a uniformly random sampling of the patch size
+
+
+4 Differences in the effective receptive field of each patch are typically mitigated by cropping as a component
+of the training procedure.
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+||**Pat**|**ch size sche**|** duler**|**FlexiViT**|**Other S**|
+|||||||
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0 3.5
+
+FLOPs 1e18
+
+
+Figure 6: We compare performance as a function of training compute against the scheduler of _Flex-_
+_iViT_ and other suboptimal schedulers. Irrespective of the current patch size in the scheduler, we use
+our smallest patch size (i.e. 8), when evaluating _FlexiViT_ .
+
+
+at every step. We compare against their model _FlexiViT_ in Fig. 6. We observe that our scheduler
+indeed remains optimal, which is expected; _FlexiViT_ targets a lower inference cost by making the
+model robust to many patch sizes (hence the random scheduler). Compute-optimality is not their
+objective. We further compare against a simple monotonic but linear as well as logarithmic patch
+size scheduler, i.e. for a given amount of total compute, we evenly (or logarithmically) space the
+transition points throughout training. This way we assess whether simply any monotonic scheduler
+leads to the same improvements, or whether the position of the transition points matter. We display
+the results in Fig. 6. We again observe that our scheduler remains optimal, carefully determining the
+transition points based on the scaling laws thus indeed leads to a significant improvement.
+
+
+**Smaller** **Patch** **Sizes** Undeniably, the choice of patch size affects the inductive bias of ViTs (in
+general the level of tokenization in the input affects the inductive bias of any Transformer model).
+
+
+
+It controls the level of computing on the input and
+therefore the level of details we are interested in extracting from an image. The patch size also controls the overall sequence length _n_ processed by
+the Transformer model, and therefore the degree of
+weight sharing between the parameters. Our previous laws clearly show that smaller patch sizes lead to
+better performance in high-compute areas. But does
+this trend also extend to even smaller patch sizes?
+We explore this question empirically by using the
+same experimental setup and pre-training on even
+smaller patch sizes _P_ _∈{_ 6 _,_ 4 _}_ in addition to the
+previous results. We display the results in Fig. 7.
+We observe that while some absolute gains in performance can still be achieved with patch size 6, the
+additional required amount of compute is extremely
+high. For the even smaller patch size 4 one actually starts to lose in performance as can be seen from
+plotting the intercepts _C_ _P_ of the corresponding scaling laws. The behaviour of performance with respect
+to patch size is thus only monotonic up to a certain
+point, and performance may actually worsen beyond
+that. This is in contrast to other scaling parameters
+such as the number of samples or the model size that
+usually offer a monotonic behaviour in performance
+when scaled appropriately.
+
+
+7
+
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+||||||
+|||<br>|20<br>15<br>12<br>10<br>8<br>6<br>4<br>**ed curve**|20<br>15<br>12<br>10<br>8<br>6<br>4<br>**ed curve**|
+|||**Empirical point**<br>**Fitt**|**Empirical point**<br>**Fitt**|**Empirical point**<br>**Fitt**|
+||||||
+|Pat|Pat|ch size:<br>60<br>40<br>30<br>24|ch size:<br>60<br>40<br>30<br>24|ch size:<br>60<br>40<br>30<br>24|
+
+
+10 [15] 10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+
+c P
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+
+60 40 30 24 20 15 12 10 8 6 4
+
+Patch size
+
+
+Figure 7: We train the _V_ 256 _-_ 6 with smaller
+patch sizes. This does not lead to a monotonically better performance.
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+
+|90<br>80<br>70<br>[%]<br>rate<br>60<br>error<br>10-shot<br>50<br>ImageNet<br>40<br>30|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]|<br>|||V<br>Our ViT<br>-62% FLOPs<br><br><br>|iT Base<br>|
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]|**Patch size:**<br>**Sche**|**uler**<br>**60**<br>**40**|**30**<br>**24**<br>**20**|**15**<br>**12**<br>**10**|**8**|
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||||
+
+
+
+10 [15] 10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+Figure 8: Compute-optimal static and scheduled models for various patch and model sizes. We plot
+using a log-log scale.
+
+
+5 A DAPTING M ODEL W IDTH
+
+
+To further verify the efficiency of our approach, we study a different ”shape” parameter of the Vision
+Transformer, the underlying width _d_ (or embedding size).
+
+
+**Adapting** **width.** Similarly to the patch size, we need a mechanism that maps a transformer of
+smaller width _d_ 1 to a transformer of larger width _d_ 2 . This is a very well-studied problem, especially
+in the case of natural language processing and many schemes have been proposed (Gesmundo &
+Maile, 2023; Chen et al., 2022; Gong et al., 2019; Yao et al., 2023; Wang et al., 2023; Lee et al.,
+2022; Shen et al., 2022; Li et al., 2022). Here, we focus on the simplest approach where we expand
+the initial model _d_ 1 by adding randomly initialized weights (see Appendix B for details). This
+certainly does not preserve the function exactly and indeed we observe some drop in performance
+after adapting the model (see Fig. 10). On the other hand, we also notice that the expanded model
+quickly recovers, and hence conclude that while not ideal, this simple expansion mechanism suffices
+for our setting [5] .
+
+
+**Scaling** **width.** The role of the model width and its associated scaling properties are very well
+understood in the literature (Zhai et al., 2022; Alabdulmohsin et al., 2023). Nevertheless, we repeat
+the scaling study for our own experimental setup and pre-train Vision Transformers of various widths
+and training durations on _ImageNet-21k_ . We use the same experimental setup as detailed in Sec. 3.
+In Fig. 9 we report 10-shot _ImageNet-1k_ error as a function of compute for a fixed patch size _P_ =
+20. More details and results for different patch sizes are provided in the Appendix B. We again
+observe that different model widths are optimal for different levels of compute, similarly offering
+the potential for computational speed-ups by adapting the shape throughout training.
+
+
+**Scheduling** **width.** It is worth noting that strategies for expanding models during training have
+been previously explored. However, the critical question of _when_ this expansion should occur has
+largely remained an issue of controversy. Our approach then offers a straightforward and principled
+solution. We consider three width settings _d_ _∈{_ 192 _,_ 384 _,_ 768 _}_ and devise our scheduler based
+on the scaling law as outlined in Sec. 4. We display the obtained optimal schedule and the actual
+
+
+5 In practice we found that proposed function preserving schemes that mostly depend on zero-initializing
+weights in the network, e.g. (Gesmundo & Maile, 2023) perform suboptimally and do not allow the network to
+properly train.
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+40
+
+
+|90<br>80<br>[%]<br>70 rate<br>error<br>60 10-shot<br>ImageNet<br>50<br>Empirical point|Col2|
+|---|---|
+|50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>**Empirical point**||
+|50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>**Empirical point**||
+|50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>**Empirical point**||
+|50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>**Empirical point**||
+|50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>**Empirical point**|**Fitted curve**|
+
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|V192-1|2 -> V384-12|2 -> V384-12||
+|||||
+|||V384-|12 -> V768-12|
+|||||
+|||||
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+30
+10 [16] 10 [17] 10 [18]
+
+
+
+10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+Figure 9: Downstream performance as a
+function of compute for ViT of different
+size, trained with a patch size of 20. We
+use a log-log scale.
+
+
+
+30
+
+10 [16] 10 [17] 10 [18]
+
+
+
+FLOPs
+
+Figure 10: The theoretically predicted scheduled performance (left) and the actually obtained (right) performance. While transitions are less smooth, the model
+based on the scheduler quickly recovers back to the predicted law.
+
+
+
+resulting performance in Fig. 10. As remarked previously, changing the model width does lead
+to a momentary deterioration of the performance, but smoothly recovers back to the predicted performance. We again observe that the scheduled model remains optimal throughout training when
+compared against the static models, but results are slightly less pronounced compared to the patch
+size scheduling.
+
+
+6 C ONCLUSION
+
+
+
+In this work, we have explored strategies that leverage models with varying shape parameters as
+training progresses. By efficiently traversing neural scaling laws, we demonstrated how shape parameters such as patch size and model width can be optimally scheduled, leading to significant improvements in terms of the required level of compute. We further observe that such scheduled models perform compute-optimally compared to their static parts throughout training, further demonstrating that scheduling can get the best out of all the shape parameters. The proposed strategy is
+very flexible and applies to any shape parameter that admits a smooth mechanism to transform between two differently ”shaped” models. We thus envision a wealth of potential future work applying
+our scheduling strategy to different shape parameters such as depth, sparsity or a combination of
+several parameters. We believe that such scheduling strategies are a timely contribution in light of
+the ever-growing demand of deep learning for more computational resources.
+
+
+7 L IMITATIONS
+
+
+We detail the limitations of our work to the best of our knowledge.
+
+
+    - We used greedy search with a small compute budget to get optimal hyper-parameters per
+model class. In practice, optimal parameters can change throughout training, e.g. in the
+literature it has been observed that larger batch sizes can be beneficial during late stages of
+training (Hoffmann et al., 2022; Zhai et al., 2023).
+
+    - In order to determine the optimal scheduler for a given shape parameter, knowledge of
+its scaling behaviour is needed, which comes at a high computational cost. On the other
+hand, the scaling behaviour of many shape parameters has already been established (e.g.
+width, depth, MLP-dimension (Alabdulmohsin et al., 2023)) and can readily be used in our
+scheduler.
+
+    - Accurately predicting compute-optimal models, requires one to accurately schedule the
+learning rate throughout training. As we are interested in low-budgets of computes we
+do not schedule the learning rate nor embark on a cooldown phase (Zhai et al., 2022), as
+this would constitute a large fraction of the overall training time. We expect learning rate
+schedulers may shift our conclusion but not the outcome and takeaway message.
+
+    - While we observe that the scheduled models are compute-optimal throughout all of training
+(especially for the patch size), we observe the largest gains earlier on throughout training.
+Indeed, we do not expect our scheduled models to reach better performance for an infinite
+amount of compute.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Ibrahim Alabdulmohsin, Xiaohua Zhai, Alexander Kolesnikov, and Lucas Beyer. Getting vit in
+
+shape: Scaling laws for compute-optimal model design. _arXiv preprint arXiv:2305.13035_, 2023.
+
+
+Sotiris Anagnostidis, Dario Pavllo, Luca Biggio, Lorenzo Noci, Aurelien Lucchi, and Thomas Hof
+mann. Dynamic context pruning for efficient and interpretable autoregressive transformers, 2023.
+
+
+Timur Ash. Dynamic node creation in backpropagation networks. _Connection_ _science_, 1(4):365–
+
+375, 1989.
+
+
+Thomas Bachlechner, Bodhisattwa Prasad Majumder, Henry Mao, Gary Cottrell, and Julian
+
+McAuley. Rezero is all you need: Fast convergence at large depth. In _Uncertainty_ _in_ _Artificial_
+_Intelligence_, pp. 1352–1361. PMLR, 2021.
+
+
+Gregor Bachmann, Sotiris Anagnostidis, and Thomas Hofmann. Scaling mlps: A tale of inductive
+
+bias. _arXiv preprint arXiv:2306.13575_, 2023.
+
+
+Lucas Beyer, Pavel Izmailov, Alexander Kolesnikov, Mathilde Caron, Simon Kornblith, Xiaohua
+
+Zhai, Matthias Minderer, Michael Tschannen, Ibrahim Alabdulmohsin, and Filip Pavetic. Flexivit: One model for all patch sizes. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_ _Computer_
+_Vision and Pattern Recognition_, pp. 14496–14506, 2023.
+
+
+Daniel Bolya, Cheng-Yang Fu, Xiaoliang Dai, Peizhao Zhang, Christoph Feichtenhofer, and Judy
+
+Hoffman. Token merging: Your vit but faster. _arXiv preprint arXiv:2210.09461_, 2022.
+
+
+Wuyang Chen, Wei Huang, Xianzhi Du, Xiaodan Song, Zhangyang Wang, and Denny Zhou. Auto
+scaling vision transformers without training. _arXiv preprint arXiv:2202.11921_, 2022.
+
+
+Xi Chen, Josip Djolonga, Piotr Padlewski, Basil Mustafa, Soravit Changpinyo, Jialin Wu, Car
+los Riquelme Ruiz, Sebastian Goodman, Xiao Wang, Yi Tay, et al. Pali-x: On scaling up a
+multilingual vision and language model. _arXiv preprint arXiv:2305.18565_, 2023.
+
+
+Corinna Cortes, Lawrence D Jackel, Sara Solla, Vladimir Vapnik, and John Denker. Learning
+curves: Asymptotic values and rate of convergence. _Advances_ _in_ _neural_ _information_ _process-_
+_ing systems_, 6, 1993.
+
+
+Mostafa Dehghani, Josip Djolonga, Basil Mustafa, Piotr Padlewski, Jonathan Heek, Justin Gilmer,
+
+Andreas Peter Steiner, Mathilde Caron, Robert Geirhos, Ibrahim Alabdulmohsin, et al. Scaling
+vision transformers to 22 billion parameters. In _International Conference on Machine Learning_,
+pp. 7480–7512. PMLR, 2023a.
+
+
+Mostafa Dehghani, Basil Mustafa, Josip Djolonga, Jonathan Heek, Matthias Minderer, Mathilde
+
+Caron, Andreas Steiner, Joan Puigcerver, Robert Geirhos, Ibrahim Alabdulmohsin, et al. Patch
+n’pack: Navit, a vision transformer for any aspect ratio and resolution. _arXiv_ _preprint_
+_arXiv:2307.06304_, 2023b.
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale hi
+erarchical image database. In _2009 IEEE conference on computer vision and pattern recognition_,
+pp. 248–255. Ieee, 2009.
+
+
+Tim Dettmers, Mike Lewis, Younes Belkada, and Luke Zettlemoyer. Llm. int8 (): 8-bit matrix
+
+multiplication for transformers at scale. _arXiv preprint arXiv:2208.07339_, 2022.
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, et al. An
+image is worth 16x16 words: Transformers for image recognition at scale. _arXiv_ _preprint_
+_arXiv:2010.11929_, 2020.
+
+
+St´ephane d’Ascoli, Hugo Touvron, Matthew L Leavitt, Ari S Morcos, Giulio Biroli, and Levent
+
+Sagun. Convit: Improving vision transformers with soft convolutional inductive biases. In _Inter-_
+_national Conference on Machine Learning_, pp. 2286–2296. PMLR, 2021.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Thomas Elsken, Jan Hendrik Metzen, and Frank Hutter. Neural architecture search: A survey. _The_
+
+_Journal of Machine Learning Research_, 20(1):1997–2017, 2019.
+
+
+Elias Frantar and Dan Alistarh. Sparsegpt: Massive language models can be accurately pruned in
+
+one-shot, 2023.
+
+
+Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. Gptq: Accurate post-training
+
+quantization for generative pre-trained transformers. _arXiv preprint arXiv:2210.17323_, 2022.
+
+
+Jonas Geiping and Tom Goldstein. Cramming: Training a language model on a single gpu in one
+
+day. In _International Conference on Machine Learning_, pp. 11117–11143. PMLR, 2023.
+
+
+Andrea Gesmundo and Kaitlin Maile. Composable function-preserving expansions for transformer
+
+architectures. _arXiv preprint arXiv:2308.06103_, 2023.
+
+
+Linyuan Gong, Di He, Zhuohan Li, Tao Qin, Liwei Wang, and Tieyan Liu. Efficient training of
+
+bert by progressively stacking. In _International conference on machine learning_, pp. 2337–2346.
+PMLR, 2019.
+
+
+Bobby He and Thomas Hofmann. Simplifying transformer blocks. _arXiv_ _preprint_
+_arXiv:2311.01906_, 2023.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Delving deep into rectifiers: Surpassing
+
+human-level performance on imagenet classification. In _Proceedings_ _of_ _the_ _IEEE_ _international_
+_conference on computer vision_, pp. 1026–1034, 2015.
+
+
+Tom Henighan, Jared Kaplan, Mor Katz, Mark Chen, Christopher Hesse, Jacob Jackson, Heewoo
+
+Jun, Tom B Brown, Prafulla Dhariwal, Scott Gray, et al. Scaling laws for autoregressive generative
+modeling. _arXiv preprint arXiv:2010.14701_, 2020.
+
+
+Danny Hernandez, Jared Kaplan, Tom Henighan, and Sam McCandlish. Scaling laws for transfer.
+
+_arXiv preprint arXiv:2102.01293_, 2021.
+
+
+Joel Hestness, Sharan Narang, Newsha Ardalani, Gregory Diamos, Heewoo Jun, Hassan Kianinejad,
+
+Md Mostofa Ali Patwary, Yang Yang, and Yanqi Zhou. Deep learning scaling is predictable,
+empirically. _arXiv preprint arXiv:1712.00409_, 2017.
+
+
+Jordan Hoffmann, Sebastian Borgeaud, Arthur Mensch, Elena Buchatskaya, Trevor Cai, Eliza
+
+Rutherford, Diego de Las Casas, Lisa Anne Hendricks, Johannes Welbl, Aidan Clark, et al. Training compute-optimal large language models. _arXiv preprint arXiv:2203.15556_, 2022.
+
+
+Jean Kaddour, Oscar Key, Piotr Nawrot, Pasquale Minervini, and Matt J Kusner. No train no gain:
+
+Revisiting efficient training algorithms for transformer-based language models. _arXiv_ _preprint_
+_arXiv:2307.06440_, 2023.
+
+
+Jared Kaplan, Sam McCandlish, Tom Henighan, Tom B Brown, Benjamin Chess, Rewon Child,
+
+Scott Gray, Alec Radford, Jeffrey Wu, and Dario Amodei. Scaling laws for neural language
+models. _arXiv preprint arXiv:2001.08361_, 2020.
+
+
+Andreas K¨opf, Yannic Kilcher, Dimitri von R¨utte, Sotiris Anagnostidis, Zhi-Rui Tam, Keith Stevens,
+
+Abdullah Barhoum, Nguyen Minh Duc, Oliver Stanley, Rich´ard Nagyfi, et al. Openassistant
+conversations–democratizing large language model alignment. _arXiv preprint arXiv:2304.07327_,
+2023.
+
+
+Guillaume Leclerc, Andrew Ilyas, Logan Engstrom, Sung Min Park, Hadi Salman, and Aleksander
+
+Madry. Ffcv: Accelerating training by removing data bottlenecks, 2023.
+
+
+Yunsung Lee, Gyuseong Lee, Kwangrok Ryoo, Hyojun Go, Jihye Park, and Seungryong Kim. To
+wards flexible inductive bias via progressive reparameterization scheduling. In _European Confer-_
+_ence on Computer Vision_, pp. 706–720. Springer, 2022.
+
+
+Changlin Li, Bohan Zhuang, Guangrun Wang, Xiaodan Liang, Xiaojun Chang, and Yi Yang. Au
+tomated progressive learning for efficient training of vision transformers. In _Proceedings of the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 12486–12496, 2022.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Rupert Mitchell, Martin Mundt, and Kristian Kersting. Self expanding neural networks. _arXiv_
+
+_preprint arXiv:2307.04526_, 2023.
+
+
+Niklas Muennighoff, Alexander M. Rush, Boaz Barak, Teven Le Scao, Aleksandra Piktus, Noua
+mane Tazi, Sampo Pyysalo, Thomas Wolf, and Colin Raffel. Scaling data-constrained language
+models, 2023.
+
+
+Lorenzo Noci, Sotiris Anagnostidis, Luca Biggio, Antonio Orvieto, Sidak Pal Singh, and Aurelien
+
+Lucchi. Signal propagation in transformers: Theoretical perspectives and the role of rank collapse.
+_Advances in Neural Information Processing Systems_, 35:27198–27211, 2022.
+
+
+R OpenAI. Gpt-4 technical report. _arXiv_, pp. 2303–08774, 2023.
+
+
+Tal Ridnik, Emanuel Ben-Baruch, Asaf Noy, and Lihi Zelnik-Manor. Imagenet-21k pretraining for
+
+the masses, 2021.
+
+
+Jonathan S Rosenfeld, Amir Rosenfeld, Yonatan Belinkov, and Nir Shavit. A constructive prediction
+
+of the generalization error across scales. _arXiv preprint arXiv:1909.12673_, 2019.
+
+
+Sheng Shen, Pete Walsh, Kurt Keutzer, Jesse Dodge, Matthew Peters, and Iz Beltagy. Staged training
+
+for transformer language models. In _International Conference on Machine Learning_, pp. 19893–
+19908. PMLR, 2022.
+
+
+Ben Sorscher, Robert Geirhos, Shashank Shekhar, Surya Ganguli, and Ari Morcos. Beyond neu
+ral scaling laws: beating power law scaling via data pruning. _Advances_ _in_ _Neural_ _Information_
+_Processing Systems_, 35:19523–19536, 2022.
+
+
+Aleksandar Stani´c, Dylan Ashley, Oleg Serikov, Louis Kirsch, Francesco Faccio, J¨urgen Schmidhu
+ber, Thomas Hofmann, and Imanol Schlag. The languini kitchen: Enabling language modelling
+research at different scales of compute. _arXiv preprint arXiv:2309.11197_, 2023.
+
+
+Andreas Steiner, Alexander Kolesnikov, Xiaohua Zhai, Ross Wightman, Jakob Uszkoreit, and Lucas
+
+Beyer. How to train your vit? data, augmentation, and regularization in vision transformers. _arXiv_
+_preprint arXiv:2106.10270_, 2021.
+
+
+Yi Tay, Mostafa Dehghani, Samira Abnar, Hyung Won Chung, William Fedus, Jinfeng Rao, Sharan
+
+Narang, Vinh Q Tran, Dani Yogatama, and Donald Metzler. Scaling laws vs model architectures:
+How does inductive bias influence scaling? _arXiv preprint arXiv:2207.10551_, 2022.
+
+
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timoth´ee
+
+Lacroix, Baptiste Rozi`ere, Naman Goyal, Eric Hambro, Faisal Azhar, Aurelien Rodriguez, Armand Joulin, Edouard Grave, and Guillaume Lample. Llama: Open and efficient foundation
+language models, 2023.
+
+
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N Gomez,
+
+Łukasz Kaiser, and Illia Polosukhin. Attention is all you need. _Advances_ _in_ _neural_ _informa-_
+_tion processing systems_, 30, 2017.
+
+
+Pauli Virtanen, Ralf Gommers, Travis E Oliphant, Matt Haberland, Tyler Reddy, David Cournapeau,
+
+Evgeni Burovski, Pearu Peterson, Warren Weckesser, Jonathan Bright, et al. Scipy 1.0: fundamental algorithms for scientific computing in python. _Nature methods_, 17(3):261–272, 2020.
+
+
+Peihao Wang, Rameswar Panda, Lucas Torroba Hennigen, Philip Greengard, Leonid Karlinsky,
+
+Rogerio Feris, David Daniel Cox, Zhangyang Wang, and Yoon Kim. Learning to grow pretrained
+models for efficient transformer training. _arXiv preprint arXiv:2303.00980_, 2023.
+
+
+Fuzhao Xue, Yao Fu, Wangchunshu Zhou, Zangwei Zheng, and Yang You. To repeat or not to
+
+repeat: Insights from scaling llm under token-crisis, 2023.
+
+
+Yiqun Yao, Zheng Zhang, Jing Li, and Yequan Wang. 2x faster language model pre-training via
+
+masked structural growth. _arXiv preprint arXiv:2305.02869_, 2023.
+
+
+Xiaohua Zhai, Alexander Kolesnikov, Neil Houlsby, and Lucas Beyer. Scaling vision transformers.
+
+In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_, pp.
+12104–12113, 2022.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and Lucas Beyer. Sigmoid loss for language
+
+image pre-training. _arXiv preprint arXiv:2303.15343_, 2023.
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A E XPERIMENTAL S ETUP
+
+
+We provide more details on the basis on which the experiments were conducted.
+
+
+A.1 T RAINING D ETAILS
+
+
+P ARAMETER V ALUE
+
+
+O PTIMIZER A DAM
+B ETAS (0 _._ 9 _,_ 0 _._ 999)
+L ABEL SMOOTHING 0.2
+
+W EIGHT       - DECAY HEAD 0.01
+
+W EIGHT       - DECAY BODY 0.01
+
+W ARM       - UP 1000 STEPS
+
+C LIP GRADIENTS ’ NORM 1.0
+
+U NDERLYING PATCH         - SIZE SHAPE 12
+
+U NDERLYING POSEMB SHAPE 8
+
+B ATCH SIZE 256
+
+
+Table 1: Hyper-parameters during training. ”Underlying patch-size” and ”Underlying posemb
+shape” refer to the flexible modules when training under a flexible patch size scheduler.
+
+
+In Table 1 we showcase hyper-parameters used when training on _ImageNet-21k_ . We optimized each
+of the parameters for the different model classes by training for different configurations for a fixed,
+small amount of compute 4 _×_ 10 [17] FLOPs. Some examples of such hyper-parameter search are
+illustrated in Fig 11. All experiments were conducted using _bfloat16_ .
+
+
+0.7
+
+
+
+0.6
+
+
+0.5
+
+
+
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+|o<br>s<br>+|ptimal<br>maller lr<br>mixu|Col3|Col4|Col5|Col6|Col7|Col8|Col9|Col10|
+|---|---|---|---|---|---|---|---|---|---|
+|<br>+<br>la<br>~~l~~|~~ p~~<br> mixup -<br>rger lr<br>~~ d~~|wd||||||||
+|~~a~~|~~rger w~~|||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0 3.5 4.0
+
+FLOPs 1e17
+
+
+Figure 11: Hyper-parameter search for a fixed (and small) budget of compute.
+
+
+A.2 F INE - TUNING DETAILS
+
+
+In Table 2 we showcase hyper-parameters used when finetuning on _ImageNet-1k_ . For the few-shot
+results, we use the _linear_ ~~_m_~~ _odel.Ridge_ function from _scikit-learn_ with a regularization parameter of
+1 _e_ _[−]_ [2] .
+
+
+A.3 D ATASET D ESCRIPTION
+
+
+We follow the protocol of Ridnik et al. (2021) to preprocess _ImageNet-21k_ . It consists of roughly 12
+million images and 11 thousand different classes. This is still considerably lower than the _≥_ 29 _,_ 593
+classes in the _JFT-3B_ dataset. We experimented using different weight decay values for the body
+and the head, as proposed in Zhai et al. (2022) but found no significant difference. We attribute this
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+P ARAMETER V ALUE
+
+
+O PTIMIZER SGD
+
+L EARNING RATE 0.03
+
+M OMENTUM 0.9
+
+W EIGHT DECAY 0.0
+
+N UMBER OF STEPS 20000
+
+C LIP GRADIENTS ’ NORM 1.0
+
+S CHEDULER C OSINE
+
+B ATCH SIZE 512
+
+
+Table 2: Hyper-parameters during fine-tuning on _ImageNet-1k_ .
+
+
+to the lower number of classes in the dataset we are training in and the choice of label-smoothing
+(although _JFT-3B_ is also weakly labelled).
+
+
+A.4 T RAINING VS T EST A CCURACY
+
+
+To demonstrate that overfitting is not an issue during training, we present training vs accuracy results
+during training in Figure 12. We note that die to the aforementioned pre-processing, classes are more
+balanced than in the original (raw) _ImageNet-21k_ dataset.
+
+
+
+0.4
+
+
+
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+|Col1|Train|ing|Col4|Col5|Col6|Col7|Col8|Col9|Col10|
+|---|---|---|---|---|---|---|---|---|---|
+||~~Test~~|||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+
+
+
+0.0 0.2 0.4 0.6 0.8 1.0 1.2 1.4
+Steps 1e6
+
+
+Figure 12: Training and test accuracy during training for the _V_ 384 _-_ 12 model using our patch size
+scheduler.
+
+
+A.5 S CALING L AWS
+
+
+
+We fit functions of the form
+
+_E_ = _a_ ( _C_ + _d_ ) _[−][b]_ + _c._ (3)
+
+Similar to previous work, we resample points to be almost equidistant in the log-domain, in terms
+of FLOPs. We minimize different initialization using the _minimize_ function in scipy (Virtanen et al.,
+2020), and choose the one that leads to the smallest error. The function to minimize is based on the
+_Huber loss_ with _δ_ = 1 _e_ _[−]_ [3] .
+
+
+B A DDITIONAL E XPERIMENTS
+
+
+**Patch** **size** **scheduler:** We present additional experiments on patch size schedulers in Fig. 13.
+For _FlexiViT_ – similar to the original paper – we sample at every step a patch size from the set
+_{_ 8 _,_ 10 _,_ 12 _,_ 15 _,_ 20 _,_ 24 _}_ . We did not use smaller patch sizes due to computational constraints. Note
+that our patch size scheduler leads to significantly faster convergence across the model classes we
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+||||||
+||**Pth i hdl**<br>**Pth i d**|** d**<br>**FliV**|10<br>8<br>**iT**||
+||<br><br><br><br><br><br>**ac sze sceuer**<br>**ac sze ecr**|** ase**<br>**ex**|** ase**<br>**ex**|** ase**<br>**ex**|
+|Patch|ize:<br>60<br>40<br>30<br>24<br>|0<br>15<br>12|10<br>8|10<br>8|
+
+
+0.0 0.5 1.0 1.5 2.0
+
+FLOPs 1e18
+
+
+
+89
+
+
+79
+
+
+69
+
+
+59
+
+
+50
+
+
+40
+
+
+30
+
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||||||
+||||||||
+||||||||
+||||||||
+||||||||
+||**Pth i hdl**<br>**Pt**|**h i d**|<br>**Fl**|**xiViT**|8||
+||<br><br><br><br>**ac sze sceuer**<br>**a**|**c sze ecrease**|<br>|<br>|<br>|<br>|
+|Patch|size:<br>60<br>40<br>30|24<br>20|15<br>|2<br>10|8|8|
+
+
+0.00 0.25 0.50 0.75 1.00 1.25 1.50 1.75
+
+FLOPs 1e18
+
+
+
+89
+
+
+79
+
+
+69
+
+
+59
+
+
+50
+
+
+40
+
+
+30
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+||||||
+||||||
+||**Pth i hdl**<br>**Pth i d**|**  d**<br>**FliV**|10<br>8<br>**iT**||
+||<br><br><br><br><br><br>**ac sze sceuer**<br>**ac sze ecr**|**  ase**<br>**ex**|**  ase**<br>**ex**|**  ase**<br>**ex**|
+|Patch|ize:<br>60<br>40<br>30<br>24<br>|0<br>15<br>12|10<br>8|10<br>8|
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||||||
+||||||||
+||||||||
+||||||||
+||||||||
+||||||||
+||**Pth i hdl**<br>**Pt**|**h i d**|<br>**Fl**|**xiViT**|8||
+||<br><br><br><br>**ac sze sceuer**<br>**a**|**c sze ecrease**|<br>|<br>|<br>|<br>|
+|Patch|size:<br>60<br>40<br>30|24<br>20|15<br>|2<br>10|8|8|
+
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+||||||
+||||||
+||||||
+||**Pth i hdl**<br>**Pth i d**|** d**<br>**FliV**|**iT**||
+||<br><br><br><br><br><br>**ac sze sceuer**<br>**ac sze ecr**|** ase**<br>**ex**|** ase**<br>**ex**|** ase**<br>**ex**|
+|Patch|ize:<br>60<br>40<br>30<br>24<br>|0<br>15<br>12|10<br>8|10<br>8|
+
+
+0 1 2 3 4 5
+
+FLOPs 1e18
+
+
+
+(a) Model _V_ 256 _-_ 6. (b) Model _V_ 192 _-_ 12.
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+
+20
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5
+
+FLOPs 1e18
+
+
+
+20
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0 3.5
+
+FLOPs 1e18
+
+
+
+(c) Model _V_ 256 _-_ 12. (d) Model _V_ 384 _-_ 12.
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+||**Pth i hdl**<br>**Pt**|**h i d**|<br>**FliViT**|10<br>8||
+||<br><br><br><br>**ac sze sceuer**<br>**a**|**c sze ecrease**|<br>**ex**|<br>**ex**|<br>**ex**|
+|Patch|size:<br>60<br>40<br>30|24<br>20|15<br>12|10<br>8|10<br>8|
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+
+FLOPs 1e19
+
+
+
+(e) Model _V_ 512 _-_ 12. (f) Model _V_ 768 _-_ 12.
+
+
+Figure 13: Patch size schedulers for all the remaining model classes analysed.
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Patch-size scheduler for V256-6
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+
+Patch-size scheduler for V192-12
+
+
+
+
+
+50
+
+
+40
+
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+||||
+||||
+|Patch-size: 8<br>~~Phi 10~~|||
+|~~atc-sze:~~<br>Patch-size: 12<br>Patch-size: 15<br>Patch-size: 20<br>|||
+|Patc~~h~~-s~~i~~ze: 24<br>Patch-size: 30<br>Patch-size: 60<br>Patch-size sche|duler||
+
+
+
+10 [14] 10 [15] 10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+
+10 [14] 10 [15] 10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+
+(a) Model _V_ 256 _-_ 6. (b) Model _V_ 192 _-_ 12.
+
+
+
+Patch-size scheduler for V256-12
+
+
+
+Patch-size scheduler for V384-12
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+
+
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+||||
+||||
+|Patch-size: 8<br>~~Phi 10~~|||
+|~~atc-sze:~~<br>Patch-size: 12<br>Patch-size: 15<br>Patch-size: 20<br>|||
+|Patc~~h~~-s~~i~~ze: 24<br>Patch-size: 30<br>Patch-size: 60<br>Patch-size sche|duler||
+
+
+
+10 [14] 10 [15] 10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+
+10 [14] 10 [15] 10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+
+(c) Model _V_ 256 _-_ 12. (d) Model _V_ 384 _-_ 12.
+
+
+
+Patch-size scheduler for V512-12
+
+
+
+Patch-size scheduler for V640-12
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+
+
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+||||
+||||
+|Patch-size: 8<br>~~Phi 10~~|||
+|~~atc-sze:~~<br>Patch-size: 12<br>Patch-size: 15<br>Patch-size: 20<br>|||
+|Patc~~h~~-s~~i~~ze: 24<br>Patch-size: 30<br>Patch-size: 60<br>Patch-size sche|duler||
+
+
+
+10 [14] 10 [15] 10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+
+10 [14] 10 [15] 10 [16] 10 [17] 10 [18] 10 [19]
+
+
+FLOPs
+
+
+
+(e) Model _V_ 512 _-_ 12. (f) Model _V_ 640 _-_ 12.
+
+
+Figure 14: Fitted scaling laws and the predicted transition points that lead to the steepest descent.
+
+
+
+|90 90<br>80 80<br>70 70 V192-12 -> V384-12 [%]<br>rate<br>60 60 error<br>V384-12 -> V76 10-shot<br>50 50<br>ImageNet<br>40 40<br>Model scheduler Transition points<br>Modelclass: V768-12 V384-12 V192-12 PredictedModelscheduler ActualModelsche|Col2|Col3|
+|---|---|---|
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Model class:<br>V768-12<br>V384-12<br>V192-12<br>**Model scheduler**<br>**Transition points**<br>40<br>50<br>60<br>70<br>80<br>90<br>V192-12 -> V384-12<br>V384-12 -> V76<br>**Predicted Model scheduler**<br>**Actual Model sche**|||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Model class:<br>V768-12<br>V384-12<br>V192-12<br>**Model scheduler**<br>**Transition points**<br>40<br>50<br>60<br>70<br>80<br>90<br>V192-12 -> V384-12<br>V384-12 -> V76<br>**Predicted Model scheduler**<br>**Actual Model sche**|||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Model class:<br>V768-12<br>V384-12<br>V192-12<br>**Model scheduler**<br>**Transition points**<br>40<br>50<br>60<br>70<br>80<br>90<br>V192-12 -> V384-12<br>V384-12 -> V76<br>**Predicted Model scheduler**<br>**Actual Model sche**|V192-12|-> V384-12|
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Model class:<br>V768-12<br>V384-12<br>V192-12<br>**Model scheduler**<br>**Transition points**<br>40<br>50<br>60<br>70<br>80<br>90<br>V192-12 -> V384-12<br>V384-12 -> V76<br>**Predicted Model scheduler**<br>**Actual Model sche**|||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Model class:<br>V768-12<br>V384-12<br>V192-12<br>**Model scheduler**<br>**Transition points**<br>40<br>50<br>60<br>70<br>80<br>90<br>V192-12 -> V384-12<br>V384-12 -> V76<br>**Predicted Model scheduler**<br>**Actual Model sche**||V384-12 -> V76|
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Model class:<br>V768-12<br>V384-12<br>V192-12<br>**Model scheduler**<br>**Transition points**<br>40<br>50<br>60<br>70<br>80<br>90<br>V192-12 -> V384-12<br>V384-12 -> V76<br>**Predicted Model scheduler**<br>**Actual Model sche**|||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Model class:<br>V768-12<br>V384-12<br>V192-12<br>**Model scheduler**<br>**Transition points**<br>40<br>50<br>60<br>70<br>80<br>90<br>V192-12 -> V384-12<br>V384-12 -> V76<br>**Predicted Model scheduler**<br>**Actual Model sche**|**Predicted Model s**|** heduler**<br>**Actual Model sche**|
+
+
+30
+
+
+
+
+
+
+
+
+
+
+
+30
+10 [16] 10 [17] 10 [18]
+
+
+
+10 [16] 10 [17] 10 [18]
+
+
+
+FLOPs
+
+
+Figure 15: Different initialization schemes when expanding the width of the model. In practice, we
+set the variance of the new weights to be _γσ_ [2], where _σ_ [2] is calculated from the pre-expanded weights
+_**W**_, for different values of _γ_ _∈{_ 0 _._ 25 _,_ 0 _._ 5 _,_ 0 _._ 75 _,_ 1 _,_ 1 _._ 25 _,_ 1 _._ 5 _}_ .
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+are analysing. We also present in Fig. 14, the fitted scaling curves and the points where changing
+the patch size leads to the steepest descent for different scaling laws.
+
+
+**Model** **width** **scheduler:** Supplementary to the results in Section 5, we provide additional examples of width examples in Figure 16. Note that we do not touch on the (1) _where_ to add the
+new weights and (2) _how_ to initialize these new weights. Our approach simly defines a strategy on
+the _when_ to expand the model and can be used in conjunction with any related works that provide
+answers to the previous (1) and (2) questions.
+
+
+Regarding (1), we focus on models with constant depth (remember we are using the established _Ti_,
+_S_, and _B_ sizes). Therefore, we do not add new layers but merely expand the weight matrices to
+the new embedding dimension. Our method is agnostic to _where_ these weights are added, just on
+the final form of the scaling law. Note that there exist more optimal ways to expand the different
+components of a ViT model (Alabdulmohsin et al., 2023).
+
+
+Regarding (2), there are numerous works on _how_ to initialize the weights under a function preservation criterion. In our case, we found that zero-initializing weights, as commonly proposed, is
+significantly suboptimal. In practice, we expand the weights matrices by initializing the new entries
+in the weight matrices randomly based on the norm of the weights of the already learned weights.
+In more detail, linear layers are expanded as:
+
+
+
+_**W**_ _[′]_ =
+
+
+
+_**W**_ _**W**_ 1
+� _**W**_ 2 _**W**_ 3 _,_ �
+
+
+
+where _**W**_ 1 _,_ _**W**_ 2 _,_ _**W**_ 3 _∼N_ ( _**µ**_ _,_ _σ_ [2] _**I**_ ), and _σ_ [2] is calculated from _**W**_ . This ensures better signal propagation in the network (He et al., 2015; Noci et al., 2022). The effect of this initialization can be
+important, but not detrimental, as illustrated in Fig. 15. When expanding the self-attention layers,
+we simply concatenate new heads, i.e. leave the heads that correspond to the previous embedding
+dimension unchanged. Again we stress that our method does not attempt to answer the question on
+_how_ to initialize, and any method established in the literature can be used for this purpose.
+
+
+C A DAPTING M ULTIPLE M ODEL S HAPE P ARAMETERS C ONCURRENTLY
+
+
+We first present more results on which model configuration (number of parameters or patch size)
+leads to the most efficient training for different levels of performance in Figures 17 and 18.
+
+
+Motivated by these insights, we ask the question: _Can we change both the model size and patch size_
+_during training, leading to even greater training compute savings?_
+
+
+We present preliminary experiments here, and more specifically in Figure 19. We compare results
+when changing only the model width, only the patch size, or both the model width and patch size
+simultaneously. In every case we find the transition points, when the model shape should be adapted,
+using our proposed methodology. Changing both patch size and model width leads to the most
+significant improvements. For simplicity and clarity, we here consider model sizes in the set _{V_ 192 _-_
+12, _V_ 256 _-_ 12, _V_ 384 _-_ 12 _}_ and patch sizes in the set _{_ 10, 20, 30, 40 _}_ .
+
+
+We note that our method does not take into account momentary performance boost, when reducing
+the patch size and momentary performance deterioration when changing the model size, due to
+reasons highlighted in the main text. This justifies why changing only patch size can be better in
+some cases for the short term. As more compute is invested into the new model shape, these changes
+are counteracted.
+
+
+D M ORE S HAPE P ARAMETERS
+
+
+In this paper, when changing the model itself in Section 5, we adjusted just the width of the models.
+This was done to interpolate between existing in the literature model sizes (Dosovitskiy et al., 2020).
+We note however that our proposed technique is general and can be applied to any ”shape” parameter
+of the model or any optimization choice. In Figure 20, we present preliminary experiments on
+depth as another such ”shape” parameter. More specifically, we add new layers in the Transformer
+at specified points in training, as defined by our method. In this case, we can easily do this in
+
+
+18
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||92-12 -> V384-12||
+||||
+||||
+|||V384-12 -> V768-12|
+||||
+||**  scheduler**<br>**Actu**|**al Model scheduler**|
+
+
+
+30
+
+10 [16] 10 [17] 10 [18]
+
+
+FLOPs
+
+
+
+30
+10 [16] 10 [17] 10 [18]
+
+
+(a) Patch size 15.
+
+
+
+
+
+
+
+
+
+
+
+
+
+30
+
+
+
+
+
+
+
+
+
+
+|Col1|Col2|
+|---|---|
+|||
+|V384-12<br>V384-|12 -> V768-12|
+|||
+|||
+|||
+|** l scheduler**<br>**Act**|**ual Model scheduler**|
+
+
+
+10 [16] 10 [17] 10 [18]
+
+
+FLOPs
+
+
+
+30
+10 [16] 10 [17] 10 [18]
+
+
+(a) Patch size 24.
+
+
+
+
+
+
+
+
+
+
+
+
+
+30
+
+
+
+
+
+
+
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+|~~192-12 -> V384~~|~~  -12~~<br>V384-12->|V768-12|
+|~~192-12 -> V384~~|||
+|~~192-12 -> V384~~|||
+|~~192-12 -> V384~~|||
+|~~192-12 -> V384~~|** l scheduler**<br>**Act**|**ual Model scheduler**|
+
+
+
+10 [16] 10 [17] 10 [18]
+
+
+FLOPs
+
+
+
+30
+10 [16] 10 [17] 10 [18]
+
+
+(c) Patch size 30.
+
+
+
+Figure 16: Width scheduler for models trained with different patch sizes. We expand the model
+width twice, as done in Section 5. The transition points of the expansion are based on our maximum
+descent rule.
+
+
+19
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+V384-12
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+V512-12
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+V768-12
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+
+V192-12
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+8e+03
+
+
+3e+03
+
+
+1e+03
+
+
+4e+02
+
+
+2e+02
+
+
+6e+01
+
+
+2e+01
+
+
+8e+00
+
+
+3e+00
+
+
+1e+00
+
+
+
+Patch Size
+
+
+Figure 17: IsoFLOPs curves for different size ViTs trained with different constant patch sizes. Note
+how larger patch sizes are favoured for smaller total FLOPs, while smaller patch sizes become more
+efficient as total FLOPs increase. Larger model sizes also become more favourable as total FLOPs
+increase.
+
+
+
+ImageNet 10-shot error rate: 78.0 %
+
+
+
+ImageNet 10-shot error rate: 66.0 %
+
+
+
+ImageNet 10-shot error rate: 55.0 %
+
+
+
+V256-6
+
+
+V192-12
+
+
+V256-12
+
+
+V384-12
+
+
+V512-12
+
+
+V640-12
+
+
+V768-12
+
+
+
+ImageNet 10-shot error rate: 90.0 %
+
+
+
+
+
+ImageNet 10-shot error rate: 45.0 %
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+1e+04
+
+
+2e+03
+
+
+4e+02
+
+
+7e+01
+
+
+1e+01
+
+
+3e+00
+
+
+5e-01
+
+
+1e-01
+
+
+Unattainable
+
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+|~~ 4215124~~|~~44~~||
+|~~ .~~<br>~~50 1683~~|||
+|~~ .~~<br>~~50 1683~~|~~ 4141241~~||
+|~~. .~~<br>|~~.~~<br>||
+|~~. .~~<br>|~~.~~<br>||
+|~~.22 49.5~~|~~88.77~~|~~419.53~~|
+|~~.71 42.8~~<br>~~17553~~|~~9 62.75~~<br>~~6995~~|~~ 287.10~~<br>~~ 9429~~|
+|~~. .~~<br>~~97642~~|~~.~~<br>~~7769~~|~~ .~~<br>~~ 8458~~|
+|~~. .~~|~~.~~|~~ .~~|
+
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+8 10 12 15 20 24 30 40 60
+
+
+
+Figure 18: Values for _−_ _[∂][g]_ _∂E_ _[P]_ [ (] _[E]_ [)] in Equation 2. Values indicate how many FLOPs are required for a
+
+proportionate increase in performance (i.e. drop in error rate).
+
+
+
+
+
+
+
+
+
+
+
+|90<br>80<br>[%]<br>70 rate<br>error<br>60 10-shot<br>ImageNet<br>50<br>40<br>Model class: V192-12 V256-12<br>Patch sizes: 10 20 30|90<br>80<br>70<br>60<br>50<br>V384-12 40 Patch size changed<br>40 Model Scheduler|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Patch sizes:<br>10<br>20<br>30<br>**Model class:**<br>**V192-12**<br>**V256-12**|40<br>**V384-12**<br>40<br>50<br>60<br>70<br>80<br>90<br>Patch size changed<br>**Model Scheduler**<br>|||||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Patch sizes:<br>10<br>20<br>30<br>**Model class:**<br>**V192-12**<br>**V256-12**|40<br>**V384-12**<br>40<br>50<br>60<br>70<br>80<br>90<br>Patch size changed<br>**Model Scheduler**<br>|||||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Patch sizes:<br>10<br>20<br>30<br>**Model class:**<br>**V192-12**<br>**V256-12**|40<br>**V384-12**<br>40<br>50<br>60<br>70<br>80<br>90<br>Patch size changed<br>**Model Scheduler**<br>|||||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Patch sizes:<br>10<br>20<br>30<br>**Model class:**<br>**V192-12**<br>**V256-12**|40<br>**V384-12**<br>40<br>50<br>60<br>70<br>80<br>90<br>Patch size changed<br>**Model Scheduler**<br>|||||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Patch sizes:<br>10<br>20<br>30<br>**Model class:**<br>**V192-12**<br>**V256-12**|40<br>**V384-12**<br>40<br>50<br>60<br>70<br>80<br>90<br>Patch size changed<br>**Model Scheduler**<br>|Model size changed||||
+|40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]<br>Patch sizes:<br>10<br>20<br>30<br>**Model class:**<br>**V192-12**<br>**V256-12**|40<br>**V384-12**<br>40<br>50<br>60<br>70<br>80<br>90<br>Patch size changed<br>**Model Scheduler**<br>|**Patch Size Scheduler**<br>**Mod**|**el and Patch Size Scheduler**|||
+
+
+10 [15] 10 [16] 10 [17] 10 [18]
+
+
+FLOPs
+
+
+
+10 [15] 10 [16] 10 [17] 10 [18]
+
+
+FLOPs
+
+
+
+Figure 19: Changing both model width and patch size during training further accelerates training.
+
+
+20
+
+
+Under review as a conference paper at ICLR 2024
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+|Col1|Col2|90<br>80<br>70<br>60<br>50|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||||||
+||||||||
+||||||||
+||||||||
+||**6-12**<br>**V256-18**|**6-12**<br>**V256-18**|**Predi**|**Predi**||**Actual Model scheduler**|
+|** s:**<br>**V256-6**<br>**V25**|**6-12**<br>**V256-18**|**6-12**<br>**V256-18**|**6-12**<br>**V256-18**|**Predi**|**cted Model scheduler**|**Actual Model scheduler**|
+
+
+10 [16] 10 [17] 10 [18]
+
+
+FLOPs
+
+
+
+40
+
+
+
+10 [16] 10 [17] 10 [18]
+
+
+FLOPs
+
+
+
+Figure 20: Traversing scaling laws for model of varying depth. X’s here denote adding more layers
+to a model.
+
+
+
+4 × 10 [0]
+
+
+3 × 10 [0]
+
+
+2 × 10 [0]
+
+
+
+
+
+|Model scheduler Transition points|12|4 × 100<br>3 × 100<br>Loss<br>Eval<br>2 × 100|Col4|Col5|Col6|scheduler|Col8|
+|---|---|---|---|---|---|---|---|
+|l class:<br>L384-3<br>L384-6<br>L384-|l class:<br>L384-3<br>L384-6<br>L384-|l class:<br>L384-3<br>L384-6<br>L384-|l class:<br>L384-3<br>L384-6<br>L384-|**Predicted Model schedul**|** er**<br>**Actual Model**|** scheduler**|** scheduler**|
+|||||||||
+
+
+10 [15] 10 [16] 10 [17]
+
+
+FLOPs
+
+
+
+10 [15] 10 [16] 10 [17]
+
+
+FLOPs
+
+
+
+Figure 21: Traversing scaling laws for a language modelling task. Here we use the _LW_ _-D_ naming
+convention to denote a language model with width _W_ and depth _D_ . X’s denote at what point the
+model’s depth was increased.
+
+
+a functional-preserving way, initializing the new layers randomly and adding scalar values in the
+Attention and MLP blocks initialized as ReZero (Bachlechner et al., 2021). We note that expanding
+the width versus the depth of a Vision Transformer is not part of the scope of this paper. Existing
+literature (Alabdulmohsin et al., 2023) addresses such issues.
+
+
+E B EYOND V ISION T RANSFORMERS
+
+
+In this paper, we focused on Vision Transformers, as the patch size offers another ”shape” parameter
+that can be easily adapted. We note, however, that our proposed technique is general and applicable
+across modalities and different shape parameters. Here, we present preliminary results on how the
+model width can be modified during training, as done in Section 5, for a language modelling task.
+
+
+We adopt the experimental setup of He & Hofmann (2023) and train decoder-only Transformer
+models of width 384 and different depths 3 _,_ 6 _,_ 12. Then, we extract our optimal scheduling rule and
+train a model that dynamically adjusts its width during training. Results are presented in Figure 21
+and again demonstrate how such a technique can be applied outside the field of vision.
+
+
+21
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+
+|90<br>80<br>70<br>[%]<br>rate<br>60<br>error<br>10-shot<br>50<br>ImageNet<br>40<br>30|Col2|Col3|Col4|
+|---|---|---|---|
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]||||
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]|||-60% Time|
+|30<br>40<br>50<br>60<br>70<br>80<br>90<br>ImageNet 10-shot error rate [%]|**Patch size:**<br>**Scheduler**<br>**60**<br>**40**<br>**30**|**Patch size:**<br>**Scheduler**<br>**60**<br>**40**<br>**30**|**24**<br>**20**<br>**15**<br>**12**<br>**10**<br>**8**|
+
+
+
+10 [4] 10 [5]
+
+
+Time (seconds)
+
+
+Figure 22: Same plot as 8 but with time instead of FLOPs in the x-axis.
+
+
+F E NVIRONMENTAL I MPACT
+
+
+In order to estimate the carbon footprint of our training, we follow the recipe detailed in Touvron
+et al. (2023). Specifically, we approximate the Watt-hours (Wh) used as
+
+
+Wh = GPU-hours _×_ GPU-power-consumption _×_ PUE
+
+
+where PUE refers to Power Usage Effectiveness. Following Touvron et al. (2023) we set this quantity
+to 1 _._ 1. In order to enable comparisons across different works, we use the national US average carbon
+intensity factor of 0 _._ 385 _kg_ _CO_ 2 _eq/KWh_ and we thus estimate the amounts of carbon emissions
+
+as
+
+_tCO_ 2 _eq_ = _MWh ×_ 0 _._ 385 _._
+
+
+We compare our adaptively trained model against standard training of the compute-optimal model,
+in this case, the ViT Base model with patch size 8. The model requires _≈_ 120 GPU-hours with an
+average consumption of _≈_ 280 _W_ with the default training. Our adaptive training requires roughly
+40% of GPU-hours, i.e. _≈_ 48 GPU-hours while enjoying the same average consumption _≈_ 280 _W_ .
+This leads to _≈_ 0 _._ 036 _MWh_ for ViT-Base and _≈_ 0 _._ 014 _MWh_ for our adaptive training. Thus, the
+default training of the ViT Base model causes carbon emissions of 0 _._ 014 _tCO_ 2 _eq_ and our training
+0 _._ 006 _tCO_ 2 _eq_ .
+
+
+We also added a figure for Time in Fig. 22. We note that time and FLOPs are usually highly
+correlated (Alabdulmohsin et al., 2023). This relationship also depends on the type fo hardware
+and the mode it is operating in, i.e. whether we are memory-bound, whether data loading is the
+bottleneck etc.
+
+
+22
+
+

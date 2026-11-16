@@ -1,0 +1,3873 @@
+Under review as a conference paper at ICLR 2024
+
+# P OST -T RAINING R ECOVERY FROM I NJECTED B IAS WITH S ELF -I NFLUENCE
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Learning generalized models from biased data with strong spurious correlations
+to the class label is an important undertaking toward fairness in deep learning. In
+the absence of any prior knowledge or supervision of bias, recent studies tackle
+the problem by presuming the bias severity to be sufficiently high and employing
+a bias-amplified model trained by empirical risk minimization (ERM) to identify
+and utilize _bias-conflicting_ samples that are free of spurious correlations. However, insufficient preciseness in detecting _bias-conflicting_ samples results in injecting erroneous signals during training; conversely, it leads to learning malignant
+biases instead of excluding them. In practice, as the presumption about the magnitude of bias often does not hold, it is important for the model to demonstrate robust
+performance across a wide spectrum of biases. In this paper, we propose SePT
+(Self-influence-based Post-Training), a fine-tuning framework leveraging the selfinfluence score to filter _bias-conflicting_ samples, which yields a pivotal subset
+with significantly diminished spurious correlations. Our method enables the quick
+recovery of a biased model from learned bias through fine-tuning with minimal
+friction. In addition, SePT also utilizes the remaining training dataset to adjust
+the model, thereby maintaining robust performance in situations with weak spurious correlation or even in the absence of it. Experiments on diverse benchmark
+datasets with a wide range of bias strengths show that SePT is capable of boosting
+the performance of both bias-injected and state-of-the-art debiased models.
+
+
+1 I NTRODUCTION
+
+
+Deep neural networks have demonstrated remarkable performance in various fields of machine
+learning tasks such as image recognition (Dosovitskiy et al., 2021), natural language processing (Brown et al., 2020), and speech recognition (Zhang et al., 2020). Under well-curated benchmarks, they are capable of achieving near-human or superhuman performance (He et al., 2015).
+However, whether these models can still effectively learn with unfiltered real-world data is yet to be
+fully answered. One of the detrimental artifacts of unfiltered data is _dataset bias_ (Torralba & Efros,
+2011), where task-irrelevant attributes are spuriously correlated with labels in the curated dataset.
+Learning from data containing malignant biases inclines the model to rely on exploiting them for
+the designated task instead of learning the task-related features, resulting in a _biased_ _model_ and
+poor generalization performance (Zhu et al., 2017; Geirhos et al., 2020). For instance, since most
+seagull images feature the sea as a background, a model may fail to recognize seagulls in different
+backgrounds, such as meadows and deserts (Sagawa et al., 2020).
+
+
+To effectively learn from biased datasets, it is important to encourage the model to utilize task-related
+features rather than malignant bias. A straightforward solution is to utilize explicit supervision or
+prior knowledge of bias (Kim et al., 2019; Sagawa et al., 2020). Nonetheless, relying on human
+inspection to alleviate bias can be impractical due to its exorbitant cost and infeasibility in real-world
+scenarios. Instead, recent studies attempt to glean bias-conflicting samples within the biased trainset
+by using bias prediction (Liu et al., 2021), loss (Nam et al., 2020; Liu et al., 2023), or gradients (Ahn
+et al., 2023) obtained from an auxiliary biased model trained with Empirical Risk Minimization
+(ERM). These samples are then utilized at training to amplify task-related features through loss
+weighting (Nam et al., 2020) or weighted sampling (Liu et al., 2021), neutralizing the bias. While
+these approaches can identify bias-conflicting samples to a certain extent, failure to detect them may
+result in the wrong amplification of bias-aligned samples during training, compromising the task
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+relevant attributes. Moreover, they assume that the bias in the trainset is severe enough to induce a
+strong bias in the ERM-trained auxiliary model. However, such an assumption may not hold in realworld scenarios where the bias is only mildly present, limiting the applicability of the approach.
+
+
+Reflecting on the problems of training stage intervention, another recent approach involves posthoc rectification using auxiliary bias information, which is considerably less intrusive compared to
+the prior approaches. Focusing on the observation that deep neural networks can learn task-related
+features with ERM even under biased settings (Menon et al., 2021; Kirichenko et al., 2023), they
+retrain the classification layer to rectify the bias while keeping the feature extractor intact, which is
+referred to as last layer retraining. However, their effectiveness in the absence of bias supervision or
+an unbiased validation set is not yet to be fully explored, especially in highly biased datasets.
+
+
+In this sense, it is required to develop a bias recovery training method that can accurately filter biasconflicting data. Thus, we propose a post-training method to rectify the injected bias persisting in
+the model. We first make an attempt to employ the Influence Function (IF), which quantifies the
+impact of a training sample on the model parameters, in identifying bias-conflicting samples. By
+measuring Self-Influence (SI) (Koh & Liang, 2017), the influence of a sample on itself through its
+effect on model parameters, it is possible to detect data that are against the generalization of the
+model. In this process, directly applying SI does not yield sufficient results. Therefore, we proposed
+bias-customized self-influence (BCSI) to identify bias-conflicting samples. When the training data
+is biased, the model would first attempt to generalize on biases, and bias-conflicting samples exhibit
+larger BCSI scores compared to bias-aligned samples. Based on this observation, we first produce
+a pivotal subset with significantly diminished spurious correlations by measuring the BCSI of the
+training samples. Subsequently, we fine-tune a biased model with a few number of iterations, effectively rectifying the bias present in the model even after being debiased by previous approaches.
+Furthermore, SePT effectively rectifies the existing methods in low-bias scenarios by utilizing both
+the pivotal set and the remaining samples in the trainset.
+
+
+Our contributions are threefold:
+
+
+    - We propose bias-conditioned self-influence (BCSI) to filter bias-conflicting samples within
+the trainset with greater accuracy.
+
+
+    - We propose a novel fine-tuning scheme capable of quickly recovering biased models, even
+those that have undergone state-of-the-art debiasing techniques.
+
+
+    - Our method not only enhances performance in highly biased settings but also rectifies the
+existing methods that struggle in low-bias scenarios.
+
+
+2 B ACKGROUND
+
+
+2.1 L EARNING FROM BIASED DATA
+
+
+We consider a supervised learning setting with training data _T_ := _{z_ _n_ _}_ _[N]_ _n_ =1 [sampled from the data]
+
+distribution **Z** := ( _X, Y_ ), where the input _X_ is comprised of _X_ = ( _S, B, O_ ) where _S_ is the taskrelevant signal, _B_ is a task-irrelevant bias, and _O_ is the other task-independent feature. Also, _Y_ is the
+target label of the task, where the label is _y_ _∈{_ 1 _, . . ., C}_ . When the dataset is unbiased, ideally, a
+model learns to predict the target label using the task-relevant signal: _P_ _θ_ ( _Y |X_ ) = _P_ _θ_ ( _Y |S, B, O_ ) =
+_P_ _θ_ ( _Y |S_ ). However, when the dataset is biased, the task-irrelevant bias _B_ is highly correlated with
+the task-relevant features _S_ with probability _p_ _y_, _i.e._, _P_ ( _B_ = _b_ _y_ _|S_ = _s_ _y_ ) = _p_ _y_, where _p_ _y_ _≥_
+
+1 [Under] [this] [relationship,] [a] [data] [sample] _[x]_ [=] [(] _[s, b, o]_ [)] [is] _[bias-aligned]_ [if] [(] _[b]_ [=] _[b]_ _[y]_ [)] _[∧]_ [(] _[s]_ [=] _[s]_ _[y]_ [)]
+_C_ [.]
+and, _bias-conflicting_ otherwise. [1] For example, a sample image _x_ = ( _s, b, o_ ) of the number 0 in a
+handwritten digit dataset contains the shape signal _s_, which is directly related to the label _y_, and
+the other unrelated information such as the color ( _b_ ) of the digit or the background ( _o_ ). However,
+if all the images containing the digit 0 in the trainset are colored red, then _b_ is correlated with the
+digit shape _s_, resulting in bias alignment. When _B_ is easier to learn than _S_ for a model, the model
+may discover a shortcut solution to the given task, learning to predict _P_ _θ_ ( _Y |X_ ) = _P_ ( _Y |B_ ) instead
+of _P_ _θ_ ( _Y |X_ ) = _P_ ( _Y |S_ ). However, debiasing a model inclines the model towards learning the true
+task-signal relationship _P_ _θ_ ( _Y |X_ ) _≈_ _P_ ( _Y |S_ ).
+
+
+1 Here, _∧_ denotes the logical conjunction.
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+2.2 I NFLUENCE F UNCTIONS
+
+
+The Influence Function (IF; Koh & Liang (2017)) estimates and interprets the effect of each sample
+in the trainset with respect to the model’s prediction. A naive approach for assessing the influence
+on model predictions is excluding the data point from the trainset and comparing differences in
+performance, referred to as leave-one-out (LOO) retaining. However, performing LOO retraining
+for all samples is computationally expensive; instead, an approximated method called influence
+functions has been introduced as an alternative.
+
+
+Here, we review the formal definition of influence function. Given a training dataset _T_ := _{z_ _n_ _}_ _[N]_ _n_ =1
+
+where _z_ _n_ = ( _x_ _n_ _, y_ _n_ ), the model parameters _θ_ are learned using _T_ with a loss function _L_ :
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_ℓ_ ( _z_ _n_ _, θ_ ) (1)
+
+
+
+_θ_ _[∗]_ := arg min
+
+_θ_
+
+
+
+_L_ ( _T, θ_ ) = arg min
+
+_θ_
+
+
+
+where _ℓ_ ( _z_ _n_ _, θ_ ) := _−_ log( _P_ _θ_ ( _y_ _n_ _|x_ _n_ )) is the cross-entropy loss for _z_ _n_ .
+
+
+To measure the impact of a single training point _z_ on the model parameters, we consider the retrained
+parameter _θ_ _z,ϵ_ _[∗]_ [obtained by up-weighting the loss of] _[ z]_ [ by] _[ ϵ]_ [:]
+
+
+
+_θ_ _[∗]_
+
+
+
+( _L_ ( _T, θ_ ) + _ϵ · ℓ_ ( _z, θ_ )) _._ (2)
+
+
+
+_z,ϵ_ [= arg min]
+
+
+
+_θ_
+
+
+
+Then, Influence Function, the impact of _z_ on another sample _z_ _[′]_, is defined as the deviation of the
+retrained loss _ℓ_ ( _z_ _[′]_ _, θ_ _z,ϵ_ _[∗]_ [)][ from the original loss] _[ ℓ]_ [(] _[z]_ _[′]_ _[, θ]_ _[∗]_ [)][:]
+
+
+
+_I_ _ϵ_ ( _z, z_ _[′]_ ) := _ℓ_ ( _z_ _[′]_ _, θ_ _z,ϵ_ _[∗]_ [)] _[ −]_ _[ℓ]_ [(] _[z]_ _[′]_ _[, θ]_ _[∗]_ [)] (3)
+
+
+
+For infinitesimally small _ϵ_, we have
+
+_I_ ( _z, z_ _[′]_ ) := _[d][I]_ _[ϵ]_ [(] _[z][,][ z]_ _[′]_ [)]
+
+_dϵ_
+
+
+
+���� _ϵ_ =0
+
+
+
+= _∇_ _θ_ _ℓ_ ( _z_ _[′]_ _, θ_ _[∗]_ ) _[⊤]_ _H_ _[−]_ [1] _∇_ _θ_ _ℓ_ ( _z, θ_ _[∗]_ ) (4)
+
+
+
+where _H_ := _∇_ [2] _θ_ _[L]_ [(] _[T, θ]_ _[∗]_ [)] _[∈]_ [R] _[P][ ×][P]_ [is] [the] [Hessian] [of] [the] [loss] [function] [with] [respect] [to] [the] [model]
+
+parameters at _θ_ _[∗]_ . Intuitively, the influence _I_ ( _z, z_ _[′]_ ) measures the effect of _z_ on _z_ _[′]_ through the learning process of the model parameters. Note that IF is computed once a model has converged since
+Equation 4 holds when the average of the gradient norm of the trainset is small enough.
+
+
+Self-influence is introduced as the influence of _z_ calculated on itself:
+
+
+_I_ `self` ( _z_ ) := _∇_ _θ_ _ℓ_ ( _z, θ_ _[∗]_ ) _[⊤]_ _H_ _[−]_ [1] _∇_ _θ_ _ℓ_ ( _z, θ_ _[∗]_ ) _,_ (5)
+
+
+which approximates the difference in loss of _z_ when _z_ itself is excluded from training. This metric
+is effectively used in detecting data with noisy labels (Koh & Liang, 2017) and finding important
+samples in data pruning (Yang et al., 2023). A high self-influence score indicates that if a sample was
+omitted from the trainset, making accurate predictions for that sample would become challenging.
+In other words, the sample contains distinctive information from the majority of the trainset. This
+characteristic of self-influence enables the detection of samples that cannot be explained straightforwardly using the dominant feature-label relationship learned by the model. For example, Recent
+studies leverage this characteristic of influence scores to handle the mislabeled samples in the noisy
+label settings by identifying and removing/relabeling the mislabeled training samples (Koh & Liang,
+2017; Ting & Brochu, 2018; Wang et al., 2018; 2020; Kong et al., 2022). Moreover, the influence
+score can be utilized to select important samples in data pruning for efficient training (Sorscher
+et al., 2022; Yang et al., 2023). These findings have inspired us to propose using influence scores to
+identify bias-conflicting samples in a biased dataset, as outlined in Section 3.1.
+
+
+3 S ELF - INFLUENCE BASED P OST -T RAINING (S E PT)
+
+
+In this section, we propose Self-Influence based Post-Training (SePT), a debiasing framework that
+first detects bias-conflicting samples via self-influence and remedies a biased model via post-hoc
+fine-tuning. In Section 3.1, we show that the direct application of Self-Influence (SI) is not effective
+in detecting bias-conflicting samples. Based on this comprehensive study, we introduce a modified
+version of SI, called Bias-Customized Self-Influence (BCSI), which demonstrates effectiveness in
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+
+6 6 10 [4]
+
+
+5 5 10 [3]
+
+
+4
+
+4 10 [2]
+
+
+3
+
+
+3 . 5 10 [1]
+
+
+2 C S
+
+
+2
+
+10 [0]
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+6 6 10 [4]
+
+
+5 5 10 [3]
+
+
+4
+
+4 10 [2]
+
+
+3
+
+
+3 . 5 10 [1]
+
+
+2 C S
+
+
+2
+
+10 [0]
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+||||||<br>|
+
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|<br>  <br>||||
+|<br>||||
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B i a s c o n f l i c t i n g r a t i o ( E p o c
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+(a) Detection acc. vs bias ratios. (b) SI performance vs epochs. (c) Self-IF. (d) Bias-customized Self-IF.
+
+Figure 1: A comprehensive analysis of Self-Influence (SI) and our Bias-Customized Self-Influence (BCSI)
+in detecting bias-conflicting (Section 2.1) samples across varying bias ratios. Figure 1(a) shows the detection
+precision of SI and BCSI across various ratios of bias-conflicting samples for CIFAR10C. Figure 1(b) depicts
+the detection precision of SI across training epochs for different ratios of bias-conflicting samples. In Figure 1(c)
+and 1(d), each bar indicates the number of samples within a specific range in CIFAR10C (1%).
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+(a) Detection acc. vs bias ratios.
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+(b) SI performance vs epochs.
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20 Loss GradN SI BCSI
+
+|Col1|Col2|bias-aligned<br>bias-conflicting|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+||||||||||||||
+||||||||||||||
+|0<br>) <br>  a<br>     i<br>     e<br>     s|<br>  r<br>     c<br>     n<br>|a<br>  y<br>     ti<br>     t<br>     p|n<br>  i<br>     n<br>     r<br>     e|(<br>d <br>  n<br>     g<br>     a<br>     ci|c<br> <br>  g<br> <br>     ti<br>     f|2<br>Sel<br>) <br>ou<br>  b<br>     sa<br>     os<br>     c|f-inf<br>Self<br>r B<br>  ias<br>     mp<br>      of<br>      ra|4<br>lu<br>-I<br>i<br>   r<br>     l<br>      b<br>      ng|e<br>F.<br>a<br>   a<br>     e<br>      i<br>      e|nc<br><br>s<br>   ti<br>     s<br>      a<br>|6<br>e<br>1<br>-Cust<br>   os. F<br>      for C<br>      s-con<br>      in CI|e5<br>o<br>   ig<br>      IF<br>      fi<br>       FA|
+||||||||||||||
+
+
+
+(c) CIFAR10C (5%).
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10 Loss GradN SI BCSI
+
+|Col1|Col2|bias-aligned<br>bias-conflicting|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|Col14|Col15|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+||||||||||||||||
+||||||||||||||||
+|0<br>) <br> <br> (a<br>      0<br>       s<br>       C|<br>S<br> )<br>      C<br>       a<br>|Bi<br>e<br> <br>      .<br>       m<br>       (1|a<br>lf<br> s<br> <br> <br>|s-<br>-<br> h<br>       F<br>       p<br>       %|1<br>c<br>I<br> o<br>       i<br>       l<br>       )|BC<br>ust<br>nf<br> w<br>       gu<br>       es.<br>       .|SI (<br>om<br>ue<br> s t<br>       re <br>       In|2<br> O<br>iz<br>n<br> he<br> 1(<br>        F|ur<br>e<br>c<br> <br> b<br>        i|s<br>d<br>e <br>  d<br> )<br>        g|)<br> S<br> (<br>  e<br> <br>        u|3<br> elf<br>B<br>  te<br> de<br>        re|-I<br>C<br>  ct<br> pi<br> 1|4<br>1e7<br> F.<br>SI<br>  io<br> ct<br> (c|
+||||||||||||||||
+
+
+
+(d) Waterbird.
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+
+6 6
+
+
+5 5
+
+
+4
+
+
+4
+
+
+3
+
+
+2 C S
+
+
+2
+
+
+5 1 0 1 5 2 0
+
+B o n a E p o c
+
+
+Figure 2: A performance comparison of Loss, Gradient Norm, Self-Influence (SI) and our Bias-Customized
+Self-Influence (BCSI). The average precision of loss value, gradient norm, SI, and BCSI are presented in bars,
+with the error bars indicating the standard error across three repetitions.
+
+
+detection. Subsequently, using BCSI, we successfully identify and construct a concentrated pivotal
+subset characterized by a high proportion of bias-conflicting samples. In Section 3.2, to effectively
+use the pivotal subset to remedy biased models, we investigate the efficacy of the last-layer retraining
+and find that this technique is not as effective unless the dataset exhibits a significantly high ratio of
+bias-conflicting samples. To this end, we propose a fast and lightweight post-hoc fine-tuning scheme
+to recover the biased model using the pivotal subset. The overall pipeline of SePT is described in
+Figure 3.
+
+
+3.1 F ILTERING BIAS - CONFLICTING SAMPLES WITH SELF - INFLUENCE
+
+
+**Understanding the limitations of self-influence in identifying bias-conflicting samples.** In Section 2.2, we discussed the capability of SI to identify samples that contrast to dominant features
+learned by the pre-trained model such as mislabeled samples (Wang et al., 2018; Kong et al., 2022).
+Since bias-conflicting samples also conflict with the dominant malignant bias features, SI can be
+considered as a metric to detect bias-conflicting samples in biased datasets. However, we observe
+that the direct application of SI to biased datasets is not effective. Figure 1(a) demonstrates the detection performance of SI against various ratios of bias-conflicting samples, using the ground truth
+count of bias-conflicting samples. Notably, the detection precision of SI is low, falling below 40%,
+except in the extreme case of 0.5%.
+
+
+The reason why SI underperforms in biased datasets is that bias-conflicting samples possess correct task-related features, unlike mislabeled samples. In the case of mislabeled samples, which are
+erroneously labeled as their name implies, they strongly counteract the dominant features of the
+pre-trained model thereby separable by self-influence. On the other hand, bias-conflicting samples,
+containing task-related features but under-prioritized in training, differ from the dominant features
+but do not counteract them. In other words, in a noisy labeled setting, the mislabeled sample’s feature is incompatible with the dominant feature, whereas, in a biased setting, the bias-conflicting
+sample’s feature is not only compatible, but ideally, both should be utilized. This characteristic of
+bias-conflicting samples makes it harder for SI to separate bias-conflicting samples.
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 3: Overview of our framework (SePT). SePT computes the self-influence of the training data using
+a biased model and then constructs a pivotal set where bias-conflicting samples form a majority. SePT then
+initializes the last layer of a pre-trained model and trains it using the pivotal set and the remaining data.
+
+
+For these reasons, as shown in Figure 1(a), in highly malignant scenarios with a bias-conflicting ratio
+of only 0.5%, self-influence can effectively discriminate, but as the ratio increases, detection performance declines since the model has learned more of the task-related features of bias-conflicting
+samples for classification. Moreover, Figure 1(b) demonstrates a significant decline as the training
+epochs increase, due to the model learning the task-related features of bias-conflicting samples.
+
+
+**Adapting SI to suit biased datasets.** Motivated by our observations, we propose Bias-Customized
+Self-Influence (BCSI) to restrict the pre-trained model to learn task-related features of biasconflicting samples.. Based on the observation of Nam et al. (2020) where the loss of bias-aligned
+data decreases in the early stage of training, we use Generalized Cross Entropy (GCE) (Zhang &
+Sabuncu, 2018) to induce models to exploit easier-to-learn bias-aligned data, thereby improving
+detection precision. Furthermore, based on the findings of Frankle et al. (2020) that the primary
+directions of the model’s parameter weights had already been learned during the iteration 500 to
+2,000, we train ResNet18 (He et al., 2016) for only five epochs to achieve better sample separation. We exploit the model trained under the aforementioned conditions to employ SI as a means of
+filtering bias-conflicting samples.
+
+
+We now validate the capability of BCSI to detect bias-conflicting samples. In Figure 1(a), BCSI
+shows performance advantages in detection precision compared to conventional SI. In Figure 1(d),
+there is a noticeable tendency in which bias-conflicting samples exhibit larger scores compared to
+bias-aligned samples. These findings suggest that BCSI is capable of serving as an effective indicator
+for detecting bias-conflicting samples within a biased trainset. This trend is also observed in other
+biased datasets, as shown in Appendix A. To further validate the effectiveness of bias-customized
+self-influence (BCSI), we compare its average precision with those of loss and gradient norms. In
+Figure 2(a)-2(d), we present detection precision of loss value, gradient norm, self-influence, and
+bias-customized self-influence (the detailed settings are described in Appendix B). The results for
+other datasets are provided in Appendix B. BCSI exhibits dominant performance or comparable
+precision with other metrics, which is consistent with the findings in previous applications of selfinfluence (Koh & Liang, 2017; Yang et al., 2023). In noisy label handling, self-influence outperforms the loss values (Koh & Liang, 2017). In data pruning, the selection rules based on naive
+self-influence are more robust at high pruning ratios compared to the loss-based and gradient-based
+approaches (Yang et al., 2023).
+
+
+
+**Influence-based** **filtering** **method.** We now introduce a filtering method to identify biasconflicting data. To calculate the SI of the trainset, we randomly initialize a model with an identical architecture. By training the model with biased data using GCE for five epochs, we obtain an
+amplified biased model. Using this model, we compute the SI of the trainset with Equation 5 and
+rank them in descending order. Since calculating _H_ _[−]_ [1] := ( _∇_ [2] _θ_ _[L]_ [(] _[S, θ]_ _[∗]_ [))] _[−]_ [1] [is generally intractable]
+
+
+
+rank them in descending order. Since calculating _H_ _[−]_ [1] := ( _∇_ [2] _θ_ _[L]_ [(] _[S, θ]_ _[∗]_ [))] _[−]_ [1] [is generally intractable]
+
+for deep neural networks due to their extensive number of parameters, we approximately calculate
+_H_ _[−]_ [1] and the loss gradient of the sample _z_, _∇_ _θ_ _ℓ_ ( _z, θ_ _[∗]_ ), of the last layer of the network following
+the convention (Koh & Liang, 2017; Pruthi et al., 2020). With the obtained SI, we select the top- _k_
+subset of samples from each class to form a pivotal subset of bias-conflicting samples as follows:
+**Z** P = [�] _[C]_ _c_ =1 _[{][z]_ [BCSI-rank][(] _[m,c]_ [)] _[}]_ _m_ _[k]_ =1 [,] [where] _[C]_ [is] [the] [number] [of] [classes] [and] [BCSI-rank][(] _[n, c]_ [)] [is] [the]
+
+dataset index of the _n_ -th training sample of class _c_ sorted by bias-customized self-influence.
+
+
+
+_c_ =1 _[{][z]_ [BCSI-rank][(] _[m,c]_ [)] _[}]_ _[k]_
+
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e                                        - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+P o e a B o n a B i a s c o n f l i c t i n g r a t i o (
+
+
+(c) Performance gain.
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+||||<br>|<br>||
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e                                     - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e                                    - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e                          - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e             - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e                                       - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+P i v o t a l s e t r a t i o ( B o n a B o n a
+
+
+(a) Acc. of last layer retraining.
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e           - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+P o e a B i a s c o n f l i c t i n g r a t i o ( B o n a
+
+
+(b) Acc. of fine-tuning.
+
+
+
+6
+
+
+4 5 5
+
+
+4 4
+
+
+4
+
+
+2
+
+e                                        - n 7
+
+
+2 2 a s a y e e t r a i n i n 7
+
+
+1
+2 5 7 1 0
+
+
+P o e a B o n a B o n a
+
+
+Figure 4: The figures depict performance under varying bias-conflicting ratios. Figure 4(a) shows the accuracy
+for last layer retraining across varying bias ratios in pivotal sets. Figure 4(b) depicts performance changes of last
+layer retraining and fine-tuning under diverse bias ratios. In Figure 4(c), our performance gains are provided.
+
+
+In the experiments, for robustness to random initialization, we repeat this process three times and
+use the pivotal set as the intersection of the sets obtained through repetition. Since we only train
+models for a few epochs, this iterative approach requires negligible cost compared to full training of
+the additional model Nam et al. (2020); Lee et al. (2021); Hwang et al. (2022). The detailed filtering
+process is provided in Algorithm 1. As a result, we confirmed that the filtering process is capable
+of constructing a pivotal subset with a high ratio of bias-conflicting samples from a highly biased
+trainset. Specifically, we observed an increase in the ratio for each dataset in Appendix D.
+
+
+3.2 P OST - TRAINING RECOVERY FROM BIAS VIA FINE - TUNING
+
+
+**Fine-tuning with the pivotal subset.** After constructing the pivotal subset using SI (Section 3.1),
+we explore options to utilize the acquired set for debiasing. A conventional approach is to directly
+intervene during model training (Sagawa et al., 2020; Nam et al., 2020). However, training a model
+directly leveraging a small subset most likely results in overfitting. An inert alternative to this goal is
+last-layer retraining. Kirichenko et al. (2023) demonstrated that retraining the last layer using an unbiased validation while keeping the well-learned feature extractor frozen can rectify a biased model.
+However, the pivotal set is not a validation set nor it is perfectly unbiased. Thus, we investigate
+the feasibility of last-layer training in the absence of an unbiased validation set, which represents a
+more practical scenario. Considering the observation in Section 3.1, the acquisition of an ideal set
+consisting of only bias-conflicting samples is challenging in highly biased settings. Therefore, we
+evaluate the efficacy of last-layer retraining with respect to the degree of the bias-conflicting ratio
+of a training subset used for retraining. Figure 4(a) shows that a pivotal set with a significantly high
+bias-conflicting ratio is required to resolve a biased model with last layer retraining alone. However,
+re-initializing the classifier layer and fine-tuning the entire model yields better performance in Figure 4(b). This trend is more distinctive in _high_ _bias_ regimes, where the premise of a well-learned
+feature extractor may not hold. Therefore, we opt for a fine-tuning method to recover a biased model
+through post-training recovery. Note that fine-tuning even including the construction of a pivotal
+set demands less than half the time of full training, as we only train pre-trained models for a few
+iterations. The detailed comparison of computational costs is suggested in Appendix E.
+
+
+**Handling weak spurious correlations with counterweighting.** On the opposite end, a significant
+aspect of dataset bias is when the spurious correlation is _weak_, or even _unbiased_ . In real-world scenarios, the robustness of a debiasing method becomes crucial, even in the absence of prior knowledge
+about the severity of bias. A major pitfall of previous methods is their assumption that the trainset
+contains a sufficient amount of biased samples, which in turn produces a biased ERM-trained model
+to be used against itself for debiasing. However, when this assumption is unreliable or invalid as in
+learning from an unbiased dataset, the scheme may backfire and amplify the malignant bias primarily due to the unbiased ERM-trained model.
+
+
+To address these concerns, we leverage not only the pivotal subset but also the remaining samples
+during the fine-tuning stage in order to incorporate the task-related features contained in both biasconflicting and bias-aligned samples. Specifically, we formulate a counterweight cross-entropy loss
+by drawing a mini-batch from the remaining trainset. Finally, we train the model using both the
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 1: The average and the standard error of accuracy over three runs. _Ours_ indicates SePT applied to a
+model initially trained with the prefix method. The best accuracy is annotated in **bold** . ✓indicates that a given
+method uses bias information while ✗denotes that a given model does not use any bias information.
+
+
+**Bias** CMNIST CIFAR10C BFFHQ
+**Method**
+
+**Info** 0.5% 1% 2% 5% 0.5% 1% 2% 5% 0.5%
+
+
+GroupDRO ✓ 63.12 68.78 76.30 84.20 33.44 38.30 45.81 57.32 54.80
+
+
+Vanilla ✗ 38.92 _±_ 0 _._ 74 56.81 _±_ 0 _._ 45 69.19 _±_ 0 _._ 85 86.00 _±_ 0 _._ 35 20.50 _±_ 0 _._ 54 24.91 _±_ 0 _._ 33 28.99 _±_ 0 _._ 42 40.24 _±_ 0 _._ 28 53.53 _±_ 2 _._ 05
+
+
+ReBias ✓ 70.47 _±_ 1 _._ 84 87.40 _±_ 0 _._ 78 92.91 _±_ 0 _._ 15 **96.96** _±_ 0 _._ 04 22.27 _±_ 0 _._ 41 25.72 _±_ 0 _._ 20 31.66 _±_ 0 _._ 43 43.43 _±_ 0 _._ 41 56.80 _±_ 1 _._ 56
+
+
+LfF ✗ 66.53 _±_ 1 _._ 24 78.10 _±_ 1 _._ 97 74.69 _±_ 4 _._ 20 76.72 _±_ 0 _._ 94 25.28 _±_ 2 _._ 89 31.15 _±_ 1 _._ 67 38.64 _±_ 0 _._ 39 46.15 _±_ 0 _._ 54 55.33 _±_ 2 _._ 69
+
+
+DFA ✗ **89.64** _±_ 1 _._ 40 **94.60** _±_ 0 _._ 81 91.69 _±_ 1 _._ 53 95.59 _±_ 0 _._ 43 27.13 _±_ 1 _._ 66 31.26 _±_ 2 _._ 71 37.96 _±_ 0 _._ 71 44.99 _±_ 0 _._ 84 52.07 _±_ 1 _._ 91
+
+
+BiaSwap ✗ 85.76 83.74 85.29 90.85 29.11 32.54 35.25 41.62 
+
+BPA ✗ 54.52 _±_ 3 _._ 39 72.63 _±_ 0 _._ 27 78.52 _±_ 0 _._ 59 85.30 _±_ 0 _._ 93 25.50 _±_ 1 _._ 03 26.86 _±_ 0 _._ 69 27.47 _±_ 1 _._ 46 34.29 _±_ 2 _._ 20 51.40 _±_ 2 _._ 98
+
+
+SelecMix ✗ 52.60 _±_ 0 _._ 65 72.16 _±_ 0 _._ 79 80.77 _±_ 0 _._ 77 86.86 _±_ 3 _._ 03 37.63 _±_ 0 _._ 81 40.14 _±_ 0 _._ 42 47.54 _±_ 0 _._ 59 54.86 _±_ 0 _._ 76 63.07 _±_ 2 _._ 32
+
+
+**Ours** +Vanilla ✗ 42.09 _±_ 0 _._ 72 62.38 _±_ 0 _._ 79 74.34 _±_ 0 _._ 82 86.00 _±_ 0 _._ 35 26.61 _±_ 0 _._ 38 33.47 _±_ 0 _._ 29 40.75 _±_ 0 _._ 37 49.30 _±_ 0 _._ 46 56.00 _±_ 1 _._ 07
+
+
+**Ours** +LfF ✗ 58.84 _±_ 2 _._ 36 72.69 _±_ 2 _._ 25 79.59 _±_ 0 _._ 36 84.78 _±_ 0 _._ 20 27.63 _±_ 1 _._ 00 35.29 _±_ 1 _._ 21 43.36 _±_ 0 _._ 78 51.95 _±_ 0 _._ 29 57.13 _±_ 2 _._ 46
+
+
+**Ours** +DFA ✗ 76.80 _±_ 3 _._ 09 91.17 _±_ 1 _._ 22 **93.08** _±_ 0 _._ 59 96.21 _±_ 0 _._ 53 25.66 _±_ 0 _._ 85 33.53 _±_ 2 _._ 01 42.80 _±_ 0 _._ 81 52.61 _±_ 0 _._ 54 56.60 _±_ 2 _._ 83
+
+
+**Ours** +SelecMix ✗ 51.98 _±_ 0 _._ 49 71.62 _±_ 0 _._ 96 80.79 _±_ 0 _._ 60 87.48 _±_ 2 _._ 52 **38.74** _±_ 0 _._ 36 **46.18** _±_ 0 _._ 33 **52.70** _±_ 0 _._ 40 **59.66** _±_ 0 _._ 31 **65.80** _±_ 3 _._ 12
+
+
+
+Table 2: Performance of baselines and SePT on low-bias regimes.
+
+
+CIFAR10C
+**Method**
+
+20% 30% 50% 70% 90% (unbiased)
+
+
+Vanilla 59.47 _±_ 0 _._ 59 65.64 _±_ 0 _._ 51 71.33 _±_ 0 _._ 09 **74.90** _±_ 0 _._ 25 **76.03** _±_ 0 _._ 26
+
+
+LfF 59.78 _±_ 0 _._ 85 60.56 _±_ 0 _._ 96 60.35 _±_ 0 _._ 37 62.52 _±_ 0 _._ 49 63.42 _±_ 0 _._ 63
+
+
+DFA 60.34 _±_ 0 _._ 46 64.24 _±_ 0 _._ 44 65.97 _±_ 1 _._ 80 64.97 _±_ 0 _._ 20 66.59 _±_ 5 _._ 20
+
+
+SelecMix 62.05 _±_ 1 _._ 26 62.17 _±_ 0 _._ 35 62.52 _±_ 1 _._ 54 66.23 _±_ 0 _._ 09 65.81 _±_ 0 _._ 96
+
+
+**Ours** +Vanilla 62.78 _±_ 0 _._ 67 65.61 _±_ 0 _._ 77 70.61 _±_ 0 _._ 62 73.20 _±_ 0 _._ 35 73.57 _±_ 0 _._ 16
+
+
+**Ours** +LfF 64.46 _±_ 0 _._ 29 64.40 _±_ 0 _._ 27 65.82 _±_ 0 _._ 15 67.29 _±_ 0 _._ 17 68.15 _±_ 0 _._ 76
+
+
+**Ours** +DFA 66.30 _±_ 0 _._ 48 **68.13** _±_ 0 _._ 45 **72.79** _±_ 0 _._ 38 73.56 _±_ 0 _._ 15 70.36 _±_ 4 _._ 08
+
+
+**Ours** +SelecMix **66.67** _±_ 0 _._ 43 64.51 _±_ 1 _._ 44 66.45 _±_ 0 _._ 28 69.97 _±_ 0 _._ 21 69.29 _±_ 0 _._ 75
+
+
+
+Table 3: Acc. on Waterbird, NICO
+
+
+**Method** Waterbird NICO
+
+
+Vanilla 68.74 _±_ 2 _._ 65 39.56 _±_ 1 _._ 77
+
+
+LfF 75.27 _±_ 2 _._ 12 34.56 _±_ 1 _._ 47
+
+
+DFA 77.57 _±_ 1 _._ 60 44.59 _±_ 0 _._ 33
+
+
+SelecMix OOM 33.87 _±_ 1 _._ 27
+
+
+**Ours** +Vanilla 87.64 _±_ 1 _._ 30 43.54 _±_ 0 _._ 50
+
+
+**Ours** +LfF **87.85** _±_ 0 _._ 68 40.18 _±_ 0 _._ 91
+
+
+**Ours** +DFA 87.12 _±_ 0 _._ 68 **45.69** _±_ 1 _._ 12
+
+
+**Ours** +SelecMix OOM 44.33 _±_ 0 _._ 55
+
+
+
+cross-entropy loss on the pivotal subset and the counterweight loss on the remaining trainset:
+
+
+_L_ ( **Z** P _,_ **Z** R ) := _L_ CE ( **Z** P ) + _λL_ CE ( **Z** S ) (6)
+
+
+where **Z** P is the pivotal subset, **Z** S _∼_ **Z** _\_ **Z** P a randomly drawn mini-batch from the remaining
+trainset, and _L_ CE is the mean cross-entropy loss. Note that we put _λ_ = 0 _._ 1 for all experiments. The
+overall process is described in Algorithm 2.
+
+
+4 E XPERIMENTS
+
+
+In this section, we present a series of experiments in which we apply our method to models trained
+with ERM and existing debiasing approaches, including the current state-of-the-art, to demonstrate
+the effectiveness of SePT. We validate our method and its individual components following prior
+conventions. Below, we provide a brief overview of our experimental setting in Section 4.1, followed
+by empirical results and detailed analyses presented in Section 4.2, Section 4.3, and 4.4.
+
+
+4.1 E XPERIMENTAL SETTINGS
+
+
+**Datasets.** For fair evaluation, we follow the conventions of using benchmark biased datasets (Nam
+et al., 2020). Colored MNIST dataset (CMNIST) is a synthetically modified MNIST (Deng,
+2012), where the labels are correlated with colors. We conduct benchmarks on bias ratios of
+_r_ _∈{_ 0 _._ 5 _,_ 0 _._ 1 _,_ 0 _._ 2 _,_ 5 _}_ . CIFAR10C is a synthetically modified CIFAR10 (Krizhevsky et al., 2009)
+dataset with common corruptions. To test our method in low-bias scenarios, we expand our scope
+and conduct experiments with bias ratios _r_ _∈{_ 0 _._ 5 _,_ 0 _._ 1 _,_ 0 _._ 2 _,_ 5 _,_ 20 _,_ 30 _,_ 50 _,_ 70 _,_ 90(unbiased) _}_ . Biased
+FFHQ (BFFHQ) (Lee et al., 2021) dataset is a curated Flickr-Faces-HQ (FFHQ) (Karras et al., 2019)
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+
+2 e l e c i x + O u r A R 1 0 C   - 0
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0      - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p         - C r o s n o p e h
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+
+2 e l e c i x + O u r A R 1 0 C - 0
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0    - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p       - C r o s n o p e h
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+
+2 e l e c i x + O u r A R 1 0 C - 0
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0 - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p - C r o s n o p e h
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+
+
+
+(b) Acc. on varying _k_ .
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||||||
+||||||||
+||||||||
+||||||||
+
+
+
+2 e l e c i x + O u r C I F A R 1 0 C - 0 . 5
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0 - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p - C r o s n o p e h
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+
+2 e l e c i x + O u r A R 1 0 C - 0
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0 - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p - C r o s n o p e h
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|
+|---|---|---|---|---|---|---|---|---|
+||||||||||
+||||||||||
+||||||||||
+||||||||||
+||||||<br>   <br>|<br>       <br>|<br>||
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+
+2 e l e c i x + O u r A R 1 0 C - 0
+
+
+2
+
+0 1 3 5 7 9 5 1 0 1 5 2 0 - 0 . 1 0 . 0 0 . 1 0 . 2 0 . 3 0 . 4 0 . 5 0 . 6
+
+B o n a T o p - C r o s s e n t r o p y w e i g h
+
+
+(c) Acc. on varying _λ_ .
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0  - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p     - C r o s n o p e h
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0 - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p - C r o s n o p e h
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+
+2 e l e c i x + O u r A R 1 0 C - 0
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0 - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p - C r o s n o p e h
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+
+2 e l e c i x + O u r A R 1 0 C - 0
+
+
+2
+
+
+0 . 5 1 3 5 7 9 5 1 0 1 5 2 0    - 0 0 0 0 0 0 0 0
+
+B i a s C o n f l i c t i n g R a t i o ( T o p       - C r o s n o p e h
+
+
+(a) Acc. on varying bias ratio.
+
+
+
+8
+
+
+6 7
+
+
+7
+
+
+6 6
+
+
+4 4
+
+
+2 e l e c i x + O u r A R 1 0 C   - 0
+
+
+2
+
+
+0 1 3 5 7 9 5 1 0 1 5 2 0      - 0 0 0 0 0 0 0 0
+
+
+B o n a T o p         - C r o s n o p e h
+
+
+Figure 5: Performance of SePT under varying conditions on CIFAR10C. Figure 5(a) displays the test accuracy
+for SelecMix and SePT at different bias ratios. Figure 5(b) and Figure 5(c) depict the unbiased evaluation under
+varying the size of the pivotal set and _λ_, respectively.
+
+
+dataset, which consists of facial images where ages and genders exhibit spurious correlation. The
+Waterbirds dataset (Wah et al., 2011) consists of bird images, to classify bird types, but their backgrounds are correlated with bird types. Non-I.I.D. Image dataset with Contexts (NICO) (He et al.,
+2021) is a natural image dataset for out-of-distribution classification. We follow the setting of Wang
+et al. (2021), inducing long-tailed bias proportions within each class, simulating diverse bias ratios
+in a single benchmark dataset. A detailed description of these datasets is provided in Appendix H.
+
+
+**Baselines.** We validate SePT by combining various debiasing approaches. GroupDRO (Sagawa
+et al., 2020) uses group labels to debias. ReBias (Bahng et al., 2020) uses an auxiliary model expertise on specific bias. LfF (Nam et al., 2020) detects bias-conflicting samples based on the assumption that trainset is highly baised. DFA (Lee et al., 2021) and BiaSwap (Kim et al., 2021) augment
+bias-conflicting samples. BPA (Seo et al., 2022) utilizes a clustering method to identify pseudoattributes. SelecMix (Hwang et al., 2022) identifies and mixes a bias-contradicting pair within the
+same class while detecting and mixing a bias-aligned pair from different classes. Note that we adopt
+SelecMix+LfF rather than SelecMix since SelecMix+LfF exhibits superior performance than SelecMix (Hwang et al., 2022). A detailed explanation for baselines is suggested in Appendix H.2.
+
+
+**Evaluation protocol.** Following other baselines, we calculate the accuracy for unbiased test sets in
+CMNIST and CIFAR10C. However, we evaluate minority-group accuracy in BFFHQ, and the worstgroup accuracy in Waterbird. Note that we use the models from the final epoch for all experiments
+to compute performance. A detailed experimental setting is suggested in Appendix H.
+
+
+4.2 R ESULTS IN HIGHLY BIASED SCENARIOS
+
+
+We evaluate SePT to measure the degree of recovery of baseline models when combined with ours
+on benchmark datasets. In Table 1, we significantly enhance the performance of baselines on the majority of datasets under various experimental settings. To the best of our knowledge, Ours+SelecMix
+achieves state-of-the-art accuracy on CIFAR10C. Interestingly, we observe that performance gain is
+larger as the ratio of bias-conflicting samples increases in CIFAR10C. We conjecture that fine-tuning
+becomes more effective in CIFAR10C (2%) and (5%) since the bias-conflicting sample purity of the
+pivotal set increases, as shown in Section 3.1. For CMNIST, there are decreases after combining our
+methods. In Table 5, low detection precision induces performance drop.
+
+
+4.3 R ESULTS IN LOW - BIAS SCENARIOS
+
+
+Since the baseline methods intensify learning signals of bias-conflicting samples strongly, these
+methods would likely fail in mildly biased datasets. We validate the baselines on CIFAR10C under
+various ratios of bias-conflicting samples in Table 2 and 3. All the baselines exhibit drastic performance deterioration compared to Vanilla when the bias-conflicting ratio is high. In contrast, our
+method can significantly rectify remaining biases within a model, even in mildly biased datasets except for Vanilla. Albeit there is a slight decrease in performance for Vanilla, the accuracy gap is much
+lower than other baselines. Since the innate nature of fine-tuning can minimize friction by training
+from pre-trained parameters, our approach can remedy biases within a model in a wider range of bias
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+ratios, as in Figure 5(a). In Waterbird, training SelecMix is intractable since this method simultaneously trains three models of ResNet50 (He et al., 2016). Note that ‘OOM’ denotes ‘out-of-memory’.
+The graphs for other methods are provided in Appendix C.
+
+
+4.4 A BLATION STUDY
+
+
+We examine the sensitivity of hyperparameters such as the number of selected samples per class ( _k_ )
+in the pivotal set and the weight for the remaining data in post-training ( _λ_ ). In Figure 5(b), there
+is a slight performance decrease as _k_ increases in CIFAR10C (0.5%). In contrast, the accuracy in
+CIFAR10C (5%) increases. Since there are a few bias-conflicting samples per class in CIFAR10C
+(0.5%), additional usage of samples dilutes the ratio of bias-conflicting data in the pivotal set, leading
+to a performance drop. In Figure 5(c), we observe a marginal accuracy drop as _λ_ increases in CIFAR10C (0.5%), CIFAR10C (90%) experiences a performance increase. These results indicate that
+learning the remaining samples is beneficial in CIFAR10C (90%), fostering the model to capture
+task-relevant signals. We note that the analysis for intersections is provided in Appendix F.
+
+
+5 R ELATED WORK
+
+
+**Debiasing** **deep** **neural** **networks.** The focus of research on mitigating bias has been modulating task-related information and malignant biases during training. Early works relied on human
+knowledge through direct supervision or implicit information of bias (Sagawa et al., 2020; Li &
+Vasconcelos, 2019; Hong & Yang, 2021; Han & Tsvetkov, 2021), which is often impractical due to
+its cost. To address more practical issues, several studies have focused on identifying and utilizing
+bias-conflicting samples without relying on human knowledge. These methods can be categorized
+into three main streams: loss modification, sampling methods, and data augmentation. Loss modification methods (Nam et al., 2020; Liu et al., 2023) amplify the learning signals of (estimated) biasconflicting samples by modifying the learning objective. Sampling methods (Liu et al., 2021; Ahn
+et al., 2023) overcome dataset bias by sampling (estimated) bias-conflicting data more frequently.
+Data augmentation approaches (Lee et al., 2021; Lim et al., 2023; Jung et al., 2023) synthesize samples with various biases distinct from the inherent biases of the original data. Recently, based on the
+observation that biases in classification layers are severe compared to feature extractors, several approaches focus on rectifying the last layers (Kim et al., 2022; Menon et al., 2021; Kirichenko et al.,
+2023). Especially, Kirichenko et al. (2023) shows that the model learns both task-related features
+and spurious correlations and proposes retraining the classification layer using an unbiased validation set. However, leveraging an unbiased validation set is also impractical, as previously mentioned.
+
+
+**Influence functions.** Influence Function (IF; Koh & Liang (2017)) and its approximations Pruthi
+et al. (2020); Schioppa et al. (2022) have been utilized in various deep learning tasks by measuring
+the importance of training samples and the relationship between them. One common application
+of IF is quantifying memorization by self-influence, which is the increase in loss when a training
+sample is excluded (Pruthi et al., 2020; Feldman & Zhang, 2020). Similarly, self-influence can be
+used to identify mislabeled samples in the training dataset since they cannot be reliably recovered
+once removed. Alternatively, Sorscher et al. (2022) eliminate low self-influence samples for computational efficiency as they can be generalized from other samples when removed. On the other hand,
+the sign of influence has been utilized to identify whether a training sample is beneficial or harmful
+by measuring its influence with a validation dataset.
+
+
+6 C ONCLUSION
+
+
+In this paper, we thoroughly examined the tendency of self-influence in a biased dataset. We discovered that simply applying self-influence would not be sufficient to detect bias-conflicting samples. Based on this observation, we introduced a strategy to exploit self-influence in identifying
+bias-conflicting samples. We also demonstrated that fine-tuning is more effective in a highly biased
+dataset and suggested an approach to rectify biases within a pre-trained model under any given ratio
+of bias-conflicting samples. We show that our method consistently enhances the existing debiasing
+approaches across benchmark datasets under various ratios of bias-conflicting samples.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Sumyeong Ahn, Seongyoon Kim, and Se-Young Yun. Mitigating dataset bias by using per-sample
+
+gradient. In _The_ _Eleventh_ _International_ _Conference_ _on_ _Learning_ _Representations_, 2023. URL
+[https://openreview.net/forum?id=7mgUec-7GMv.](https://openreview.net/forum?id=7mgUec-7GMv)
+
+
+Hyojin Bahng, Sanghyuk Chun, Sangdoo Yun, Jaegul Choo, and Seong Joon Oh. Learning de-biased
+
+representations with biased representations. In _International_ _Conference_ _on_ _Machine_ _Learning_
+_(ICML)_, volume 119 of _Proceedings of Machine Learning Research_, pp. 528–539. PMLR, 2020.
+
+
+James Bradbury, Roy Frostig, Peter Hawkins, Matthew James Johnson, Chris Leary, Dougal Maclau
+rin, George Necula, Adam Paszke, Jake VanderPlas, Skye Wanderman-Milne, and Qiao Zhang.
+[JAX: composable transformations of Python+NumPy programs, 2018. URL http://github.](http://github.com/google/jax)
+[com/google/jax.](http://github.com/google/jax)
+
+
+Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhariwal,
+
+Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda Askell, et al. Language models are
+few-shot learners. _Advances in neural information processing systems_, 33:1877–1901, 2020.
+
+
+Li Deng. The mnist database of handwritten digit images for machine learning research [best of the
+
+web]. _IEEE signal processing magazine_, 29(6):141–142, 2012.
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is worth 16x16 words: Transformers for image recognition at scale. In _International_ _Conference_ _on_ _Learning_ _Representations_ _(ICLR)_, 2021. URL
+[https://openreview.net/forum?id=YicbFdNTTy.](https://openreview.net/forum?id=YicbFdNTTy)
+
+
+Vitaly Feldman and Chiyuan Zhang. What neural networks memorize and why: Discovering the long
+
+tail via influence estimation. _Conference on Neural Information Processing Systems (NeurIPS)_,
+33:2881–2891, 2020.
+
+
+Jonathan Frankle, David J. Schwab, and Ari S. Morcos. The early phase of neural network
+training. In _International_ _Conference_ _on_ _Learning_ _Representations_, 2020. URL [https:](https://openreview.net/forum?id=Hkl1iRNFwS)
+[//openreview.net/forum?id=Hkl1iRNFwS.](https://openreview.net/forum?id=Hkl1iRNFwS)
+
+
+Robert Geirhos, J¨orn-Henrik Jacobsen, Claudio Michaelis, Richard S. Zemel, Wieland Brendel,
+
+Matthias Bethge, and Felix A. Wichmann. Shortcut learning in deep neural networks. _Nat. Mach._
+_Intell._, 2(11):665–673, 2020.
+
+
+Xiaochuang Han and Yulia Tsvetkov. Influence tuning: Demoting spurious correlations via instance
+
+attribution and instance-driven updates. In _Findings_ _of_ _the_ _Association_ _for_ _Computational_ _Lin-_
+_guistics: EMNLP 2021_, pp. 4398–4409, 2021.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Delving deep into rectifiers: Surpassing
+
+human-level performance on imagenet classification. In _Proceedings_ _of_ _the_ _IEEE_ _international_
+_conference on computer vision_, pp. 1026–1034, 2015.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recog
+nition. In _IEEE Conference on Computer Vision and Pattern Recognition (CVPR)_, pp. 770–778.
+IEEE Computer Society, 2016.
+
+
+Yue He, Zheyan Shen, and Peng Cui. Towards non-iid image classification: A dataset and baselines.
+
+_Pattern Recognition_, 110:107383, 2021.
+
+
+Dan Hendrycks and Thomas G. Dietterich. Benchmarking neural network robustness to common
+
+corruptions and perturbations. _CoRR_, abs/1903.12261, 2019. URL [http://arxiv.org/](http://arxiv.org/abs/1903.12261)
+[abs/1903.12261.](http://arxiv.org/abs/1903.12261)
+
+
+Youngkyu Hong and Eunho Yang. Unbiased classification through bias-contrastive
+and bias-balanced learning. In M. Ranzato, A. Beygelzimer, Y. Dauphin, P.S.
+Liang, and J. Wortman Vaughan (eds.), _Advances_ _in_ _Neural_ _Information_ _Process-_
+_ing_ _Systems_, volume 34, pp. 26449–26461. Curran Associates, Inc., 2021. URL
+[https://proceedings.neurips.cc/paper_files/paper/2021/file/](https://proceedings.neurips.cc/paper_files/paper/2021/file/de8aa43e5d5fa8536cf23e54244476fa-Paper.pdf)
+[de8aa43e5d5fa8536cf23e54244476fa-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2021/file/de8aa43e5d5fa8536cf23e54244476fa-Paper.pdf)
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Inwoo Hwang, Sangjun Lee, Yunhyeok Kwak, Seong Joon Oh, Damien Teney, Jin-Hwa Kim, and
+
+Byoung-Tak Zhang. Selecmix: Debiased learning by contradicting-pair sampling. In _Conference_
+_on Neural Information Processing Systems (NeurIPS)_, volume 35, pp. 14345–14357, 2022.
+
+
+Yeonsung Jung, Hajin Shim, June Yong Yang, and Eunho Yang. Fighting fire with fire: Contrastive
+
+debiasing without bias-free data via generative bias-transformation. In _International Conference_
+_on_ _Machine_ _Learning,_ _ICML_ _2023,_ _23-29_ _July_ _2023,_ _Honolulu,_ _Hawaii,_ _USA_, volume 202 of
+_Proceedings of Machine Learning Research_, pp. 15435–15450. PMLR, 2023.
+
+
+Tero Karras, Samuli Laine, and Timo Aila. A style-based generator architecture for generative
+adversarial networks. In _Proceedings of the IEEE/CVF conference on computer vision and pattern_
+_recognition_, pp. 4401–4410, 2019.
+
+
+Byungju Kim, Hyunwoo Kim, Kyungsu Kim, Sungjin Kim, and Junmo Kim. Learning not to learn:
+
+Training deep neural networks with biased data. In _IEEE_ _Conference_ _on_ _Computer_ _Vision_ _and_
+_Pattern Recognition (CVPR)_, pp. 9012–9020. Computer Vision Foundation / IEEE, 2019.
+
+
+Eungyeup Kim, Jihyeon Lee, and Jaegul Choo. Biaswap: Removing dataset bias with bias-tailored
+
+swapping augmentation. In _2021 IEEE/CVF International Conference on Computer Vision, ICCV_
+_2021, Montreal, QC, Canada, October 10-17, 2021_, pp. 14972–14981. IEEE, 2021.
+
+
+Nayeong Kim, Sehyun Hwang, Sungsoo Ahn, Jaesik Park, and Suha Kwak. Learning debiased
+
+classifier with biased committee. In _ICML 2022: Workshop on Spurious Correlations, Invariance_
+_and Stability_, 2022. [URL https://openreview.net/forum?id=bcxmUnTPwny.](https://openreview.net/forum?id=bcxmUnTPwny)
+
+
+Diederik P. Kingma and Jimmy Ba. Adam: A method for stochastic optimization. In _International_
+
+_Conference_ _on_ _Learning_ _Representations_ _(ICLR)_, 2015. URL [http://arxiv.org/abs/](http://arxiv.org/abs/1412.6980)
+[1412.6980.](http://arxiv.org/abs/1412.6980)
+
+
+Polina Kirichenko, Pavel Izmailov, and Andrew Gordon Wilson. Last layer re-training is sufficient
+
+for robustness to spurious correlations. In _International Conference on Learning Representations_
+_(ICLR)_, 2023. [URL https://openreview.net/forum?id=Zb6c8A-Fghk.](https://openreview.net/forum?id=Zb6c8A-Fghk)
+
+
+Pang Wei Koh and Percy Liang. Understanding black-box predictions via influence functions. In
+
+Doina Precup and Yee Whye Teh (eds.), _International Conference on Machine Learning (ICML)_,
+volume 70 of _Proceedings_ _of_ _Machine_ _Learning_ _Research_, pp. 1885–1894. PMLR, 06–11 Aug
+2017. [URL https://proceedings.mlr.press/v70/koh17a.html.](https://proceedings.mlr.press/v70/koh17a.html)
+
+
+Shuming Kong, Yanyan Shen, and Linpeng Huang. Resolving training biases via influence-based
+
+data relabeling. In _International_ _Conference_ _on_ _Learning_ _Representations_ _(ICLR)_, 2022. URL
+[https://openreview.net/forum?id=EskfH0bwNVn.](https://openreview.net/forum?id=EskfH0bwNVn)
+
+
+Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple layers of features from tiny images.
+
+2009.
+
+
+Jungsoo Lee, Eungyeup Kim, Juyoung Lee, Jihyeon Lee, and Jaegul Choo. Learning debiased repre
+sentation via disentangled feature augmentation. In _Conference on Neural Information Processing_
+_Systems (NeurIPS)_, pp. 25123–25133, 2021.
+
+
+Yi Li and Nuno Vasconcelos. REPAIR: removing representation bias by dataset resampling. In
+
+_IEEE_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_, pp. 9572–9581. Computer Vision Foundation / IEEE, 2019.
+
+
+Jongin Lim, Youngdong Kim, Byungjai Kim, Chanho Ahn, Jinwoo Shin, Eunho Yang, and Seungju
+
+Han. Biasadv: Bias-adversarial augmentation for model debiasing. In _IEEE/CVF_ _Conference_
+_on Computer Vision and Pattern Recognition, CVPR 2023, Vancouver, BC, Canada, June 17-24,_
+_2023_, pp. 3832–3841. IEEE, 2023.
+
+
+Evan Zheran Liu, Behzad Haghgoo, Annie S. Chen, Aditi Raghunathan, Pang Wei Koh, Shiori
+
+Sagawa, Percy Liang, and Chelsea Finn. Just train twice: Improving group robustness without
+training group information. In _International Conference on Machine Learning (ICML)_, volume
+139 of _Proceedings of Machine Learning Research_, pp. 6781–6792. PMLR, 2021.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Sheng Liu, Xu Zhang, Nitesh Sekhar, Yue Wu, Prateek Singhal, and Carlos Fernandez
+Granda. Avoiding spurious correlations via logit correction. In _International_ _Conference_ _on_
+_Learning_ _Representations_ _(ICLR)_, 2023. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=5BaqCFVh5qL)
+[5BaqCFVh5qL.](https://openreview.net/forum?id=5BaqCFVh5qL)
+
+
+Ilya Loshchilov and Frank Hutter. SGDR: stochastic gradient descent with warm restarts. In
+_International_ _Conference_ _on_ _Learning_ _Representations_ _(ICLR)_ . OpenReview.net, 2017. URL
+[https://openreview.net/forum?id=Skq89Scxx.](https://openreview.net/forum?id=Skq89Scxx)
+
+
+Aditya Krishna Menon, Ankit Singh Rawat, and Sanjiv Kumar. Overparameterisation and worst
+case generalisation: friend or foe? In _International_ _Conference_ _on_ _Learning_ _Representations_
+_(ICLR)_, 2021. [URL https://openreview.net/forum?id=jphnJNOwe36.](https://openreview.net/forum?id=jphnJNOwe36)
+
+
+Jun Hyun Nam, Hyuntak Cha, Sungsoo Ahn, Jaeho Lee, and Jinwoo Shin. Learning from failure:
+
+De-biasing classifier from biased classifier. In _Conference_ _on_ _Neural_ _Information_ _Processing_
+_Systems (NeurIPS)_, 2020.
+
+
+Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer, James Bradbury, Gregory Chanan, Trevor
+
+Killeen, Zeming Lin, Natalia Gimelshein, Luca Antiga, Alban Desmaison, Andreas K¨opf, Edward Z. Yang, Zachary DeVito, Martin Raison, Alykhan Tejani, Sasank Chilamkurthy, Benoit
+Steiner, Lu Fang, Junjie Bai, and Soumith Chintala. Pytorch: An imperative style, highperformance deep learning library. In _Conference_ _on_ _Neural_ _Information_ _Processing_ _Systems_
+_(NeurIPS)_, pp. 8024–8035, 2019.
+
+
+Garima Pruthi, Frederick Liu, Satyen Kale, and Mukund Sundararajan. Estimating training data
+
+influence by tracing gradient descent. _Conference_ _on_ _Neural_ _Information_ _Processing_ _Systems_
+_(NeurIPS)_, 33:19920–19930, 2020.
+
+
+Shiori Sagawa, Pang Wei Koh, Tatsunori B. Hashimoto, and Percy Liang. Distributionally robust
+
+neural networks. In _International Conference on Learning Representations (ICLR)_, 2020. URL
+[https://openreview.net/forum?id=ryxGuJrFvS.](https://openreview.net/forum?id=ryxGuJrFvS)
+
+
+Andrea Schioppa, Polina Zablotskaia, David Vilar, and Artem Sokolov. Scaling up influence func
+tions. In _Proceedings_ _of_ _the_ _AAAI_ _Conference_ _on_ _Artificial_ _Intelligence_, volume 36, pp. 8179–
+8186, 2022.
+
+
+Seonguk Seo, Joon-Young Lee, and Bohyung Han. Unsupervised learning of debiased representa
+tions with pseudo-attributes. In _IEEE/CVF Conference on Computer Vision and Pattern Recogni-_
+_tion, CVPR 2022, New Orleans, LA, USA, June 18-24, 2022_, pp. 16721–16730. IEEE, 2022.
+
+
+Ben Sorscher, Robert Geirhos, Shashank Shekhar, Surya Ganguli, and Ari Morcos. Beyond neu
+ral scaling laws: beating power law scaling via data pruning. _Advances_ _in_ _Neural_ _Information_
+_Processing Systems_, 35:19523–19536, 2022.
+
+
+Daniel Ting and Eric Brochu. Optimal subsampling with influence functions. _Conference on Neural_
+
+_Information Processing Systems (NeurIPS)_, 31, 2018.
+
+
+Antonio Torralba and Alexei A. Efros. Unbiased look at dataset bias. In _IEEE Conference on Com-_
+
+_puter Vision and Pattern Recognition (CVPR)_, pp. 1521–1528. IEEE Computer Society, 2011.
+
+
+Catherine Wah, Steve Branson, Peter Welinder, Pietro Perona, and Serge Belongie. The caltech-ucsd
+
+birds-200-2011 dataset. 2011.
+
+
+Tan Wang, Chang Zhou, Qianru Sun, and Hanwang Zhang. Causal attention for unbiased visual
+
+recognition. In _Proceedings of the IEEE/CVF International Conference on Computer Vision_, pp.
+3091–3100, 2021.
+
+
+Tianyang Wang, Jun Huan, and Bo Li. Data dropout: Optimizing training data for convolutional
+
+neural networks. In _IEEE_ _30th_ _International_ _Conference_ _on_ _Tools_ _with_ _Artificial_ _Intelligence,_
+_ICTAI 2018, 5-7 November 2018, Volos, Greece_, pp. 39–46. IEEE, 2018.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Zifeng Wang, Hong Zhu, Zhenhua Dong, Xiuqiang He, and Shao-Lun Huang. Less is better: Un
+weighted data subsampling via influence function. In _The_ _Thirty-Fourth_ _AAAI_ _Conference_ _on_
+_Artificial Intelligence, AAAI 2020, The Thirty-Second Innovative Applications of Artificial Intelli-_
+_gence Conference, IAAI 2020, The Tenth AAAI Symposium on Educational Advances in Artificial_
+_Intelligence, EAAI 2020, New York, NY, USA, February 7-12, 2020_, pp. 6340–6347. AAAI Press,
+2020.
+
+
+Shuo Yang, Zeke Xie, Hanyu Peng, Min Xu, Mingming Sun, and Ping Li. Dataset pruning: Re
+ducing training data by examining generalization influence. In _International_ _Conference_ _on_
+_Learning_ _Representations_ _(ICLR)_, 2023. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=4wZiAXD29TQ)
+[4wZiAXD29TQ.](https://openreview.net/forum?id=4wZiAXD29TQ)
+
+
+Qian Zhang, Han Lu, Hasim Sak, Anshuman Tripathi, Erik McDermott, Stephen Koo, and Shankar
+
+Kumar. Transformer transducer: A streamable speech recognition model with transformer encoders and RNN-T loss. In _IEEE_ _International_ _Conference_ _on_ _Acoustics,_ _Speech_ _and_ _Signal_
+_Processing (ICASSP)_, pp. 7829–7833. IEEE, 2020.
+
+
+Zhilu Zhang and Mert Sabuncu. Generalized cross entropy loss for training deep
+neural networks with noisy labels. In _Conference_ _on_ _Neural_ _Information_ _Pro-_
+_cessing_ _Systems_ _(NeurIPS)_, volume 31. Curran Associates, Inc., 2018. URL
+[https://proceedings.neurips.cc/paper_files/paper/2018/file/](https://proceedings.neurips.cc/paper_files/paper/2018/file/f2925f97bc13ad2852a7a551802feea0-Paper.pdf)
+[f2925f97bc13ad2852a7a551802feea0-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2018/file/f2925f97bc13ad2852a7a551802feea0-Paper.pdf)
+
+
+Zhuotun Zhu, Lingxi Xie, and Alan L. Yuille. Object recognition with and without objects. In
+
+_International Joint Conference on Artificial Intelligence (IJCAI)_, pp. 3609–3615. ijcai.org, 2017.
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A D ISTRIBUTION OF SELF - INFLUENCE AND BIAS - CUSTOMIZED INFLUENCE
+
+
+In Figure 1(c) and 1(d) of the main paper, we have shown the influence histogram of naive selfinfluence and bias-customized self-influence (Ours) for the training set of CIFAR10C (1%). In this
+section, we show the histograms of self-influence and bias-customized self-influence for the training
+sets of an extended variety of bias ratios and datasets. Figure 7 shows the influence histograms of
+CIFAR10C for multiple bias-conflicting ratios. Figure 6 shows the influence histograms for BFFHQ
+and Waterbirds. In accordance with the main paper, we observe that bias-customized self-influence
+generally exhibits better separation compared to naive self-influence, deeming it a better option to
+detect bias-conflicting samples.
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+|Col1|Col2|bias-aligned<br>bias-conflicting|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|
+|---|---|---|---|---|---|---|---|---|---|---|---|
+|||||||||||||
+|||||||||||||
+|||||||||||||
+|S|0<br>e|lf|-|IF||1<br>2<br>Self-influenc<br> in CMNIST|1<br>2<br>Self-influenc<br> in CMNIST|e<br>|(|3<br>1e<br>  0.5%|3<br>1e<br>  0.5%|
+|||||||bias-a<br>bias-c|bias-a<br>bias-c|li<br>o|gn<br>nfl|ed<br>icting|ed<br>icting|
+|||||||bias-a<br>bias-c|bias-a<br>bias-c|||||
+|||||||||||||
+|||||||||||||
+|||||||||||||
+|0.<br>|0<br>S|el|f|0.<br>-I|2<br>S<br>F|0.4<br>0.6<br>elf-influenc<br> in CMNIS|0.4<br>0.6<br>elf-influenc<br> in CMNIS|e<br> T|0.<br>  (|8<br>1<br>1e<br><br>  2%).|8<br>1<br>1e<br><br>  2%).|
+|||||||bias-<br>bias-|bias-<br>bias-|al<br>c|ig<br>on|ned<br>flicting|ned<br>flicting|
+|||||||bias-<br>bias-|bias-<br>bias-|||||
+|||||||||||||
+|||||||||||||
+|||||||||||||
+|||||||||||||
+
+
+
+0.0 0.5 1.0 1.5
+Self-influence 1e4
+
+
+(i) Self-IF in Waterbirds (5%).
+
+
+|Col1|Col2|bias-aligned<br>bias-conflicting|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+||||||||||||||
+||||||||||||||
+||||||||||||||
+||0<br>B|C|S|I|i|1<br>B<br> n|C<br>  C|2<br>3<br>SI (Ours)<br>1<br>  MNIST (0.5%|2<br>3<br>SI (Ours)<br>1<br>  MNIST (0.5%|2<br>3<br>SI (Ours)<br>1<br>  MNIST (0.5%|2<br>3<br>SI (Ours)<br>1<br>  MNIST (0.5%|e<br>   ).|
+|||||||||||||g|
+||||||||||||||
+||||||||||||||
+||||||||||||||
+||||||||||||||
+||||||||||||||
+||||||||||||||
+|0<br>)|.0<br> B||C|0<br>S|.5<br>I|B<br> in|C<br>|1.0<br>SI (O<br>  CMN|ur<br>  IS|1.<br> s<br>  T|5<br>2.0<br> )<br>1<br>   (2%).|e<br>|
+||||||||||ia<br>ia|s-<br>s-|aligned<br>conflictin|g|
+||||||||||||||
+||||||||||||||
+||||||||||||||
+||||||||||||||
+||||||||||||||
+||||||||||||||
+
+
+|Col1|Col2|bias-aligned<br>bias-conflicting|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|Col14|Col15|Col16|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+||0<br>S|el|f|-I|F|1<br>S<br> i|elf<br> n|-inf<br>  CM|lu<br>  N|2<br>e<br>  I|nce<br>  ST (|nce<br>  ST (|1|3<br>1e<br>   %)||
+||0<br>S|el|f|-I|F|1<br>S<br> i|elf<br> n|-inf<br>  CM|lu<br>  N|2<br>e<br>  I|nce<br>  ST (|nce<br>  ST (|1|3<br>1e<br>   %)|.|
+||||||||||b<br>b|ia<br>ia|s-alig<br>s-con|s-alig<br>s-con|n<br>fl|ed<br>ictin|g|
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|0<br>|.0<br>S|e|lf|-I|0<br><br>F|.5<br>S<br> i|elf<br> n|1<br>-inf<br>  CM|.0<br>lu<br>  N|e<br>  I|nce<br>  ST|1<br><br>|.5<br>   (5|1e<br>   %||
+|0<br>|.0<br>S|e|lf|-I|0<br><br>F|.5<br>S<br> i|elf<br> n|1<br>-inf<br>  CM|.0<br>lu<br>  N|e<br>  I|nce<br>  ST|1<br><br>|.5<br>   (5|1e<br>   %|).|
+||||||||||b<br>b|ia<br>ia|s-al<br>s-c|ig<br>on|n<br>fl|ed<br>ictin|g|
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+
+
+|Col1|Col2|bias-aligned<br>bias-conflicting|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|Col14|Col15|Col16|Col17|Col18|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|0<br>)|.0<br>|B|C|S|I|0.<br>B<br> in|5<br>C<br>|SI (<br>  CM|O<br>  N|1.<br> ur<br>  I|0<br> s<br>  S|1.5<br> )<br>1<br>  T (1%)|1.5<br> )<br>1<br>  T (1%)|1.5<br> )<br>1<br>  T (1%)|1.5<br> )<br>1<br>  T (1%)|1.5<br> )<br>1<br>  T (1%)|e<br>   .|
+||||||||||b<br>b|ia<br>ia|s-<br>s-|aligned<br>conflictin|aligned<br>conflictin|aligned<br>conflictin|aligned<br>conflictin|aligned<br>conflictin|g|
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|)|0<br>|B|C|S|I|1<br>B<br> in|C<br>|SI (<br>  CM|O<br>  N|2<br> ur<br>  I|s<br>  S|)<br>  T|(|5|3<br>   %|1<br>   )|e<br>   .|
+||||||||||b<br>b|ia<br>ia|s-<br>s-|al<br>c|ig<br>on|n<br>fl|ed<br>ict|in|g|
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+
+
+
+0 1 2 3
+BCSI (Ours) 1e6
+
+
+(j) BCSI in Waterbirds (5%).
+
+
+
+
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5
+BCSI (Ours) 1e6
+
+
+(l) BCSI in NICO.
+
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Self-influence 1e6
+
+
+(k) Self-IF in NICO.
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+Figure 6: Histogram of self-influence and bias-customized self-influence for CMNIST, Waterbird, and NICO.
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+10 [4]
+
+
+
+10 [4]
+
+
+
+
+
+
+
+10 [4]
+
+
+
+
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+0 1 2 3 4
+BCSI (Ours) 1e7
+
+
+(d) BCSI in CIFAR10C (2%).
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [4]
+
+
+
+10 [4]
+
+
+
+
+
+
+
+10 [4]
+
+
+
+
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+0 1 2 3 4
+BCSI (Ours) 1e7
+
+
+(h) BCSI in CIFAR10C (20%).
+
+
+
+10 [4]
+
+
+
+
+
+
+
+10 [4]
+
+
+
+10 [4]
+
+
+
+
+
+
+
+10 [4]
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+0.0 0.5 1.0 1.5 2.0
+BCSI (Ours) 1e7
+
+
+(l) BCSI in CIFAR10C (50%).
+
+
+
+10 [4]
+
+
+
+
+
+10 [4]
+
+
+
+
+
+10 [4]
+
+
+
+
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+|Col1|Col2|bias-aligned<br>bias-conflicting|Col4|Col5|Col6|bias-aligned<br>bias-conflicting|Col8|Col9|Col10|
+|---|---|---|---|---|---|---|---|---|---|
+|||||||||||
+|Se|0<br>l|f-|I|1<br>F|Self<br> in CI|2<br>3<br>4<br>-influence<br>1e<br>  FAR10C (0.5%|2<br>3<br>4<br>-influence<br>1e<br>  FAR10C (0.5%|2<br>3<br>4<br>-influence<br>1e<br>  FAR10C (0.5%|2<br>3<br>4<br>-influence<br>1e<br>  FAR10C (0.5%|
+|||||||bias-aligned<br>bias-conflicting|bias-aligned<br>bias-conflicting|bias-aligned<br>bias-conflicting|bias-aligned<br>bias-conflicting|
+|||||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+|0.<br> S|00<br>e|lf|-|0.<br>IF|25<br>0<br>Self<br> in C|.50<br>0.75<br>1.00<br>-influence<br>1e<br>  IFAR10C (5%)|.50<br>0.75<br>1.00<br>-influence<br>1e<br>  IFAR10C (5%)|.50<br>0.75<br>1.00<br>-influence<br>1e<br>  IFAR10C (5%)|.50<br>0.75<br>1.00<br>-influence<br>1e<br>  IFAR10C (5%)|
+|||||||bias-aligned<br>bias-conflicting|bias-aligned<br>bias-conflicting|bias-aligned<br>bias-conflicting|bias-aligned<br>bias-conflicting|
+|||||||||||
+|||||||||||
+|||||||||||
+|||||||||||
+|0.<br>Se|0<br>l|f-|I|F|0.5<br>Self-<br> in CI|1.0<br>influenc<br>  FAR10|1.<br>e<br>  C|5<br>   (|2<br>1e6<br>   30%|
+|||||||bias-<br>bias-|ali<br>co|gn<br>nfl|ed<br>icting|
+|||||||||||
+|||||||||||
+|||||||||||
+
+
+|Col1|bias-aligned<br>bias-conflicting|Col3|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|Col14|Col15|Col16|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|.0<br>BC|S|0<br>I|.<br> i|5<br> n|1<br>BC<br>  CI|.0<br>SI (<br>  FA|1.<br> O<br>  R|5<br> ur<br>  10|s<br>  C|2<br> )<br>|.0<br>   (0.5|.0<br>   (0.5|.0<br>   (0.5|2.<br>1<br>   %|5<br>e7<br>   ).|
+||||||||b<br>b|ia<br>ia|s-<br>s-|a<br>c|ligned<br>onflic|ligned<br>onflic|ligned<br>onflic|tin|g|
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|0<br> B|C|S|I|1<br> i|BC<br> n C|2<br>SI (<br>  IFA|O<br>  R|u<br>  1|rs<br>  0|3<br> )<br>  C|(|5%|5%|4<br>1<br>|e<br>   ).|
+||||||||b<br>b|ia<br>ia|s-<br>s-|a<br>c|lig<br>on|ned<br>flic|ned<br>flic|tin|g|
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|0<br>BC||SI|i|1<br> n|BC<br>  CI|SI (<br>  FA|2<br> O<br>  R|u<br>  1|rs<br>  0|)<br>  C|3<br>   (|3|0|1<br>   %|4<br>e<br>   ).|
+||||||||b<br>b|ia<br>ia|s-<br>s-|al<br>c|ig<br>on|n<br>fli|ed<br>c|tin|g|
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+|||||||||||||||||
+
+
+|bias-aligned<br>bias-conflicting|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|1.0<br>1.5<br>elf-influence<br>1<br> n CIFAR10C (2|1.0<br>1.5<br>elf-influence<br>1<br> n CIFAR10C (2|1.0<br>1.5<br>elf-influence<br>1<br> n CIFAR10C (2|2.<br>e6<br>   %)|
+|bias-aligned<br>bias-conflictin|bias-aligned<br>bias-conflictin|bias-aligned<br>bias-conflictin|g|
+|||||
+|||||
+|5<br>0.50<br>0.75<br>elf-influence<br> n CIFAR10C|(|1<br>   20|1.<br>e6<br>   %|
+|bias-alig<br>bias-con|n<br>fl|ed<br>ic|ting|
+|bias-alig<br>bias-con||||
+|0.50<br>0.75<br><br>elf-influence<br> n CIFAR10C|1.<br>   (|0<br>   50|0<br>1e<br>   %|
+|bias-alig<br>bias-con|n<br>fli|ed<br>ct|ing|
+|bias-alig<br>bias-con||||
+|bias-alig<br>bias-con||||
+
+
+
+0.00 0.25 0.50 0.75 1.00
+BCSI (Ours) 1e5
+
+
+(p) BCSI in BFFHQ (0.5%).
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+0.00 0.25 0.50 0.75 1.00
+Self-influence 1e6
+
+
+(m) Self-IF in CIFAR10C (70%).
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+0 2 4 6 8
+BCSI (Ours) 1e6
+
+
+(n) BCSI in CIFAR10C (70%).
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+0 2 4 6
+Self-influence 1e4
+
+
+(o) Self-IF in BFFHQ (0.5%).
+
+
+
+Figure 7: Histogram of self-influence and bias-customized self-influence for the CIFAR10C dataset with varying bias-conflicting ratio and BFFHQ.
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+B D ETECTION PRECISION FOR OTHER DATASETS
+
+
+We now describe the detailed experimental setting used in Figure 2(a)-2(d) of the main paper. We
+first train ResNet18 (He et al., 2016) for five epochs and then compute loss values, gradient norm,
+self-influence, and bias-customized self-influence. Note that we only use the last layer when computing gradient norm, self-influence, and bias-customized self-influence. Subsequently, we sort the
+training data in descending order based on the values obtained by each method, selecting samples
+ranging from the highest to the _k_ -th sample, where _k_ is the number of total bias-conflicting samples
+in the training set. We then calculate the precision in detecting bias-conflicting samples within the
+selected data.
+
+
+To further demonstrate the effectiveness of bias-customized self-influence in detecting biasconflicting samples, we compare bias-customized self-influence with loss values, gradient norm,
+and self-influence on other datasets including CMNIST (0.5%, 1%, 2%, 5%), CIFAR10C (2%, 20%,
+30%, 50%, 70%, 90%), BFFHQ, and NICO. As shown in Figure 8, bias-customized self-influence
+exhibits superior performance or is comparable to loss values, gradient norm, and self-influence.
+This observation is consistent with the result in the main paper.
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0 Loss GradN SI BCSI
+
+
+(f) BFFHQ (0.5%).
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+100
+
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+100
+
+
+
+Figure 8: Comparison of bias-conflicting sample detection precisions between loss value, gradient norm
+(GradN), self-influence (SI), and bias-customized self-influence (BCSI) across various datasets. Gray, blue,
+dark red, and red bars indicate loss value, gradient norm, self-influence, and bias-customized self-influence,
+respectively.
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+C P ERFORMANCE WITH RESPECT TO THE BIAS - CONFLICTING RATIO
+
+
+In Figure 4.2 of the main paper, we showed the unbiased accuracy trends of the CIFAR10C dataset
+with respect to the bias-conflicting ratio for SelecMix and SelecMix with SePT. In Figure 9, we
+provide the CIFAR10C accuracy trends of LfF (Nam et al., 2020) and DFA (Lee et al., 2021) alone
+and with SePT.
+
+
+8 8
+
+
+7 7
+
+
+6 6
+
+
+5 5
+
+
+3 f F + O u r 3 F A + O u r
+
+
+2 2
+
+
+0 1 3 5 7 9 0 1 3 5 7 9
+
+
+B o n a B o n a
+
+
+
+8 8
+
+
+7 7
+
+
+6 6
+
+
+5 5
+
+
+3 f F + O u r 3 F A + O u r
+
+
+2 2
+
+
+0 1 3 5 7 9 0 1 3 5 7 9
+
+
+B o n a B o n a
+
+
+
+8 8
+
+
+7 7
+
+
+6 6
+
+
+5 5
+
+
+2 2
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|||||||||
+|||||||||
+|||||||||
+||||||<br>|<br>||
+|||||||||
+||||||<br>|||
+|||||||||
+|||||||||
+|||||||||
+
+
+
+0 . 5 1 3 5 7 9 0 1 3 5 7 9
+
+B i a s c o n f l i c t i n g r a t i o ( B o n a
+
+
+(a) The performance of LfF and SePT.
+
+
+
+8 8
+
+
+7 7
+
+
+6 6
+
+
+5 5
+
+
+2 2
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|||||||||
+|||||||||
+|||||||||
+||||||<br>|<br>||
+|||||||||
+||||||<br>|||
+|||||||||
+|||||||||
+|||||||||
+
+
+
+0 1 3 5 7 9 0 . 5 1 3 5 7 9
+
+B o n a B i a s c o n f l i c t i n g r a t i o (
+
+
+(b) The performance of DFA and SePT.
+
+
+
+8 8
+
+
+7 7
+
+
+6 6
+
+
+5 5
+
+
+3 f F + O u r 3 F A + O u r
+
+
+2 2
+
+
+0 1 3 5 7 9 0 1 3 5 7 9
+
+
+B o n a B o n a
+
+
+
+8 8
+
+
+7 7
+
+
+6 6
+
+
+5 5
+
+
+3 f F + O u r 3 F A + O u r
+
+
+2 2
+
+
+0 1 3 5 7 9 0 1 3 5 7 9
+
+
+B o n a B o n a
+
+
+Figure 9: Performance of the other baselines and Ours (SePT) on the CIFAR10C dataset with varying bias
+ratio. The performance of LfF (Nam et al., 2020) is shown in Figure 9(a). Figure 9(b) displays the performance
+of DFA (Lee et al., 2021).
+
+
+D B IAS - CONFLICTING RATIO OF THE PIVOTAL SET
+
+
+We provide the resulting bias-conflicting ratios ( _i.e._ bias-conflicting detection precisions) of the pivotal set produced by SePT across a variety of datasets. Table 4 and Table 5 show the bias-conflicting
+ratios for CMNIST (0.5%, 1%, 2%, 5%), CIFAR10C (0.5%, 1%, 2%, 5%, 20%, 30%, 50%, 70%),
+BFFHQ, Waterbirds, and NICO. In CMNIST, detection performance is inferior to other datasets.
+We conjecture that this result may be attributed to the significant estimation error of self-influence,
+which arises from using only the last layer in MLP. Note that we use MLP in CMNIST, following
+the prior works (Nam et al., 2020; Lee et al., 2021; Hwang et al., 2022).
+
+
+Table 4: The average and the standard error of detection precision over three runs. Note that we compute the
+precision of the pivotal sets across varying ratios of bias-conflicting samples in CIFAR10C.
+
+
+CIFAR10C
+
+
+0.5% 1% 2% 5% 20% 30% 50% 70%
+
+
+Accuracy 45.57 _±_ 1 _._ 63 68.18 _±_ 0 _._ 96 86.13 _±_ 1 _._ 18 96.60 _±_ 0 _._ 11 99.94 _±_ 0 _._ 06 99.88 _±_ 0 _._ 12 98.30 _±_ 0 _._ 30 85.81 _±_ 2 _._ 05
+
+
+Table 5: The average and the standard error of detection precision over three runs. Note that we compute the
+precision of the pivotal sets on CMNIST, BFFHQ, Waterbirds, and NICO.
+
+
+CMNIST BFFHQ Waterbirds
+NICO
+0.5% 1% 2% 5% 0.5% 5%
+
+
+Accuracy 56.68 _±_ 0 _._ 64 28.20 _±_ 0 _._ 58 4.33 _±_ 0 _._ 58 8.77 _±_ 9 _._ 47 37.60 _±_ 4 _._ 03 64.26 _±_ 1 _._ 93 94.01 _±_ 2 _._ 57
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+E C OMPARISON OF TIME COSTS
+
+
+In this section, we analyze the time cost of SePT and compare it with the other baselines. For a practical and tangible comparison, we measure the wall clock time for the CIFAR10C (0.5%) dataset.
+We run our experiments with a machine equipped with Intel Xeon Gold 5215 (Cascade Lake) processors, 252GB RAM, Nvidia GeForce RTX2080ti (11GB VRAM), and Samsung 860 PRO SSD.
+For self-influence calculation, we utilize the JAX (Bradbury et al., 2018) library for fast Hessian
+vector product calculation. For all other deep learning functionalities, we utilize Pytorch (Paszke
+et al., 2019). In Table 6, the wall-clock duration of each component of SePT is shown. We observe
+that the self-influence calculation step takes a longer time compared to the fine-tuning step due to
+the intersection process. However, this can be executed in parallel, which reduces the time cost of
+self-influence calculation approximately threefold. In Table 7, a wall-clock time comparison with
+the other baselines is shown. SePT consumes a significantly lesser amount of time, dropping to less
+than half the time of vanilla full training when the self-influence calculation is executed in parallel.
+Reflecting on these results, we assert that the time cost of SePT is rather small or even negligible
+compared to the full training time of other baselines.
+
+
+Table 6: The average and the standard error of computational costs over three runs. We measure the computing
+time for full training as the wall-clock time of each component. Self-influence (parallel) represents calculating
+the bias-customized self-influence in GPU-parallel. Note that _†_ indicates that corresponding methods use JAX
+while others utilize PyTorch.
+
+
+Component Self-influence Self-influence (parallel) Fine-tuning
+
+Time (min.) 11 _._ 46 _[†]_ _±_ 0 _._ 08 3 _._ 86 _[†]_ _±_ 0 _._ 03 1.08 _±_ 0 _._ 04
+
+
+Table 7: The average and the standard error of computational costs over three runs. We measure the computing
+time for full training as the wall-clock time of each method. Ours (parallel) presents SePT which computes
+bias-customized self-influence in GPU-parallel. Note that _†_ indicates that corresponding methods use JAX
+while others utilize PyTorch.
+
+
+Method Vanilla LfF DFA SelecMix Ours Ours (parallel)
+
+
+Time (min.) 22.55 _±_ 0 _._ 32 33.64 _±_ 0 _._ 34 53.18 _±_ 2 _._ 55 352.53 _±_ 5 _._ 13 12 _._ 54 _[†]_ _±_ 0 _._ 08 4 _._ 94 _[†]_ _±_ 0 _._ 03
+
+
+18
+
+
+Under review as a conference paper at ICLR 2024
+
+
+F A NALYSIS FOR I NTERSECTIONS OF P IVOTAL S ETS
+
+
+In this section, we analyze the effects of intersections between pivotal sets obtained from various
+random initializations of models. For the comparison, we provide the number of samples, detection
+precision, and performance after fine-tuning models across different numbers of the intersections in
+Table 8, Table 9, and Table 10. We observe that the detection precision increases as the number of
+intersections rises, while the number of samples in the pivotal set decreases. For the performance, a
+higher number of intersections shows effectiveness in the highly-biased scenarios, as bias-conflicting
+samples are scarce, and intersections reduce the size of the pivotal set. In contrast, a fewer intersections exhibit superior performance in low-based scenarios as there are abundant bias-conflicting
+samples. Note that, to observe the trend across varying ratios of bias-conflicting samples, we conduct experiments on CIFAR10C (0.5%, 1%, 2%, 5%, 20%, 30%, 50%, 70%).
+
+
+Table 8: The average and the standard error of **the number of pivotal sets** over three runs considering numbers
+of intersections.
+
+
+**Number of** CIFAR10C
+
+
+**Intersections** 0.5% 1% 2% 5% 20% 30% 50% 70%
+
+
+1 1000 1000 1000 1000 1000 1000 1000 1000
+
+
+2 322.67 _±_ 3 _._ 38 386.67 _±_ 11 _._ 98 503.67 _±_ 39 _._ 75 577.00 _±_ 16 _._ 46 554.00 _±_ 63 _._ 38 421.67 _±_ 21 _._ 17 309.67 _±_ 40 _._ 03 290.00 _±_ 70 _._ 32
+
+
+3 201.67 _±_ 4 _._ 91 267.00 _±_ 8 _._ 50 388.33 _±_ 19 _._ 06 430.33 _±_ 30 _._ 66 452.00 _±_ 65 _._ 09 281.00 _±_ 11 _._ 02 144.67 _±_ 30 _._ 99 141.67 _±_ 30 _._ 99
+
+
+Table 9: The average and the standard error of **detection** **precision** over three runs considering numbers of
+intersections.
+
+
+**Number of** CIFAR10C
+
+
+**Intersections** 0.5% 1% 2% 5% 20% 30% 50% 70%
+
+
+1 13.27 _±_ 0 _._ 50 24.90 _±_ 0 _._ 87 47.07 _±_ 0 _._ 65 76.27 _±_ 0 _._ 50 97.10 _±_ 0 _._ 95 97.60 _±_ 1 _._ 20 91.27 _±_ 2 _._ 02 80.83 _±_ 1 _._ 15
+
+
+2 31.68 _±_ 1 _._ 61 52.83 _±_ 1 _._ 80 75.17 _±_ 3 _._ 66 92.01 _±_ 0 _._ 80 99.77 _±_ 0 _._ 16 99.02 _±_ 0 _._ 74 96.00 _±_ 0 _._ 47 83.68 _±_ 0 _._ 99
+
+
+3 45.57 _±_ 1 _._ 63 68.18 _±_ 0 _._ 96 86.13 _±_ 1 _._ 18 96.60 _±_ 0 _._ 11 99.94 _±_ 0 _._ 06 99.88 _±_ 0 _._ 12 98.30 _±_ 0 _._ 30 85.81 _±_ 2 _._ 05
+
+
+Table 10: The average and the standard error of **classification accuracy** of ‘Ours+SelecMix’ over three runs
+considering numbers of intersections.
+
+
+**Number of** CIFAR10C
+
+
+**Intersections** 0.5% 1% 2% 5% 20% 30% 50% 70%
+
+
+1 36.44 _±_ 0 _._ 34 40.76 _±_ 0 _._ 03 49.57 _±_ 0 _._ 41 59.31 _±_ 0 _._ 15 **67.99** _±_ 0 _._ 33 **67.04** _±_ 0 _._ 65 **67.39** _±_ 0 _._ 79 **70.09** _±_ 0 _._ 28
+
+
+2 **38.85** _±_ 0 _._ 62 43.47 _±_ 0 _._ 21 51.43 _±_ 0 _._ 53 **60.22** _±_ 0 _._ 19 66.96 _±_ 0 _._ 25 65.90 _±_ 0 _._ 81 66.77 _±_ 0 _._ 40 69.92 _±_ 0 _._ 53
+
+
+3 38.74 _±_ 0 _._ 36 **46.18** _±_ 0 _._ 33 **52.70** _±_ 0 _._ 40 59.66 _±_ 0 _._ 31 66.66 _±_ 0 _._ 43 64.51 _±_ 1 _._ 44 66.45 _±_ 0 _._ 28 69.97 _±_ 0 _._ 21
+
+
+19
+
+
+Under review as a conference paper at ICLR 2024
+
+
+G A LGORITHM TABLES FOR S E PT
+
+
+**Algorithm 1** Construct a pivotal set
+
+
+1: **Input:** model parameters _θ_, GCE _L_ GCE, number
+of epochs _n_ epoch, learning rate _ρ_, number of classes
+_C_, train set **Z**, number of topk _n_ topk
+2: **Initialize:** Model parameter _θ_ .
+3: **for** _i_ = 0 _,_ 1 _,_ 2 _, · · ·_ _, n_ epoch **do**
+4: _θ ←_ _θ −_ _ρ∇_ _θ_ _L_ GCE ( **Z** _, θ_ )
+5: **end for**
+6: # Select samples with high self-influence
+7: **Z** P _←∅_
+8: **for** _c_ = 0 _,_ 1 _,_ 2 _, · · ·_ _, C_ **do**
+9: **Z** _c_ _←{_ ( _x, y_ ) _∈_ **Z** _|y_ = _c}_
+10: **for** _j_ = 0 _,_ 1 _,_ 2 _, · · ·_ _, n_ topk **do**
+12:11: **Z** _z_ highest _c_ _←_ **Z** _←_ _c_ _\ {_ arg max _z_ highest _z_ _}_ _∈_ **Z** _c_ _I_ `self` ( _z_ )
+13: **Z** P _←_ **Z** P _∪{z_ highest _}_
+14: **end for**
+
+15: **end for**
+16: **Output: Z** P
+
+
+H E XPERIMENTAL SETTINGS
+
+
+
+**Algorithm 2** Post-training with the pivotal set
+
+
+1: **Input:** pre-trained model parameters _θ_ _[∗]_, CE _L_ CE,
+number of iterations _n_ iter, learning rate _ρ_, train set
+**Z**, pivotal set **Z** P, weight of remaining set _λ_
+2: **Initialize:** Last-layer of model _θ_ last-layer _[∗]_ [.]
+3: **Z** R _←_ **Z** _\_ **Z** P
+4: _n_ P _←|_ **Z** P _|_
+5: **for** _i_ = 0 _,_ 1 _,_ 2 _, · · ·_ _, n_ iter **do**
+6: # Sample data from remaining samples
+7: **Z** S _←∅_
+8: **for** _j_ = 0 _,_ 1 _,_ 2 _, · · ·_ _, n_ P **do**
+9: _z_ _∼_ **Z** R
+10: **Z** S _←_ **Z** S _∪{z}_
+11: **end for**
+12: _L ←L_ CE ( **Z** P _, θ_ _[∗]_ )
+13: _L ←L_ + _λL_ CE ( **Z** S _, θ_ _[∗]_ )
+14: _θ_ _[∗]_ _←_ _θ_ _[∗]_ _−_ _ρ∇_ _θ_ _L_
+15: **end for**
+16: **Output:** _θ_ _[∗]_
+
+
+
+H.1 A DETAILED DESCRIPTION OF BENCHMARK DATASETS
+
+
+(a) Colored MNIST. (b) Corrupted CIFAR10.
+
+
+Figure 10: Example images of CMNIST and CIFAR10C. Images in the first and second rows are _bias-aligned_
+and images in the third row are _bias-conflicting_ .
+
+Figure 10(a) displays examples from the CMNIST dataset. Figure 10(b) displays examples from
+
+the CIFAR10C dataset.
+
+
+(a) Biased FFHQ. (b) Waterbirds.
+
+
+Figure 11: Example images of BFFHQ and Waterbirds. The red-bordered images are _bias-aligned_ and the
+blue-bordered images are _bias-conflicting_ . Figure 11(a) displays examples from the BFFHQ dataset. Figure 11(b) displays examples from the Waterbirds dataset.
+
+
+**Colored** **MNIST.** Colored MNIST (CMNIST) is a synthetically modified version of
+MNIST (Deng, 2012), where the digit is the label and the color is the bias. For example, an
+image of digit 0 is correlated with the color red. We use the following bias-conflicting ratios:
+_r_ _∈{_ 0 _._ 5% _,_ 1% _,_ 2% _,_ 5% _}_ . The images are in 28 x 28 resolution and are resized to 32 x 32.
+
+
+20
+
+
+Under review as a conference paper at ICLR 2024
+
+
+There are approximately 55,000 training, 5,000 validation, and 10,000 test samples. Examples are
+shown in Figure 10(a).
+
+
+**Corrupted** **CIFAR10.** Corrupted CIFAR10 (CIFAR10C) is a synthetically modified version of
+CIFAR10 (Krizhevsky et al., 2009) proposed by Hendrycks & Dietterich (2019) with the following common corruptions as the bias: _{_ Snow, Frost, Fog, Brightness, Contrast,
+Spatter, Elastic transform, JPEG, Pixelate and Saturate _}_ . We use the
+following bias-conflicting ratios: _r_ _∈{_ 0 _._ 5% _,_ 1% _,_ 2% _,_ 5% _,_ 20% _,_ 30% _,_ 50% _,_ 90%(unbiased) _}_ . The
+images are in 32 x 32 resolution. There are approximately 45,000 training, 5,000 validation, and
+10,000 test samples. Examples are shown in Figure 10(b).
+
+
+**Biased** **FFHQ.** Biased FFHQ (BFFHQ) (Lee et al., 2021) is a curated Flickr-Faces-HQ
+(FFHQ) (Karras et al., 2019) dataset, which consists of images of human faces. The designated
+task label is the age _{_ young, old _}_ while the bias attribute is the gender _{_ man, woman _}_ . The
+bias-conflicting ratio is _r_ _∈{_ 0 _._ 5% _}_ . The images are in 128 x 128 resolution and are resized to
+224 x 224. There are approximately 20,000 training, 1,000 validation, and 1,000 test samples.
+Examples are shown in Figure 11(a).
+
+
+**Waterbirds.** Waterbirds is proposed by Sagawa et al. (2020), which synthetically combines bird
+images from the Caltech-UCSD Birds-200-2011 (CUB) with place background as bias. It consists of
+bird images to classify bird types _{_ waterbird, landbird _}_, but their backgrounds _{_ water,
+land _}_ are correlated with bird types. The bias-conflicting ratio is _r_ _∈{_ 5% _}_ . The images are in
+varying resolutions and are resized to 224 x 224. There are approximately 5,000 training, 1,000
+validation, and 6,000 test samples. Examples are shown in Figure 11(b).
+
+
+**NICO.** NICO is a dataset designed to evaluate non I.I.D. classification by simulating arbitrary
+distribution shifts. To evaluate debiasing methods, a subset composed of _animal_ classes label is
+utilized, as in Wang et al. (2021). The class labels ( _e.g._ "dog") are correlated to spurious contexts ( _e.g._ "on grass", "in water", "in cage", "eating", "on beach", "lying",
+"running") which exhibits a long-tail distribution. The images are in varying resolutions and are
+resized to 224 x 224. There are approximately 3,000 training, 1,000 validation, and 1,000 test
+samples.
+
+
+H.2 B ASELINES
+
+
+We validate SePT by combining various debiasing approaches. Vanilla is the model trained by crossentropy loss. GroupDRO (Sagawa et al., 2020) minimize the worst-group loss by exploiting group
+labels directly. ReBias (Bahng et al., 2020) trains models to be statistically independent of a given
+set of biased models, each of which encodes a distinct bias. LfF (Nam et al., 2020) detects biasconflicting samples and allocates large loss weights on them. DFA (Lee et al., 2021) augments
+diverse features by swapping the features obtained from the biased model and concatenating the
+feature from the debiased model with the exchanged feature. BiaSwap (Kim et al., 2021) augments
+bias-conflicting samples by translating bias-aligned samples. BPA (Seo et al., 2022) utilizes a clustering method to identify pseudo-attributes using a clustering approach and adjusts loss weights
+according to the cluster size and its loss. SelecMix (Hwang et al., 2022) identifies and mixes a
+bias-contradicting pair within the same class while detecting and mixing a bias-aligned pair from
+different classes. Note that we adopt SelecMix+LfF rather than SelecMix since SelecMix+LfF exhibits superior performance than SelecMix (Hwang et al., 2022).
+
+
+H.3 E VALUATION PROTOCOL
+
+
+We provide experimental setups for evaluation. In constructing pivotal sets, we adopt ResNet18 (He
+et al., 2016) as the base architecture for all datasets. For optimization, we employ the Adam optimizer (Kingma & Ba, 2015) with a learning rate of 0.001, and train the models for 5 epochs.
+To calculate self-influence, we only utilize the last layer of the models. In fine-tuning, we deploy
+ResNet18 for CMNIST, CIFAR10C, BFFHQ, and NICO while ResNet50 is used for Waterbirds
+as following other baselines (Nam et al., 2020; Lee et al., 2021; Liu et al., 2023). We adopt the
+Adam optimizer for CMNIST, CIFAR10C, BFFHQ, NICO while SGD is used for Waterbirds. For
+
+
+21
+
+
+Under review as a conference paper at ICLR 2024
+
+
+the learning rate, we use 0.001 for CMNIST, CIFAR10C, Waterbirds, and 10 _[−]_ [4] for BFFHQ. We
+apply cosine annealing (Loshchilov & Hutter, 2017) to decay the learning rate to 10 _[−]_ [3] of the initial
+value. We utilize weight decay of 10 _[−]_ [4] for all datasets . For baselines (Lee et al., 2021; Hwang et al.,
+2022), we use the officially released codes. For SePT, we adopt _k_ = 100 _, λ_ = 0 _._ 1 for all datasets.
+
+
+22
+
+

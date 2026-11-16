@@ -1,0 +1,4542 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# Q-M AMBA : T OWARDS MORE EFFICIENT M AMBA ## MODELS VIA POST TRAINING QUANTIZATION
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+State Space Models (SSMs), such as Mamba, have recently demonstrated the potential to match or even surpass Transformers in language understanding tasks,
+making them a promising alternative for designing Large Language Models
+(LLMs). Concurrently, model quantization, particularly Post-Training Quantization (PTQ), has been proven effective in reducing memory usage and inference
+latency in LLMs. In this paper, we explore post-training quantization for Mamba
+( **Q-Mamba** ) by converting both linear projections and state caches into low-bit integers for efficient inference. After a theoretical analysis of the causes of outliers
+in states, we propose **Decoupled** **Scale** **Quantization** **(DSQ)**, which mitigates
+outliers in both the state and channel dimensions by applying separate quantization scales. To preserve the selective ability of quantized Mamba, we introduce
+**Efficient Selectivity Reconstruction (ESR)**, a block-wise reconstruction method
+that involves a novel quantization simulation scheme, enabling fast parallel scan
+algorithms with the non-linear quantization function. We demonstrate the effectiveness of Q-Mamba across various quantization settings, model sizes, and both
+generation and zero-shot tasks. In particular, for Mamba2-2.7B with W8A8H4
+quantization, Q-Mamba achieves a 50% reduction in memory consumption with
+only a 2.13% average accuracy degradation on zero-shot tasks.
+
+
+1 I NTRODUCTION
+
+
+Large language models (LLMs), such as LLaMa (Touvron et al., 2023) and GPT-4 (OpenAI, 2023),
+have shown exceptional capabilities in general-purpose language understanding (Kaplan et al., 2020;
+Hoffmann et al., 2022). However, LLMs based on Transformer architectures still face a significant limitation: the computational cost of their attention mechanism scales quadratically with the
+sequence length (Vaswani et al., 2017). Therefore, prior works have focused on more efficient attention variants, such as structured state space models (SSMs) (Gu & Dao, 2023; Dao & Gu, 2024;
+Smith et al., 2023) and linear attention (Peng et al., 2023; Han et al., 2023; Child et al., 2019).
+Among these, the Mamba architecture (Gu & Dao, 2023; Dao & Gu, 2024) has been shown to
+match or exceed the downstream accuracy of Transformers on standard language modeling tasks
+(Waleffe et al., 2024). Following its success in natural language understanding, it has also garnered
+significant attention in other research areas, such as vision and multimodal tasks (Qiao et al., 2024;
+Zhu et al., 2024).
+
+
+Like Transformers, Mamba language models also operate in two computation phases (Patel et al.,
+2024). The first is the prefill phase, where all input prompt tokens are processed in parallel through
+the model’s forward pass to generate the first output token. During this phase, Mamba models (Gu
+& Dao, 2023; Dao & Gu, 2024) employ a hardware-efficient parallel algorithm to compute SSMs
+(Section 3). The second is the token generation phase, where subsequent output tokens are generated
+sequentially, relying on the cached state from previous tokens in the sequence. Due to the lack of
+computational parallelism, this phase tends to be more memory-bound and contributes significantly
+to the total generation latency.
+
+
+Although Mamba has successfully replaced the _O_ ( _T_ [2] ) attention module with _O_ ( _T_ ) selective state
+space models, our profiling results in Section 4 indicate that it still suffers from two inefficiencies during the generation stage. Firstly, similar to Transformers, the Mamba architecture consists
+of large linear layers, which require substantial GPU memory and slow down token generation
+
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+(Figure 2b). Secondly, as larger states allow more information to be stored, states in Mamba are
+expanded to be _N_ times larger than vanilla activations, where _N_ is the state dimension (128 in
+Mamba-2 models). Consequently, these state caches account for a significant portion of memory
+consumption, especially after quantizing weights to low bits (79.6% in Mamba2-2.7B with a batch
+size of 128, as shown in Figure 2a). In this paper, we address a key question: _Can Mamba models_
+_be further optimized through model compression techniques?_
+
+
+In this paper, we propose **Q-Mamba**, which quantizes both **linear** **projections** and **state** **caches**
+into low-bit integers for Mamba models. Although previous research has successfully quantized
+Key and Value (KV) caches into low-bit representations in transformers (Liu et al., 2023; 2024b;
+Hooper et al., 2024), this work is the first to explore the quantization of state cache in Mamba architectures. We observe that states exhibit both outlier channels and outlier states (i.e., the state
+dimension contains large values across all channel dimensions), as shown in Figure 3. Further theoretical analysis reveals this phenomenon results from the computation of the outer products of two
+activations, each of which contains outliers in distinct dimensions. This observation motivates us
+to propose **Decoupled** **Scale** **Quantization** **(DSQ)**, which utilizes separate quantization scales for
+both dimensions. Additionally, the non-linear nature of the quantization function disrupts the original equivalence between recurrence and quadratic dual form, the latter being essential for efficient
+training. To address this, we propose Efficient Selectivity Reconstruction (ESR), which simulates
+quantization errors by quantizing only the final timestep during training. Specifically, ESR updates a
+small number of selective parameters (approximately 2% of the total) using just 128 training samples
+in a block-wise reconstruction manner.
+
+
+Extensive experiments demonstrate that our methods achieve significant performance improvements
+for Mamba families on various evaluation metrics. To the best of our knowledge, we are the first
+to achieve W8A8H4 (8-bit linear projection and 4-bit states) for the Mamba architectures. For
+generation tasks, Q-Mamba achieved perplexities of 12.99 and 16.90 with 4-bit states on WikiText2
+(Merity et al., 2017) and C4 (Pal et al., 2023), respectively, while baseline methods degraded to 21.18
+and 29.86 even with 6-bit quantization. Additionally, Q-Mamba achieves W8A8H4 quantization for
+zero-shot tasks with only 2.13% and 2.11% average accuracy degradation on Mamba2-2.7B and
+Mamba2-1.3B, respectively.
+
+
+2 R ELATED W ORKS
+
+
+2.1 S TATE S PACE M ODEL
+
+
+Transformer-based LLMs (Touvron et al., 2023; OpenAI, 2023) suffer from the computational cost
+of their attention mechanism scales quadratically with sequence length. Consequently, much research has focused on developing more efficient variants of attention, such as structured state space
+models (SSMs) (Gu & Dao, 2023; Dao & Gu, 2024; Smith et al., 2023). The original structured
+SSMs (S4) (Gu et al., 2022) were linear time-invariant (LTI) systems motivated by continuous-time
+online memorization. Many variants of structured SSMs have been proposed, for example, Gated
+SSM architectures, such as GSS (Mehta et al., 2023) and BiGS (Wang et al., 2023), incorporate a
+gating mechanism into SSMs for language modeling. Recently, the Mamba (Gu & Dao, 2023; Dao
+& Gu, 2024) architecture demonstrates promising performance on standard language modeling tasks
+(Waleffe et al., 2024), as well as on vision and multimodal tasks (Zhu et al., 2024; Qiao et al., 2024).
+Mamba showed that state expansion and selective ability are crucial for selecting and memorizing
+useful information in the hidden states.
+
+
+2.2 M ODEL Q UANTIZATION
+
+
+In the current era of burgeoning LLM development, model quantization has also become widely
+employed (Xiao et al., 2023; Lin et al., 2023; Frantar et al., 2022). Considering the substantial
+computational costs of retraining the entire model, much research has focused on Post-Training
+Quantization (PTQ), which requires only a small amount of calibration data to adjust a limited portion of the parameters. Typically, PTQ methods operate by quantizing and finetuning individual
+layers or small blocks of consecutive layers. For example, AdaRound (Nagel et al., 2020) uses
+gradient optimization to determine optimal rounding in a single convolution layer. For LLMs, previous quantization methods have identified significantly larger outliers in activations compared to
+
+
+2
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+𝒖 𝒍+𝟏 𝒖 𝒍+𝟏 𝒖 𝒍+𝟏
+
+
+|Col1|𝒖𝒍+𝟏|Col3|Col4|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|𝝈<br>**SSM**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**FP**|𝝈<br>**SSM**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**FP**|𝝈<br>**SSM**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**FP**|𝝈<br>**SSM**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**FP**|𝝈<br>**SSM**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**FP**|𝝈<br>**SSM**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**FP**|𝝈<br>**SSM**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**FP**|𝝈<br>**SSM**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**FP**|
+|𝝈<br>**SSM**|𝝈<br>**SSM**|𝝈<br>**SSM**|𝝈<br>|𝝈<br>|𝝈<br>|𝝈<br>||
+|||||||||
+|𝑿<br>|𝑿<br>|𝝈|||𝑩 𝑪<br>𝝈|𝑩 𝑪<br>𝝈|𝑩 𝑪<br>𝝈|
+|𝑿|𝑿|𝑿||||𝑩 𝑪|𝑩 𝑪|
+|||**onv**<br>**near**<br>**Lin**<br>||||,|,|
+|**Ori**<br>𝒖𝒍|**Ori**<br>𝒖𝒍|**ginal Mamba Bloc**|**ginal Mamba Bloc**|**ginal Mamba Bloc**|**ginal Mamba Bloc**|**ginal Mamba Bloc**|**ginal Mamba Bloc**|
+
+
+|Col1|𝒖𝒍+𝟏|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>**Learnable**<br>**Frozen**<br>**Quantized**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>**Learnable**<br>**Frozen**<br>**Quantized**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>**Learnable**<br>**Frozen**<br>**Quantized**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>**Learnable**<br>**Frozen**<br>**Quantized**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>**Learnable**<br>**Frozen**<br>**Quantized**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>**Learnable**<br>**Frozen**<br>**Quantized**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>**Learnable**<br>**Frozen**<br>**Quantized**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫|
+|𝝈<br>**QSSM (DSQ)**|𝝈<br>**QSSM (DSQ)**|𝝈<br>**QSSM (DSQ)**|𝝈|𝝈|𝝈||
+||||||||
+|||𝝈|||𝑩<br>𝝈|𝑩<br>𝝈|
+|||||||𝑩|
+|𝑿|𝑿|**onv**<br>**near**<br>**Lin**<br>|||||
+|**ient**<br>𝒖𝒍|**ient**<br>𝒖𝒍|**  Selectivity  Reco**|**  Selectivity  Reco**|**  Selectivity  Reco**|**  Selectivity  Reco**|**  Selectivity  Reco**|
+
+
+|Col1|𝒖𝒍+𝟏|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**Quantized**<br>**FP**|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**Quantized**<br>**FP**|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**Quantized**<br>**FP**|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**Quantized**<br>**FP**|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**Quantized**<br>**FP**|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**Quantized**<br>**FP**|𝝈<br>**QSSM (DSQ)**<br>**Linear**<br>𝑵<br>𝑿<br>**Conv**<br>𝑩, 𝑪<br>𝝈<br>**Linear**<br>**Linear**<br>**Linear**<br>**Conv**<br>𝝈<br>𝚫<br>**Quantized**<br>**FP**|
+|𝝈<br>**QSSM (DSQ)**|𝝈<br>**QSSM (DSQ)**|𝝈<br>**QSSM (DSQ)**|𝝈|𝝈|𝝈||
+||||||||
+|||𝝈|||𝑩<br>𝝈|𝑩<br>𝝈|
+|||||||𝑩|
+|𝑿|𝑿|**onv**<br>**near**<br>**Lin**<br>𝚫|𝚫|𝚫|𝚫|𝚫|
+|𝒖𝒍|𝒖𝒍|**Inference**|**Inference**|**Inference**|**Inference**|**Inference**|
+
+
+
+where _A_ [¯] _∈_ R [(] _[N,N]_ [)], _B,_ _B, h_ [¯] _t−_ 1 _, h_ _t_ _, h_ ( _t_ ) _∈_ R [(] _[N,]_ [1)], and _C_ _∈_ R [(1] _[,N]_ [)] . Equation (1) can be viewed
+as discrete versions of a classical continuous system described by Equation (2). Specifically, a
+timescale parameter ∆ is introduced to discretize the parameters _A_ and _B_ into their discrete counterparts, _A_ [¯] and _B_ [¯], as explained in the following sections.
+
+
+**Mamba-1.** To operate on an input sequence _x_ _t_ **with** _D_ **channels**, rather than the scalar sequence
+described earlier, Mamba-1 (Gu & Dao, 2023) assumes that _A_ [¯] has a diagonal structure and applies
+the SSM independently to each channel:
+
+
+¯ ¯
+_h_ _t_ = _A_ [¯] _⊙_ _h_ _t−_ 1 + _B_ [¯] _⊙_ _x_ _t_ _,_ _A,_ _B, h_ _t_ _, h_ _t−_ 1 _∈_ R [(] _[N,D]_ [)] _,_ _x_ _t_ _∈_ R [(1] _[,D]_ [)] (3a)
+
+_y_ _t_ = _Ch_ _t_ _,_ _C_ _∈_ R [(1] _[,N]_ [)] _,_ _y_ _t_ _∈_ R [(1] _[,D]_ [)] (3b)
+
+
+where _⊙_ denotes the element-wise product, with automatic broadcasting applied to dimensions of
+size one.. The discretized parameters are defined as _A_ [¯] = exp( _A ⊙_ ∆) and _B_ [¯] = _B_ _⊙_ ∆, where
+_A ∈_ R [(] _[N,D]_ [)], _B_ _∈_ R [(] _[N,]_ [1)], and ∆ _∈_ R [(1] _[,D]_ [)] . Unlike previous non-selective SSMs, Mamba set ∆, _B_,
+and _C_ as functions of the inputs rather than fixed parameters. As a result, the variables _A_ [¯], _B_ [¯], and _C_
+can vary across time steps to dynamically select relevant information from the context.
+
+
+3
+
+
+
+
+
+
+
+
+
+**Stage 2**
+
+
+
+
+
+
+
+
+
+**Stage 1**
+
+
+**Quantize State**
+
+
+
+
+
+
+
+𝝈 **Quantize Weight**
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 1: Schematic of the PTQ framework for Mamba. **Left** : The selective parameters _B_, ∆,
+and _C_, along with the SSM inputs _x_, are generated by the input projections in the Mamba block.
+**Middle** : After quantizing states using DSQ, ESR updates a small number of selective parameters
+(approximately 2% of the total) in a block-wise reconstruction manner. **Right** : Finally, we quantize
+the linear projection into W8A8.
+
+
+smaller convolutional neural networks (CNNs). To quantize both weights and activations into INT8,
+SmoothQuant (Xiao et al., 2023) mitigates activation outliers by shifting the quantization difficulty
+from activations to weights through a mathematically equivalent transformation. These outliers in
+activations also pose challenges even in scenarios where activations are not quantized (i.e., weightonly quantization) because they amplify the quantization errors of weights when multiplied with
+activations.
+
+
+For Mamba models, states have an additional state dimension compared to standard activations,
+resulting in not only more significant memory consumption but also a distinctive distribution of
+outliers. To address this issue, we propose two novel methods that enable the quantization of states
+into 4-bit integers for the first time.
+
+
+3 F OUNDATIONS
+
+
+**State** **Space** **Model** . State space models (SSMs) in Equation (1) map a **1-dimensional** input sequence _x_ _t_ _∈_ R to an output sequence _y_ _t_ _∈_ R through a latent state _h_ _t_ _∈_ R [(] _[N,]_ [1)] :
+
+
+
+_h_ _t_ = _Ah_ [¯] _t−_ 1 + _Bx_ [¯] _t_ (1a)
+
+_y_ _t_ = _Ch_ _t_ (1b)
+
+
+
+_h_ _[′]_ ( _t_ ) = _Ah_ ( _t_ ) + _Bx_ ( _t_ ) (2a)
+_y_ ( _t_ ) = _Ch_ ( _t_ ) (2b)
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Mamba-2.** To integrate the multi-head design of modern attention mechanisms into Mamba architectures, Mamba-2 (Dao & Gu, 2024) further assumes that _A_ [¯] and _B_ [¯] are identical across all
+dimensions **within the same head** where the head dimension _P_ _∈{_ 64 _,_ 128 _}_ :
+
+
+¯ ¯
+_h_ _t_ = _A_ [¯] _· h_ _t−_ 1 + _B_ [¯] _⊗_ _x_ _t_ _,_ _h_ _t_ _, h_ _t−_ 1 _∈_ R [(] _[N,P]_ [ )] _,_ _A ∈_ R _,_ _B_ _∈_ R [(] _[N,]_ [1)] (4a)
+
+_y_ _t_ = _Ch_ _t_ _,_ _C_ _∈_ R [(1] _[,N]_ [)] _,_ _x_ _t_ _, y_ _t_ _∈_ R [(1] _[,P]_ [ )] (4b)
+
+
+The discretized parameters are still defined as _A_ [¯] = exp( _A ⊙_ ∆) and _B_ [¯] = _B ⊙_ ∆. However, unlike
+Mamba-1, _A_ and ∆ are simplified into two scalars within a single head, transforming the operation
+between _B_ [¯] and _x_ into an outer product. This simplification improves training efficiency and allows
+for a larger state size. Consequently, Mamba-2 increases the state size _N_ from 16 in Mamba-1
+to 128. Figure 1 left shows the architecture of the Mamba-2 block. The selective parameters _B_,
+∆, and _C_, along with the SSM inputs _x_ _t_, are produced by the input projections in the Mamba
+block. Specifically, Mamba-2 employs _B_ = ( _uW_ _B_ ) _[⊤]_ _, C_ = _uW_ _C_ _,_ ∆= _uW_ ∆ _, x_ _t_ = _uW_ _x_, where
+_W_ _B_ _, W_ _C_ _∈_ R [(] _[D,N]_ [)] _, W_ _x_ _∈_ R [(] _[D,P]_ [ )] _, W_ ∆ _∈_ R [(] _[D,]_ [1)] and _u_ _∈_ R [(1] _[,D]_ [)] represents the inputs of Mamba
+block.
+
+
+**Parallel** **Training.** The recurrent mode described in Equation (1) is used only during the token
+generation phase, where output tokens are generated sequentially, relying on the cached state from
+the previous timestep. For parallel training, Mamba Dao & Gu (2024) establishes the **equivalence**
+between selective SSMs and semiseparable matrices, enabling the use of efficient algorithms for
+structured matrix multiplication (e.g, prefix sum algorithm (Goldberg & Zwick, 1995) ). Specifically, Equation (5) represents the **quadratic form** of Equation (1) to compute all timesteps simultaneously:
+
+
+
+_y_ = _Mx,_ _M_ _ji_ := _C_ _j_ _A_ _j_ _· · · A_ _i_ +1 _B_ _i_ _,_ _M_ _∈_ R [(] _[T,T]_ [ )]
+
+
+where _M_ is N-semiseparable matrix.
+
+
+This paper primarily focuses on quantizing the Mamba-2 architecture, which has demonstrated superior performance compared to Mamba-1 across various tasks (Waleffe et al., 2024; Dao & Gu,
+2024). A detailed comparison between the two architectures from a quantization perspective is provided in the appendix. For more information on the Mamba architecture, please refer to the original
+papers (Gu & Dao, 2023; Dao & Gu, 2024).
+
+
+4 A NALYSIS
+
+
+In this section, we first analyze the memory consumption and runtime of primary components on
+the Mamba2-2.7B model, i.e., linear projection, 1D convolution, SSM, and LayerNorm. Based on
+the results presented in Figures 2a and Figures 2b, we can draw the following conclusions:
+
+
+**Linear** **projections** . Similar to Transformers, large linear layers in Mamba not only require substantial GPU memory but also slow down token generation. When applying quantization to these
+linear layers, experiments in Section A.1 reveal that outliers exist in specific activation channels of
+Mamba, particularly in output projections. This phenomenon has also been observed in previous
+studies on Transformer-based LLMs (Xiao et al., 2023; Wei et al., 2022).
+
+
+**States in SSMs** . As larger states allow more information to be stored, states in Mamba are expanded
+to be _N_ times larger than vanilla activations, where _N_ is the state dimension (128 in Mamba-2
+models). Consequently, these state caches account for a significant portion of memory consumption,
+especially after quantizing weights to low bits (e.g., 79.6% in Mamba2-2.7B with a batch size of 128,
+as shown in Figure 2a). This phenomenon not only poses challenges for increasing the batch size
+to enhance throughput but also prevents further enlargement of state dimensions in Mamba models,
+which would improve their storage capacity for long contexts (Dao & Gu, 2024; Arora et al., 2024).
+
+
+To address the above problems, in this paper, we aim to quantize both linear projections and state
+caches into low-bit integers for Mamba models.
+
+
+4
+
+
+
+(5)
+
+
+
+_y_ _t_ =
+
+
+
+_t_
+�
+
+
+_s_ =0
+
+
+
+_C_ _t_ _A_ [¯] _[×]_ _t_ : _s_ _[B]_ _[s]_ _[x]_ _[s]_ _[,]_ _B,_ ¯ _C_ ¯ _[⊤]_ _∈_ R [(] _[N,]_ [1)] _,_ _A_ ¯ _∈_ R [(] _[N,N]_ [)] _,_ _x_ _t_ _, y_ _t_ _∈_ R
+
+
+(b)
+
+
+
+**216**
+
+**217**
+
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+**222**
+
+**223**
+
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+**228**
+
+**229**
+
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+**234**
+
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+**240**
+
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+**245**
+
+**246**
+
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+**251**
+
+**252**
+
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+**257**
+
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+**263**
+
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+**268**
+
+**269**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**States** **Weights (8 bit)**
+
+
+**Others(e.g.,Conv-1d, vanilla activation)**
+
+
+**Batch size 32** **Batch size 128**
+
+
+(a)
+
+
+|05<br>.|20<br>.|20<br>.|15<br>.|
+|---|---|---|---|
+|9.0|18|54|9.0|
+|6.0|4.0|8.0|2.0|
+|2.0|8.0|16|6.0|
+
+
+|05<br>.|Col2|1|2|1|3|Col7|Col8|Col9|Col10|Col11|
+|---|---|---|---|---|---|---|---|---|---|---|
+|1.5|1.5|6|6|9|6|6|6|6|6|6|
+|1.5|×|×|×|×|×|×|1.0|2.0|4.0|1.0|
+|1.0||6|2|2|2||||||
+|1.0|1.0|2|4|4|6|6|6|6|6|6|
+
+
+|cou- 2.0 8.0 16 6.0 1.0 2|Col2|2 4 4 6|
+|---|---|---|
+|izes<br>en-<br>𝑺𝒄𝒉𝒂𝒏𝒏𝒆𝒍=<br>𝒎𝒆𝒂𝒏( 𝑯𝒊,: )<br>𝑺|izes<br>en-<br>𝑺𝒄𝒉𝒂𝒏𝒏𝒆𝒍=<br>𝒎𝒆𝒂𝒏( 𝑯𝒊,: )<br>𝑺||
+|izes<br>en-<br>𝑺𝒄𝒉𝒂𝒏𝒏𝒆𝒍=<br>𝒎𝒆𝒂𝒏( 𝑯𝒊,: )<br>𝑺|𝑺|𝒔𝒕𝒂𝒕𝒆= 𝒎𝒂𝒙( 𝑯:,𝒋/𝑺𝒄𝒉𝒂𝒏𝒏𝒆𝒍)|
+
+
+
+where _S_ _channel_ _∈_ R _[P]_, _S_ _state_ _∈_ R _[N]_ and _⌈·⌋_ denotes rounding floating-point values to the nearest
+integers, while _⊙_ signifies element-wise multiplication.
+
+
+5
+
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+Figure 2: State distribution in Mamba2-370M. **Left** : Memory consumption of weights and state
+caches in Mamba2-2.7B with different batch sizes. **Right** : The Runtime of the Mamba2-2.7B model
+using NVIDIA profiling tools, with both prompt and generation lengths set to 100 and a batch size
+of 32.
+
+
+5 M ETHOD
+
+
+5.1 D ECOUPLED S CALE Q UANTIZATION
+
+
+5.1.1 O UTLIERS IN S TATES
+
+
+For Transformers, particularly LLMs, extensive research (Wei et al., 2022; Xiao et al., 2023; Liu
+et al., 2024a) has shown that the presence of outliers extends the range of activation values, which
+in turn increases quantization errors for normal values. In Mamba models, we observe a similar
+or even more pronounced issue with outliers in the states. As illustrated in the state distribution
+visualization in Figure 3(a), outliers are present in both state dimensions (red row) and channel
+dimensions (green column). Consequently, either per-channel quantization (i.e., using a different
+quantization step for each channel) or per-state quantization (i.e., using a different quantization step
+for each state) tends to ignore outliers in the other dimension. As shown in Table 3, the model’s
+performance declines significantly when adopting the above quantization granularity, which calls
+for a more effective quantization method to address the problem.
+
+
+5.1.2 D ECOUPLED S CALE Q UANTIZATION
+
+
+Motivated by the distribution characteristics shown in Figure 3, we present the following theorem,
+which reveals the underlying causes of this distribution and provides insights for a solution.
+**Theorem** **1.** _Assuming_ _u_ _t_ _∼N_ ( **0** _, σ_ _**I**_ _n_ ) _and_ _A_ _t_ _is_ _a_ _constant,_ _B_ _t_ = ( _uW_ _B_ ) _[⊤]_ _,_ _x_ _t_ = _uW_ _x_ _,_ _the_
+_variance of states h_ _t_ = _A_ _t_ _· h_ _t−_ 1 + _B_ _t_ _⊗_ _x_ _t_ _can be factorized into two vectors:_
+
+
+
+_V ar_ [ _h_ _t_ ] _∝_ _α · β_ _[T]_ _,_ _α_ _i_ = _||W_ _[x]_
+
+
+
+2 [2] _and_ _β_ _i_ = _||W_ _[B]_ :
+
+
+
+_i,_ _[x]_ : _[||]_ [2] 2
+
+
+
+_i,_ _[B]_ : _[||]_ [2] 2
+
+
+
+2 (6)
+
+
+
+The above theorem demonstrates that outliers in
+
+the channel dimension _P_ and state dimension _N_
+can be attributed to variables _x_ _t_ and _B_ _t_, respectively. A visualization of this phenomenon is provided in Figure 3(b). This motivates us to propose a novel quantization scheme called **Decou-**
+**pled** **Scale** **Quantization** **(DSQ)**, which utilizes
+separate quantization scales for the state dimension and the channel dimension:
+
+
+
+Figure 4: An illustration of DSQ.
+
+
+
+𝐇 𝐒 𝐬𝐭𝐚𝐭𝐞 ෡𝐇 𝐒 𝐜𝐡𝐚𝐧𝐧𝐞𝐥
+
+
+
+
+
+
+
+
+
+
+
+_h_
+_Q_ ( _h_ ) = _⌊_
+_S_ _channel_ _· S_ _[⊤]_
+
+
+
+_⌉⊙_ ( _S_ _channel_ _· S_ _state_ _[⊤]_ [)] (7)
+
+
+
+_state_
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+To minimize memory bandwidth utilization, we store state caches as low-bit elements, then load
+and dequantize them before computation at the next timestep. This process defines a new sequence
+transformation through the quantized latent state _h_ _[q]_ _t_ [in Equation (10).] [It is important to distinguish]
+
+_h_ _[q]_ _t_ [=] _[AQ]_ [¯] [(] _[h]_ _[q]_ _t−_ 1 [) +] _[Bx]_ [¯] _[t]_ [from] [the] [quantized] [value] [of] [the] [original] _[h]_ _[t]_ [,] [denoted] [as] _[Q]_ [(] _[h]_ _[t]_ [)][,] [where] [the]
+
+latter is given by _Q_ ( _h_ _t_ ) = _Q_ ( _Ah_ [¯] _t−_ 1 + _Bx_ [¯] _t_ ).
+
+
+6
+
+
+
+**Absolute**
+
+
+**Value**
+
+
+
+**Cha** **nnel dimens** **Channel** **ion**
+
+
+
+(a)
+
+
+
+**State dimension**
+
+
+(b)
+
+
+
+Figure 3: State distribution in Mamba2-370M. **Left** : Outliers exist in both specific state dimensions
+(red) and channel dimensions (green). **Right** : Further analysis reveals outliers in channel dimension
+and state dimension can be attributed to variables _x_ _t_ and _B_ _t_, respectively.
+
+
+In this paragraph, we discuss how to compute scales given a specific state. To increase the effective
+quantization bits, both state and channel scales should accurately represent the magnitude of their
+respective dimensions. Therefore, an intuitive metric to determine these scales is the vector norm,
+such as maximum norm ( _∥· ∥_ _∞_ ) and _L_ [1] norm ( _∥· ∥_ 1 ). However, in practice, we find that both
+norms result in even worse performance (see Table 5). Further visualization in Figure 8 shows that
+these norms are highly sensitive to outliers, resulting in even greater bit wastage. Therefore, for
+the channel scale, we use the square root of the mean values, which offers a more robust metric
+that mitigates the influence of outliers. After mitigating most outliers by smoothing the states with
+channel scale, we employ the MinMax method to compute state scale, which effectively compresses
+the data range and reduces information loss during quantization:
+
+
+
+_S_ _channel,i_ = sqrt(mean(abs( _h_ _i,_ : ))) =
+
+
+
+~~�~~ _||h_ _i,_ : _||_ 1 (8)
+
+
+
+_S_ _state,j_ = max(abs( _S_ _channel_ _h_ : _,j_
+
+
+
+)) = _||_ _h_ : _,j_
+_S_ _channel_
+
+
+
+_||_ _∞_ (9)
+
+
+
+where _i_ and _j_ denote subscripts indexing into the channel and state dimensions, respectively. Table 3
+demonstrates that DSQ achieves negligible overhead while significantly improving performance.
+
+
+5.2 E FFICIENT S ELECTIVITY R ECONSTRUCTION
+
+
+To mitigate the performance loss caused by quantization, PTQ methods often apply block-wise
+reconstruction (Nagel et al., 2020; Li et al., 2021) with a few data. However, these methods cannot
+be directly applied to Mamba models due to the following differences: First, when applying the
+non-linear quantization function to states _h_ _t_, the definition of SSMs can no longer be reformulated
+into quadratic mode for parallel training. Second, given the distinct mechanisms between Mamba
+and Transformers, it is necessary to investigate which set of parameters is critical for restoring model
+performance and which may lead to overfitting. In this section, we will present **Efficient Selectivity**
+**Reconstruction** (ESR) with the mechanisms to address these two challenges in Section 5.2.1 and
+Section 5.2.2, respectively.
+
+
+5.2.1 Q UANTIZATION -A WARE S TATE S PACE M ODEL
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+where _B_ _l_ denotes the _−th_ mapping function for the _l_ -th Mamba block and _u_ _l_ represents the block’s
+inputs. _W_ _[F P]_ and _W_ _[q]_ represent the weights of the original model and the quantized model, respectively.
+
+
+SGA offers two primary advantages: First, the success of Mamba is largely attributed to the selectivity of parameters _A_ [¯], _B_ [¯], and _C_ [¯], which distinguishes it from earlier non-selective SSMs (Gu et al.,
+2020; Smith et al., 2023). Thus, we hypothesize that this selectivity also plays a critical role in maintaining performance after quantization. Second, SGA reduces the number of learnable parameters,
+mitigating the risk of overfitting with limited calibration data. For example, in Mamba2-2.7B, learnable parameters account for only about 2% of the total. Note that during this fine-tuning process,
+the linear layers remain in floating-point values and can be quantized afterward (Figure 1, right).
+
+
+7
+
+
+
+
+_[q]_ _t_ [=] _[AQ]_ [¯] [(] _[h]_ _[q]_ _t_
+
+
+
+_h_ _[q]_ _t_
+
+_y_ _t_ _[q]_
+
+
+
+_t_ (10b)
+
+
+
+
+_[q]_ _t−_ 1 [) +] _[Bx]_ [¯] _[t]_ _[,]_ (10a)
+
+
+
+_t_ _[q]_ [=] _[ Ch]_ _[q]_ _t_
+
+
+
+A significant challenge arises because the original parallel training algorithms are incompatible with
+the quantization scenario. Specifically, the non-linear nature of the quantization function breaks the
+equivalence between the recurrent and quadratic modes. (In other words, this equivalence relies on
+the linearity of original SSMs.) A naive approach would involve directly applying Equation (10)
+for token-by-token generation. However, given the large input lengths (e.g., 2048), this method is
+extremely slow and impractical. Therefore, to apply block-wise reconstruction for Mamba models,
+it is essential to first investigate how to effectively simulate quantization errors during training.
+
+
+
+
+_[q]_ _t_ [=] _[A]_ [¯] _[t]_ _[Q]_ [(] _[h]_ _[q]_ _t_
+
+
+
+_h_ _[q]_
+
+
+
+
+[=] _[A]_ [¯] _[t]_ _[Q]_ [(] _[h]_ _[q]_ _t−_ 1 [) +] _[B]_ [¯] _[t]_ _[x]_ _[t]_
+
+= _A_ [¯] _t_ _Q_ ( _A_ [¯] _t−_ 1 _h_ _[q]_ _t−_ 2 [+]
+
+
+
+= _A_ [¯] _t_ _Q_ ( _A_ [¯] _t−_ 1 _h_ _[q]_ _t−_ 2 [+] _[B]_ [¯] _[t][−]_ [1] _[x]_ _[t][−]_ [1] [) +] _[B]_ [¯] _[t]_ _[x]_ _[t]_
+
+**=** _A_ [¯] _t_ _A_ [¯] _t−_ 1 _Q_ ( _h_ _[q]_ _t−_ 2 [) +] _[A]_ [¯] _[t]_ [ ¯] _[B]_ _[t][−]_ [1] _[x]_ _[t][−]_ [1] [ +] _[B]_ [¯]
+
+
+
+
+_[q]_ _t−_ 2 [) +] _[A]_ [¯] _[t]_ [ ¯] _[B]_ _[t][−]_ [1] _[x]_ _[t][−]_ [1] [ +] _[B]_ [¯] _[t]_ _[x]_ _[t]_
+
+
+
+(11)
+
+
+
+**=**
+
+
+
+_t_
+�
+
+
+_s_ =1
+
+
+
+_A_ ¯ _s_ _A_ ¯ _s_ +1 _· · ·_ _A_ ¯ _t_ ¯ _B_ _s_ _x_ _s_
+
+
+
+To gain insight into this problem, we focus on the difference between the quantized and original
+states, which is defined as _δ_ _t_ = _h_ _[q]_ _t_ _[−]_ _[h]_ _[t]_ [.] [By substituting] _[ δ]_ _[t]_ [into Equation (10), we observe that] _[ δ]_ _[t]_ [is]
+
+composed of two parts: the quantization error propagated from the previous timestep, _δ_ _t−_ 1, and the
+quantization error introduced in the current timestep:
+
+
+
+
+_[q]_ _t_ _[−]_ _[h]_ _[t]_ [=] _[A]_ [¯] _[t]_ _[Q]_ [(] _[h]_ _[q]_ _t_
+
+
+
+_δ_ _t_ = _h_ _[q]_
+
+
+
+
+_[q]_ _t−_ 1 [) +] _[B]_ [¯] _[t]_ _[x]_ _[t]_ _[ −]_ [( ¯] _[A]_ _[t]_ _[h]_ _[t][−]_ [1] [ +] _[B]_ [¯] _[t]_ _[x]_ _[t]_ [)]
+
+
+
+= _A_ [¯] _t_ _·_ ( _Q_ ( _h_ _[q]_ _t−_ 1 [)] _[ −]_ _[h]_ _[t][−]_ [1] [)]
+
+
+
+(12)
+
+
+
+= _A_ [¯] _t_ _·_ ( _Q_ ( _h_ _t−_ 1 + _δ_ _t−_ 1 ) _−_ _h_ _t−_ 1 )
+
+
+Assuming that quantization errors _δ_ _t−_ 1 are sufficiently small compared to the hidden state _h_ _t−_ 1, we
+discard _δ_ _t−_ 1 and focus only on the quantization errors at the current timestep:
+
+
+
+_Q_ ( _h_ _t−_ 1 + _δ_ _t−_ 1 ) _≈_ _Q_ ( _h_ _t−_ 1 ) + _Q_ _[′]_ ( _h_ _t−_ 1 ) _· δ_ _t−_ 1 _≈_ _Q_ ( _h_ _t−_ 1 )
+
+= _⇒_ _h_ _[q]_ _t_ _[≈]_ _[A]_ [¯] _[t]_ _[Q]_ [(] _[h]_ _[t][−]_ [1] [) +] _[B]_ [¯] _[t]_ _[x]_ _[t]_
+
+
+
+(13)
+
+
+
+Equation (13) enables us to utilize the parallel algorithm to compute _h_ _t_ at all timesteps, then simulate
+the quantization errors by quantizing only one step during training. In the appendix, we present the
+pseudocode for the parallel training of quantization-aware SSMs for illustrative purposes. Table 4
+demonstrates the effectiveness of this quantization simulation, especially in low-bit settings.
+
+
+5.2.2 S ELECTIVITY G UIDED A DAPTATION
+
+
+In the Mamba block, the selective parameters _B_, ∆, and _C_, along with the SSM inputs _x_ _t_, are
+generated through input projections, as shown in Figure 1. During block-wise reconstruction, we
+freeze the linear projections corresponding to the SSM inputs _x_ and _z_, while keeping the linear
+projections for selective parameters _B_, _C_, and ∆ learnable, which is referred to as Selectivity Guided
+Adaptation (SGA) (Figure 1, middle). Specifically,
+
+
+
+�� 2 _[,]_ _v_ _∈_ _{x, z, B, C,_ ∆ _}_ (14)
+
+
+
+
+_[q]_ _t_ [;] _[ u]_ _[l]_ [)]
+
+
+
+min
+_{W_ _v_ _[q]_ _[|][v][∈][B,C,]_ [∆] _[}]_
+
+
+
+�� _B_ _l_ ( _W_ _F Pv_ _, h_ _[F P]_ _t_
+
+
+
+_t_ ; _u_ _l_ ) _−B_ _l_ ( _W_ _v_ _[q]_
+
+
+
+_v_ _[q]_ _[, h]_ _[q]_ _t_
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 1: Evaluation results of the Mamba-2 models on generation tasks. #W, #A, and #H indicate
+weight bits, activation bits, and state bits, respectively.
+
+
+**WikiText2** _↓_ **C4** _↓_
+**Bits** **Method**
+
+
+130M 370M 780M 1.3B 2.7B 130M 350M 780M 1.3B 2.7B
+
+
+FP16 - 20.04 14.16 11.81 10.42 9.06 22.25 16.95 14.66 13.27 11.95
+
+
+W16A16H4 Baseline 976.56 913.34 865.78 1556.15 116.23 542.048 599.49 911.31 529.55 96.93
+**Q-Mamba** **45.73** **22.24** **19.07** **15.20** **11.55** **39.46** **26.36** **22.45** **19.14** **14.90**
+W16A16H6 Baseline 249.09 134.91 38.04 23.62 13.60 322.97 101.75 38.24 23.73 19.61
+**Q-Mamba** **23.79** **15.33** **12.69** **11.37** **9.59** **25.11** **18.27** **15.66** **14.52** **12.57**
+W16A16H8 Baseline 20.97 14.83 12.04 10.52 9.11 22.97 17.45 14.85 13.40 **12.01**
+**Q-Mamba** **20.49** **14.26** **11.86** **10.51** **9.11** **22.64** **17.05** **14.73** **13.39** 12.04
+W8A8H4 Baseline 2024.49 1013.15 7225.39 6375.57 364.84 635.86 795.28 10716.17 2788.23 298.57
+**Q-Mamba** **53.12** **27.53** **23.53** **17.60** **12.99** **46.90** **32.91** **26.79** **21.56** **16.90**
+W8A8H6 Baseline 357.69 220.09 96.51 47.28 21.18 526.59 171.90 79.70 40.46 29.86
+**Q-Mamba** **26.75** **17.27** **14.51** **13.05** **10.84** **28.18** **20.53** **17.79** **16.45** **14.46**
+W8A8H8 Baseline 23.60 16.69 14.32 **11.85** 10.42 25.51 19.50 17.44 **14.86** 13.73
+**Q-Mamba** **22.88** **15.83** **13.57** 11.93 **10.36** **25.01** **18.84** **16.80** 15.03 **13.69**
+
+
+6 E XPERIMENTS
+
+
+6.1 E XPERIMENT S ETUP
+
+
+**Settings.** We conduct experiments on the Mamba-2 (Dao & Gu, 2024) models across various model
+sizes (130M, 370M, 780M, 1.3B, 2.7B). We initialize quantized models using a full-precision model.
+We utilize the AdamW optimizer with zero weight decay to optimize the learnable parameters in
+ESR. The learning rate for learnable parameters is set to 1e-3. RedPajama is an open-source reproduction of the pre-training data for LLaMA(Touvron et al., 2023). We employ a calibration dataset
+consisting of 128 randomly selected 2048-token segments from the RedPajama (Computer, 2023)
+dataset, except for Mamba2-2.7B, which utilizes 256 samples. The entire training process is facilitated on a single NVIDIA A800 GPU, using a batch size of 1 over 3 epochs. For linear projections,
+we apply SmoothQuant (Xiao et al., 2023) with per-token quantization. For state quantization, we
+use INT8, INT6, and INT4 schemes (e.g., W8A8H4 refers to 8-bit linear projection and 4-bit quantization of the states). We utilize MinMax per-channel quantization (introduced in Section 5.1.2) as
+state quantization **baseline** .
+
+
+**Evaluation Tasks.** We evaluate our methods on both language generation and zero-shot tasks. We
+report the perplexity on WikiText2 (Merity et al., 2017) and C4 (Pal et al., 2023). For zero-shot
+tasks, we provide accuracy on datasets including PIQA (Bisk et al., 2020), ARC (Clark et al., 2018),
+BoolQ (Clark et al., 2019), OpenBookQA (Mihaylov et al., 2018), HellaSwag (Zellers et al., 2019)
+and Winogrande (Sakaguchi et al., 2020).
+
+
+6.2 M AIN R ESULTS
+
+
+**Generation** **Tasks.** We evaluate generation tasks in recurrent mode with a sequence length of
+2048. The results in Table 1 demonstrate the effectiveness of Q-Mamba across various quantization configurations. For INT8 state quantization, we exclusively utilize DSQ without ESR, as DSQ
+alone achieves nearly lossless quantization compared to full-precision models. Without our methods,
+states are limited to 8-bit quantization, with lower-bit quantization, such as 6-bit, leading to significant performance degradation, e.g., 23.62 perplexity for Mamba2-1.3B on the WikiText2 dataset. In
+contrast, Q-Mamba facilitates nearly lossless 6-bit quantization, achieving a minimal degradation of
+only 0.53 perplexity for Mamba2-2.7B and 0.88 perplexity for Mamba2-1.3B. Moreover, Q-Mamba
+enables effective 4-bit quantization and is compatible with the linear projection quantization approach. For example, Q-Mamba achieves 12.99 perplexity in W8A8H4 quantization settings for the
+Mamba2-2.7B model.
+
+
+**Zero-shot Tasks.** We evaluate the performance of Q-Mamba on zero-shot tasks using the lm-evalharness (Gao et al., 2024) framework in Table 2. Q-Mamba significantly improves the average
+accuracy across various models. For example, it increases the average accuracy by 6.37%, 6.55%,
+
+
+8
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 2: Evaluation results of the Mamba-2 models with W8A8H4 (8-bit weights, activations, and
+4-bit states) on zero-shot tasks.
+
+
+**Model** **Method** **OBQA** **PIQA** **ARC-E** **ARC-C** **HellaSwag** **WINO** **AVG** _↑_
+
+
+Mamba2-130M FP 30.6 64.9 47.4 24.2 35.3 52.1 42.41
+
+Baseline **30.8** **63.4** 45.6 **24.6** **34.1** 51.93 **41.73**
+**Q-Mamba** 30.0 63.0 **45.7** 23.4 33.9 **53.3** 41.55
+
+
+Mamba2-370M FP 32.4 70.5 54.9 26.9 46.9 55.7 47.83
+
+Baseline 28.6 58.6 46.5 24.9 30.4 53.0 40.34
+**Q-Mamba** **32.8** **68.4** **53.8** **26.7** **43.8** **54.8** **46.71**
+
+
+Mamba2-780M FP 36.2 72.0 61.0 28.5 54.9 60.2 52.13
+
+Baseline 32.0 61.8 50.5 25.9 29.5 **57.5** 42.85
+**Q-Mamba** **34.2** **69.6** **57.3** **27.6** **52.1** 55.6 **49.4**
+
+
+Mamba2-1.3B FP 37.8 73.2 64.3 33.3 59.9 60.9 54.9
+
+Baseline **35.6** 67.1 57.6 29.2 36.8 58.5 47.46
+**Q-Mamba** 34.8 **72.6** **62.5** **31.4** **55.7** **59.5** **52.77**
+
+
+Mamba2-2.7B FP 38.8 76.4 69.6 36.4 66.6 64.0 58.63
+
+Baseline 39.8 73.2 66.8 **36.0** 56.4 59.6 55.30
+**Q-Mamba** **40.0** **73.9** **66.8** 35.4 **62.0** **61.0** **56.52**
+
+
+and 5.31% on the 370M, 780M, and 1.3B models. Additionally, for Mamba2-2.7B and Mamba21.3B, Q-Mamba achieves W8A8H4 quantization with only 2.13% and 2.11% accuracy degradation.
+
+
+
+6.3 A BLATIONS
+
+
+In this section, we conduct experiments to validate the efficacy of each component, as well as the
+design choices for DSQ, training epochs, and calibration data size. In Section A.3 of the Appendix,
+we provide visualizations of DSQ and a detailed analysis of the impact of trainable parameters in
+ESR.
+
+
+**Effectiveness of each component.** Table 3 demonstrates that DSQ is essential in state quantization.
+The model’s performance declines significantly when per-channel or per-state quantization methods
+are adopted. By decoupling scales in the state and channel dimensions, DSQ mitigates outliers
+in both dimensions with negligible overhead. Table 4 shows that we can further enhance model
+performance in block-wise reconstruction with ESR. Furthermore, finetuning selective parameters
+instead of all parameters can help avoid overfitting and yield better results.
+
+
+**Design choices of DSQ.** The results in Table 5 highlight the critical importance of selecting appropriate quantization scales for DSQ. Firstly, squaring the norms as quantization scales is essential
+for maintaining stability. Furthermore, using mean values yields superior performance compared to
+relying on maximum values.
+
+
+**Samples and epochs for block-wise reconstruction.** To ensure training efficiency, we set 3 epochs
+and 128 samples for all experiments, except for Mamba2-2.7B, where we use 256 samples. How
+
+9
+
+
+
+Table 3: The performance and overheads of
+different quantization methods on Mamba2370M. _P_ and _N_ denote channel and state dimensions, respectively.
+
+
+**Granularity** **WikiText2** _↓_ **Overheads**
+
+
+
+Table 4: Efficacy of each component in ESR.
+ESR enables adjusting parameters of Mamba
+blocks after quantizing states **in** **block-wise**
+**reconstruction** . When combined with SGA,
+these two techniques further enhance perfor
+mance.
+
+
+**Method** **WikiText2** _↓_ **C4** _↓_
+
+
+DSQ w/o ESR 25.73 29.94
+DSQ+ESR (w/o SGA) 23.73 28.19
+
+
+
+Per-tensor 4815.83 1
+_P ×N_
+Per-channel 3364.58 1
+_P_
+Per-state 947.88 1
+_N_
+
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+|Col1|40 W8A8H4|076.00 4490.00|
+|---|---|---|
+||40<br>~~W8A8H4~~|76.00|
+||3159.00<br><br>FP16||
+
+
+|Col1|W8A8H4|11160.71|
+|---|---|---|
+||~~W8A8H4~~||
+||FP16||
+
+
+|Col1|Samples|Col3|Col4|Col5|Epoch|s|
+|---|---|---|---|---|---|---|
+||Samples||||||
+||Samples||||||
+||||||||
+||||||||
+||||||||
+||||||||
+
+
+
+In this paper, we propose Q-Mamba, a novel quantization scheme designed for Mamba models.
+After visualizing outliers in states, we conduct a theoretical analysis of their causes and propose
+Decoupled Scale Quantization (DSQ). By decoupling scales in the state and channel dimensions,
+DSQ mitigates outliers in both dimensions while introducing negligible overhead. To further boost
+performance through block-wise reconstruction, we propose Efficient Selectivity Reconstruction
+(ESR), which includes a novel quantization simulation method that enables efficient fine-tuning of
+selective parameters with parallel scan mode. We validate the performance of Q-Mamba across
+various quantization settings, model sizes, and both generation and zero-shot tasks. In conclusion,
+Q-Mamba demonstrates that Mamba architectures have the potential for further optimization when
+combined with other model compression techniques.
+
+
+R EFERENCES
+
+
+Simran Arora, Sabri Eyuboglu, Michael Zhang, Aman Timalsina, Silas Alberti, Dylan Zinsley,
+
+James Zou, Atri Rudra, and Christopher R´e. Simple linear attention language models balance
+the recall-throughput tradeoff. _CoRR_, abs/2402.18668, 2024. doi: 10.48550/ARXIV.2402.18668.
+[URL https://doi.org/10.48550/arXiv.2402.18668.](https://doi.org/10.48550/arXiv.2402.18668)
+
+
+10
+
+
+
+4000
+
+
+3000
+
+
+2000
+
+
+1000
+
+
+
+
+
+8000
+
+
+6000
+
+
+4000
+
+
+2000
+
+
+
+10000
+
+
+8000
+
+
+6000
+
+
+4000
+
+
+2000
+
+
+
+4000
+
+
+3000
+
+
+2000
+
+
+1000
+
+
+0
+
+
+
+Mamba-1.3b Mamba-2.7b
+Batch Size=32
+
+
+
+8208.84
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+4071.00
+
+
+
+
+
+
+
+
+
+0 Mamba-1.3b Mamba-2.7b
+
+Batch Size=32
+
+
+
+0 Mamba-1.3b Mamba-2.7b
+
+Batch Size=64
+
+
+
+0 Mamba-1.3b Mamba-2.7b
+
+Batch Size=64
+
+
+
+Figure 5: Inference latency and memory usage of the Mamba2 models with different batch sizes on
+NVIDIA GeForce RTX 3090.
+
+
+ever, as shown in Figure 6, performance can be further improved by increasing the number of training samples and epochs.
+
+
+6.4 E FFICIENCY
+
+
+Figure 5 presents the memory and time requirements for inference using Mamba2 models. For
+W8A8 linear projections, we employ CUDA INT8 GEMM, following the approach of SmoothQuant
+(Xiao et al., 2023). For INT4 state quantization, we implement SSM kernels with quantized and
+packed states with Triton (Tillet et al., 2019), a language and compiler for CUDA computation.
+Both the input context and generation length are set to 100. The results show that the quantized
+models can reduce memory usage by half while maintaining or even improving inference latency.
+
+
+Samples
+0 200 400 600 800 1000
+
+
+
+23.5
+
+
+23.0
+
+
+22.5
+
+
+22.0
+
+
+21.5
+
+
+21.0
+
+
+
+
+
+
+
+2 4 6 8 10
+Epochs
+
+
+Figure 6: Illustration of WikiText2 perplexity of
+W16A16H4 quantization with different training
+samples and epochs.
+
+
+7 C ONCLUSION
+
+
+
+Table 5: Impact of different design choices for
+DSQ. Experiments are conducted on Mamba2370M with W16A16H4 quantization.
+
+
+**Method** **WikiText2** _↓_ **C4** _↓_
+
+
+abs.max inf inf
+abs.max.sqrt 42.88 46.61
+abs.mean inf inf
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Yonatan Bisk, Rowan Zellers, Ronan Le Bras, Jianfeng Gao, and Yejin Choi. PIQA: reasoning
+
+about physical commonsense in natural language. In _The_ _Thirty-Fourth_ _AAAI_ _Conference_ _on_
+_Artificial Intelligence, AAAI 2020, The Thirty-Second Innovative Applications of Artificial Intel-_
+_ligence_ _Conference,_ _IAAI_ _2020,_ _The Tenth AAAI Symposium on Educational Advances in Artifi-_
+_cial_ _Intelligence,_ _EAAI_ _2020,_ _New_ _York,_ _NY,_ _USA,_ _February_ _7-12,_ _2020_, pp. 7432–7439. AAAI
+Press, 2020. doi: 10.1609/AAAI.V34I05.6239. [URL https://doi.org/10.1609/aaai.](https://doi.org/10.1609/aaai.v34i05.6239)
+[v34i05.6239.](https://doi.org/10.1609/aaai.v34i05.6239)
+
+
+Rewon Child, Scott Gray, Alec Radford, and Ilya Sutskever. Generating long sequences with sparse
+
+transformers. _URL https://openai.com/blog/sparse-transformers_, 2019.
+
+
+Christopher Clark, Kenton Lee, Ming-Wei Chang, Tom Kwiatkowski, Michael Collins, and Kristina
+
+Toutanova. Boolq: Exploring the surprising difficulty of natural yes/no questions. In Jill Burstein,
+Christy Doran, and Thamar Solorio (eds.), _Proceedings of the 2019 Conference of the North Amer-_
+_ican Chapter of the Association for Computational Linguistics:_ _Human Language Technologies,_
+_NAACL-HLT 2019, Minneapolis, MN, USA, June 2-7, 2019, Volume 1 (Long and Short Papers)_,
+pp. 2924–2936. Association for Computational Linguistics, 2019. doi: 10.18653/V1/N19-1300.
+[URL https://doi.org/10.18653/v1/n19-1300.](https://doi.org/10.18653/v1/n19-1300)
+
+
+Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa Schoenick, and
+
+Oyvind Tafjord. Think you have solved question answering? try arc, the AI2 reasoning challenge.
+_CoRR_, abs/1803.05457, 2018. [URL http://arxiv.org/abs/1803.05457.](http://arxiv.org/abs/1803.05457)
+
+
+Together Computer. Redpajama: an open dataset for training large language models, 2023. URL
+
+[https://github.com/togethercomputer/RedPajama-Data.](https://github.com/togethercomputer/RedPajama-Data)
+
+
+Tri Dao and Albert Gu. Transformers are ssms: Generalized models and efficient algorithms through
+
+structured state space duality, 2024.
+
+
+Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. GPTQ: accurate post-training
+
+quantization for generative pre-trained transformers. _CoRR_, abs/2210.17323, 2022. doi: 10.
+48550/ARXIV.2210.17323. [URL https://doi.org/10.48550/arXiv.2210.17323.](https://doi.org/10.48550/arXiv.2210.17323)
+
+
+Leo Gao, Jonathan Tow, Baber Abbasi, Stella Biderman, Sid Black, Anthony DiPofi, Charles Fos
+ter, Laurence Golding, Jeffrey Hsu, Alain Le Noac’h, Haonan Li, Kyle McDonell, Niklas Muennighoff, Chris Ociepa, Jason Phang, Laria Reynolds, Hailey Schoelkopf, Aviya Skowron, Lintang Sutawika, Eric Tang, Anish Thite, Ben Wang, Kevin Wang, and Andy Zou. A framework
+for few-shot language model evaluation, 07 2024. [URL https://zenodo.org/records/](https://zenodo.org/records/12608602)
+[12608602.](https://zenodo.org/records/12608602)
+
+
+Tal Goldberg and Uri Zwick. Optimal deterministic approximate parallel prefix sums and their appli
+cations. In _Third Israel Symposium on Theory of Computing and Systems, ISTCS 1995, Tel Aviv,_
+_Israel,_ _January_ _4-6,_ _1995,_ _Proceedings_, pp. 220–228. IEEE Computer Society, 1995. doi: 10.
+1109/ISTCS.1995.377028. [URL https://doi.org/10.1109/ISTCS.1995.377028.](https://doi.org/10.1109/ISTCS.1995.377028)
+
+
+Albert Gu and Tri Dao. Mamba: Linear-time sequence modeling with selective state spaces. _CoRR_,
+
+abs/2312.00752, 2023. doi: 10.48550/ARXIV.2312.00752. URL [https://doi.org/10.](https://doi.org/10.48550/arXiv.2312.00752)
+[48550/arXiv.2312.00752.](https://doi.org/10.48550/arXiv.2312.00752)
+
+
+Albert Gu, Tri Dao, Stefano Ermon, Atri Rudra, and Christopher R´e. Hippo: Recurrent memory
+
+with optimal polynomial projections. In Hugo Larochelle, Marc’Aurelio Ranzato, Raia Hadsell, Maria-Florina Balcan, and Hsuan-Tien Lin (eds.), _Advances in Neural Information Process-_
+_ing_ _Systems_ _33:_ _Annual_ _Conference_ _on_ _Neural_ _Information_ _Processing_ _Systems_ _2020,_ _NeurIPS_
+_2020,_ _December 6-12,_ _2020,_ _virtual_, 2020. [URL https://proceedings.neurips.cc/](https://proceedings.neurips.cc/paper/2020/hash/102f0bb6efb3a6128a3c750dd16729be-Abstract.html)
+[paper/2020/hash/102f0bb6efb3a6128a3c750dd16729be-Abstract.html.](https://proceedings.neurips.cc/paper/2020/hash/102f0bb6efb3a6128a3c750dd16729be-Abstract.html)
+
+
+Albert Gu, Karan Goel, and Christopher R´e. Efficiently modeling long sequences with structured
+
+state spaces. In _The_ _Tenth_ _International_ _Conference_ _on_ _Learning_ _Representations,_ _ICLR_ _2022,_
+_Virtual Event, April 25-29, 2022_ [. OpenReview.net, 2022. URL https://openreview.net/](https://openreview.net/forum?id=uYLFoz1vlAC)
+[forum?id=uYLFoz1vlAC.](https://openreview.net/forum?id=uYLFoz1vlAC)
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Dongchen Han, Tianzhu Ye, Yizeng Han, Zhuofan Xia, Shiji Song, and Gao Huang. Agent attention:
+
+On the integration of softmax and linear attention. _CoRR_, abs/2312.08874, 2023. doi: 10.48550/
+ARXIV.2312.08874. [URL https://doi.org/10.48550/arXiv.2312.08874.](https://doi.org/10.48550/arXiv.2312.08874)
+
+
+Jordan Hoffmann, Sebastian Borgeaud, Arthur Mensch, Elena Buchatskaya, Trevor Cai, Eliza
+
+Rutherford, Diego de Las Casas, Lisa Anne Hendricks, Johannes Welbl, Aidan Clark, Tom Hennigan, Eric Noland, Katie Millican, George van den Driessche, Bogdan Damoc, Aurelia Guy,
+Simon Osindero, Karen Simonyan, Erich Elsen, Jack W. Rae, Oriol Vinyals, and Laurent Sifre.
+Training compute-optimal large language models. _CoRR_, abs/2203.15556, 2022. doi: 10.48550/
+ARXIV.2203.15556. [URL https://doi.org/10.48550/arXiv.2203.15556.](https://doi.org/10.48550/arXiv.2203.15556)
+
+
+Coleman Hooper, Sehoon Kim, Hiva Mohammadzadeh, Michael W. Mahoney, Yakun Sophia Shao,
+
+Kurt Keutzer, and Amir Gholami. Kvquant: Towards 10 million context length LLM inference
+with KV cache quantization. _CoRR_, abs/2401.18079, 2024. doi: 10.48550/ARXIV.2401.18079.
+[URL https://doi.org/10.48550/arXiv.2401.18079.](https://doi.org/10.48550/arXiv.2401.18079)
+
+
+Jared Kaplan, Sam McCandlish, Tom Henighan, Tom B. Brown, Benjamin Chess, Rewon Child,
+
+Scott Gray, Alec Radford, Jeffrey Wu, and Dario Amodei. Scaling laws for neural language
+models. _CoRR_, abs/2001.08361, 2020. [URL https://arxiv.org/abs/2001.08361.](https://arxiv.org/abs/2001.08361)
+
+
+Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu, Qi Zhang, Fengwei Yu, Wei Wang, and
+
+Shi Gu. BRECQ: pushing the limit of post-training quantization by block reconstruction. In
+_9th_ _International_ _Conference_ _on_ _Learning_ _Representations,_ _ICLR_ _2021,_ _Virtual_ _Event,_ _Austria,_
+_May_ _3-7,_ _2021_ . OpenReview.net, 2021. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=POWv6hDd9XH)
+[POWv6hDd9XH.](https://openreview.net/forum?id=POWv6hDd9XH)
+
+
+Ji Lin, Jiaming Tang, Haotian Tang, Shang Yang, Xingyu Dang, and Song Han. AWQ: activation
+aware weight quantization for LLM compression and acceleration. _CoRR_, abs/2306.00978, 2023.
+doi: 10.48550/ARXIV.2306.00978. URL [https://doi.org/10.48550/arXiv.2306.](https://doi.org/10.48550/arXiv.2306.00978)
+[00978.](https://doi.org/10.48550/arXiv.2306.00978)
+
+
+Zechun Liu, Barlas Oguz, Changsheng Zhao, Ernie Chang, Pierre Stock, Yashar Mehdad, Yangyang
+
+Shi, Raghuraman Krishnamoorthi, and Vikas Chandra. LLM-QAT: data-free quantization aware
+training for large language models. _CoRR_, abs/2305.17888, 2023. doi: 10.48550/ARXIV.2305.
+17888. [URL https://doi.org/10.48550/arXiv.2305.17888.](https://doi.org/10.48550/arXiv.2305.17888)
+
+
+Zechun Liu, Changsheng Zhao, Igor Fedorov, Bilge Soran, Dhruv Choudhary, Raghuraman Krish
+namoorthi, Vikas Chandra, Yuandong Tian, and Tijmen Blankevoort. Spinquant: LLM quantization with learned rotations. _CoRR_, abs/2405.16406, 2024a. doi: 10.48550/ARXIV.2405.16406.
+[URL https://doi.org/10.48550/arXiv.2405.16406.](https://doi.org/10.48550/arXiv.2405.16406)
+
+
+Zirui Liu, Jiayi Yuan, Hongye Jin, Shaochen Zhong, Zhaozhuo Xu, Vladimir Braverman, Beidi
+
+Chen, and Xia Hu. KIVI: A tuning-free asymmetric 2bit quantization for KV cache. In _Forty-first_
+_International Conference on Machine Learning, ICML 2024, Vienna, Austria, July 21-27, 2024_ .
+OpenReview.net, 2024b. [URL https://openreview.net/forum?id=L057s2Rq8O.](https://openreview.net/forum?id=L057s2Rq8O)
+
+
+Harsh Mehta, Ankit Gupta, Ashok Cutkosky, and Behnam Neyshabur. Long range language mod
+eling via gated state spaces. In _The_ _Eleventh_ _International_ _Conference_ _on_ _Learning_ _Represen-_
+_tations,_ _ICLR_ _2023,_ _Kigali,_ _Rwanda,_ _May_ _1-5,_ _2023_ . OpenReview.net, 2023. URL [https:](https://openreview.net/forum?id=5MkYIYCbva)
+[//openreview.net/forum?id=5MkYIYCbva.](https://openreview.net/forum?id=5MkYIYCbva)
+
+
+Stephen Merity, Caiming Xiong, James Bradbury, and Richard Socher. Pointer sentinel mixture
+
+models. In _5th_ _International_ _Conference_ _on_ _Learning_ _Representations,_ _ICLR_ _2017,_ _Toulon,_
+_France, April 24-26, 2017, Conference Track Proceedings_ [. OpenReview.net, 2017. URL https:](https://openreview.net/forum?id=Byj72udxe)
+[//openreview.net/forum?id=Byj72udxe.](https://openreview.net/forum?id=Byj72udxe)
+
+
+Todor Mihaylov, Peter Clark, Tushar Khot, and Ashish Sabharwal. Can a suit of armor conduct
+
+electricity? A new dataset for open book question answering. In Ellen Riloff, David Chiang,
+Julia Hockenmaier, and Jun’ichi Tsujii (eds.), _Proceedings of the 2018 Conference on Empirical_
+_Methods_ _in_ _Natural_ _Language_ _Processing,_ _Brussels,_ _Belgium,_ _October_ _31_ _-_ _November_ _4,_ _2018_,
+pp. 2381–2391. Association for Computational Linguistics, 2018. doi: 10.18653/V1/D18-1260.
+[URL https://doi.org/10.18653/v1/d18-1260.](https://doi.org/10.18653/v1/d18-1260)
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Markus Nagel, Rana Ali Amjad, Mart van Baalen, Christos Louizos, and Tijmen Blankevoort. Up
+
+or down? adaptive rounding for post-training quantization. In _Proceedings_ _of_ _the_ _37th_ _Inter-_
+_national_ _Conference_ _on_ _Machine_ _Learning,_ _ICML_ _2020,_ _13-18_ _July_ _2020,_ _Virtual_ _Event_, volume 119 of _Proceedings_ _of_ _Machine_ _Learning_ _Research_, pp. 7197–7206. PMLR, 2020. URL
+[http://proceedings.mlr.press/v119/nagel20a.html.](http://proceedings.mlr.press/v119/nagel20a.html)
+
+
+OpenAI. GPT-4 technical report. _CoRR_, abs/2303.08774, 2023. doi: 10.48550/ARXIV.2303.08774.
+
+[URL https://doi.org/10.48550/arXiv.2303.08774.](https://doi.org/10.48550/arXiv.2303.08774)
+
+
+Kuntal Kumar Pal, Kazuaki Kashihara, Ujjwala Anantheswaran, Kirby C. Kuznia, Siddhesh Jagtap,
+
+and Chitta Baral. Exploring the limits of transfer learning with unified model in the cybersecurity
+domain. _CoRR_, abs/2302.10346, 2023. doi: 10.48550/ARXIV.2302.10346. URL [https://](https://doi.org/10.48550/arXiv.2302.10346)
+[doi.org/10.48550/arXiv.2302.10346.](https://doi.org/10.48550/arXiv.2302.10346)
+
+
+Pratyush Patel, Esha Choukse, Chaojie Zhang, Aashaka Shah, [´] I˜nigo Goiri, Saeed Maleki, and Ri
+cardo Bianchini. Splitwise: Efficient generative LLM inference using phase splitting. In _51st_
+_ACM/IEEE_ _Annual_ _International_ _Symposium_ _on_ _Computer_ _Architecture,_ _ISCA_ _2024,_ _Buenos_
+_Aires,_ _Argentina,_ _June_ _29_ _-_ _July_ _3,_ _2024_, pp. 118–132. IEEE, 2024. doi: 10.1109/ISCA59077.
+2024.00019. [URL https://doi.org/10.1109/ISCA59077.2024.00019.](https://doi.org/10.1109/ISCA59077.2024.00019)
+
+
+Bo Peng, Eric Alcaide, Quentin Anthony, Alon Albalak, Samuel Arcadinho, Stella Biderman,
+
+Huanqi Cao, Xin Cheng, Michael Chung, Leon Derczynski, Xingjian Du, Matteo Grella, Kranthi Kiran GV, Xuzheng He, Haowen Hou, Przemyslaw Kazienko, Jan Kocon, Jiaming Kong, Bartlomiej Koptyra, Hayden Lau, Jiaju Lin, Krishna Sri Ipsit Mantri, Ferdinand Mom, Atsushi Saito,
+Guangyu Song, Xiangru Tang, Johan S. Wind, Stanislaw Wozniak, Zhenyuan Zhang, Qinghua
+Zhou, Jian Zhu, and Rui-Jie Zhu. RWKV: reinventing rnns for the transformer era. In Houda
+Bouamor, Juan Pino, and Kalika Bali (eds.), _Findings_ _of_ _the_ _Association_ _for_ _Computational_
+_Linguistics:_ _EMNLP_ _2023,_ _Singapore,_ _December_ _6-10,_ _2023_, pp. 14048–14077. Association
+for Computational Linguistics, 2023. doi: 10.18653/V1/2023.FINDINGS-EMNLP.936. URL
+[https://doi.org/10.18653/v1/2023.findings-emnlp.936.](https://doi.org/10.18653/v1/2023.findings-emnlp.936)
+
+
+Yanyuan Qiao, Zheng Yu, Longteng Guo, Sihan Chen, Zijia Zhao, Mingzhen Sun, Qi Wu, and Jing
+
+Liu. Vl-mamba: Exploring state space models for multimodal learning. _CoRR_, abs/2403.13600,
+2024. doi: 10.48550/ARXIV.2403.13600. URL [https://doi.org/10.48550/arXiv.](https://doi.org/10.48550/arXiv.2403.13600)
+[2403.13600.](https://doi.org/10.48550/arXiv.2403.13600)
+
+
+Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavatula, and Yejin Choi. Winogrande: An ad
+versarial winograd schema challenge at scale. In _The_ _Thirty-Fourth AAAI_ _Conference_ _on Artifi-_
+_cial Intelligence, AAAI 2020, The Thirty-Second Innovative Applications of Artificial Intelligence_
+_Conference, IAAI 2020, The Tenth AAAI Symposium on Educational Advances in Artificial Intelli-_
+_gence, EAAI 2020, New York, NY, USA, February 7-12, 2020_, pp. 8732–8740. AAAI Press, 2020.
+doi: 10.1609/AAAI.V34I05.6399. URL [https://doi.org/10.1609/aaai.v34i05.](https://doi.org/10.1609/aaai.v34i05.6399)
+[6399.](https://doi.org/10.1609/aaai.v34i05.6399)
+
+
+Jimmy T. H. Smith, Andrew Warrington, and Scott W. Linderman. Simplified state space layers for sequence modeling. In _The_ _Eleventh_ _International_ _Conference_ _on_ _Learning_ _Represen-_
+_tations,_ _ICLR_ _2023,_ _Kigali,_ _Rwanda,_ _May_ _1-5,_ _2023_ . OpenReview.net, 2023. URL [https:](https://openreview.net/pdf?id=Ai8Hw3AXqks)
+[//openreview.net/pdf?id=Ai8Hw3AXqks.](https://openreview.net/pdf?id=Ai8Hw3AXqks)
+
+
+Philippe Tillet, Hsiang-Tsung Kung, and David Cox. Triton: an intermediate language and compiler
+
+for tiled neural network computations. In _Proceedings_ _of_ _the_ _3rd_ _ACM_ _SIGPLAN_ _International_
+_Workshop on Machine Learning and Programming Languages_, pp. 10–19, 2019.
+
+
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timoth´ee
+
+Lacroix, Baptiste Rozi`ere, Naman Goyal, Eric Hambro, Faisal Azhar, Aur´elien Rodriguez, Armand Joulin, Edouard Grave, and Guillaume Lample. Llama: Open and efficient foundation
+language models. _CoRR_, abs/2302.13971, 2023. doi: 10.48550/ARXIV.2302.13971. URL
+[https://doi.org/10.48550/arXiv.2302.13971.](https://doi.org/10.48550/arXiv.2302.13971)
+
+
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez,
+
+Lukasz Kaiser, and Illia Polosukhin. Attention is all you need. In Isabelle Guyon, Ulrike von
+Luxburg, Samy Bengio, Hanna M. Wallach, Rob Fergus, S. V. N. Vishwanathan, and Roman
+
+
+13
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Garnett (eds.), _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_ _30:_ _Annual_ _Conference_ _on_
+_Neural_ _Information_ _Processing_ _Systems_ _2017,_ _December_ _4-9,_ _2017,_ _Long_ _Beach,_ _CA,_ _USA_, pp.
+5998–6008, 2017. URL [https://proceedings.neurips.cc/paper/2017/hash/](https://proceedings.neurips.cc/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html)
+[3f5ee243547dee91fbd053c1c4a845aa-Abstract.html.](https://proceedings.neurips.cc/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html)
+
+
+Roger Waleffe, Wonmin Byeon, Duncan Riach, Brandon Norick, Vijay Korthikanti, Tri Dao, Albert
+
+Gu, Ali Hatamizadeh, Sudhakar Singh, Deepak Narayanan, Garvit Kulshreshtha, Vartika Singh,
+Jared Casper, Jan Kautz, Mohammad Shoeybi, and Bryan Catanzaro. An empirical study of
+mamba-based language models. _CoRR_, abs/2406.07887, 2024. doi: 10.48550/ARXIV.2406.
+07887. [URL https://doi.org/10.48550/arXiv.2406.07887.](https://doi.org/10.48550/arXiv.2406.07887)
+
+
+Junxiong Wang, Jing Nathan Yan, Albert Gu, and Alexander M. Rush. Pretraining without at
+tention. In Houda Bouamor, Juan Pino, and Kalika Bali (eds.), _Findings_ _of_ _the_ _Association_ _for_
+_Computational Linguistics:_ _EMNLP 2023, Singapore, December 6-10, 2023_, pp. 58–69. Association for Computational Linguistics, 2023. doi: 10.18653/V1/2023.FINDINGS-EMNLP.5. URL
+[https://doi.org/10.18653/v1/2023.findings-emnlp.5.](https://doi.org/10.18653/v1/2023.findings-emnlp.5)
+
+
+Xiuying Wei, Yunchen Zhang, Xiangguo Zhang, Ruihao Gong, Shanghang Zhang,
+Qi Zhang, Fengwei Yu, and Xianglong Liu. Outlier suppression: Pushing the limit of low-bit transformer language models. In _NeurIPS_, 2022.
+URL [http://papers.nips.cc/paper_files/paper/2022/hash/](http://papers.nips.cc/paper_files/paper/2022/hash/6f6db140de9c9f111b12ef8a216320a9-Abstract-Conference.html)
+[6f6db140de9c9f111b12ef8a216320a9-Abstract-Conference.html.](http://papers.nips.cc/paper_files/paper/2022/hash/6f6db140de9c9f111b12ef8a216320a9-Abstract-Conference.html)
+
+
+Guangxuan Xiao, Ji Lin, Micka¨el Seznec, Hao Wu, Julien Demouth, and Song Han. Smoothquant:
+
+Accurate and efficient post-training quantization for large language models. In Andreas Krause,
+Emma Brunskill, Kyunghyun Cho, Barbara Engelhardt, Sivan Sabato, and Jonathan Scarlett
+(eds.), _International Conference on Machine Learning, ICML 2023, 23-29 July 2023, Honolulu,_
+_Hawaii,_ _USA_, volume 202 of _Proceedings_ _of_ _Machine_ _Learning_ _Research_, pp. 38087–38099.
+PMLR, 2023. [URL https://proceedings.mlr.press/v202/xiao23c.html.](https://proceedings.mlr.press/v202/xiao23c.html)
+
+
+Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi, and Yejin Choi. Hellaswag: Can a ma
+chine really finish your sentence? In Anna Korhonen, David R. Traum, and Llu´ıs M`arquez
+(eds.), _Proceedings_ _of_ _the_ _57th_ _Conference_ _of_ _the_ _Association_ _for_ _Computational_ _Linguistics,_
+_ACL_ _2019,_ _Florence,_ _Italy,_ _July_ _28-_ _August_ _2,_ _2019,_ _Volume_ _1:_ _Long_ _Papers_, pp. 4791–
+4800. Association for Computational Linguistics, 2019. doi: 10.18653/V1/P19-1472. URL
+[https://doi.org/10.18653/v1/p19-1472.](https://doi.org/10.18653/v1/p19-1472)
+
+
+Lianghui Zhu, Bencheng Liao, Qian Zhang, Xinlong Wang, Wenyu Liu, and Xinggang Wang. Vision
+
+mamba: Efficient visual representation learning with bidirectional state space model. _CoRR_,
+abs/2401.09417, 2024. doi: 10.48550/ARXIV.2401.09417. URL [https://doi.org/10.](https://doi.org/10.48550/arXiv.2401.09417)
+[48550/arXiv.2401.09417.](https://doi.org/10.48550/arXiv.2401.09417)
+
+
+14
+
+
+Mamba-1.layers.47.out_proj
+
+
+600
+
+
+400
+
+
+200
+
+
+0
+
+
+
+**756**
+
+
+**757**
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+
+**762**
+
+**763**
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+
+**768**
+
+**769**
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+
+**774**
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+
+**780**
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+
+**785**
+
+**786**
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+
+**791**
+
+**792**
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+
+**797**
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+
+**803**
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+A A PPENDIX
+
+
+Mamba-1.layers.47.in_proj
+
+
+25
+
+20
+
+15
+
+10
+
+5
+
+0
+
+
+
+
+
+
+
+0
+
+
+
+0
+
+
+
+Mamba-2.layers.47.in_proj
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+Mamba-2.layers.47.out_proj
+
+
+400
+
+
+300
+
+
+200
+
+
+100
+
+
+0
+
+
+
+
+
+
+
+0
+
+
+
+0
+
+
+
+Figure 7: Visualization of inputs for linear projections. The out projection suffers from more severe
+outliers compared to the in projection.
+
+
+A.1 P REVIOUS PTQ METHODS ON M AMBA
+
+
+In Section 4, we analyze the quantization of linear projections in Mamba models. Here, we provide more detailed results about previous PTQ methods on Mamba-1 and Mamba-2 models. We
+will analyze the difference between Mamba-1 models and Mamba-2 models from a view of model
+quantization. The results presented in Table 6 indicate that Mamba2 models exhibit greater robustness to quantization compared to Mamba1 models. Further analysis in Figure 7 reveals that this
+improvement is largely due to the additional LayerNorm applied before the output projection in
+Mamba2, which helps to reduce outliers to a certain extent. Moreover, this LayerNorm simplifies
+the implementation of previous PTQ methods based on smoothing between weights and activations,
+such as SmoothQuant (Xiao et al., 2023) and AWQ (Lin et al., 2023). As a result, this paper primarily focuses on Mamba2 models, which not only feature larger state dimensions but are also more
+amenable to quantization.
+
+
+**Model** **Method** **WikiText2** **C4**
+
+
+Mamba1-370M FP 14.31 17.23
+
+W8A8 18.95 23.04
+W8A8+SQ 16.17 19.85
+W4A16+ GPTQ 16.03 19.06
+
+
+Mamba2-370M FP 14.16 16.95
+
+W8A8 17.14 20.10
+W8A8+SQ 15.71 18.72
+W4A16+GPTQ 15.81 18.71
+
+Table 6: Different PTQ methods for Mamba models. Mamba-1 models suffer much more serious
+outliers in output projections because of the absence of LayerNorm before it.
+
+
+A.2 P ROOF
+
+
+**Theorem** **2.** _Assuming_ _u_ _t_ _∼N_ ( **0** _, σ_ _**I**_ _n_ ) _and_ _A_ _t_ _is_ _a_ _constant,_ _B_ _t_ _, x_ _t_ = _split_ ( _Wu_ _t_ ) _(B_ _t_ _∈_ R _[N]_ _,_
+_x_ _t_ _∈_ R _[P]_ _), the variance of states h_ _t_ _can be factorized into two vectors:_
+
+
+
+_h_ _t_ = _A_ _t_ _· h_ _t−_ 1 + _x_ _t_ _· B_ _t_ _[⊤]_ (15)
+
+
+15
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+_V ar_ [ _h_ _t_ ] _∝_ _α · β_ _[T]_ _,_ _α_ _i_ = _||W_ _[x]_ :
+
+
+
+2 [2] _and_ _β_ _i_ = _||W_ _[B]_ :
+
+
+
+_i,_ _[x]_ : _[||]_ [2] 2
+
+
+
+_i,_ _[B]_ : _[||]_ [2] 2
+
+
+
+2 (16)
+
+
+
+_where α ∈_ R _[P]_ _and β_ _∈_ R _[N]_ _and W_ _[B]_ _, W_ _[x]_ = _split_ ( _W, dim_ = 0)
+
+
+_Proof._ Firstly, we can reformulate Equation ( **??** ) as a prefix sum:
+
+
+
+_h_ _t_ =
+
+
+
+_t_
+�
+
+
+_i_
+
+
+
+_A_ _i_ : _t_ _x_ _i_ _B_ _i_ _[⊤]_ _[,]_ _where_ _A_ _i_ : _t_ = _A_ _i_ _× A_ _i_ +1 _× . . . A_ _t_ (17)
+
+
+
+_A_ _i_ : _t_ _x_ _i_ _B_ _[⊤]_
+
+
+
+Then, we can compute the mean of states _h_ _t_ as follows:
+
+
+
+E[ _h_ _t_ ] =
+
+
+=
+
+
+=
+
+
+=
+
+
+
+_t_
+�
+
+
+_i_
+
+
+_t_
+�
+
+
+_i_
+
+
+_t_
+�
+
+
+_i_
+
+
+_t_
+�
+
+
+_i_
+
+
+
+_A_ _i_ : _t_ E[ _x_ _i_ _B_ _i_ _[⊤]_ []]
+
+
+
+_A_ _i_ : _t_ _W_ _[x]_ E[ _u_ _i_ _u_ _[⊤]_ _i_ []] _[W]_ _[ b][⊤]_
+
+
+_A_ _i_ : _t_ _σW_ _[x]_ _W_ _[b][⊤]_
+
+
+
+_A_ _i_ : _t_ E[ _W_ _[x]_ _u_ _i_ _u_ _[⊤]_ _i_ _[W]_ _[ b][⊤]_ []]
+
+
+
+(18)
+
+
+
+After computing the mean of the states, we can similarly compute the variance of the states _h_ _t_ . The
+equality (a) is attributed to Lemma 1.
+
+
+
+_i_ _[⊤]_ [] =][ E][[(] _[W]_ _[ x]_ _[u]_ _[i]_ _[u]_ _[⊤]_ _i_
+
+
+
+Var[ _x_ _i_ _B_ _i_ _[⊤]_
+
+
+
+
+_[⊤]_ _i_ _[W]_ _[ b][⊤]_ _[−]_ _[σW]_ _[ x]_ _[W]_ _[ b][⊤]_ [)]]
+
+
+
+
+_[⊤]_ _i_ [)] _[W]_ _[ b][⊤]_ [)] [2] []] _[ −]_ [2] _[σ][ ·]_ [ E][[] _[W]_ _[ x]_ _[W]_ _[ b][⊤]_ _[⊙]_ [(] _[W]_ _[ x]_ _[u]_ _[i]_ _[u]_ _[⊤]_ _i_
+
+
+
+= E[( _W_ _[x]_ ( _u_ _i_ _u_ _[⊤]_ _i_
+
+
+
+
+_[⊤]_ _i_ _[W]_ _[ b][⊤]_ [)] + (] _[σW]_ _[ x]_ _[W]_ _[ b][⊤]_ [)] [2]
+
+
+
+( = _a_ ) _σ_ [2] _α · β_ _[⊤]_ + 2 _σ_ [2] _·_ ( _W_ _[x]_ _W_ _b_ _[⊤]_
+
+
+
+
+_[ ⊤]_ _b_ [)] [2] [ +] _[ σ]_ [2] _[ ·]_ [ (] _[W]_ _[ x]_ _[W]_ _[ b][⊤]_ [)] [2]
+
+
+
+_b_ _[⊤]_ [)] [2] _[ −]_ [2] _[σ]_ [2] _[ ·]_ [ (] _[W]_ _[ x]_ _[W]_ _[ ⊤]_ _b_
+
+
+
+= _σ_ [2] _α · β_ _[⊤]_ + _σ_ [2] _·_ ( _W_ _[x]_ _W_ _[b][⊤]_ ) [2]
+
+(19)
+Here, we assume that the second term ( _W_ _[x]_ _W_ _[b][⊤]_ ) [2] is sufficiently small compared to _α · β_ _[⊤]_, and
+then we obtain:
+
+
+
+Var[ _h_ _t_ ] = = ( _σ_ [2]
+
+
+
+_t_
+�
+
+
+_i_
+
+
+
+_A_ _i_ : _t_ ) _·_ ( _α · β_ _[⊤]_ ) (20)
+
+
+
+**Lemma 1.** _Assuming z_ _∼N_ ( **0** _,_ _**I**_ _n_ ) _, w_ 1 _, w_ 2 _∈_ R _[n]_ _, we have the following conclusions:_
+
+
+
+E[( _w_ 1 _⊤_ _z_ ) 2 ( _w_ 2
+
+
+
+_⊤_ 2 2 _⊤_ 2
+_z_ ) ] = _||w_ 1 _||_ 2 _[· ||][w]_ [2] _[||]_ [2] 2 [+ 2(] _[w]_ [1] _w_ 2 ) (21)
+
+
+16
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**864**
+
+**865**
+
+
+**866**
+
+**867**
+
+**868**
+
+**869**
+
+**870**
+
+**871**
+
+
+**872**
+
+**873**
+
+**874**
+
+**875**
+
+**876**
+
+**877**
+
+
+**878**
+
+**879**
+
+**880**
+
+**881**
+
+**882**
+
+
+**883**
+
+**884**
+
+**885**
+
+**886**
+
+**887**
+
+**888**
+
+
+**889**
+
+**890**
+
+**891**
+
+**892**
+
+**893**
+
+**894**
+
+
+**895**
+
+**896**
+
+**897**
+
+**898**
+
+**899**
+
+**900**
+
+
+**901**
+
+**902**
+
+**903**
+
+**904**
+
+**905**
+
+
+**906**
+
+**907**
+
+**908**
+
+**909**
+
+**910**
+
+**911**
+
+
+**912**
+
+**913**
+
+**914**
+
+**915**
+
+**916**
+
+**917**
+
+
+
+Although this theorem imposes strict constraints on the SSM inputs _u_ _t_ (Gaussian distribution) and
+_A_ _t_ (constant), it sufficiently reveals the following fact: outliers in the channel dimension _P_ and state
+dimension _N_ can be attributed to the variables _x_ _t_ _∈_ R [(] _[T,P]_ [ )] and _B_ _t_ _∈_ R [(] _[T,N]_ [)], respectively. Figure 3
+provides a visualization of this phenomenon.
+
+
+A.3 M ORE A BLATION S TUDIES
+
+
+**Visualization of DSQ.** Figure 8 illustrates how DSQ improves performance. The presence of outliers causes MinMax quantization to waste a significant portion of available quantization slots, resulting in large rounding errors. Although introducing channel scales _S_ _channel_ helps make the
+quantization slots non-uniform, the mean norm remains sensitive to outliers, even unexpectedly amplifying them (as shown in the middle figure).
+
+
+**Trainable** **parameters** **in** **ESR.** Table 7 demonstrates the effectiveness of our choice of trainable
+parameters in ESR: Fine-tuning selective parameters ( _B_, _C_, and ∆), layer normalization, and convolution yields the best perplexity. In contrast, including _x_ and _z_ results in worse performance.
+We attribute this to the fact that fine-tuning all parameters can lead to overfitting and necessitates
+end-to-end training.
+
+
+A.4 P SEUDOCODE
+
+
+In this section, we present the pseudocode for the parallel training of quantization-aware SSMs. To
+enhance understanding, we also include the pseudocode for the recurrent and quadratic modes of
+
+
+17
+
+
+
+Original
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+0.000 0.002
+
+
+
+mean
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+0.000 0.002 0.004
+
+
+
+mean_sqrt
+
+
+12
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+0.000 0.002
+
+
+
+Figure 8: An illustration of how DSQ enhances performance.
+
+
+_Proof._ Let _A_ and _B_ be two arbitrary symmetric matrices, we have:
+
+
+
+_x_ _i_ _a_ _ij_ _x_ _j_
+
+
+
+
+
+
+
+
+
+
+
+
+
+ [�] _i,j_
+
+
+
+ [�] _i,k_
+
+
+
+E
+
+
+
+� _x_ _[⊤]_ _Ax · x_ _[⊤]_ _Bx_ � = E
+
+
+= E
+
+
+
+� _x_ _k_ _b_ _kl_ _x_ _l_
+
+_k,l_
+
+
+
+_i,j_
+
+
+
+
+
+
+
+_a_ _ii_ _b_ _kk_ _x_ [2]
+
+
+
+
+[2] _i_ _[x]_ [2] _k_
+
+
+
+_j_
+
+
+
+�
+
+_i<j_
+
+
+
+_k_ [+ 4]
+
+
+
+_a_ _ij_ _b_ _ij_ _x_ [2] _i_
+
+
+
+
+[2] _i_ _[x]_ [2]
+
+
+
+
+
+
+
+
+
+_i,k_
+
+
+
+(22)
+
+
+
+_a_ _ij_ _b_ _ij_ _−_
+
+
+
+_a_ _ii_ �
+
+
+_k_
+
+
+
+
+
+
+
+ [�] _i,j_
+
+
+
+_i,j_
+
+
+
+�
+
+
+_i_
+
+
+
+_a_ _ii_ _b_ _ii_ + 2
+
+
+
+�
+
+
+_i_
+
+
+
+_a_ _ii_ _b_ _ii_
+
+
+
+
+
+
+
+
+
+=
+
+
+=
+
+
+
+�
+
+_i,k_
+
+
+�
+
+
+_i_
+
+
+
+_a_ _ii_ _b_ _kk_ + 2
+
+
+
+_b_ _kk_ + 2
+
+
+
+�
+
+_i,j_
+
+
+
+_a_ _ij_ _b_ _ij_
+
+
+
+= Tr( _A_ )Tr( _B_ ) + 2Tr( _AB_ )
+
+
+A special case occurs when _A_ = _w_ 1 _w_ 1 _[⊤]_ and _B_ = _w_ 2 _w_ 2 _[⊤]_ :
+
+
+
+_⊤_ 2 2 _⊤_ 2
+_z_ ) ] = _||w_ 1 _||_ 2 _[· ||][w]_ [2] _[||]_ 2 [2] [+ 2(] _[w]_ [1] _w_ 2 ) (23)
+
+
+
+E[( _w_ 1
+
+
+
+_⊤_ 2
+_z_ ) ( _w_ 2
+
+
+**918**
+
+**919**
+
+**920**
+
+**921**
+
+**922**
+
+
+**923**
+
+**924**
+
+**925**
+
+**926**
+
+**927**
+
+**928**
+
+
+**929**
+
+**930**
+
+**931**
+
+**932**
+
+**933**
+
+**934**
+
+
+**935**
+
+**936**
+
+**937**
+
+**938**
+
+**939**
+
+**940**
+
+
+**941**
+
+**942**
+
+**943**
+
+**944**
+
+**945**
+
+
+**946**
+
+**947**
+
+**948**
+
+**949**
+
+**950**
+
+**951**
+
+
+**952**
+
+**953**
+
+**954**
+
+**955**
+
+**956**
+
+**957**
+
+
+**958**
+
+**959**
+
+**960**
+
+**961**
+
+**962**
+
+**963**
+
+
+**964**
+
+**965**
+
+**966**
+
+**967**
+
+**968**
+
+
+**969**
+
+**970**
+
+**971**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Norm** ∆ **,B,C,D** **Conv-1D** **X,Z** **WikiText2** **C4**
+
+
+25.73 29.94
+
+✓ 24.76 29.02
+
+✓ 23.27 27.22
+
+✓ 25.24 29.09
+
+✓ 24.99 28.88
+
+✓ ✓ 22.51 27.00
+
+✓ ✓ 24.93 28.87
+
+✓ ✓ 25.31 29.43
+
+✓ ✓ 22.68 26.91
+
+✓ ✓ 22.97 26.41
+
+✓ ✓ 25.66 28.89
+
+✓ ✓ ✓ **21.92** **25.99**
+✓ ✓ ✓ 23.63 27,43
+✓ ✓ ✓ 24.89 29.04
+
+✓ ✓ ✓ 23.01 26.98
+
+✓ ✓ ✓ ✓ 23.73 28.19
+
+Table 7: The performance of W16A16H4 quantization for Mamba2-370M with different trainable
+parameters in the ESR.
+
+
+Mamba-2. It is worth noting that these pseudocodes are provided solely for illustrative purposes and
+do not represent actual implementations.
+
+
+9
+
+
+12
+
+
+18
+
+
+**972**
+
+**973**
+
+
+**974**
+
+**975**
+
+**976**
+
+**977**
+
+**978**
+
+**979**
+
+
+**980**
+
+**981**
+
+**982**
+
+**983**
+
+**984**
+
+**985**
+
+
+**986**
+
+**987**
+
+**988**
+
+**989**
+
+**990**
+
+
+**991**
+
+**992**
+
+**993**
+
+**994**
+
+**995**
+
+**996**
+
+
+**997**
+
+**998**
+
+**999**
+
+**1000**
+
+**1001**
+
+**1002**
+
+
+**1003**
+
+**1004**
+
+**1005**
+
+**1006**
+
+**1007**
+
+**1008**
+
+
+**1009**
+
+**1010**
+
+**1011**
+
+**1012**
+
+**1013**
+
+
+**1014**
+
+**1015**
+
+**1016**
+
+**1017**
+
+**1018**
+
+**1019**
+
+
+**1020**
+
+**1021**
+
+**1022**
+
+**1023**
+
+**1024**
+
+**1025**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+11
+
+
+15
+
+
+19
+
+

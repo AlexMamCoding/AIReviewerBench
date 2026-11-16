@@ -1,0 +1,3269 @@
+Published as a conference paper at ICLR 2025
+
+# U NCERTAINTY H ERDING : O NE A CTIVE L EARNING M ETHOD FOR A LL L ABEL B UDGETS
+
+
+
+**Wonho Bae**
+University of British Columbia & Borealis AI
+whbae@cs.ubc.ca
+
+
+**Gabriel L. Oliveira** _[∗]_
+
+Borealis AI
+
+gabriel.oliveira@borealisai.com
+
+
+A BSTRACT
+
+
+
+**Danica J. Sutherland** _[∗]_
+University of British Columbia & Amii
+dsuth@cs.ubc.ca
+
+
+
+Most active learning research has focused on methods which perform well when
+many labels are available, but can be dramatically worse than random selection
+when label budgets are small. Other methods have focused on the low-budget
+regime, but do poorly as label budgets increase. As the line between “low” and
+“high” budgets varies by problem, this is a serious issue in practice. We propose
+_uncertainty coverage_, an objective which generalizes a variety of low- and highbudget objectives, as well as natural, hyperparameter-light methods to smoothly
+interpolate between low- and high-budget regimes. We call greedy optimization of
+the estimate Uncertainty Herding; this simple method is computationally fast, and
+we prove that it nearly optimizes the distribution-level coverage. In experimental
+validation across a variety of active learning tasks, our proposal matches or beats
+state-of-the-art performance in essentially all cases; it is the only method of which
+we are aware that reliably works well in both low- and high-budget settings.
+
+
+1 I NTRODUCTION
+
+
+In active learning, rather than being provided a dataset of input-output pairs as in passive learning,
+a model strategically requests annotations for specific unlabeled inputs. The aim is to learn a good
+model while minimizing the number of required output annotations. This procedure is generally
+iterative: a model is initially trained on a small, labeled dataset, then selects the most “informative”
+data points from an unlabeled pool to annotate. This is particularly useful when labeling is expensive
+or time-consuming. For example, manual annotations of medical imaging by radiologists or pathologists may be especially time-consuming and costly. Measuring whether a compound interacts with
+a certain biological compound may require slow, high-accuracy chemical simulations or even lab
+experiments. Discovering a customer’s product preferences may require giving them many offers,
+which is slow, potentially expensive, and may produce a poor customer experience.
+
+
+The most popular line of work in active learning has used notions of uncertainty to measure how
+informative each candidate data point is expected to be, and selects data points for labeling to maximize that measure. Although these uncertainty-based approaches often work well in the experimental settings where they are evaluated, Hacohen et al. (2022); Yehuda et al. (2022) have shown that
+in low-budget regimes–where budget refers to the total number of labeled data points–they can be
+substantially worse than random selection, presumably because the model’s estimate of uncertainty
+is not yet reliable. To address this, they (and some others) have proposed methods that prioritize
+“representative” data points, often built on clustering methods such as _k_ -means. These methods can
+work substantially better in low-budget regimes, but themselves often saturate performance and do
+worse than uncertainty-based selection once budgets are large enough.
+
+
+In practice it is difficult to know whether a given budget is “high” or “low” for a particular problem;
+it greatly depends on the particular dataset and model architecture. Hacohen & Weinshall (2024)
+
+
+_∗_ These authors contributed equally.
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+proposed an algorithm, SelectAL, to select whether to use a high- or low-budget method. This approach, however, assumes discrete budget regimes when there is often not a clear boundary, and
+because of the form of the algorithm is also unable to consider uncertainty-based active learning
+measures directly. SelectAL also requires re-training models many times, which may be computationally infeasible, and requires a nontrivial amount of data holdout for validation, an issue when
+budgets are low. Perhaps most importantly, the algorithm appears quite sensitive to small, subtle
+decisions; our attempts at replication [1] gave extremely inconsistent and unreliable estimates of the
+regime, overall yielding worse performance than reported in the paper.
+
+
+This motivates the aim of finding a single active learning algorithm which can seamlessly adapt from
+low- to high-budget regimes. While there have been various hybrid methods combining representation and uncertainty, we find in practice that none of these methods work well in low-budget settings.
+We therefore propose an objective called _uncertainty coverage_, adding a notion of uncertainty to the
+“generalized coverage” of Bae et al. (2024) and its greedy optimizer MaxHerding. We call greedy
+optimization of the empirical estimate of the uncertainty coverage, which we prove nearly optimizes
+the true uncertainty coverage, Uncertainty Herding (UHerding).
+
+
+The uncertainty coverage agrees with the generalized coverage in one extreme of parameter setting,
+while agreeing with uncertainty measures in another. To naturally interpolate between those settings,
+we propose a simple method to adaptively and automatically adjust these parameters such that the
+objective moves itself from mostly representation-based to mostly uncertainty-based behavior. With
+this parameter adaptation scheme, we demonstrate that UHerding outperforms MaxHerding (and all
+other methods) in low-budget regimes, while also outperforming uncertainty sampling (and all other
+methods) in high-budget regimes, across several benchmark datasets (CIFAR-10 and -100, TinyImageNet, DomainNet, and ImageNet) in both standard supervised and transfer learning settings.
+Furthermore, we describe how several existing hybrid active learning methods are closely related to
+UHerding, and confirm that our parameter adaptation schemes also benefit existing hybrid methods.
+
+
+2 R ELATED W ORK AND B ACKGROUND
+
+
+The most common framework in active learning is pool-based active learning: at each step _t_ _∈_
+_{_ 1 _,_ 2 _, · · ·_ _, T_ _}_, a labeled set _L_ _t_ _⊆X_ is iteratively expanded by querying a set of new data points
+_S_ _t_ = _{_ **x** _b_ _}_ _[B]_ _b_ =1 _[t]_ [from an unlabeled pool of data points] _[ U]_ _[t]_ _[ ⊆X]_ [where] _[ X]_ [denotes the support set of the]
+
+data distribution of interest. A model is then trained on the new _L_ _t_ +1 . Usually, the most important
+component is determining which points to annotate.
+
+
+**Uncertainty-based** **Methods** “Myopic” methods that rely only on a current model’s predictions
+include entropy (Wang & Shang, 2014), margin Scheffer et al. (2001), confidence, and posterior
+probability (Lewis & Catlett, 1994; Lewis & Gale, 1994). In the Bayesian setting, BALD (Gal et al.,
+2017; Kirsch et al., 2019) uses mutual information between labels and model parameters. BAIT (Ash
+et al., 2021) tries to select data points that minimize Bayes risk. Instead of using a snapshot of a
+trained model, Kye et al. (2023) exploit uncertainties computed in the process of model training.
+
+
+Some models focus on “looking ahead” to predict how a data point will change the model. These
+include methods based on expected changes in model parameters (Settles, 2009; Settles et al., 2007;
+Ash et al., 2020), expected changes in model predictions (Freytag et al., 2014; K¨ading et al., 2016;
+2018), and expected error reduction (Roy & McCallum, 2001; Zhu et al., 2003; Guo & Greiner,
+2007). These approaches are primarily used with simple models like linear and Na¨ıve Bayes models.
+For deep models, a neural tangent kernel-based linearization (Mohamadi et al., 2022) can be used,
+though it offers limited improvement over uncertainty sampling relative to its computational cost.
+
+
+**Representation-based** **Methods** These methods select data points that represent (or cover) the
+data distribution. Traditional methods include _k_ -means (Xu et al., 2003), medoids (Aghaee et al.,
+2016) and medians (Voevodski et al., 2012). Hacohen et al. (2022) show that selecting representative
+points is particularly helpful in low-budget regimes, and propose Typiclust, which selects the “most
+typical” points in each cluster. Bıyık et al. (2019) utilize determinantal point processes instead.
+
+
+1 The authors have not publicly released code though indicated in private communication they plan to do so.
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+Another approach is to minimize distance between the labeled and unlabeled data distributions,
+whether kernel MMD (Chen et al., 2010), Wasserstein distance (Mahmood et al., 2022), or an estimate of the KL divergence tailored to transfer learning as in ActiveFT (Xie et al., 2023).
+
+
+Sener & Savarese (2018) convert the objective of active learning into maximum coverage, proposing
+greedy _k_ -center. Instead of finding the minimum radius to cover all data points, ProbCover (Yehuda
+et al., 2022) greedily select data points to cover the most data points with a fixed radius. While its
+performance is sensitive to the choice of radius (also difficult to set), MaxHerding (Bae et al., 2024)
+generalizes to a continuous notion of coverage, generalized coverage (or GCoverage), which is less
+sensitive to parameter choice. As we build directly on this method, we describe it in more detail.
+
+
+GCoverage is defined in terms of a function _k_ : _X_ _× X_ _×_ ( _X_ _→V_ ) _→_ R _≥_ 0, which computes a
+similarity between **x** and **x** _[′]_ based on a feature mapping _g_ : _X_ _→V_ . Bae et al. (2024) mostly use
+the Gaussian kernel [2] _k_ _σ_ ( **x** _,_ **x** _[′]_ ; _g_ ) = exp � _−∥g_ ( **x** ) _−_ _g_ ( **x** _[′]_ ) _∥_ [2] _/σ_ [2] [�] with _g_ based on self-supervised
+
+feature extractors such as SimCLR (Chen et al., 2020). The GCoverage and its estimator are
+
+
+
+C _k_ _σ_ ( _S_ ) := E **x**
+
+
+
+max
+� **x** _[′]_ _∈S_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [;] _[ g]_ [)]
+
+
+
+_≈_ [1]
+� _N_
+
+
+
+_N_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+�max **x** _[′]_ _∈S_ _[k]_ _[σ]_ [(] **[x]** _[n]_ _[,]_ **[ x]** _[′]_ [;] _[ g]_ [)] � =: C [�] _k_ _σ_ ( _S_ ) with **x** _n_ _∈U._ (1)
+
+
+
+˜
+MaxHerding greedily maximizes the estimated GCoverage: **x** _[∗]_ _∈_ arg max **x** ˜ _∈U_ C [�] _k_ _σ_ ( _L ∪{_ **x** _}_ ). This
+is a 1 _−_ [1] C [�] .
+
+
+
+�1 _−_ [1] _e_
+
+
+
+� approximation algorithm for optimizing the monotone submodular function C [�] _k_ _σ_ .
+
+
+
+**Hybrid Methods** These methods aim to select informative yet representative data points. Nguyen
+& Smeulders (2004); Donmez et al. (2007) use margin-based selection weighted by clustering
+scores. Settles & Craven (2008) weight uncertainty measures like entropy by cosine similarity. For
+neural networks, BADGE (Ash et al., 2020) uses _k_ -means++ on loss gradient space, while ALFAMix (Parvaneh et al., 2022) applies _k_ -means to uncertain points based on feature interpolation.
+
+
+Since uncertainty and representation-based active learning approaches behave differently in different
+budget regimes, SelectAL (Hacohen & Weinshall, 2024) and TCM (Doucet et al., 2024) provide
+methods to decide when to switch from low-budget to high-budget methods. TCM provides some
+insights for a transition point, but their insights are based on extensive experimentation, and hard to
+generalize to different settings. SelectAL was discussed in the previous section. In this work, we
+propose a more robust approach with minimal re-training, covering continuous budget regimes.
+
+
+**Clustering** **in** **active** **learning** _k_ -means is widely used in active learning to promote diversity in
+selection. BADGE, ALFA-Mix, and Typiclust, for example, use _k_ -means or variants.
+
+
+_k_ -means centroids, however, do not in general correspond to any available point, and thus other
+methods (such as Typiclust’s density criterion) must be used to choose a point from a cluster. It
+would be natural to instead enforce centroids to be data points, yielding _k_ -medoids. The common alternating update scheme similar to _k_ -means often leads to poor local optima (Schubert &
+Rousseeuw, 2021). The Partitioning Around Medoids (PAM) algorithm (Kaufman & Rousseeuw,
+2009; Schubert & Rousseeuw, 2019; Schubert & Lenssen, 2022) gives better clusters, but is much
+slower. MaxHerding selects points with essentially equivalent downstream performance as using the
+far more expensive Faster PAM algorithm (Schubert & Rousseeuw, 2021) for GCoverage.
+
+
+As we demonstrate empirically in Figure 8b, MaxHerding achieves significantly better performance
+than both _k_ -means and _k_ -means++ for active learning. Thus, in Section 3.4, we replace _k_ -means
+with MaxHerding for the theoretical analysis of some clustering-based active learning methods.
+
+
+3 M ETHOD
+
+
+We introduce a novel approach called Uncertainty Herding (UHerding), designed to “interpolate” between the state-of-the-art representation-based method MaxHerding and any choice of
+uncertainty-based method ( _e.g_ ., Margin), providing effectiveness across different budget regimes.
+
+
+2 Although we call the function _k_ _σ_ and use the term “kernel,” it is not generally necessary that the function
+be positive semi-definite as in kernel methods, nor that it integrate to 1 as in kernel density estimation.
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+5.00
+
+
+4.75
+
+
+4.50
+
+
+4.25
+
+
+4.00
+
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+
+(a) Comparison of ProbCover, GCoverage, and UCoverage.
+
+
+
+(b) Temperature _τ_, lengthscale _σ_ .
+
+
+
+Figure 1: Left: illustration of coverages (Section 3.1). Right: parameter adaptation (Section 3.2).
+
+
+3.1 U NCERTAINTY C OVERAGE
+
+
+We first define a measure of how much uncertainty a set of data points covers.
+
+**Definition** **1.** For any subset _S_ _⊂X_, a nonnegative-valued function _k_ _σ_ [3], and nonnegative-valued
+uncertainty function _U_, _uncertainty coverage_ (UCoverage) is defined and empirically estimated as
+
+
+
+_≈_ [1]
+� _N_
+
+
+
+UC _k_ _σ_ ( _S_ ) = E **x**
+
+
+
+_U_ ( **x** ; _f_ ) max
+� **x** _[′]_ _∈S_
+
+
+
+**x** _[′]_ _∈S_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [;] _[ g]_ [)]
+
+
+
+_N_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_U_ ( **x** _n_ ; _f_ ) max
+
+
+
+) max **x** _[′]_ _∈S_ _[k]_ _[σ]_ [(] **[x]** _[n]_ _[,]_ **[ x]** _[′]_ [;] _[ g]_ [) =][ �] UC _k_ _σ_ ( _S_ ) _._
+
+
+
+Here, the uncertainty function _U_ is based on a model _f_ which is updated as the model trains, while
+_k_ _σ_ uses a fixed feature extractor _g_ . UCoverage weights the GCoverage of (1) with a choice of
+uncertainty measure _U_ ( **x** ; _f_ ); choosing _U_ ( **x** ; _f_ ) = 1 immediately recovers GCoverage.
+
+
+In Figure 1a, we visualize differences in assessing coverage. ProbCover (left) treats all data points
+within a _σ_ -radius ball around selected points equally, assigning uniform weight to each. GCover
+(middle) introduces a smooth proximity measure by applying a kernel function, such as the RBF kernel, to weigh nearby points more effectively. UCover (right) additionally incorporates uncertainty.
+The green circles represent uncertainty, with their size proportional to each point’s uncertainty. Ultimately, UCover evaluates how well the selected data points account for uncertainty across the space.
+
+
+We now show UC [�] _k_ _σ_ is a good estimator of UC _k_ _σ_ . All proofs are in Appendix A.
+
+**Theorem 2.** _Let U_ ( **x** ; _f_ ) _∈_ [0 _, U_ max ] _, k_ _σ_ ( **x** _,_ **x** _[′]_ ; _g_ ) = _k_ [˜] _σ_ ( _g_ ( **x** ) _, g_ ( **x** _[′]_ )) _∈_ [0 _,_ 1] _, {g_ ( **x** ) : **x** _∈U}_ _⊆_
+
+
+
+_{_ **t** _∈_ R _[d]_ : _∥_ **t** _∥≤_ _R},_ _and_
+
+
+
+˜ _′_ ˜ _′′_ _′_ _′′_
+_k_ _σ_ ( **t** _,_ **t** ) _−_ _k_ _σ_ ( **t** _,_ **t** ) _≤_ _L_ _σ_ _∥_ **t** _−_ **t** _∥._ _Let_ _L_ _⊆X_ _be_ _arbitrary_ _and_
+��� ���
+
+
+
+_fixed._ _Assume B/N_ _<_ 16 _R_ [2] _._ _Then, with probability at least_ 1 _−_ _δ over the choice of the N_ _iid data_
+_points in U_ _⊆X_ _used to estimate_ UC [�] _k_ _σ_ _,_ all _size-B sets S_ _(not only subsets of_ _U) have low error:_
+
+
+
+�
+
+
+
+8 _L_ _σ_ + [1] 2
+
+�
+
+
+
++ [2]
+� _B_
+
+
+
+�
+UC _k_ _σ_ ( _L ∪S_ ) _−_ UC _k_ _σ_ ( _L ∪S_ )
+���
+
+
+
+_B_
+� _N_
+
+
+
+sup
+_S⊆X_
+_|S|_ = _B_
+
+
+
+_≤_ _U_ max
+���
+
+
+
+_d_ log
+
+
+
+_R_ [2] _[ N]_
+� _B_
+
+
+
+
+[2] [2]
+
+_B_ [log] _δ_
+
+
+
+_δ_
+
+
+
+�
+
+
+
+_._
+
+
+
+Since typically _B_ _≪_ _N_ – we query up to perhaps a few hundred points at a time, out of a dataset of at
+least tens of thousands but perhaps millions – even optimizing our noisy estimate of the uncertainty
+coverage does not introduce substantial error. [4] If _U_ is given by the margin between probabilistic
+predictions, then _U_ max _≤_ 1; other notions can also be easily bounded. Assuming _k_ _σ_ _≤_ 1 is for
+convenience, but a different upper bound can simply be absorbed into _U_ max . The bound is indeed
+1 for the Gaussian kernel on _g_ used by Bae et al. (2024) (as well as by us); this kernel also has
+
+_L_ _σ_ = � 2 _e_ _[·]_ _σ_ [1] [.] [The kernel which corresponds to the probability coverage of Yehuda et al. (2022),]
+
+however, is not Lipschitz, suggesting why it is so sensitive to _σ_ . Self-supervised representations in
+_g_ are often normalized to _R_ = 1, and usually have _d_ at most a few hundred.
+
+
+
+_L_ _σ_ =
+
+
+
+2 [1]
+� _e_ _[·]_ _σ_
+
+
+
+3 _′_ _′_
+4 _k_ It is worth emphasizing that, although Bae et al. (2024) mentioned a simple Hoeffding bound for _σ_ ( **x** _,_ **x** ; _g_ ) is in the form of _ψ_ (( _g_ ( **x** ) _−_ _g_ ( **x** )) _/σ_ ) _∈_ [0 _,_ 1] for some function _ψ_ and a feature mappingC� _k_ _σ_, this _g_ .
+bound only applies to fixed _S_ _independent of U_ – while in reality _S_ _⊆U_ . Ignoring this problem and taking a
+
+
+
+union bound over all � _NB_
+
+
+
+� subsets of _U_ would yield a uniform convergence bound of _U_ max
+
+
+
+1 _N_
+~~�~~ 2 _N_ [log] �� _B_
+
+
+
+� 2 _δ_ � _≤_
+
+
+
+_U_ max
+
+
+
+~~�~~ 2 _BN_ �log
+
+
+
+� _e_ _[N]_ _B_
+
+
+
+_B_
+
+
+
+� + _B_ [1]
+
+
+
+�. The rate of Theorem 2 is very similar, with the advantage of being correct.
+
+
+4
+
+
+
+
+[1] [2]
+
+_B_ [log] _δ_
+
+
+
+_δ_
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Algorithm 1:** Uncertainty herding with parameter adaptation
+**Input:** Initial labeled set _L_ 0, Initial unlabeled set _U_ 0, a set of temperatures _T_, the number of
+
+iterations T, a set of query budgets _{B_ _t_ _}_ _t_ _[T]_ =0 _[ −]_ [1] [, a classifier] _[ f]_ [, and a feature extractor] _[ g]_
+
+**1** **for** _t ∈_ [0 _,_ 1 _, · · ·_ _, T_ _−_ 1] **do**
+// Parameter adaptation
+
+
+_̸_
+
+
+_̸_
+
+
+
+**2** Compute _τ_ _[∗]_ = arg min _τ_ _∈T_ ECE( _f_ _[L]_ _t_ [train]
+
+
+_̸_
+
+
+_̸_
+
+
+
+_t_ _, L_ [val] _t_
+
+
+_̸_
+
+
+_̸_
+
+
+
+
+[val] _t_ [)][ where] _[ L]_ [train] _t_
+
+
+_̸_
+
+
+_̸_
+
+
+
+
+[train] _t_ and _L_ [val] _t_
+
+
+_̸_
+
+
+_̸_
+
+
+
+Compute _τ_ _[∗]_ = arg min _τ_ _∈T_ ECE( _f_ _t_ _, L_ _t_ [)][ where] _[ L]_ _t_ and _L_ _t_ are random split from
+
+_L_ _t_, and _f_ _[L]_ _t_ [train] refers to a classifier _f_ trained on _L_ [train] _t_
+
+
+_̸_
+
+
+_̸_
+
+
+
+_t_ refers to a classifier _f_ trained on _L_ [train] _t_
+
+
+_̸_
+
+
+_̸_
+
+
+
+_t_
+
+
+_̸_
+
+
+_̸_
+
+
+
+**3** Compute **k** _∈_ R _[|U]_ _[t]_ _[|]_ with **k** _n_ = max **x** _′_ _∈L_ _t_ _k_ _σ_ _∗_ ( **x** _n_ _,_ **x** _[′]_ ) for _σ_ _[∗]_ = min **u** _,_ **v** _∈L_ _t_ _,_ **u** _̸_ = **v** _D_ ( **u** _,_ **v** ; _g_ )
+// Greedy selection based on the uncertainty coverage
+
+**4** **for** _b ∈_ [1 _,_ 2 _, · · ·_ _, B_ _t_ ] **do**
+
+
+_̸_
+
+
+
+_̸_
+
+
+� _Nn_ =1 _[U]_ [(] _[x]_ _[n]_ [;] _[ f]_ _[τ]_ _[ ∗]_ [)] _[ ·]_ [ max(] _[k]_ _[σ]_ _[∗]_ [(] **[x]** _[n]_ _[,]_ [ ˜] **[x]** [)] _[ −]_ **[k]** _[n]_ _[,]_ [ 0)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+**5** Select **x** _[∗]_ _b_ [= arg max] **x** ˜ _∈U_
+
+
+_̸_
+
+
+
+_̸_
+
+
+1
+
+_N_
+
+
+_̸_
+
+
+
+_̸_
+
+
+**6** Update **k** _n_ _←_ max( _k_ _σ_ _∗_ ( **x** _n_ _,_ **x** _[∗]_ _b_ [)] _[,]_ **[ k]** _[n]_ [)] _[,]_ _[∀][n][ ∈|U]_ _[t]_ _[|]_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_[∗]_ _b_ _[}]_ _[B]_ _b_ _[t]_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_[∗]_ _b_ _[}]_ _[B]_ _b_ _[t]_
+
+
+_̸_
+
+
+
+_̸_
+
+
+**7** Update _L_ _t_ +1 _←L_ _t_ _∪{_ **x** _[∗]_ _b_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_b_ =1 _[t]_ [and] _[ U]_ _[t]_ [+1] _[←U]_ _[t]_ _[ \ {]_ **[x]** _[∗]_ _b_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_b_ =1
+
+
+_̸_
+
+
+
+_̸_
+
+
+3.2 P ARAMETER A DAPTATION
+
+
+We wish to choose parameters of UCoverage such that it smoothly changes from behaving like
+generalized coverage in low-budget regimes to behaving like uncertainty in high-budget regimes.
+
+
+**Handling the low-budget case: calibration** When _|S|_ is small, we would like to roughly replicate
+GCoverage. We can do this by making our uncertainty function constant:
+
+_proaches the estimated GCoverage_ **Proposition** **3.** _If_ _∀_ **x** _∈U, U_ ( **x** ; _f_ C [�] ) _k_ _→_ _σ_ ( _Sc_ ) _, up to a constant.where_ _c_ _≥_ 0 _,_ _the_ _estimated_ _UCoverage_ UC [�] _k_ _σ_ ( _S_ ) _ap-_
+
+
+When _|L|_ is very small, our model _f_ is bad. Models with poor predictive power will generally
+have near-constant uncertainty if they are well- _calibrated_ . We thus encourage calibration primarily
+through temperature scaling, a simple but effective post-hoc calibration method (Guo et al., 2017):
+
+
+_̸_
+
+
+
+_̸_
+
+
+1. Split _L_ _t_ into _L_ [train] _t_ and _L_ [val] _t_
+
+
+_̸_
+
+
+
+_̸_
+
+
+[val] _t_ [, and train a model] _[ f]_ [on] _[ L]_ [train] _t_
+
+
+_̸_
+
+
+
+_̸_
+
+
+[train] _t_, obtaining _f_ _[L]_ _t_ [train]
+
+
+_̸_
+
+
+
+_̸_
+
+
+_t_ _t_ _t_ [on] _t_ _t_ .
+
+2. Choose _τ_ _[∗]_ among some candidate set _T_ to minimize the expected calibration error (ECE) [5]
+(Naeini et al., 2015) of the temperature-scaled predictions _f_ ( **x** ) _/τ_ on _L_ [val] _t_ [.] [where] _[ f]_ [(] **[x]** [)] _[∈]_
+
+R _[K]_ denotes a logit vector with _K_ being the number of classes.
+3. Compute uncertainties with _τ_ _[∗]_ -scaled softmax: log ˆ _p_ _τ_ _∗_ ( **x** ) _∝_ _f_ _τ_ _∗_ ( **x** ) := _f_ ( **x** ) _/τ_ _[∗]_ .
+
+
+_̸_
+
+
+
+_̸_
+
+
+The selected temperatures _τ_ _[∗]_ are generally large when _|L|_ is small and so _f_ has poor predictions,
+which makes _U_ ( **x** ; _f_ ) close to constant. As _|L|_ increases and _f_ ’s predictions improve, _τ_ _[∗]_ decreases
+(see Figure 1b, left panel), making uncertainty values more distinct.
+
+
+_̸_
+
+
+
+_̸_
+
+
+**Handling the high-budget case:** **decreasing** _σ_ As _|L|_ increases, the effect of a single new data
+point on the trained model tends to become more “semantically local,” implying it is reasonable to
+treat points as “covering” only closer and closer points in _g_ space by decreasing the radius _σ_ . As a
+heuristic, we choose the radius to be the minimum distance between data points in the labeled set _L_ :
+_σ_ _[∗]_ = min **u** _,_ **v** _∈L_ _t_ _,_ **u** _̸_ = **v** _∥g_ ( **u** ) _−_ _g_ ( **v** ) _∥_ . Since _U_ is bounded, as _|L|_ grows we have that _σ_ _[∗]_ _→_ 0 (see
+Figure 1b, right panel); thus Proposition 4 eventually applies, becoming uncertainty-based selection.
+**Proposition** **4.** _Suppose_ _k_ _σ_ ( **x** _,_ **x** _[′]_ ; _g_ ) = _ψ_ �( _g_ ( **x** ) _−_ _g_ ( **x** _[′]_ )) _/σ_ � _for_ _a_ _fixed_ _g_ : _X_ _→_ R _[d]_ _which_
+
+
+
+_̸_
+
+
+_̸_
+
+**Proposition** **4.** _Suppose_ _k_ _σ_ ( **x** _,_ **x** _[′]_ ; _g_ ) = _ψ_ �( _g_ ( **x** ) _−_ _g_ ( **x** _[′]_ )) _/σ_ � _for_ _a_ _fixed_ _g_ : _X_ _→_ R _[d]_ _which_
+
+_is_ _injective_ _on_ _U_ _and_ _a_ _function_ _ψ_ : R _[d]_ _→_ [0 _,_ 1] _with_ _ψ_ (0) = 1 _and_ _for_ _all_ _t_ _∈_ R _[d]_ _with_
+_∥t∥_ = 1 _,_ lim _a→∞_ _ψ_ ( _at_ ) = 0 _._ _If σ_ _→_ 0 _, the estimated uncertainty coverage_ UC [�] _k_ _σ_ ( _S_ ) _approaches_
+� _|S|s_ =1 _[U]_ [(] **[x]** _[s]_ [;] _[ f]_ [)] _[, up to a constant.]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+�( _g_ ( **x** ) _−_ _g_ ( **x** _[′]_ )) _/σ_
+
+
+
+_̸_
+
+
+_̸_
+
+
+As we shall see in Section 4.4, UCoverage with fixed _τ_ and _σ_ is not robust across budget levels,
+performing worse than MaxHerding in low-budget and worse than Margin in high-budget regimes.
+With our adaption techniques, however, UCoverage outperforms competitors across label budgets.
+
+
+5 ECE( _f, D_ ) = _|D|_ 1 � _Mm_ =1 _[|][B]_ _[m]_ _[| · |]_ [Acc][(] _[B]_ _[m]_ _[, f]_ [)] _[ −]_ [Conf][(] _[B]_ _[m]_ _[, f]_ [)] _[|]_ [measures] [the] [difference] [between] [actual]
+
+outcomes (Acc) and confidence (Conf) for a model _f_ and dataset _D_ . _B_ _m_ is a set of samples falling in bin _m_ .
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+(a) Margin
+
+
+
+(b) MaxHerding
+
+
+
+(c) UHerding
+
+
+
+Figure 2: Comparison of Margin, MaxHerding and proposed UHerding on half-moon toy data.
+
+
+3.3 U NCERTAINTY H ERDING
+
+
+To obtain an actual active learning method, we still need an algorithm to maximize UC [�] _k_ _σ_ . We could
+select a batch by finding _S_ [¯] _∈_ arg max _S⊆U_ _,|S|_ = _B_ UC [�] _k_ _σ_ ( _L ∪S_ ). This is equivalent to the weighted
+kernel _k_ -medoids objective, with weights determined by uncertainty _U_ ( **x** ; _f_ ); thus, we could use
+Partitioning Around Medoids (PAM) (Kaufman & Rousseeuw, 2009) to try to find _S_ [¯] .
+
+
+Bae et al. (2024), however, observed that even with a highly optimized implementation, this algorithm is much slower to optimize GCoverage than greedy methods, with little improvement in
+active learning performance. We thus focus on greedy selection, which we call Uncertainty Herding
+(UHerding) by analogy to MaxHerding (itself an analogy to kernel herding, Chen et al., 2010).
+
+**Definition 5** (Uncertainty Herding) **.** To greedily add a single data point to a set _L_ _[′]_ = _L ∪S_, select
+
+
+
+�
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_U_ ( **x** _n_ ; _f_ _τ_ ) _·_ **x** _[′]_ _∈L_ max _[′]_ _∪{_ **x** ˜ _}_ _[k]_ _[σ]_ [(] **[x]** _[n]_ _[,]_ **[ x]** _[′]_ [;] _[ g]_ [)]
+
+
+
+**x** _[∗]_ _∈_ arg max **x** ˜ _∈U_
+
+
+
+UC� _k_ _σ_ ( _L_ _[′]_ _∪{_ **x** ˜ _}_ ) = arg max
+
+
+
+**x** ˜ _∈U_
+
+
+
+_._ (2)
+
+
+
+1
+
+_N_
+�
+
+
+
+UHerding selects a new batch _S_ of size _|S|_ by picking one point at a time to add to _L_ _[′]_ .
+
+
+UHerding improves uncertainty measures by accounting for both the uncertainty of a selected point
+and its influence on reducing nearby uncertainty. It improves on MaxHerding by incorporating
+uncertainty, putting less weight on covering already-certain points.
+
+**Corollary 6.** _In the setting of Theorem 2, let_ _S_ [ˆ] _⊆U_ _be the result of UHerding for B steps to add to_
+_L, and_ UC _[∗]_ = max _S⊆U_ _,|S|_ = _B_ UC _k_ _σ_ ( _L ∪S_ ) _the optimal coverage obtainable among U._ _Then_
+
+
+
+�
+
+
+
+2 _−_ [1] _U_ max
+� _e_ �
+
+
+
+_B_
+� _N_
+
+
+
++ [2]
+� _B_
+
+
+
+UC _[∗]_ _−_
+�
+
+
+
+�
+
+
+
+UC _k_ _σ_ ( _L ∪_ _S_ [ˆ] ) _≥_
+
+
+
+1 _−_ [1]
+� _e_
+
+
+
+8 _L_ _σ_ + [1] 2
+
+
+
+_d_ log
+
+
+
+_R_ [2] _[ N]_
+� _B_
+
+
+
+
+[2] [2]
+
+_B_ [log] _δ_
+
+
+
+_δ_
+
+
+
+_._
+
+�
+
+
+
+Figure 2 visually compares the next selected data points (in red) by Margin, MaxHerding, and
+# UHerding (using Margin uncertainty) on a two-class half-moon dataset represented by ◦ and △ .
+
+A logistic regression model with fifth-order polynomial features is trained at each iteration, with
+the decision boundary after training on 12 previously selected points (in green) shown as dashed
+lines. As expected, Margin selects points near the decision boundary, which can lead to suboptimal
+models if the predicted boundary deviates from the true one. MaxHerding selects the most representative points based on prior selections but ignores model predictions; this gives quick generalization
+with few labeled points, but performance saturates over time as it neglects points near the boundary. UHerding balances these approaches by initially selecting representative points and gradually
+focusing on uncertain points near the boundary, improving performance over time.
+
+
+3.4 C ONNECTION TO H YBRID M ETHODS
+
+
+UHerding is closely connected to existing hybrid active learning methods. As mentioned in Section 2, we replace _k_ -means and _k_ -means++ in various algorithms with greedy kernel _k_ -medoids
+(MaxHerding) to simplify our arguments; this does not harm their effectiveness. We also apply a
+self-supervised feature extractor _g_ instead of a feature extractor from a classifier _f_, since feature
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+embeddings from _g_ are more informative when _f_ is trained on a small labeled set. Finally, we often
+assume that _k_ _σ_ is in fact a positive-definite (RKHS) kernel; this is true for the kernels we use.
+**Proposition 7** (Weighted _k_ -means of Zhdanov 2019) **.** _Define an uncertainty measure U_ ( **x** ; _f_ ) _from_
+_another uncertainty measure U_ ( **x** ; _f_ ) _as U_ ( **x** ; _f_ ) := _U_ _[′]_ ( **x** ; _f_ ) _·_ 1 [ _U_ _[′]_ (˜ **x** ; _f_ ) _≥_ _ν_ ] _, where ν_ _≥_ 0 _satis-_
+_fies_ [�] _[N]_ _n_ =1 [1] [[] _[U]_ _[ ′]_ [(] **[x]** _[n]_ [;] _[ f]_ [)] _[ ≥]_ _[ν]_ [] =] _[ M]_ _[, a pre-defined number.]_ _[Then weighted][ k][-means with uncertainty]_
+
+_U_ _[′]_ _, changed to use greedy kernel k-medoids, is UHerding with uncertainty U_ _and the same kernel._
+
+
+As we shall see in Section 4, UHerding significantly outperforms weighted _k_ -means, indicating that
+it is crucial to (a) convert _k_ -means into MaxHerding and (b) apply parameter adaptation.
+
+ˆ
+**Proposition 8** (ALFA-Mix of Parvaneh et al. 2022) **.** _Let_ _y_ ( _·_ ; _f_ ) _be the predicted label of an input_
+_under f_ _._ _Define an uncertainty measure_
+
+
+_⃗_
+
+
+
+_U_ ( **x** ; _f_ ) := 1
+
+
+_⃗_
+
+
+
+� _∃_ _class j_ _s.t._ _y_ ˆ� _α_ _j_ ( **x** ) _g_ ( **x** ) + (1 _−_ _α_ _j_ ( **x** )) ¯ _g_ _j_ ; _f_
+
+
+_⃗_
+
+
+
+ˆ
+� = _y_ ( _g_ ( **x** ); _f_ )� (3)
+
+
+_⃗_
+
+
+
+ˆ
+� = _y_ ( _g_ ( **x** ); _f_ )
+
+
+_⃗_
+
+
+
+_where_ ¯ _g_ _[j]_ _is the mean of feature representations belonging to class j_ _and α_ _j_ ( **x** ) _∈_ [0 _,_ 1) _is the same_
+_parameter as determined by ALFA-Mix._ _Then ALFA-Mix, with clustering replaced by greedy kernel_
+_k-medoids, is UHerding with uncertainty U_ _and the same kernel._
+
+
+The equivalence of weighted _k_ -means and ALFA-Mix to UHerding with the right choice of uncertainty measure implies that Propositions 3 and 4 also apply to them. There is a weaker connection to
+BADGE; UHerding and BADGE are not equivalent with any choice of uncertainty measure. However, a variant of BADGE with greedy kernel _k_ -medoids uses the kernel,
+
+_h_ ( **x** _n_ _,_ **x** _[′]_ ) = 2 _⟨q_ ( **x** _n_ ) _, q_ ( **x** _[′]_ ) _⟩k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _−∥q_ ( **x** _n_ ) _∥_ [2] 2 _[k]_ _[σ]_ [(] **[x]** _[n]_ _[,]_ **[ x]** _[n]_ [;] _[ g]_ [)] _[ −∥][q]_ [(] **[x]** _[′]_ [)] _[∥]_ [2] 2 _[k]_ _[σ]_ [(] **[x]** _[′]_ _[,]_ **[ x]** _[′]_ [;] _[ g]_ [)] [(4)]
+
+
+where _q_ ( **x** ) = _y_ ˆ( **x** ; _f_ ) _−_ _p_ ˆ( **x** ; _f_ ) with _f_ being a classifier. This does satisfy the following statement,
+showing properties similar to Propositions 3 and 4 hold.
+
+**Proposition** **9** (BADGE, Ash et al., 2020) **.** _If_ _∀_ **x** _∈U,_ _p_ ˆ( **x** ; _f_ ) _→_ _K_ 1 _⃗_ [1] _[,]_ _[then]_ _[this]_ _[BADGE]_ _[ap-]_
+_proaches_ _a_ _slightly_ _modified_ _MaxHerding:_ � 1 [ˆ _y_ ( **x** _n_ ; _f_ ) = _y_ ˆ( **x** _[′]_ ; _f_ )] _−_ [1] � _k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _instead_ _of_
+
+
+
+_⃗_
+
+
+� 1 [ˆ _y_ ( **x** _n_ ; _f_ ) = _y_ ˆ( **x** _[′]_ ; _f_ )] _−_ _K_ [1]
+
+
+
+_⃗_
+
+_proaches_ _a_ _slightly_ _modified_ _MaxHerding:_ � 1 [ˆ _y_ ( **x** _n_ ; _f_ ) = _y_ ˆ( **x** _[′]_ ; _f_ )] _−_ _K_ [1] � _k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _instead_ _of_
+
+_k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _._ _If σ_ _→_ 0 _, it approaches to the uncertainty-based method where uncertainty is defined_
+
+ˆ ˆ
+_as, U_ _[′′]_ (˜ **x** ) := min **x** _′_ _∈L∪{_ **x** ˜ _}_ _∥y_ ( **x** _[′]_ ; _f_ ) _−_ _p_ ( **x** _[′]_ ; _f_ ) _∥_ [2] 2 _[.]_
+
+
+Using the parameter adaptation, hybrid methods can also smoothly interpolate between MaxHerding
+and uncertainty; Figure 6b shows this improves BADGE. Although selecting data points maximizing
+_U_ _[′′]_ (˜ **x** ) is somewhat counter-intuitive, lowering _σ_ still helps as it does not go too close to 0.
+
+
+4 E XPERIMENTS
+
+
+In this section, we assess the robustness of the proposed UHerding against existing active learning
+methods for standard supervised learning (Sections 4.1 and 4.2) and transfer learning (Section 4.3)
+across several benchmark datasets: CIFAR10 (Krizhevsky, 2009), CIFAR100 (Krizhevsky et al.),
+TinyImageNet (mnmoustafa, 2017), ImageNet (Deng et al., 2009), and DomainNet (Peng et al.,
+2019). Section 4.4 gives ablation studies to see how each component of UHerding contributes.
+
+
+**Active** **learning** **methods** We compare with several active learning methods listed below. We
+exclude ProbCover; its generalization MaxHerding reliably outperforms it (Bae et al., 2024).
+
+
+_Random_ Uniformly select random _B_ data points from _U_ .
+
+
+˜
+_Confidence_ Iteratively select **x** _[∗]_ _∈_ arg min **x** ˜ _∈U_ _p_ 1 ( _y|_ **x** ), with _p_ 1 the highest predicted probability.
+
+
+˜ ˜
+_Margin (Scheffer et al., 2001)_ Iteratively select _x_ _[∗]_ = arg min **x** ˜ _∈U_ _p_ 1 ( _y|_ **x** ) _−_ _p_ 2 ( _y|_ **x** ), where _p_ 2 is
+the second-highest predicted probability.
+
+
+˜
+_Entropy (Wang & Shang, 2014)_ Iteratively select **x** _[∗]_ = arg max **x** ˜ _∈U_ H(ˆ _y_ (˜ **x** ) _|_ **x** ), where H( _·_ ) is
+the Shannon entropy.
+
+
+_Weighted Entropy (Zhdanov, 2019)_ Select data points closest to the centroids of weighted _k_ -means
+using unlabeled data points with high enough margins (as in Margin selection above).
+
+
+_BADGE (Ash et al., 2020)_ Select points with the _k_ -means++ initialization algorithm using gradient
+embeddings w.r.t. the weights of the last layer.
+
+
+7
+
+
+
+_⃗_
+
+
+2 _[.]_
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+2
+
+
+4
+
+
+
+
+
+
+
+
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|Col14|Col15|Col16|Col17|Col18|Col19|Col20|Col21|Col22|Col23|Col24|Col25|Col26|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|8<br>10<br>MaxHerding<br>Mar.<br>Ent.<br>Conf.<br>UHerding Mar.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|6<br>8<br>UHerding Ent.<br>UHerding Conf.|
+|||||||0<br>2<br>4<br>6||||||||||0<br>2<br>4||||||||||
+|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|20<br>40<br>60<br>80<br>100<br>Low-Budget<br>200<br>300<br>400<br>500<br>600<br>700<br>800<br>900<br>1k<br>Mid-Budget<br>4<br>2|
+
+
+
+Figure 3: UHerding versus MaxHerding and uncertainty, with different uncertainty measures. Mean
+and standard deviation of 5 runs of the difference between a method and Random selection.
+
+
+_ALFA-Mix (Parvaneh et al., 2022)_ Select data points closest to the centroids of _k_ -means only using
+uncertain unlabeled data points, based on feature interpolation.
+
+
+_ActiveFT (Xie et al., 2023)_ Select data points close to parameterized “centeroids,” learned by minimizing KL between the unlabeled set and selected set, along with diversity regularization.
+
+
+_Typiclust (Hacohen et al., 2022)_ Run a clustering algorithm, _e.g_ ., _k_ -means. For each cluster, select
+a point with the highest “typicality” using _m_ -Nearest Neighbors.
+
+_Coreset (Sener & Savarese, 2018)_ ˜ Iteratively select points with the _k_ -Center-Greedy algorithm:
+**x** _[∗]_ = arg max **x** ˜ _∈U_ min **x** _[′]_ _∈L_ _∥_ **x** _−_ **x** _[′]_ _∥_ 2 .
+
+
+_MaxHerding (Bae et al., 2024)_ Iteratively select points to maximize the generalized coverage (1).
+
+
+**Implementation** We always re-initialize models (cold-start), randomly or from pre-trained parameters, after each round of acquisition, rather than warm-starting from the previous model (Ash &
+Adams, 2020). We manually categorize the budget regimes into low, mid, and high for supervised
+learning, and low and high for transfer learning tasks. Representation-based methods win in lowbudget regimes, while uncertainty-based begin to catch up in mid-budget, and win in high-budget.
+
+
+4.1 UH ERDING I NTERPOLATES, AND THE U NCERTAINTY M EASURE D OESN ’ T M ATTER
+
+
+We first aim to verify that UHerding effectively interpolates between MaxHerding and uncertainty
+measures across budget regimes. We train a randomly-initialized ResNet18 (He et al., 2016) on CIFAR10 using 5 random seeds, gradually increasing the size of the labeled set, as shown in Figure 3.
+We consider UHerding based on Margin (Mar.), Entropy (Ent.), and Confidence (Conf.). The y-axis
+of Figure 3 represents ∆Acc, indicating the performance difference relative to Random selection.
+
+
+UHerding performs slightly better or comparably to MaxHerding in the low-budget regime, with
+a growing performance gap in the mid-budget regime, and substantial improvements in the highbudget regime. The opposite is true with uncertainty measures: UHerding is substantially better
+with low budgets, while they eventually catch up and tie UHerding with high budgets.
+
+
+The choice of uncertainty measure has little impact on performance. We thus only use Margin as
+the UHerding uncertainty measure in the future unless otherwise specified.
+
+
+4.2 C OMPARISON WITH S TATE OF THE A RT
+
+
+We now compare UHerding with state-of-the-art active learning methods, particularly hybrids, to
+assess their robustness across different budget regimes. Figure 4 compares CIFAR100 and TinyImagenet, using 3 runs of a randomly initialized ResNet18; CIFAR10 results are in Appendix B.
+
+
+Overall trends are similar to before: representation-based methods are good with low budgets but
+lose as the budget increases; uncertainty-based and hybrid methods are largely the opposite. UHerding with Margin uncertainty (UHerding Mar.) wins convincingly: no competitor ever outperforms
+UHerding, and for each competitor there is some budget where UHerding wins substantially.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+10
+
+
+5
+
+
+0
+
+
+5
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 5: Comparison on CIFAR100 and DomainNet for transfer learning tasks.
+
+
+4.3 C OMPARISON FOR T RANSFER L EARNING T ASKS
+
+
+Fine-tuning foundation models to new tasks or datasets is of increasing importance. Inspired by
+ActiveFT (Xie et al., 2023), we compare UHerding to leading approaches for active transfer learning.
+
+
+We use DeiT (Touvron et al., 2021) pre-trained on ImageNet (Deng et al., 2009), following Parvaneh et al. (2022); Xie et al. (2023). We fine-tune the entire model, using DeiT Small for CIFAR100 and DeiT Base for DomainNet. Figure 5 compares UHerding with various active learning
+methods, including ActiveFT, which consistently underperforms the other methods likely due to its
+design being optimized for single-iteration data selection. On CIFAR100, UHerding is comparable
+to representation-based methods in the low-budget regime but surpasses them by about 2% in the
+high-budget; it substantially outperforms uncertainty and hybrid methods in the low-budget regime
+and ties or wins with high-budgets. On DomainNet, UHerding outperforms MaxHerding by 1 _._ 5–
+2% even in the low-budget. Compared to the best-performing hybrid method ALFA-Mix, UHerding
+wins by up to 13% with low budgets and performs similarly with high budgets.
+
+
+It is also common to fine-tune only the last few layers, especially in meta-learning (Wang et al., 2019;
+Chen et al., 2019; Goldblum et al., 2020) and self-supervised learning (Chen et al., 2020; Caron et al.,
+2021). Similarly to Bae et al. (2024), we use DINO (Caron et al., 2021) features fixed through fine
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Col1|Margin|Col3|ALFA-Mix Typiclust MaxHerding|Col5|Col6|Col7|Col8|Col9|Col10|
+|---|---|---|---|---|---|---|---|---|---|
+||Margin<br>BADGE|Margin<br>BADGE|4<br>ALFA-Mix<br>Weighted k-Means<br>Typiclust<br>ActiveFT<br>MaxHerding<br>UHerding Ma|4<br>ALFA-Mix<br>Weighted k-Means<br>Typiclust<br>ActiveFT<br>MaxHerding<br>UHerding Ma|4<br>ALFA-Mix<br>Weighted k-Means<br>Typiclust<br>ActiveFT<br>MaxHerding<br>UHerding Ma|4<br>ALFA-Mix<br>Weighted k-Means<br>Typiclust<br>ActiveFT<br>MaxHerding<br>UHerding Ma|4<br>ALFA-Mix<br>Weighted k-Means<br>Typiclust<br>ActiveFT<br>MaxHerding<br>UHerding Ma|4<br>ALFA-Mix<br>Weighted k-Means<br>Typiclust<br>ActiveFT<br>MaxHerding<br>UHerding Ma|4<br>ALFA-Mix<br>Weighted k-Means<br>Typiclust<br>ActiveFT<br>MaxHerding<br>UHerding Ma|
+|||||||||||
+|||||||||||
+|||||||||||
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Method|Low|Middle|
+|---|---|---|
+|Method|C10<br>C100<br>Tiny.<br>Dom. ImN.|C10<br>C100<br>Tiny.|
+|Entropy<br>Margin|-1.8<br>-1.7<br>-0.6<br>-0.2<br>1.7<br>-0.4<br>-0.3<br>-0.2<br>1.0<br>1.8|-1.6<br>-2.9<br>-1.7<br>-0.1<br>-0.4<br>-0.3|
+|BADGE<br>ALFA-M<br>Weight. k|-0.5<br>-0.1<br>-0.2<br>1.4<br>2.0<br>0.1<br>0.9<br>-0.3<br>2.8<br>5.1<br>-0.5<br>-0.1<br>-0.3<br>2.1<br>3.8|0.6<br>-0.7<br>0.0<br>1.1<br>0.6<br>0.1<br>0.9<br>0.0<br>-0.2|
+|Coreset<br>ActiveFT<br>Typiclust<br>MaxHerd.|-2.7<br>-4.5<br>-1.4<br>-3.5<br>-6.6<br>–<br>–<br>–<br>**4.4**<br>**6.6**<br>**3.7**<br>**3.3**<br>**1.6**<br>3.1<br>4.9<br>**5.0**<br>**4.1**<br>**2.1**<br>**6.2**<br>**10.6**|-13<br>-11<br>-5.4<br>–<br>–<br>–<br>**4.9**<br>**1.8**<br>**2.1**<br>**6.2**<br>**2.8**<br>**1.9**|
+|UHerding|**5.5**<br>**5.5**<br>**3.1**<br>**7.4**<br>**11.2**|**7.8**<br>**4.3**<br>**3.7**|
+
+
+Table 1: Comparison of the mean improvement/degradation over Random selection on each budget
+regime and dataset. The **first**, **second**, **third** best results for each setting are marked.
+
+
+tuning; we train a head of three fully connected ReLU layers on ImageNet. Figure 6a shows similar
+results, with UHerding consistently outperforming other methods across various budget regimes.
+
+
+Table 1 summarizes the results of Sections 4.2 and 4.3 and Appendix B, reporting the mean improvement/degradation over Random for each budget regime. [6] UHerding wins across all budget regimes,
+while other methods have a significant range of budgets where they are worse than Random.
+
+
+4.4 A BLATION S TUDY
+
+
+Figure 6b gradually modifies BADGE to be similar to UHerding with Margin uncertainty on CIFAR100, replacing _k_ -means++ with MaxHerding, then adding parameter adaption. Each step improves;
+so does the final step to UHerding, which changes the choice of uncertainty.
+
+
+In Appendix C, we analyze the contributions of each parameter adaptation component in UHerding.
+The baseline with fixed parameters performs slightly worse than MaxHerding at low- and midbudgets, and worse than Margin at high-budgets. Adding temperature scaling results in notable
+improvements across all budget regimes, with further gains from incorporating radius adaptation.
+
+
+5 C ONCLUSION
+
+
+In this work, we introduced uncertainty coverage, an objective that unifies low- and high-budget
+active learning objectives through a smooth interpolation with adaptive parameter adjustments. We
+showed generalization guarantees for the optimization of this coverage. By identifying conditions
+under which uncertainty coverage approaches generalized coverage and uncertainty measures, we
+made UHerding robust across various budget regimes. This adaptation also enhances an existing
+hybrid active learning method when similar parameter adjustments are applied. UHerding achieves
+state-of-the-art performance across various active learning and transfer learning tasks and, to our
+knowledge, is the only method that consistently performs well in both low- and high-budget settings.
+
+
+6 ActiveFT is reported only for DomainNet (Dom.) and ImageNet (ImN.), as it is designed for fine-tuning.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGMENTS
+
+
+This work was supported in part by Mitacs through the Mitacs Accelerate program, the Natural
+Sciences and Engineering Resource Council of Canada, the Canada CIFAR AI chairs program, and
+Advanced Research Computing at the University of British Columbia.
+
+
+R EFERENCES
+
+
+Amin Aghaee, Mehrdad Ghadiri, and Mahdieh Soleymani Baghshah. Active distance-based clus
+tering using k-medoids. In _PAKDD_, 2016.
+
+
+Jordan Ash and Ryan P Adams. On warm-starting neural network training. In _NeurIPS_, 2020.
+
+
+Jordan Ash, Surbhi Goel, Akshay Krishnamurthy, and Sham Kakade. Gone fishing: Neural active
+
+learning with fisher embeddings. 2021.
+
+
+Jordan T Ash, Chicheng Zhang, Akshay Krishnamurthy, John Langford, and Alekh Agarwal. Deep
+
+batch active learning by diverse, uncertain gradient lower bounds. In _ICLR_, 2020.
+
+
+Wonho Bae, Junhyug Noh, and Danica J Sutherland. Generalized coverage for more robust low
+budget active learning. In _ECCV_, 2024.
+
+
+Erdem Bıyık, Kenneth Wang, Nima Anari, and Dorsa Sadigh. Batch active learning using determi
+nantal point processes. In _NeurIPS_, 2019.
+
+
+Mathilde Caron, Hugo Touvron, Ishan Misra, Herv´e J´egou, Julien Mairal, Piotr Bojanowski, and
+
+Armand Joulin. Emerging properties in self-supervised vision transformers. In _ICCV_, 2021.
+
+
+Ting Chen, Simon Kornblith, Mohammad Norouzi, and Geoffrey Hinton. A simple framework for
+
+contrastive learning of visual representations. In _ICML_, 2020.
+
+
+Wei-Yu Chen, Yen-Cheng Liu, Zsolt Kira, Yu-Chiang Frank Wang, and Jia-Bin Huang. A closer
+
+look at few-shot classification. In _ICLR_, 2019.
+
+
+Yutian Chen, Max Welling, and Alex Smola. Super-samples from kernel herding. In _UAI_, 2010.
+
+
+Felipe Cucker and Steve Smale. On the mathematical foundations of learning. _Bulletin_ _of_ _the_
+_American Mathematical Society_, 2001.
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. ImageNet: A large-scale
+
+hierarchical image database. In _CVPR_, 2009.
+
+
+Pinar Donmez, Jaime G Carbonell, and Paul N Bennett. Dual strategy active learning. In _ECML_,
+
+2007.
+
+
+Paul Doucet, Benjamin Estermann, Till Aczel, and Roger Wattenhofer. Bridging diversity and un
+certainty in active learning with self-supervised pre-training. In _ICLR Workshop_, 2024.
+
+
+Alexander Freytag, Erik Rodner, and Joachim Denzler. Selecting influential examples: Active learn
+ing with expected model output changes. In _ECCV_, 2014.
+
+
+Yarin Gal, Riashat Islam, and Zoubin Ghahramani. Deep bayesian active learning with image data.
+
+In _ICML_, 2017.
+
+
+Micah Goldblum, Steven Reich, Liam Fowl, Renkun Ni, Valeriia Cherepanova, and Tom Goldstein.
+
+Unraveling meta-learning: Understanding feature representations for few-shot tasks. In _ICML_,
+2020.
+
+
+Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q Weinberger. On calibration of modern neural
+networks. In _ICML_, 2017.
+
+
+Yuhong Guo and Russell Greiner. Optimistic active-learning using mutual information. In _IJCAI_,
+
+2007.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Guy Hacohen and Daphna Weinshall. How to select which active learning strategy is best suited for
+
+your specific problem and budget. In _NeurIPS_, 2024.
+
+
+Guy Hacohen, Avihu Dekel, and Daphna Weinshall. Active learning on a budget: Opposite strategies
+
+suit high and low budgets. In _ICML_, 2022.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recog
+nition. In _CVPR_, 2016.
+
+
+Christoph K¨ading, Erik Rodner, Alexander Freytag, and Joachim Denzler. Active and continuous
+
+exploration with deep neural networks and expected model output changes. In _NIPSW_, 2016.
+
+
+Christoph K¨ading, Erik Rodner, Alexander Freytag, Oliver Mothes, Bj¨orn Barz, Joachim Denzler,
+
+and Carl Zeiss AG. Active learning for regression tasks with expected model output changes. In
+_BMVC_, 2018.
+
+
+Leonard Kaufman and Peter J Rousseeuw. _Finding groups in data:_ _an introduction to cluster anal-_
+
+_ysis_ . John Wiley & Sons, 2009.
+
+
+Andreas Kirsch, Joost Van Amersfoort, and Yarin Gal. Batchbald: Efficient and diverse batch
+acquisition for deep bayesian active learning. In _NeurIPS_, 2019.
+
+
+Alex Krizhevsky. Learning multiple layers of features from tiny images, 2009.
+
+
+Alex Krizhevsky, Vinod Nair, and Geoffrey Hinton. Cifar-100 (canadian institute for advanced
+
+research). [URL http://www.cs.toronto.edu/˜kriz/cifar.html.](http://www.cs.toronto.edu/~kriz/cifar.html)
+
+
+Seong Min Kye, Kwanghee Choi, Hyeongmin Byun, and Buru Chang. Tidal: Learning training
+
+dynamics for active learning. In _ICCV_, 2023.
+
+
+David D Lewis and Jason Catlett. Heterogeneous uncertainty sampling for supervised learning. In
+
+_Machine learning proceedings_, 1994.
+
+
+David D Lewis and William A Gale. A sequential algorithm for training text classifiers. In _SIGIR_,
+
+1994.
+
+
+Rafid Mahmood, Sanja Fidler, and Marc T Law. Low budget active learning via wasserstein distance:
+
+An integer programming approach. In _ICLR_, 2022.
+
+
+Mohammed Ali mnmoustafa. Tiny imagenet, 2017. URL [https://kaggle.com/](https://kaggle.com/competitions/tiny-imagenet)
+[competitions/tiny-imagenet.](https://kaggle.com/competitions/tiny-imagenet)
+
+
+Mohamad Amin Mohamadi, Wonho Bae, and Danica J Sutherland. Making look-ahead active learn
+ing strategies feasible with neural tangent kernels. In _NeurIPS_, 2022.
+
+
+Mahdi Pakdaman Naeini, Gregory Cooper, and Milos Hauskrecht. Obtaining well calibrated proba
+bilities using bayesian binning. In _AAAI_, 2015.
+
+
+G. L. Nemhauser, L. A. Wolsey, and M. L. Fisher. An analysis of approximations for maximizing
+
+submodular set functions—i. _Mathematical Programming_, 1978.
+
+
+Hieu T Nguyen and Arnold Smeulders. Active learning using pre-clustering. In _ICML_, 2004.
+
+
+Amin Parvaneh, Ehsan Abbasnejad, Damien Teney, Gholamreza Reza Haffari, Anton Van Den Hen
+gel, and Javen Qinfeng Shi. Active learning by feature mixing. In _CVPR_, 2022.
+
+
+Xingchao Peng, Qinxun Bai, Xide Xia, Zijun Huang, Kate Saenko, and Bo Wang. Moment matching
+
+for multi-source domain adaptation. In _ICCV_, 2019.
+
+
+Nicholas Roy and Andrew McCallum. Toward optimal active learning through monte carlo estima
+tion of error reduction. In _ICML_, 2001.
+
+
+Tobias Scheffer, Christian Decomain, and Stefan Wrobel. Active hidden Markov models for infor
+mation extraction. In _ISIDA_, 2001.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Erich Schubert and Lars Lenssen. Fast k-medoids clustering in Rust and Python. _Journal of Open_
+
+_Source Software_, 2022.
+
+
+Erich Schubert and Peter J Rousseeuw. Faster k-medoids clustering: improving the PAM, CLARA,
+
+and CLARANS algorithms. In _Similarity_ _Search_ _and_ _Applications:_ _12th_ _International_ _Confer-_
+_ence, SISAP 2019, Newark, NJ, USA, October 2–4, 2019, Proceedings 12_, 2019.
+
+
+Erich Schubert and Peter J Rousseeuw. Fast and eager k-medoids clustering: O(k) runtime improve
+ment of the PAM, CLARA, and CLARANS algorithms. _Information Systems_, 2021.
+
+
+Ozan Sener and Silvio Savarese. Active learning for convolutional neural networks: A core-set
+
+approach. In _ICLR_, 2018.
+
+
+Burr Settles. Active learning literature survey. University of Wisconsin-Madison Department of
+
+Computer Sciences, 2009.
+
+
+Burr Settles and Mark Craven. An analysis of active learning strategies for sequence labeling tasks.
+
+In _EMNLP_, 2008.
+
+
+Burr Settles, Mark Craven, and Soumya Ray. Multiple-instance active learning. 2007.
+
+
+Hugo Touvron, Matthieu Cord, Matthijs Douze, Francisco Massa, Alexandre Sablayrolles, and
+
+Herv´e J´egou. Training data-efficient image transformers & distillation through attention. In
+_ICML_, 2021.
+
+
+Konstantin Voevodski, Maria-Florina Balcan, Heiko R¨oglin, Shang-Hua Teng, and Yu Xia. Active
+
+clustering of biological sequences. In _JMLR_, 2012.
+
+
+Dan Wang and Yi Shang. A new active labeling method for deep learning. In _IJCNN_, 2014.
+
+
+Yan Wang, Wei-Lun Chao, Kilian Q. Weinberger, and Laurens van der Maaten. Simpleshot: Revis
+iting nearest-neighbor classification for few-shot learning. _arXiv:1911.04623_, 2019.
+
+
+Yichen Xie, Han Lu, Junchi Yan, Xiaokang Yang, Masayoshi Tomizuka, and Wei Zhan. Active
+
+finetuning: Exploiting annotation budget in the pretraining-finetuning paradigm. In _CVPR_, 2023.
+
+
+Zhao Xu, Kai Yu, Volker Tresp, Xiaowei Xu, and Jizhi Wang. Representative sampling for text
+
+classification using support vector machines. In _ECIR_, 2003.
+
+
+Ofer Yehuda, Avihu Dekel, Guy Hacohen, and Daphna Weinshall. Active learning through a cover
+ing lens. In _NeurIPS_, 2022.
+
+
+Fedor Zhdanov. Diverse mini-batch active learning. _arXiv preprint arXiv:1901.05954_, 2019.
+
+
+Xiaojin Zhu, John Lafferty, and Zoubin Ghahramani. Combining active learning and semisupervised learning using gaussian fields and harmonic functions. In _ICML Workshop_, 2003.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+A P ROOFS
+
+
+A.1 E STIMATION Q UALITY
+
+
+**Theorem 2.** _Let U_ ( **x** ; _f_ ) _∈_ [0 _, U_ max ] _, k_ _σ_ ( **x** _,_ **x** _[′]_ ; _g_ ) = _k_ [˜] _σ_ ( _g_ ( **x** ) _, g_ ( **x** _[′]_ )) _∈_ [0 _,_ 1] _, {g_ ( **x** ) : **x** _∈U}_ _⊆_
+
+
+
+_{_ **t** _∈_ R _[d]_ : _∥_ **t** _∥≤_ _R},_ _and_
+
+
+
+˜ _′_ ˜ _′′_ _′_ _′′_
+_k_ _σ_ ( **t** _,_ **t** ) _−_ _k_ _σ_ ( **t** _,_ **t** ) _≤_ _L_ _σ_ _∥_ **t** _−_ **t** _∥._ _Let_ _L_ _⊆X_ _be_ _arbitrary_ _and_
+��� ���
+
+
+
+_fixed._ _Assume B/N_ _<_ 16 _R_ [2] _._ _Then, with probability at least_ 1 _−_ _δ over the choice of the N_ _iid data_
+_points in U_ _⊆X_ _used to estimate_ UC [�] _k_ _σ_ _,_ all _size-B sets S_ _(not only subsets of_ _U) have low error:_
+
+
+
+_d_ log
+
+�
+
+
+
+8 _L_ _σ_ + [1] 2
+
+�
+
+
+
+_R_ [2] _[ N]_
+� _B_
+
+
+
++ [2]
+� _B_
+
+
+
+_B_
+� _N_
+
+
+
+
+[2] [2]
+
+_B_ [log] _δ_
+
+
+
+_δ_
+
+
+
+sup
+_S⊆X_
+_|S|_ = _B_
+
+
+
+�
+UC _k_ _σ_ ( _L ∪S_ ) _−_ UC _k_ _σ_ ( _L ∪S_ ) _≤_ _U_ max
+��� ���
+
+
+
+�
+
+
+
+_._
+
+
+
+_Proof._ Rather than operating directly on sets _S_ _⊆X_, we will operate on _B_ -tuples _T_ _∈_ (R _[d]_ ) _[B]_
+corresponding to ( _g_ ( **s** 1 ) _, . . ., g_ ( **s** _B_ )). As these are ordered tuples, the mapping from _T_ to _S_ is manyto-one even if _g_ is injective; if we prove convergence for all _T_, it will necessarily prove convergence
+for all _S_ . Define _F_ ( _T_ ) = UC _k_ _σ_ ( _L∪S_ ) and _F_ [ˆ] ( _T_ ) = UC [�] _k_ _σ_ ( _L∪S_ ) for any _S_ corresponding to that
+_T_ ; this is well-defined, since UC _k_ _σ_ depends on _S_ only through _{g_ ( **s** ) : **s** _∈S}_ .
+
+
+Now, we will construct a vector space for elements _T_ = ( **t** 1 _, . . .,_ **t** _B_ ). Vector addition and scalar
+multiplication are defined elementwise, and a norm is defined as _∥T ∥_ = max( _∥_ **t** 1 _∥_ _, . . ., ∥_ **t** _B_ _∥_ ),
+where _∥_ **t** _i_ _∥_ is the standard Euclidean norm. This space is complete, and hence a Banach space of
+dimension _Bd_ .
+
+
+The uncertainty coverage _F_ ( _T_ ) is Lipschitz with respect to the Banach space norm:
+
+
+
+_|F_ ( _T_ ) _−_ _F_ ( _T_ _[′]_ ) _| ≤_ E **x** _U_ ( **x** ; _f_ )
+
+
+
+˜
+
+max _k_ _σ_ ( _g_ (˜ **x** ) _,_ **t** ) _−_ max
+���� **t** _∈{g_ (˜ **x** ):˜ **x** _∈L}∪T_ **t** _[′]_ _∈{g_ (˜ **x** ):˜ **x** _∈L}∪T_ _[′]_ [ ˜] _[k]_ _[σ]_ [(] _[g]_ [(] **[x]** [)] _[,]_ **[ t]** _[′]_ [)] ����
+
+
+
+_≤_ E **x** _U_ ( **x** ; _f_ ) max
+
+_i∈_ [ _B_ ]
+
+
+
+˜ ˜ _′_
+_k_ _σ_ ( _g_ ( **x** ) _,_ **t** _i_ ) _−_ _k_ _σ_ ( _g_ ( **x** ) _,_ **t** _i_ [)]
+��� ���
+
+
+
+_i_
+
+_i∈_ [ _B_ ] _[L]_ _[σ]_ _[ ∥]_ **[t]** _[i]_ _[ −]_ **[t]** _[′]_
+
+
+
+_≤_ E **x** _U_ ( **x** ; _f_ ) max
+
+
+
+
+_[′]_ _i_ _[∥]_
+
+
+
+= _L_ _σ_ (E **x** ˜ _U_ (˜ **x** ; _f_ )) _∥T_ _−T_ _[′]_ _∥_ _._
+
+
+The second inequality holds because the maximum function is Lipschitz on R _[N]_ . Specifically, let
+_a_ 1 _, . . ., a_ _N_ _, a_ _[′]_ 1 _[, . . ., a]_ _[′]_ _N_ _[∈]_ [R][, and let] _[n]_ [ˆ] _[ ∈]_ [arg max] _n∈_ [ _N_ ] _[a]_ _[n]_ [.] [Then]
+
+
+
+
+[max]
+
+_n∈N_ _[|][a]_ _[n]_ _[ −]_ _[a]_ _[′]_
+
+
+
+
+[max]
+
+_n∈N_ _[a]_ _[n]_ _[ −]_ _[a]_ _[′]_
+
+
+
+
+[max]
+
+_n∈N_ _[a]_ _[′]_
+
+
+
+
+_[′]_ _n_ _[|][,]_
+
+
+
+_n_ _[≤]_ [max]
+
+
+
+
+_[′]_ _n_ _[≤]_ _[a]_ _[n]_ [ˆ] _[−]_ _[a]_ _[′]_
+
+
+
+ˆ
+_n_ _[≤]_ [max]
+
+
+
+max
+
+
+
+_a_ _n_ _−_ max
+_n_ _N_
+
+
+
+max
+
+_n∈_ [ _N_ ] _[a]_ _[′]_
+
+
+
+_n_ [=] _[ a]_ _[n]_ [ˆ] _[−]_ [max]
+
+
+
+and, symmetrically, it is at least _−_ max _|a_ _n_ _−_ _a_ _[′]_
+
+
+
+
+_[′]_ _n_ _[|]_ [, so] _[ |]_ [max] _[n]_ _[a]_ _[n]_ _[−]_ [max] _[n]_ _[a]_ _[′]_
+
+
+
+
+_[′]_ _n_ _[| ≤]_ [max] _[n]_ _[|][a]_ _[n]_ _[−]_ _[a]_ _[′]_
+
+
+
+
+_[′]_ _n_ _[|]_ [.]
+
+
+
+As _F_ [ˆ] is exactly _F_ with an empirical distribution for **x**, it is _L_ _σ_ _N_ 1 � _Nn_ =1 _[U]_ [(] **[x]** _[n]_ [)] -Lipschitz. We
+
+� �
+
+thus have
+
+
+
+As _F_ [ˆ] is exactly _F_ with an empirical distribution for **x**, it is _L_ _σ_
+
+
+
+1
+
+_N_
+�
+
+
+
+� _Nn_ =1 _[U]_ [(] **[x]** _[n]_ [)]
+
+
+
+�
+
+
+
+� _F_ ( _T_ ) _−_ _F_ [ˆ] ( _T_ )� _−_
+���
+
+
+
+� _F_ ( _T_ _[′]_ ) _−_ _F_ [ˆ] ( _T_ _[′]_ )� [�] _≤_ _L_ _σ_
+
+��
+
+
+
+�
+
+
+
+E **x** _U_ ( **x** ) + [1]
+
+
+
+_N_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_U_ ( **x** )
+
+�
+
+
+
+_∥T_ _−T_ _[′]_ _∥_
+
+
+
+_≤_ 2 _L_ _σ_ _U_ max _∥T_ _−T_ _[′]_ _∥_ _._
+
+
+By Proposition 5 of Cucker & Smale (2001), we can cover the ball _{T_ : _∥T ∥≤_ _R}_ with at most
+(4 _R/η_ ) _[Bd]_ balls of radius _η_ with respect to the metric _∥T_ _−T_ _[′]_ _∥_ . So, to construct our covering
+argument, we apply the (bidirectional) Hoeffding inequality to the center of each of these balls,
+with failure probability _δ/_ (4 _R/η_ ) _[Bd]_ for each. Combining this with how much _F_ _−_ _F_ [ˆ] can change
+between an arbitrary point in _{T_ : _∥T ∥≤_ _R}_ and the nearest center, we have that for all _η_ _∈_ (0 _, R_ ),
+it holds with probability at least 1 _−_ _δ_ that
+
+
+
+sup
+
+_T_
+
+
+
+_F_ ( _T_ ) _−_ _F_ ˆ( _T_ ) _≤_ 2 _L_ _σ_ _U_ max _η_ + _U_ max _Bd_ [4] _[R]_ [1] [2]
+��� ��� � 2 _N_ [log] _η_ [+] 2 _N_ [log] _δ_ _[.]_
+
+
+
+� _B/N_ and using log( _a_ ) = [1] 2
+
+
+
+The result follows by picking _η_ = 4
+
+
+
+
+[1]
+
+2 [log(] _[a]_ [2] [)][.]
+
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+A.2 P ARAMETER A DAPTATION
+
+_proaches the estimated GCoverage_ **Proposition** **3.** _If_ _∀_ **x** _∈U, U_ ( **x** ; _f_ C [�] ) _k_ _→_ _σ_ ( _Sc_ ) _, up to a constant.where_ _c_ _≥_ 0 _,_ _the_ _estimated_ _UCoverage_ UC [�] _k_ _σ_ ( _S_ ) _ap-_
+
+
+_Proof._ As _U_ ( **x** ) _→_ _c ∀_ **x** _∈X_, the following equality holds:
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_U_ ( **x** _n_ ) _·_ max
+
+**x** _[′]_ _∈S_ _[k]_ _[σ]_ [(] **[x]** _[n]_ _[,]_ **[ x]** _[′]_ [)]
+
+
+
+1
+
+_N_
+
+
+
+lim
+_U_ ( **x** ) _→c_
+
+
+
+�
+UC _k_ _σ_ ( _S_ ) = lim
+_U_ ( **x** ) _→c_
+
+
+
+= [1]
+
+_N_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+lim [C][�] _[k]_ _[σ]_ [(] _[S]_ [)] _[.]_
+_U_ ( **x** _n_ ) _→c_ _[U]_ [(] **[x]** _[n]_ [)] _[ ·]_ [ max] **x** _[′]_ _∈S_ _[k]_ _[σ]_ [(] **[x]** _[n]_ _[,]_ **[ x]** _[′]_ [) =] _[ c][ ·]_
+
+
+
+The last equality holds since each term with limit inside the sum converges to a specific value.
+
+
+
+**Proposition** **4.** _Suppose_ _k_ _σ_ ( **x** _,_ **x** _[′]_ ; _g_ ) = _ψ_ �( _g_ ( **x** ) _−_ _g_ ( **x** _[′]_ )) _/σ_ � _for_ _a_ _fixed_ _g_ : _X_ _→_ R _[d]_ _which_
+
+_is_ _injective_ _on_ _U_ _and_ _a_ _function_ _ψ_ : R _[d]_ _→_ [0 _,_ 1] _with_ _ψ_ (0) = 1 _and_ _for_ _all_ _t_ _∈_ R _[d]_ _with_
+_∥t∥_ = 1 _,_ lim _a→∞_ _ψ_ ( _at_ ) = 0 _._ _If σ_ _→_ 0 _, the estimated uncertainty coverage_ UC [�] _k_ _σ_ ( _S_ ) _approaches_
+� _|S|s_ =1 _[U]_ [(] **[x]** _[s]_ [;] _[ f]_ [)] _[, up to a constant.]_
+
+
+
+**Proposition** **4.** _Suppose_ _k_ _σ_ ( **x** _,_ **x** _[′]_ ; _g_ ) = _ψ_
+
+
+
+�( _g_ ( **x** ) _−_ _g_ ( **x** _[′]_ )) _/σ_
+
+
+
+_Proof._ As _σ_ _→_ 0, the function _k_ _σ_ approaches to the following form:
+
+
+
+_k_ _σ_ ( **x** _,_ **x** _[′]_ ) =
+
+
+
+1 if **x** = **x** _[′]_ _,_
+�0 otherwise _._
+
+
+
+Then, we have
+
+
+
+�
+UC _k_ _σ_ ( _S_ ) = _N_ [1]
+
+
+= [1]
+
+_N_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_U_ ( **x** _n_ ) _·_ max
+
+**x** _[′]_ _∈S_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [)]
+
+
+_U_ ( **x** _n_ ) _·_ 1 [ _∃_ **x** _[′]_ _∈S_ s.t **x** _n_ = **x** _[′]_ ] _∝_
+
+
+
+_|S|_
+�
+
+
+_s_ =1
+
+
+
+_U_ ( **x** _s_ )
+
+
+
+Note that the indicator function is 1 only if **x** _n_ is equal to one of data points in _S_ .
+
+
+A.3 G REEDY ALGORITHM
+
+
+**Corollary 6.** _In the setting of Theorem 2, let_ _S_ [ˆ] _⊆U_ _be the result of UHerding for B steps to add to_
+_L, and_ UC _[∗]_ = max _S⊆U_ _,|S|_ = _B_ UC _k_ _σ_ ( _L ∪S_ ) _the optimal coverage obtainable among U._ _Then_
+
+
+
+8 _L_ _σ_ + [1] 2
+
+�
+
+
+
+�
+
+
+
+2 _−_ [1]
+� _e_
+
+
+
+_U_ max
+�
+
+
+
+_B_
+� _N_
+
+
+
++ [2]
+� _B_
+
+
+
+UC _[∗]_ _−_
+�
+
+
+
+UC _k_ _σ_ ( _L ∪_ _S_ [ˆ] ) _≥_
+
+
+
+1 _−_ [1]
+� _e_
+
+
+
+_d_ log
+
+
+
+_R_ [2] _[ N]_
+� _B_
+
+
+
+
+[2] [2]
+
+_B_ [log] _δ_
+
+
+
+_δ_
+
+
+
+�
+
+
+
+_._
+
+
+
+_Proof._ First, UC [�] _k_ _σ_ is submodular by Lemma 10. Thus, if we let _S_ [¯] _∈_ arg max _S⊆U_ : _|S|_ = _B_ UC [�] _k_ _σ_ ( _S_ ),
+
+
+
+the classical result of Nemhauser et al. (1978) implies that UC [�] _k_ _σ_ ( _S_ [ˆ] ) _≥_
+
+
+
+�1 _−_ [1] _e_
+
+
+
+��UC _k_ _σ_ ( _S_ [¯] ).
+
+
+
+Let� _S_ _[∗]_ _∈_ arg max _S⊆U_ : _|S|_ = _B_ UC _k_ _σ_ ( _S_ ) be the optimal size- _B_ subset of _U_ for UC _k_ _σ_ . By definition,
+UC _k_ _σ_ ( _S_ [¯] ) _≥_ UC [�] _k_ _σ_ ( _S_ _[∗]_ ). Thus, calling the bound on the worst-case absolute error of the coverage
+estimate _ε_, it holds with probability at least 1 _−_ _δ_ that
+
+
+
+�
+UC _k_ _σ_ ( _S_ _[∗]_ ) _−_ _ε ≥_
+�
+
+
+
+�1 _−_ [1] _e_ � UC _k_ _σ_ ( _S_ _[∗]_ ) _−_
+
+
+
+2 _−_ [1]
+� _e_
+
+
+
+_ε._
+�
+
+
+
+UC _k_ _σ_ ( _S_ [ˆ] ) _≥_ UC [�] _k_ _σ_ ( _S_ [ˆ] ) _−_ _ε ≥_
+
+
+
+1 _−_ [1]
+� _e_
+
+
+
+The following result guarantees that greedy optimization of UC _k_ _σ_ or UC [�] _k_ _σ_ achieves a (1 _−_ 1 _/e_ )
+approximation, by Nemhauser et al. (1978).
+
+**Lemma** **10.** _For_ _any_ _fixed_ _L,_ _S_ _�→_ UC _k_ _σ_ ( _L ∪S_ ) _and_ _S_ _�→_ UC [�] _k_ _σ_ ( _L ∪S_ ) _are_ _nonnegative,_ _sub-_
+_modular, monotone functions._
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+_Proof._ We prove that UCoverage is non-negative monotone submodular for any set that contains
+the fixed set _L_ ; this implies that UC [�] _k_ _σ_ is as well, as it is an instance of UC _k_ _σ_ with an empirical
+distribution for **x** .
+
+
+For _∀_ **x** _,_ **x** _[′]_ _∈X_, we assumed that _U_ ( **x** ) _≥_ 0 and _k_ _σ_ ( **x** _,_ **x** _[′]_ ) _≥_ 0. Thus, for any subset _A_ _⊂X_,
+UC _k_ _σ_ ( _A_ ) _≥_ 0, which implies UC _k_ _σ_ ( _L ∪S_ ) _≥_ 0.
+
+
+Next, we show monotonocity: _∀L ⊂A ⊂B_ _⊂X_, UC _k_ _σ_ ( _A_ ) _≤_ UC _k_ _σ_ ( _B_ ).
+
+
+UC _k_ _σ_ ( _B_ ) = E **x** [ _U_ ( **x** ) _·_ max **x** _[′]_ _∈B_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [)]]
+
+
+
+max
+� **x** _[′]_ _∈B\A_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [)] _[,]_ [ max] **x** _[′]_ _∈A_
+
+
+
+��
+
+
+
+= E **x**
+
+
+
+_U_ ( **x** ) _·_ max
+�
+
+
+
+
+[ max]
+
+**x** _[′]_ _∈A_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [)]
+
+
+
+_≥_ E **x** [ _U_ ( **x** ) _·_ max
+
+**x** _[′]_ _∈A_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [)]] _[.]_
+
+
+
+Lastly, we show submodularity: UC _k_ _σ_ ( _A ∪{_ **x** ˜ _}_ ) _−_ UC _k_ _σ_ ( _A_ ) _≥_ UC _k_ _σ_ ( _B ∪{_ **x** ˜ _}_ ) _−_ UC _k_ _σ_ ( _B_ ) for
+_∀L ⊂A ⊂B_ _⊂X_ . Using monotonocity we showed, we prove submodularity as:
+
+
+
+_k_ _σ_ ( **x** _,_ ˜ **x** ) _−_ max
+� **x** _[′]_ _∈A_
+
+
+_k_ _σ_ ( **x** _,_ ˜ **x** ) _−_ max
+� **x** _[′]_ _∈B_
+
+
+
+��
+
+��
+
+
+
+UC _k_ _σ_ ( _A ∪{_ **x** ˜ _}_ ) _−_ UC _k_ _σ_ ( _A_ ) = E **x**
+
+
+_≥_ E **x**
+
+
+
+_U_ ( **x** ) _·_ max
+�
+
+
+_U_ ( **x** ) _·_ max
+�
+
+
+
+max
+
+**x** _[′]_ _∈A_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [)] _[,]_ [ 0]
+
+
+
+max
+
+**x** _[′]_ _∈B_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** _[′]_ [)] _[,]_ [ 0]
+
+
+
+= UC _k_ _σ_ ( _B ∪{_ **x** ˜ _}_ ) _−_ UC _k_ _σ_ ( _B_ ) _._
+
+
+A.4 C ONNECTIONS TO H YBRID M ETHODS
+
+
+**Proposition 7** (Weighted _k_ -means of Zhdanov 2019) **.** _Define an uncertainty measure U_ ( **x** ; _f_ ) _from_
+_another uncertainty measure U_ ( **x** ; _f_ ) _as U_ ( **x** ; _f_ ) := _U_ _[′]_ ( **x** ; _f_ ) _·_ 1 [ _U_ _[′]_ (˜ **x** ; _f_ ) _≥_ _ν_ ] _, where ν_ _≥_ 0 _satis-_
+_fies_ [�] _[N]_ _n_ =1 [1] [[] _[U]_ _[ ′]_ [(] **[x]** _[n]_ [;] _[ f]_ [)] _[ ≥]_ _[ν]_ [] =] _[ M]_ _[, a pre-defined number.]_ _[Then weighted][ k][-means with uncertainty]_
+
+_U_ _[′]_ _, changed to use greedy kernel k-medoids, is UHerding with uncertainty U_ _and the same kernel._
+
+
+_Proof._ With the modification of the _k_ -means objective into a greedy kernel _k_ -medoids objective, the
+objective of weighted _k_ -means with _U_ _[′]_ ( **x** ) as weights can be converted into:
+
+
+
+1 [ _U_ _[′]_ (˜ **x** ) _≥_ _ν_ ] _·_ [1]
+_N_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_U_ _[′]_ ( **x** _n_ ) _·_ min ˜ _H_ (5)
+_x_ _[′]_ _∈L∪{_ **x** _}_ _[∥][ϕ]_ [(] **[x]** _[n]_ [)] _[ −]_ _[ϕ]_ [(] **[x]** _[′]_ [)] _[∥]_ [2]
+
+
+
+**x** _[∗]_ _∈_ arg max **x** ˜ _∈X_
+
+
+= arg max **x** ˜ _∈X_
+
+
+= arg max **x** ˜ _∈X_
+
+
+
+1
+
+_N_
+
+
+1
+
+_N_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_U_ ( **x** _n_ ) _·_ min ˜ _H_ (6)
+_x_ _[′]_ _∈L∪{_ **x** _}_ _[∥][ϕ]_ [(] **[x]** _[n]_ [)] _[ −]_ _[ϕ]_ [(] **[x]** _[′]_ [)] _[∥]_ [2]
+
+
+_U_ ( **x** _n_ ) _·_ _x_ _[′]_ _∈L∪{_ max **x** ˜ _}_ _[k]_ _[σ]_ [(] **[x]** _[n]_ _[,]_ **[ x]** _[′]_ [)] _[.]_ (7)
+
+
+
+This is equivalent to the objective of UHerding with _U_ ( **x** ) as the choice of uncertainty.
+
+
+ˆ
+**Proposition 8** (ALFA-Mix of Parvaneh et al. 2022) **.** _Let_ _y_ ( _·_ ; _f_ ) _be the predicted label of an input_
+_under f_ _._ _Define an uncertainty measure_
+
+
+
+ˆ
+� = _y_ ( _g_ ( **x** ); _f_ )� (3)
+
+
+
+_U_ ( **x** ; _f_ ) := 1
+
+
+
+� _∃_ _class j_ _s.t._ _y_ ˆ� _α_ _j_ ( **x** ) _g_ ( **x** ) + (1 _−_ _α_ _j_ ( **x** )) ¯ _g_ _j_ ; _f_
+
+
+
+_where_ ¯ _g_ _[j]_ _is the mean of feature representations belonging to class j_ _and α_ _j_ ( **x** ) _∈_ [0 _,_ 1) _is the same_
+_parameter as determined by ALFA-Mix._ _Then ALFA-Mix, with clustering replaced by greedy kernel_
+_k-medoids, is UHerding with uncertainty U_ _and the same kernel._
+
+
+
+_Proof._ ALFA-Mix selects closest data points to the center of _k_ -means clusters where _k_ -means is
+fitted with filtered data points. It keeps a data point **x** if it satisfies that _∃_ class _j_ s.t. _y_ ˆ� _α_ _j_ ( **x** ) _g_ ( **x** )+
+
+
+
+fitted with filtered data points. It keeps a data point **x** if it satisfies that _∃_ class _j_ s.t. _y_ ˆ� _α_ _j_ ( **x** ) _g_ ( **x** )+
+
+
+ˆ
+
+(1 _−_ _α_ _j_ ( **x** )) ¯ _g_ _j_ ; _f_ � = _y_ ( _g_ ( **x** ); _f_ ), which we can express as the indicator function in Equation (3).
+
+
+
+ˆ
+� = _y_ ( _g_ ( **x** ); _f_ ), which we can express as the indicator function in Equation (3).
+
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+35
+
+
+30
+
+
+25
+
+
+20
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+|60|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|Col10|
+|---|---|---|---|---|---|---|---|---|---|
+|40<br>50||||||||||
+|40<br>50||||||||||
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+�
+
+
+_n_ =1
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_U_ ( **x** ; _f_ ) _·_ **x** _[′]_ _∈L∪{_ max **x** ˜ _}_ _[k]_ _[σ]_ [(] **[x]** _[n]_ _[,]_ **[ x]** _[′]_ [)] _[.]_
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+**x** _[∗]_ _∈_ arg max **x** ˜ _∈X_
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+_N_
+
+
+_⃗_
+
+
+_⃗_
+
+
+
+**Proposition** **9** (BADGE, Ash et al., 2020) **.** _If_ _∀_ **x** _∈U,_ _p_ ˆ( **x** ; _f_ ) _→_ _K_ 1 _⃗_ [1] _[,]_ _[then]_ _[this]_ _[BADGE]_ _[ap-]_
+_proaches_ _a_ _slightly_ _modified_ _MaxHerding:_ � 1 [ˆ _y_ ( **x** _n_ ; _f_ ) = _y_ ˆ( **x** _[′]_ ; _f_ )] _−_ [1] � _k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _instead_ _of_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+� 1 [ˆ _y_ ( **x** _n_ ; _f_ ) = _y_ ˆ( **x** _[′]_ ; _f_ )] _−_ _K_ [1]
+
+
+_⃗_
+
+
+
+_⃗_
+
+_proaches_ _a_ _slightly_ _modified_ _MaxHerding:_ � 1 [ˆ _y_ ( **x** _n_ ; _f_ ) = _y_ ˆ( **x** _[′]_ ; _f_ )] _−_ _K_ [1] � _k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _instead_ _of_
+
+_k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _._ _If σ_ _→_ 0 _, it approaches to the uncertainty-based method where uncertainty is defined_
+
+ˆ ˆ
+_as, U_ _[′′]_ (˜ **x** ) := min **x** _′_ _∈L∪{_ **x** ˜ _}_ _∥y_ ( **x** _[′]_ ; _f_ ) _−_ _p_ ( **x** _[′]_ ; _f_ ) _∥_ [2] 2 _[.]_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+2 _[.]_
+
+
+_⃗_
+
+
+
+_⃗_
+
+
+_K_ [1] _⃗_ [1][, it is true that] _[ ∥][q]_ [(] **[x]** [)] _[∥]_ [2] 2
+
+
+
+_⃗_
+
+
+ˆ ˆ ˆ
+_Proof._ Recall _q_ ( **x** ) = _y_ ( **x** ; _f_ ) _−p_ ( **x** ; _f_ ). As _∀_ **x** _∈U,_ _p_ ( **x** ; _f_ ) _→_ [1] _⃗_
+
+
+
+_⃗_
+
+
+ˆ ˆ ˆ
+_Proof._ Recall _q_ ( **x** ) = _y_ ( **x** ; _f_ ) _−p_ ( **x** ; _f_ ). As _∀_ **x** _∈U,_ _p_ ( **x** ; _f_ ) _→_ _K_ [1] _⃗_ [1][, it is true that] _[ ∥][q]_ [(] **[x]** [)] _[∥]_ 2 _[→]_ [1] _[−]_ _K_ [1]
+
+
+ˆ
+and _⟨q_ ( **x** ) _, q_ ( **x** _[′]_ ) _⟩→_ 1 [ˆ _y_ ( **x** ; _f_ ) = _y_ ( **x** _[′]_ ; _f_ )] _−_ _K_ [1] [. With the assumption that] _[ ∀]_ **[x]** _[ ∈X]_ _[,]_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** [;] _[ g]_ [) =] _[ c]_ [,]
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+_K_ [. With the assumption that] _[ ∀]_ **[x]** _[ ∈X]_ _[,]_ _[k]_ _[σ]_ [(] **[x]** _[,]_ **[ x]** [;] _[ g]_ [) =] _[ c]_ [,]
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+1 _−_ [1]
+� _K_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+_._ (8)
+�
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+_h_ ( **x** _n_ _,_ **x** _[′]_ ) _→_ 2
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+1 [ˆ _y_ ( **x** _n_ ; _f_ ) = _y_ ˆ( **x** _[′]_ ; _f_ )] _−_ [1] _k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _−_ 2 _c_
+� _K_ �
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+Therefore, the following is true:
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+**x** _[′]_ _∈L∪{_ max **x** ˜ _}_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+**x** _[∗]_ _∈_ arg max **x** ˜ _∈U_
+
+
+= arg max **x** ˜ _∈U_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+1
+
+_N_
+
+
+1
+
+_N_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+**x** _[′]_ _∈L∪{_ max **x** ˜ _}_ _[h]_ [(] **[x]** _[n]_ _[,]_ **[ x]** [)] (9)
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+1 [ˆ _y_ ( **x** _n_ ; _f_ ) = _y_ ˆ( **x** _[′]_ ; _f_ )] _−_ [1] _k_ _σ_ ( **x** _n_ _,_ **x** _[′]_ ; _g_ ) _._ (10)
+� _K_ �
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+If _σ_ _→_ 0, _k_ _σ_ ( **x** _,_ **x** _[′]_ ; _g_ ) = 1 [ **x** = **x** _[′]_ ]. Then, max **x** _′_ _∈L∪{_ **x** ˜ _}_ _h_ ( **x** _n_ _,_ **x** _[′]_ ) _→_ min **x** _′_ _∈L∪{_ **x** ˜ _}_ _∥q_ ( **x** _n_ ) _∥_ [2] 2
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+If _σ_ _→_ 0, _k_ _σ_ ( **x** _,_ **x** ; _g_ ) = 1 [ **x** = **x** ]. Then, max **x** _′_ _∈L∪{_ **x** ˜ _}_ _h_ ( **x** _n_ _,_ **x** ) _→_ min **x** _′_ _∈L∪{_ **x** ˜ _}_ _∥q_ ( **x** _n_ ) _∥_ 2 [+]
+
+_∥q_ ( **x** _[′]_ ) _∥_ [2] 2 [= min] **[x]** _[′]_ _[∈L∪{]_ **[x]** [˜] _[}]_ _[ ∥][y]_ [ˆ][(] **[x]** _[′]_ [;] _[ f]_ [)] _[ −]_ _[p]_ [ˆ][(] **[x]** _[′]_ [;] _[ f]_ [)] _[∥]_ [2] 2 [.] [Then,]
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+[2] 2 [= min] **[x]** _[′]_ _[∈L∪{]_ **[x]** [˜] _[}]_ _[ ∥][y]_ [ˆ][(] **[x]** _[′]_ [;] _[ f]_ [)] _[ −]_ _[p]_ [ˆ][(] **[x]** _[′]_ [;] _[ f]_ [)] _[∥]_ [2] 2 [.] [Then,]
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+**x** _[′]_ _∈L∪{_ max **x** ˜ _}_ _[h]_ [(] **[x]** _[n]_ _[,]_ **[ x]** [)] (11)
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+**x** _[∗]_ _∈_ arg max **x** ˜ _∈U_
+
+
+= arg max **x** ˜ _∈U_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+1
+
+_N_
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+min ˜ 2 (12)
+**x** _[′]_ _∈L∪{_ **x** _}_ _[∥][y]_ [ˆ][(] **[x]** _[′]_ [;] _[ f]_ [)] _[ −]_ _[p]_ [ˆ][(] **[x]** _[′]_ [;] _[ f]_ [)] _[∥]_ [2]
+
+
+
+_⃗_
+
+
+_⃗_
+
+
+Therefore, BADGE approaches to arg max **x** ˜ _∈U_ _U_ _[′′]_ (˜ **x** ) as _σ_ _→_ 0.
+
+
+B A DDITIONAL C OMPARISON WITH S TATE OF THE A RT
+
+
+In addition to Figure 4 where we compare state-of-the-art active learning methods on CIFAR100
+and TinyImageNet datasets for supervised learning tasks, we provide Figure 7 for additional results
+on CIFAR10 dataset. Again, we employ a ResNet18 randomly initialized at each iteration.
+
+
+Similar to the results on CIFAR100 and TinyImageNet datasets, UHerding significantly outperforms
+representation-based methods in high-budget regimes, and uncertainty-based methods in low- and
+mid-budget regimes, confirming the robustness of UHerding over other active learning methods.
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+18
+
+16
+
+14
+
+12
+
+10
+
+8
+
+6
+
+4
+
+
+
+7
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+
+
+
+
+
+
+
+
+
+(a) Comparison with and without components of parameter adaptation.
+
+
+
+Size of
+
+
+(b) Clustering methods
+
+
+
+Figure 8: Comparison of some components in UHerding (Left) and clustering methods (Right)
+
+
+C C OMPONENT ANALYSIS OF UH ERDING
+
+
+In this ablation study, we examine the contribution of each component of UHerding to its overall
+generalization performance. Specifically, we incrementally add each of temperature scaling (Temp.
+Scaling) and adaptive radius (Radius Adap.) individually to the UHerding baseline, which selects
+data points based solely on the UHerding acquisition defined in Equation (2). We also evaluate the
+combined effect of both components. As in Section 4.1, we use CIFAR-10 dataset, and present the
+results using ∆Acc relative to Random selection to clearly highlight the differences.
+
+
+Although temperature scaling enhances performance over the UHerding baseline, its performance
+is still comparable to MaxHerding in the low-budget regime, and worse than Margin in the highbudget regime. Radius adaptation generally matches or exceeds MaxHerding across budget regimes
+but quickly converges to Margin’s performance in the high-budget regime. When both temperature
+scaling and radius adaptation are applied, performance surpasses both MaxHerding and Margin
+across all budget regimes, with saturation in the high-budget regime occurring significantly more
+gradually than with radius adaptation alone. Please note that Margin’s performance in the low- and
+mid-budget regimes is not visible due to its exceptionally poor results relative to other methods.
+
+
+D C OMPARISON OF C LUSTERING M ETHODS
+
+
+As noted in Section 2, we compare several clustering methods applied to BADGE Ash et al. (2020) to
+justify the replacement of _k_ -means and _k_ -means++ of existing active learning methods with MaxHerding. Figure 8b compares _k_ -means, _k_ -means++, _k_ -medoids (iterative optimization), partition
+around medoids (PAM), and MaxHerding, a greedy kernel _k_ -medoids. We train a ResNet18 randomly initialized at each iteration on CIFAR100.
+
+
+Surprisingly, _k_ -medoids performs slightly worse than _k_ -means, showing that searching for medoids
+is not necessarily better than search of means. However, the gap between PAM and _k_ -medoids shows
+that optimization methods do make significant changes. Although PAM works the best overall,
+MaxHerding is comparable with much less computation Bae et al. (2024). It justifies the replacement
+of _k_ -means and _k_ -means++ with MaxHerding for existing active learning methods.
+
+
+18
+
+

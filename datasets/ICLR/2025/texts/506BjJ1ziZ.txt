@@ -1,0 +1,2228 @@
+Published as a conference paper at ICLR 2025
+
+# - COME : T EST TIME ADAPTION BY C ONSERVATIVELY M INIMIZING E NTROPY
+
+
+**Qingyang Zhang** **[1]** **, Yatao Bian** _[∗]_ **[2 †]** **, Xinke Kong** **[1]** **, Peilin Zhao** **[2]** **and Changqing Zhang** **[1]** _[†]_
+
+College of Intelligence and Computing, Tianjin University [1]
+
+Tencent AI Lab [2]
+
+
+A BSTRACT
+
+
+Machine learning models must continuously self-adjust themselves for novel data
+distribution in the open world. As the predominant principle, entropy minimization (EM) has been proven to be a simple yet effective cornerstone in existing
+test-time adaption (TTA) methods. While unfortunately its fatal limitation (i.e.,
+overconfidence) tends to result in model collapse. For this issue, we propose to
+**Co** nservatively **M** inimize the **E** ntropy ( COME ), which is a simple drop-in replacement of traditional EM to elegantly address the limitation. In essence, COME
+explicitly models the uncertainty by characterizing a Dirichlet prior distribution
+over model predictions during TTA. By doing so, COME naturally regularizes the
+model to favor conservative confidence on unreliable samples. Theoretically, we
+provide a preliminary analysis to reveal the ability of COME in enhancing the
+optimization stability by introducing a data-adaptive lower bound on the entropy.
+Empirically, our method achieves state-of-the-art performance on commonly used
+benchmarks, showing significant improvements in terms of classification accuracy
+and uncertainty estimation under various settings including standard, life-long and
+open-world TTA, i.e., up to 34 _._ 5% improvement on accuracy and 15 _._ 1% on false
+positive rate. Our code is available at: [https://github.com/BlueWhaleLab/COME.](https://github.com/BlueWhaleLab/COME)
+
+
+1 I NTRODUCTION
+
+
+Endowing machine learning models with self-adjust ability is essential for their deployment in the
+open world, such as autonomous vehicle control and embodied AI systems. To this end, test-time
+adaption (TTA) emerges as a promising strategy to enhance the performance in the open world
+which often encounters unexpected noise or corruption (e.g., data from rainy or snowy weather).
+Unsupervised losses play a crucial role in model adaptation, which can improve the accuracy of a
+model on novel distributional test data without the need for additional labeled training data. The
+representative strategy entropy minimization (EM) adapts classifiers by iteratively increasing the
+probabilities assigned to the most likely classes, and is an integral part in the state-of-the-art TTA
+methods (Press et al., 2024; Wang et al., 2021; Zhang et al., 2022; Niu et al., 2022; Wang et al.,
+2022b; Iwasawa & Matsuo, 2021; Niu et al., 2023; Yang et al., 2024). The initial intuition behind
+using entropy minimization, given by (Wang et al., 2021) is based on the observation that models
+tend to be more accurate on samples for which they make predictions with higher confidence. The
+natural extension of this observation is to encourage models to bolster the confidence on test samples.
+
+
+However, this intuition may not always be true since there always exists irreducible uncertainty which
+arises from the natural complexity of the data or abnormal outliers. Naturally, one might expect a
+machine learning model to adapt itself to test data and favor higher confidence on right prediction,
+but of course not absolute certainty for the erroneous. This contradiction challenges the suitability
+of EM in TTA tasks, which greedily pursues low-entropy on all test samples. A notable example in
+recent research concerns that EM can be highly unstable and frequently lead to model collapse when
+the models encounter unreliable samples in the wild (Niu et al., 2023). In this work, we hypothesize
+
+
+_∗_ Work done during an internship at Tencent AI Lab.
+
+_†_ Co-supervised. Correspondence to Yatao Bian <yatao.bian@gmail.com> and Changqing Zhang
+<zhangchangqing@tju.edu.cn>.
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+that due to the nature of EM, previous TTA methods tend to be highly overconfident ignoring the
+reliability of various test samples, which further results in the unsatisfactory performance.
+
+
+For the above issues, we propose a simple yet effective model-agnostic learning principle, termed
+**Co** nservatively **M** inimizing **E** ntropy ( **COME** ) to stabilize TTA. We first consider the model output
+as _opinion_ which explicitly models the uncertainty of each sample from a Theory of Evidence
+perspective. Then, we encourage the model to favor definitive opinions for TTA and meanwhile take
+the uncertainty information into consideration. This offers two-fold advantages compared to EM
+learning principle. First, our COME leverages subjective logic (Jsang, 2018), which is an off-the-shelf
+uncertainty tool in Bayesian toolbox to effectively perceive the uncertainty raised upon varying
+test samples without altering the original model architecture or training strategy. Second, when
+encountering unreliable outliers, the model is regularized to favor conservative confidence and be
+able to explicitly express _"I do not know"_, i.e., reject to classify them to any known classes, which
+meets our expectation on model trustworthiness. Theoretically, our COME takes inspiration from
+Bayesian framework, and can be proved to correspond with a data-adaptive upper bound on the
+model confidence, which is a desirable property for TTA where the reliability of test samples are
+often varying from time. The contributions of this work are summarized as follows:
+
+
+    - As a principled alternative beyond entropy minimization, we propose a simple yet effective
+driven strategy for test-time adaption called Conservatively Minimizing Entropy ( COME )
+which improves previous methods by exploring and exploiting the uncertainty.
+
+
+    - We provide theoretical analysis with insight in contrast to EM, the model confidence of our
+COME is provably upper bounded in a data-adaptive manner, which enables TTA methods to
+focus on reliable samples and conservatively handle abnormal test samples.
+
+
+    - We perform extensive experiments under various settings, including standard, open-world
+and lifelong TTA, where the proposed COME achieves excellent performance in terms of
+both classification accuracy and uncertainty quantification.
+
+
+2 R ELATED WORK
+
+
+**Test-time adaption** aims to bridge the gaps between source and target domains during test-time
+without accessing the training-time source data. **Entropy minimization** performs an important role
+in test-time adaption, which has been integrated as a part of numerous TTA methods (Press et al.,
+2024; Wang et al., 2021; Niu et al., 2022; Wang et al., 2022b; Iwasawa & Matsuo, 2021; Yang
+et al., 2024; Chen et al., 2022). However, it has been observed that the performance of EM can be
+highly sub-optimal and unstable when encounter unreliable environments. To this end, previous
+works incorporate many strategies including i) Samples selection, which selectively filter out the
+high-entropy unreliable samples by manually setting an entropy threshold (Iwasawa & Matsuo,
+2021; Niu et al., 2023). ii) Constrained optimization, which heuristically enforces that the updated
+parameters do not diverge too much during adaption. iii) Model recovery, which lively monitor
+the state of the adapting model and frequently reset it when detecting performance collapse (Niu
+et al., 2023; Wang et al., 2022b). Although these strategies have shown promising performance, the
+underlying issues of the EM are still largely unexplored. In contrast, this work aims to handle the
+inherent issues of EM learning objective and validate the necessity and effectiveness in TTA settings.
+
+
+**Uncertainty quantification** is one key aspect of the model reliability. With accurate uncertainty
+estimation ability, further processing can be taken to improve the performance of machine learning
+systems (e.g., human assistance) when the predictive uncertainty is high. This is especially useful
+in high-stake scenarios such as medical diagnosis (Wang et al., 2023). To obtain the uncertainty,
+Bayesian neural networks (BNNs) (Denker & LeCun, 1990; Mackay, 1992) have been proposed to
+replace the deterministic weight parameters of model with distribution. Unlike BNNs, ensemblebased methods obtain the uncertainty by training multiple models and ensembling them (Rahaman
+et al., 2021; Abe et al., 2022). In this paper, we focus on estimating and exploiting uncertainty under
+the theory of subjective logic (SL, (Jsang, 2018)). Unlike BNNs or ensemble, SL explicitly models
+the uncertainty in a single forward pass without modifying the training strategy or model architecture,
+which meets our expectation of computational effectiveness for TTA tasks.
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+3 M OTIVATION
+
+
+We consider the fully test-time adaption setting in _K_ -classification task where _X_ is the input space
+and _Y_ = _{_ 1 _,_ 2 _, ..., K}_ denotes the target space. Given a classifier _f_ : _X_ _→_ R _[K]_ parameterized by
+_θ_ which has been pretrained on training distribution _P_ [train], our goal is to boost _f_ by updating its
+parameters _θ_ online on each batch of test data drawn from test distribution _P_ [test] . Note that in fully
+TTA setting, the training data _P_ [train] is unavailable and one can only tune _θ_ on unlabeled test data.
+This is derived from realistic concerns of privacy, bandwidth or profit. Compared to other closely
+related setting, i.e., Source-Free Domain Adaptation (SFDA), TTA focuses on online adjusting during
+the testing while SFDA generally perform offline. That is, TTA method aims on (unsupervised)
+adaption online and the inference latency matters. **Entropy minimization (EM)** algorithm iteratively
+optimizes the model to minimize the predictive entropy on test sample _x_
+
+
+
+_H_ ( _p_ ( _y|x_ )) = _−_
+
+
+
+_K_
+�
+
+
+_k_ =1
+
+
+
+_p_ ( _y_ = _k|x_ ) log _p_ ( _y_ = _k|x_ ) _,_ (1)
+
+
+
+where _p_ ( _y|x_ ) is the class distribution calculated by normalizing the output logits _f_ ( _x_ ) with softmax
+function, i.e., _p_ ( _y_ = _k|x_ ) = �exexpp _f_ _k_ _f_ (( _xx_ )) . _H_ is the Shannon’s entropy.
+
+
+**Other** **learning** **objectives.** Besides EM, there also exists several TTA methods which explore
+other unsupervised learning objectives. Notable examples include 1) Pseudo label (PL): _L_ PL =
+
+ˆ ˆ
+_−_ E log _p_ ( _y_ = _y|x_ ) which encourages the adapted model to fit the pseudo label _y_ predicted by
+the pretrained model, 2) Module adjustment (T3A) which adjusts the parameters in the last fully
+connected layer, and can be viewed as an implicit way to minimize entropy (Iwasawa & Matsuo,
+2021), 3) Energy minimization: _L_ TEA = _−_ E log [�] _[K]_ _k_ =1 [exp] _[ f]_ [(] _[x]_ [)] [ which aims to minimize the free]
+energy during adaption, and takes inspiration from energy model (Yige et al., 2024), 4) Contrastive
+
+[q][uer][y] _[·]_ [ke][y] [+]
+learning objective: _L_ infoNCE = _−_ log � [ex] exp query [p] _·_ key which strives to minimize the cosine distance
+
+between the query and positive samples ( key [+] ) while maximizing the cosine distances between query
+and negative samples (Chen et al., 2022), 5) The recent advanced FOA (Niu et al., 2024) which uses
+evolution strategy to minimize the test-training statistic discrepancy and model prediction entropy.
+
+
+**The overconfident issue of EM.** We begin by testing EM in standard TTA setting, and put forward
+the following observations to detail its unsatisfying performance.
+
+
+Figure 1: Empirical observations of Entropy Minimization when equipped to two representative TTA
+methods, i.e., the seminal Tent (Wang et al., 2021) and recent advanced SAR (Niu et al., 2023). Along
+the TTA process, the uncertainty of models tuned with EM quickly drops, and the false positive
+rate decreases temporarily for a very short time horizon before quickly increasing. Along the same
+adaption trajectory, the model accuracy also improves for a short time compared to the initial model
+and then quickly decreases, after which the model collapses to a trivial solution. By contrast to EM,
+our COME establishes a stable TTA process with consistently improved classification accuracy and
+false positive rate. Besides, the model confidence of our COME is much more conservative, which
+implies fewer risks of overconfidence and a more accurate uncertainty awareness.
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+As shown in Figure 1, EM tends to overconfident prediction and assign extremely high probability to
+one certain class. The absolutely high confidence on all test samples is obviously a rather undesired
+characteristic. We test on ImageNet-C under snow corruption of severity level 5 as a typical showcase,
+and refer interested readers to Appendix C.11 for more similar results.
+
+
+4 M ETHODOLOGY
+
+
+We propose to conservatively minimize the entropy under uncertainty modeling, a simple alternative
+to EM algorithm. The key idea of COME is to quantify and then regularize the uncertainty during TTA
+without altering the model architecture or training strategy, which avoids the overconfident nature of
+EM at minimal cost. We first introduce uncertainty quantification by the subjective logic and then
+present how to regularize the uncertainty during TTA.
+
+
+4.1 M ODELING U NCERTAINTY BY THE S UBJECTIVE L OGIC
+
+
+Given a well trained classifier _f_ : _X_ _→Y_, the most simple way to quantify the uncertainty of each
+sample is using the softmax probability as confidence in prediction. A few pioneer works propose
+to filter out the test samples with high-entropy predicted softmax probability for stable TTA (Niu
+et al., 2023; 2022). However, it has been shown that softmax probability often leads to overconfident
+predictions, even when the predictions are wrong or the inputs are abnormal outliers (Moon et al.,
+2020; Van Amersfoort et al., 2020). Thus this simple strategy may not be satisfied enough and
+highlights the necessity of better uncertainty modeling. To this end, we propose to obtain the
+uncertainty through subjective logic, which defines a framework for obtaining the probabilities (belief
+masses) of different classes and the overall uncertainty (uncertainty mass) based on the _evidence_
+1 collected from data. Specifically, in _K_ classification task, SL formalizes the belief assignments
+over a frame of discernment as a Dirichlet distribution. In contrast to softmax function that directly
+normalizes the logits _f_ ( _x_ ) to model the class distribution _p_ ( _y|x_ ), SL considers the model output as
+evidence (denoted as _**e**_ ) to model a Dirichlet distribution which represents the density of all possible
+probability assignment _**µ**_ = [ _p_ ( _y_ = 1 _|x_ ) _, p_ ( _y_ = 2 _|x_ ) _, . . ., p_ ( _y_ = _K|x_ )] . That is, the predicted
+categoricals _**µ**_ is also a random variable itself, which yields a Dirichlet distribution as follow
+
+
+
+1
+_p_ ( _**µ**_ _|x_ ) = Dir( _**µ**_ _|_ _**α**_ ) =
+_B_ ( _**α**_ )
+
+
+
+_K_
+�
+
+
+_k_ =1
+
+
+
+_µ_ _[α]_ _k_ _[k]_ _[−]_ [1] _,_ _**α**_ = _**e**_ + 1 _,_ (2)
+
+
+
+where Dir( _**µ**_ _|_ _**α**_ ) is the Dirichlet distribution characterized by parameters _**α**_ . The summation of all
+_α_ _k_ _∈_ _**α**_ is so called the strength _S_ of the Dirichlet distribution, i.e., _S_ = [�] _k_ _[α]_ _[k]_ [=][ �] _k_ _[e]_ _[k]_ [ + 1] [.] [Then]
+
+SL tries to assign a belief mass _b_ _k_ to each class label _k_ and an overall uncertainty mass _u_ to the whole
+frame based on the collected evidence as follow
+
+
+
+
+_[k]_ _[α]_ _[k]_ _[ −]_ [1]
+
+_S_ [=] _S_
+
+
+
+
+[subject to] _[ u]_ [ +]
+_S_ _[,]_
+
+
+
+_b_ _k_ = _[e]_ _[k]_
+
+
+
+
+_[ −]_ [1]
+
+and _u_ = _[K]_
+_S_ _S_
+
+
+
+_b_ _k_ = 1 _,_ (3)
+
+
+
+_K_
+�
+
+
+_k_ =1
+
+
+
+where _S_ is the Dirichlet strength which denotes the total evidence we collected and _K_ is the total
+classes number. Eq. 3 actually describes the phenomenon where the more evidence observed for the
+_k_ -th category, the greater the belief mass assigned to the _k_ -th class. Correspondingly, the less total
+evidence _S_ observed, the greater the total uncertainty _u_ . Such assignment is so called the subjective
+opinion
+
+_M_ ( _x_ ) = [ _b_ 1 _, b_ 2 _, · · ·_ _, b_ _k_ _, u_ ] _,_ (4)
+
+which not only describes the belief of assigning _x_ to each class _k_ but also explicitly models the
+uncertainty due to lack-of-evidence. To ensure that _α_ _≥_ 1 which meets the requirements of valid
+parameters of a Dirichlet, we first deploy ReLU function on the logits and then use exponential
+output function for obtaining the parameters of Dirichlet distribution from the model output _f_ ( _x_ )
+(i.e., logits), where _**α**_ = exp(ReLU( _f_ ( _x_ ))) and _**e**_ = _**α**_ _−_ 1.
+
+
+**Design choices of transformation function.** By definitions, the parameters of a Dirichlet distribution
+_**α**_ must be greater than 1 and the evidence _**e**_ should be non-negative. This can be achieved by
+applying ReLU activation function or exponential function to the output logits as suggested in
+
+
+1 In Bayesian context, evidence refers to the metrics collected from the input to support the classification.
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+previous works (Han et al., 2022; Malinin & Gales, 2018). Alternatively, we can get the evidence
+by _**e**_ = ReLU( _f_ ( _x_ )) or _**e**_ = exp _f_ ( _x_ ) _−_ 1 . In this paper, exponential function is chosen since we
+assume the model is pretrained with standard cross-entropy loss. Thus using exponential function to
+get the evidence can keep the training strategy unchanged. We refer interested readers to (Malinin &
+Gales, 2018) and Gal’s PhD Thesis (Gal et al., 2016) for more detailed implementation instructions
+and math deviations.
+
+
+**Benefits of modeling uncertainty based on subjective opinion for TTA.** It has been widely recognized that using the softmax output as confidence often leads to overconfidence phenomenon (Guo
+et al., 2017; Hendrycks & Gimpel, 2017; Liu et al., 2020). Other advanced uncertainty measurement
+methods such as MC dropout (Gal & Ghahramani, 2016), Bayesian neural networks (Huang et al.,
+2022), deep ensemble (Lakshminarayanan et al., 2017; Rahaman et al., 2021), calibration (Guo et al.,
+2017; Han et al., 2024) usually require additional computations during inference or a separate validation set, which are not applicable in an unsupervised TTA task. By contrast, the introduced SL directly
+deduces an additional uncertainty mass through one single forward pass, which is model-agnostic,
+light-weight, and can be seamlessly integrated in standard pretrained classifier. We defer empirical
+comparisons between the proposed method and other Bayesian methods or learning objectives that
+originate from the adaption of the unsupervised domain to Table 10 in the Appendix.
+
+
+4.2 M ODEL ADAPTION BY SHARPENING THE O PINION
+
+
+Vanilla EM minimizes the softmax entropy of the predicted class distribution _p_ ( _y|x_ ), which inevitably
+results in assigning rather high probability to one certain class. In contrast, we propose the learning
+principle to minimize the entropy of opinion
+
+
+
+minimize _H_ ( _M_ ( _x_ )) = _−_
+
+_θ_
+
+
+
+_K_
+�
+
+
+_k_ =1
+
+
+
+_b_ _k_ log _b_ _k_ _−_ _u_ log _u._ (5)
+
+
+
+Compared to entropy minimization on softmax probability, which ultimately assigns all the probability
+to one certain class, the above learning principle offers the model with an additional option, i.e.,
+express high overall uncertainty and reject to adapt when the observed total evidence is insufficient.
+In other words, by assigning all belief masses (probability) to uncertainty _u_, the model can now
+express “ _I_ _do_ _not_ _know_ ” as its predicted opinion. Alternatively, an additional hyperparameter _λ_
+can be introduced to weight the last term as _−_ [�] _[K]_ _k_ =1 _[b]_ _[k]_ [ log] _[ b]_ _[k]_ _[ −]_ _[λu]_ [ log] _[ u]_ [.] [The magnitude reflects]
+
+our confidence in whether the test sample should be adapted by the model or not. We validate the
+effectiveness of this generalization to Table 12 in the Appendix.
+
+
+4.3 R EGULARIZING UNCERTAINTY IN AN UNSUPERVISED MANNER
+
+
+While subjective logic offers an opportunity to model uncertainty and reject to classify unreliable
+samples, naively minimizing the entropy of opinion for TTA may still be problematic. As shown
+in previous works, the model pretrained with softmax output function frequently suffers from
+overconfidence issue (Guo et al., 2017; Nguyen et al., 2015; Hendrycks et al., 2019). Therefore, the
+belief mass assigned to the one certain class _k_ by the pretrained model is usually much larger than
+the uncertainty mass _u_ . This results in the model tendency of increasing the belief mass during the
+entropy minimization process, while neglecting the uncertainty function _u_ . Motivated by the above
+analysis, our next goal is to devise an effective regularization strategy for the uncertainty mass. In
+supervised learning tasks, previous works leverage labeled training data to constrain the uncertainty
+mass (Sensoy et al., 2018; Malinin & Gales, 2018). However, these strategies is not applicable due
+to the unsupervised nature of TTA task where the training data is unavailable. This motivates us
+to explore the uncertainty information lies in the pretrained model itself for regularization without
+additional supervision. As one of the simplest yet effective design choices, we propose to constrain
+the uncertainty mass predicted by the adapted model not to diverge too far from the pretrained model.
+This results in the following constrained optimization objective
+
+minimize _θ_ _H_ ( _M_ ( _x_ )) subject to _|u_ _θ_ ( _x_ ) _−_ _u_ _θ_ 0 ( _x_ ) _| ≤_ _δ,_ (6)
+
+
+where _θ_, _θ_ 0 denote the adapted and pretrained model respectively, and _u_ is the uncertainty estimated
+by Eq. 3 and _δ_ is a threshold to prevent overly extreme model uncertainty. The magnitude of _δ_
+represents our tolerance for uncertainty divergence.
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Rethink** **why** **we** **constrain** **on** _|u_ ( _x_ ) _−_ _u_ 0 ( _x_ ) _|_ _≤_ _δ_ **.** The uncertainty estimated by pretrained
+model may not be ideal. However, since in fully TTA task, we can only access unlabeled test data
+coming online, and the inference efficiency matters. Thus traditional methods devised for handling
+overconfidence like calibration, ensembling, and other Bayesian methods are not applicable. The
+only practically available choice is to explore the uncertainty information contained within the model
+itself. As shown in previous works (Sensoy et al., 2018; Malinin & Gales, 2018), while the softmax
+probability of pretrained model tend to be overconfident, subjective logic is much more reliable, which
+can support the proposed regularization. The most straightforward way to realize the aforementioned
+constraint is to storage the model before and after adaption and explicitly compare the uncertainty
+mass. However, this may violate the efficiency requirements of TTA. Thus considering the difficulty
+of constrained optimization in modern neural networks, our next target is to find a way to convert
+Eq. 6 into an unconstrained form. To this end, we introduce the following Lemma.
+
+**Lemma 1.** _For any x ∈X_ _, we have_
+
+
+
+_K_
+_||f_ ( _x_ ) _||_ _p_ + log _K_ _[≤]_ _[u][ ≤]_ _||_ _[K]_ _f_ [1+1] ( _x_ ) _[/p]_ _||_ _p_
+
+
+
+_,_ (7)
+
+
+
+_where f_ ( _x_ ) _is the model output logits, K_ _is the total class number and || · ||_ _p_ _denotes the p-norm._
+
+
+Lemma 1 shows that the uncertainty mass of subjective opinion is bounded by the norm of the
+total evidence collected from the model output. Thus instead of directly constraining on _u_ ( _x_ ), we
+can alternatively constrain on the _p_ -norm of model output logits, which is more flexible. Taking
+inspiration from previous work in supervised learning literature (Wei et al., 2022), this can be achieved
+by factorize _f_ ( _x_ ) into _f_ ( _x_ ) _/||f_ ( _x_ ) _||_ _p_ _· ||f_ ( _x_ ) _||_ _p_ and then enforcing the gradient on the second term
+to be equal to zero during optimization. Specifically, the final minimizing objective of COME is
+
+
+
+_f_ ( _x_ )
+
+minimize _H_ ( _M_ ( _x_ )) where _f_ ( _x_ ) =
+
+_θ_ _||f_ ( _x_ ) _||_ _p_
+
+
+
+
+_· ||f_ ( _x_ ) _||_ [no] _p_ [_][grad] _· τ,_ (8)
+
+
+
+and _||f_ ( _x_ ) _||_ [no] _p_ [_][grad] is the _p_ -norm of _f_ ( _x_ ) with zero gradient. This can be achieved by applying the
+
+detach operation which is a common used function in modern deep learning toolbox like PyTorch
+and TensorFlow. By doing so, minimizing the entropy of opinion would not influence _||f_ ( _x_ ) _||_ _p_ . _τ_ is
+a hyper-parameter which controls the magnitude of recovered logits. Our COME can be implemented
+by modifying only a few lines of code in the original EM algorithm (shown as Algorithm 1).
+
+
+**How to set** _τ_ **and** _p_ **in practice?** Noted that the tightness for the upper and lower bounds in Lemma
+1 is determined by the choice of _p_ . The ratio between the upper and lower bound is minimized
+by _p_ = _∞_ . The strictness of such constraint should be selected per need by the user via trial and
+error: if users are extremely cautious about unreliable TTA, _p_ should be tuned up; otherwise, if a
+better performance is required. In our experiments, we choose _p_ = 2 and _τ_ = 1 in accordance with
+Occam’s Razor. Experiments on different hypeparameters can be found in Table 13 in the Appendix.
+
+
+**Algorithm 1:** Pseudo code of COME in a PyTorch-like style.
+
+
+# x: the output logits, model: the test model
+def entropy_of_opinion(x):
+
+belief = exp(x)   - 1 / sum(exp(x)) # belief mass
+uncertainty = K / sum(exp(x)) # uncertainty mass
+opinion = cat([belief, uncertainty]) # subjective opinion
+return -sum(opinion   - log(opinion)) # entropy of opinion
+
+
+for data in test_loader: # load a minibatch data
+
+x = model(data) # forward
+x = x / norm(x, p=2)   - norm(x, p=2).detach() # constraint in Eq.9
+loss = entropy_of_opinion(x) # calculate loss
+# ... [backwards and update the parameters]
+
+
+**Stability of** **COME** **.** We provide preliminary theoretical understanding of the superiority of COME .
+As we mentioned before, one notable limitation of EM is that it enforces low entropy for all test
+samples while ignores the instinct complexity of wild test data. Thus at the end of TTA progress, EM
+ultimately produces model that yields overconfident prediction. Our COME resolves this issue and
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+introduces an upper bound for each test sample _x_ according to its trustworthiness. This property is
+formalized as follows
+
+**Theorem 1** (Model confidence upper bound) **.** _For any_ _x ∈X_ _, if_ _|u_ ( _x_ ) _−_ _u_ 0 ( _x_ ) _| ≤_ _δ_ _holds, then we_
+_have_
+
+1
+
+max _k_ _p_ ( _y_ = _k|x_ ) _≤_ 1 + ( _K −_ 1) exp ( _−_ _u_ 0 _K−δ_ [)] _[,]_ (9)
+
+_where_ max _p_ ( _y_ = _k|x_ ) _is the model confidence (class probability assigned to the most likely class)_
+
+_k_
+
+_and K_ _is the total class number._ _u_ 0 _is the shorthand of u_ _θ_ 0 ( _x_ ) _._
+
+
+From Theorem 1, we find that the model confidence in COME has a sample-wise upper bound
+according to _u_ 0 ( _x_ ) . In particular, it implies that the model confidence upper bound of the most
+likely class decreases according to _u_ 0 ( _x_ ) . For this reason, one can suspect that if the test model is
+uncertain about some sample _x_ (with a rather large _u_ 0 ), it will be difficult to further increase the
+model confidence on such _x_, which is a desirable property for TTA in the wild.
+
+
+5 E XPERIMENTS
+
+
+We conduct experiments on multiple datasets with distributional shift to answer the following
+questions. Q1. In the standard TTA setting, does the proposed method outperform other algorithms?
+Q2. How does COME perform in more realistic TTA settings, such as open-world TTA or lifelong
+TTA? Q3. Uncertainty quantification is both the motivation behind COME and the reason for its
+effectiveness, does our method achieves more reliable uncertainty estimation during TTA? Q4.
+Ablation study - what is the key factor of performance improvement in our method? Q5. Hyperparameters - how is the performance of our method under different parameters?
+
+
+5.1 SETUP
+
+
+**Datasets** . Following the common practice (Niu et al., 2022; 2023), we conduct experiments on
+standard covariate-shifted distribution datasets ImageNet-C (a large-scale benchmark with 15 types
+of diverse corruption), ImageNet-R and ImageNet-S. Besides, we also consider open-world test-time
+adaption setting, where the test data distribution _P_ [test] is a mixture of both normal covariate-shifted
+data _P_ [Cov] and abnormal outliers _P_ [Outlier] of which the true labels do not belong to any known
+classes in _P_ [train] . Following previous work in open-set OOD generalization literature (Lee et al.,
+2023; Bai et al., 2023; Baek et al., 2024), _P_ [Outlier] is a suit of diverse datasets introduced by (Yang
+et al., 2022), including iNaturalist, Open-Image, NINCO and SSB-Hard. **Compared methods.** We
+compare our COME with a board line of test-time adaption methods, including both EM-based and
+non-EM based TTA methods. _◦_ EM-based methods choose entropy minimization as their learning
+objective, including Tent (Wang et al., 2021), EATA (Niu et al., 2022), CoTTA (Wang et al., 2022b),
+MEMO (Zhang et al., 2022) and recent advanced SAR (Niu et al., 2023). _◦_ Non-EM methods employ
+other learning objectives including Pseudo Label (PL), module adjustment (Iwasawa & Matsuo,
+2021) (T3A) and energy minimization (Yige et al., 2024) (TEA). Following (Niu et al., 2023), we
+use the ViT-base architecture as our backbone and defer the results on ResNet50 to Table 17 in
+the Appendix. The test batch size is 64. When equipped to previous EM-based TTA baselines, we
+only replace the learning objective with our COME and keep all the other configures consistent to
+the official implementation. **Tasks and Metrics.** For classification performance comparison, we
+report the accuracy (Acc) on covariate-shifted data. Besides, for open-world TTA, we report the false
+positive rate (FPR). The mis-classified samples and outliers are considered as positive samples which
+should be of higher uncertainty compared to correct classification that is considered as negative. For
+all experiments, we run multiple times and report the average. Full results with standard deviation are
+deferred to the Appendix.
+
+
+5.2 E XPERIMENTAL RESULTS
+
+
+**Performance** **comparison** **in** **standard** **TTA** **settings** **(Q1).** As shown in Table 1, our COME
+establishes strong overall performance in terms of both classification accuracy. We highlight a few
+essential observations. Compared to EM learning principle, our COME consistently outperforms
+it when equipped to the same baseline methods, including Tent (Wang et al., 2021), EATA (Niu
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+et al., 2022), CoTTA (Wang et al., 2022b) and SAR (Niu et al., 2023). As an example of our
+method’s improved performance, when equipped to the recent SAR, our method yields an accuracy
+of 64 _._ 2%, which outperforms the original implementation based on EM of 10 _._ 1% . Besides, we also
+compare to Non-EM TTA methods, including TEA, T3A and PL. These methods do not rely on EM
+learning objective, yet are less effective than EM in terms of classification performance. For a more
+comprehensive evaluation, we conduct additional experiments on ImageNet-R and ImageNet-S, the
+results can be found in Table 2.
+
+Table 1: Classification accuracy comparison on ImageNet-C (level 5). Substantial ( _≥_ 0 _._ 5 ) improvement and degradation compared to the baseline are highlighted in blue or brown respectively. The
+detailed results with standard deviation are defer to Table 8 in Appendix C.1.
+
+
+
+
+
+|Noise Blur Weather Digital<br>Methods COME Gauss. Shot Impul Defoc Glass Motion Zoom Snow Frost Fog Brit Contr. Elast Pixel JPEG<br>. . .|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|No Adapt<br>✗|35_._1<br>32_._2<br>35_._9|31_._4<br>25_._3<br>39_._4<br>31_._6|24_._5<br>30_._1<br>54_._7 64_._5|49_._0<br>34_._2<br>53_._2 56_._5|
+|PL<br>✗<br>T3A<br>✗<br>TEA<br>✗<br>LAME<br>✗<br>FOA<br>✗|49_._9<br>48_._8<br>50_._9<br>34_._6<br>31_._5<br>35_._5<br>44_._5<br>39_._3<br>45_._8<br>34_._8<br>31_._9<br>35_._5<br>46_._6<br>43_._9<br>48_._3|48_._5<br>41_._2<br>52_._7<br>42_._7<br>32_._7<br>27_._5<br>40_._7<br>33_._5<br>37_._6<br>35_._4<br>46_._4<br>31_._4<br>30_._9<br>24_._4<br>38_._9<br>30_._7<br>47_._1<br>40_._7<br>49_._3<br>43_._7|24_._6<br>42_._5<br>63_._6 73_._1<br>25_._6<br>30_._8<br>56_._5 64_._9<br>8_._9<br>46_._4<br>60_._1 72_._5<br>23_._4<br>29_._5<br>53_._3 64_._2<br>53_._8<br>52_._8<br>64_._2 76_._2|65_._3<br>44_._1<br>63_._9 62_._6<br>50_._8<br>38_._0<br>54_._3 58_._4<br>59_._5<br>45_._7<br>62_._3 58_._9<br>41_._0<br>32_._7<br>52_._8 56_._0<br>63_._8<br>48_._5<br>62_._1 64_._0|
+|Tent<br>✗<br>✓<br>Improve|52_._5<br>52_._1<br>53_._4<br>53_._9<br>53_._9<br>55_._2<br> _△_1_._4 _△_1_._9 _△_1_._8|52_._8<br>47_._4<br>56_._7<br>47_._4<br>55_._8<br>51_._8<br>59_._8<br>52_._6<br> _△_2_._9 _△_4_._4 _△_3_._2 _△_5_._2|10_._5<br>26_._4<br>67_._2 74_._3<br>58_._4<br>61_._3<br>71_._3 78_._2<br> _△_47_._9_ △_34_._9_ △_4_._1_ △_3_._9|67_._3<br>50_._4<br>66_._5 64_._6<br>68_._8<br>57_._9<br>70_._5 68_._2<br> _△_1_._5 _△_7_._6 _△_4_._0 _△_3_._6|
+|EATA<br>✗<br>✓<br>Improve|56_._0<br>56_._1<br>57_._1<br>56_._1<br>56_._5<br>57_._2<br> _△_0_._1 _△_0_._3 _△_0_._1|54_._5<br>54_._8<br>59_._6<br>58_._7<br>58_._0<br>57_._9<br>62_._6<br>59_._3<br> _△_3_._4 _△_3_._1 _△_3_._1 _△_0_._6|61_._8<br>60_._1<br>71_._4 75_._3<br>65_._6<br>63_._5<br>72_._6 78_._0<br> _△_3_._9 _△_3_._4 _△_1_._3_ △_2_._7|68_._5<br>62_._7<br>69_._0 66_._5<br>69_._5<br>66_._6<br>72_._5 70_._5<br> _△_1_._0 _△_3_._9 _△_3_._5 _△_4_._0|
+|SAR<br>✗<br>✓<br>Improve|51_._9<br>51_._7<br>52_._8<br>56_._4<br>56_._6<br>57_._4<br> _△_4_._5 _△_4_._9 _△_4_._6|51_._5<br>48_._9<br>55_._5<br>49_._5<br>58_._3<br>56_._9<br>62_._9<br>58_._3<br> _△_6_._8 _△_8_._1 _△_7_._4 _△_8_._8|22_._2<br>46_._9<br>66_._2 72_._9<br>65_._3<br>64_._5<br>72_._7 78_._5<br> _△_43_._1_ △_17_._5_ △_6_._5_ △_5_._5|65_._8<br>50_._9<br>64_._0 62_._8<br>69_._6<br>64_._0<br>71_._9 69_._7<br> _△_3_._8 _△_13_._2_ △_7_._9 _△_6_._9|
+|CoTTA<br>✗<br>✓<br>Improve|40_._3<br>37_._6<br>41_._7<br>43_._5<br>40_._9<br>45_._5<br> _△_3_._1 _△_3_._4 _△_3_._8|34_._3<br>28_._3<br>44_._0<br>35_._6<br>36_._9<br>29_._7<br>48_._1<br>37_._8<br> _△_2_._6 _△_1_._4 _△_4_._0 _△_2_._2|38_._0<br>43_._0<br>58_._8 70_._3<br>40_._7<br>42_._0<br>62_._3 73_._6<br> _△_2_._7 _▽_1_._0 _△_3_._5_ △_3_._3|58_._4<br>39_._8<br>58_._1 59_._9<br>58_._9<br>42_._8<br>63_._5 63_._8<br> _△_0_._5 _△_3_._0 _△_5_._4 _△_3_._9|
+|MEMO<br>✗<br>✓<br>Improve|39.7<br>36.5<br>39.8<br>40.6<br>37.5<br>40.6<br> _△_0_._8 _△_1_._0 _△_0_._8|32.4<br>25.8<br>40.3<br>34.7<br>33.4<br>26.7<br>41.2<br>35.4<br> _△_1_._0 _△_0_._9 _△_1_._0 _△_0_._7|27.5<br>32.8<br>53.5 66.2<br>28.7<br>33.7<br>54.7 67.1<br> _△_1_._2 _△_0_._9 _△_1_._2_ △_0_._8|56.0<br>35.7<br>55.9 58.2<br>55.9<br>36.6<br>57.2 59.3<br> _▽_0_._1 _△_0_._9 _△_1_._3 _△_1_._1|
+
+
+Table 2: Additional results on ImageNet-R and ImageNet-S.
+
+
+|Dataset COME|Tent EATA SAR COTTA|
+|---|---|
+|ImageNet-R<br>✗<br>✓|37_._73_ ±_ 0_._03<br>36_._11_ ±_ 0_._12<br>51_._90_ ±_ 0_._35<br>36_._04_ ±_ 0_._06<br>39_._05_ ±_ 0_._05<br>38_._22_ ±_ 0_._23<br>56_._40_ ±_ 0_._18<br>37_._39_ ±_ 0_._08|
+|ImageNet-S<br>✗<br>✓|31_._63_ ±_ 0_._07<br>36_._11_ ±_ 0_._19<br>33_._92_ ±_ 0_._69<br>30_._84_ ±_ 0_._35<br>39_._22_ ±_ 0_._04<br>39_._22_ ±_ 0_._32<br>43_._52_ ±_ 0_._52<br>33_._82_ ±_ 0_._73|
+
+
+
+**Performance comparison in open-world and lifelong TTA settings (Q2).** In Table 3 and 4, we
+present the results under open-world and lifelong TTA settings respectively. In open-world TTA,
+the test data distribution is a mixture of both normal covariate-shifted data and abnormal outliers.
+The mixture ratio of _P_ [Cov] and _P_ [Outlier] is 0.5 following previous work (Bai et al., 2023), i.e.,
+_P_ [test] = 0 _._ 5 _P_ [Cov] + 0 _._ 5 _P_ [Outlier] . Such outliers arise from unknown classes that are not present in
+training data, which should not be of high uncertainty for model trustworthiness. According to
+the experimental results, it is observed that our COME can consistently improve the performance of
+existing TTA methods.
+
+
+**Reliability of uncertainty estimation (Q3).** We visualize the distribution of model confidence, i.e.,
+the maximum predicted class probability [2] in open-world TTA setting, where the covariate-shifted
+samples is ImageNet-C (Gaussian noise level 3), and outliers are NINCO. As shown in Figure 2, the
+model confidence of our COME can effectively perceive incorrect predictions, which establishes an
+distinguishable margin. In contrast to the model confidence of EM which is almost identical and
+nearly 100% for all test samples, the model confidence of our method can provide more meaningful
+information with which to differentiate correct and wrong predictions.
+
+
+2 For our COME, the class probability is calculated according to Eq. 5.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 3: Classification and uncertainty estimation comparisons under **open-world** TTA settings,
+where _P_ [test] is a mixture of both covariate-shifted samples (Gaussian noise of severity level 3) and a
+suit of diverse abnormal outliers. Additional results with standard deviation are in Appendix C.2.
+
+
+
+
+
+
+|Col1|None NINCO iNaturist SSB -Hard Texture Places|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+|Method<br>COME|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|
+|No Adapt<br>✗|64_._4<br>63_._7|64_._5<br>69_._9|64_._4<br>69_._5|64_._4<br>72_._5|64_._8<br>65_._6|64_._3<br>56_._8|
+|PL<br>✗<br>T3A<br>✗<br>TEA<br>✗<br>LAME<br>✗<br>FOA<br>✗|69_._1<br>62_._8<br>64_._4<br>71_._2<br>63_._9<br>63_._8<br>64_._1<br>64_._4<br>67_._8<br>61_._2|65_._6<br>71_._6<br>64_._3<br>70_._0<br>60_._5<br>72_._5<br>64_._1<br>72_._3<br>66_._4<br>70_._5|68_._8<br>69_._5<br>64_._2<br>75_._0<br>62_._3<br>74_._6<br>64_._1<br>72_._4<br>67_._4<br>66_._1|68_._4<br>75_._9<br>63_._7<br>80_._7<br>63_._3<br>79_._4<br>64_._2<br>74_._0<br>67_._1<br>75_._6|66_._1<br>66_._0<br>64_._4<br>69_._0<br>61_._0<br>67_._8<br>64_._7<br>68_._8<br>65_._8<br>61_._4|66_._6<br>59_._7<br>63_._8<br>69_._5<br>61_._9<br>64_._5<br>64_._0<br>61_._3<br>66_._6<br>54_._1|
+|Tent<br>✗<br>✓<br>Improve|70_._8<br>63_._2<br>72_._6<br>64_._7<br>_△_1_._7<br>_△_1_._6|66_._2<br>71_._9<br>68_._9<br>64_._3<br>_△_2_._7<br>_▽_7_._6|69_._9<br>70_._7<br>72_._5<br>63_._7<br>_△_2_._6<br>_▽_7_._0|69_._8<br>77_._4<br>72_._7<br>70_._7<br>_△_2_._9<br>_▽_6_._7|66_._4<br>66_._5<br>68_._4<br>60_._4<br>_△_2_._1<br>_▽_6_._1|68_._3<br>59_._9<br>70_._7<br>45_._9<br>_△_2_._4<br>_▽_14_._0|
+|EATA<br>✗<br>✓<br>Improve|70_._3<br>63_._7<br>73_._4<br>62_._7<br>_△_3_._1<br>_▽_1_._0|66_._4<br>68_._6<br>70_._1<br>60_._5<br>_△_3_._7<br>_▽_8_._2|70_._3<br>71_._5<br>73_._2<br>63_._3<br>_△_2_._9<br>_▽_8_._2|70_._0<br>77_._4<br>73_._0<br>70_._5<br>_△_3_._0<br>_▽_6_._9|67_._3<br>67_._1<br>70_._5<br>55_._8<br>_△_3_._2<br>_▽_11_._3|68_._8<br>61_._9<br>72_._3<br>45_._6<br>_△_3_._6<br>_▽_16_._3|
+|SAR<br>✗<br>✓<br>Improve|69_._7<br>62_._3<br>73_._1<br>62_._9<br>_△_3_._5<br>_△_0_._6|64_._9<br>71_._4<br>69_._8<br>66_._3<br>_△_4_._9<br>_▽_5_._1|66_._9<br>70_._9<br>73_._2<br>65_._2<br>_△_6_._3<br>_▽_5_._6|67_._7<br>78_._1<br>73_._5<br>71_._8<br>_△_5_._9<br>_▽_6_._3|64_._4<br>64_._5<br>69_._5<br>59_._4<br>_△_5_._1<br>_▽_5_._1|66_._1<br>58_._6<br>72_._3<br>49_._8<br>_△_6_._3<br>_▽_8_._8|
+|CoTTA<br>✗<br>✓<br>Improve|67_._6<br>63_._4<br>70_._5<br>62_._5<br>_△_2_._9<br>_▽_0_._9|65_._3<br>69_._7<br>66_._2<br>68_._8<br>_△_0_._9<br>_▽_0_._9|70_._4<br>69_._5<br>72_._4<br>73_._5<br>_△_2_._0<br>_△_4_._0|70_._3<br>76_._0<br>72_._2<br>78_._7<br>_△_2_._0<br>_△_2_._7|65_._8<br>66_._2<br>66_._5<br>64_._7<br>_△_0_._7<br>_▽_1_._5|66_._6<br>59_._2<br>68_._9<br>55_._0<br>_△_2_._3<br>_▽_4_._2|
+|MEMO<br>✗<br>✓<br>Improve|64_._8<br>69_._8<br>65_._2<br>67_._8<br>_△_0_._5<br>_▽_1_._9|64_._8<br>77_._5<br>65_._9<br>76_._4<br>_△_1_._1<br>_▽_1_._1|64_._7<br>71_._9<br>65_._2<br>70_._8<br>_△_0_._5<br>_▽_1_._1|64_._8<br>77_._3<br>65_._3<br>75_._0<br>_△_0_._5<br>_▽_2_._3|65_._0<br>79_._3<br>65_._4<br>76_._7<br>_△_0_._4<br>_▽_2_._6|64_._6<br>71_._5<br>65_._3<br>67_._6<br>_△_0_._7<br>_▽_3_._9|
+
+
+
+Table 4: Classification and uncertainty estimation comparisons under **lifelong** TTA settings. The
+model is online adapted and the parameters will never be reset, yet the test input distribution might
+exhibit a continual shift over time.
+
+
+
+
+
+
+|Noise Blur Weather Digital<br>Methods COME Gauss. Shot Impul Defoc Glass Motion Zoom Snow Frost Fog Brit Contr. Elast Pixel JPEG<br>. . .|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|No Adapt<br>✗|35_._1<br>32_._2<br>35_._9|31_._4<br>25_._3<br>39_._4<br>31_._6|24_._5<br>30_._1<br>54_._7<br>64_._5|49_._0<br>34_._2<br>53_._2<br>56_._5|
+|PL<br>✗<br>FOA<br>✗|49_._9<br>53_._4<br>56_._7<br>46_._5<br>47_._0<br>51_._1|46_._7<br>46_._1<br>56_._6<br>51_._4<br>44_._8<br>45_._5<br>52_._3<br>48_._1|52_._6<br>60_._2<br>68_._1<br>77_._7<br>49_._7<br>57_._9<br>68_._0<br>76_._4|64_._5<br>51_._0<br>69_._0<br>68_._8<br>63_._6<br>51_._7<br>62_._2<br>65_._3|
+|Tent<br>✗<br>✓<br>Improve|52_._4<br>56_._2<br>58_._7<br>54_._7<br>59_._0<br>60_._3<br> _△_2_._3<br>_△_2_._8<br>_△_1_._6|50_._9<br>51_._1<br>57_._7<br>52_._7<br>51_._2<br>53_._7<br>60_._6<br>57_._4<br>_△_0_._4 _△_2_._6<br>_△_2_._9<br>_△_4_._7|54_._7<br>60_._5<br>68_._4<br>77_._3<br>64_._1<br>65_._8<br>71_._0<br>78_._6<br>_△_9_._5<br>_△_5_._3<br>_△_2_._6<br>_△_1_._3|64_._6<br>53_._8<br>69_._3<br>68_._6<br>66_._9<br>62_._7<br>71_._8<br>70_._5<br>_△_2_._3<br>_△_9_._0<br>_△_2_._5<br>_△_1_._9|
+|EATA<br>✗<br>✓<br>Improve|55_._9<br>59_._5<br>60_._9<br>57_._9<br>60_._6<br>61_._5<br> _△_2_._0<br>_△_1_._0<br>_△_0_._6|56_._2<br>59_._2<br>63_._0<br>61_._6<br>57_._0<br>59_._8<br>63_._7<br>62_._3<br>_△_0_._8 _△_0_._6<br>_△_0_._8<br>_△_0_._7|65_._7<br>67_._5<br>72_._5<br>78_._6<br>67_._2<br>68_._3<br>73_._7<br>78_._8<br>_△_1_._5<br>_△_0_._8<br>_△_1_._2<br>_△_0_._3|66_._8<br>67_._1<br>72_._2<br>71_._7<br>69_._7<br>68_._6<br>73_._1<br>71_._8<br>_△_2_._9<br>_△_1_._4<br>_△_0_._9<br>_△_0_._1|
+|SAR<br>✗<br>✓<br>Improve|52_._0<br>54_._8<br>56_._2<br>56_._0<br>60_._0<br>61_._1<br> _△_4_._0<br>_△_5_._3<br>_△_4_._9|50_._2<br>52_._3<br>56_._1<br>52_._8<br>56_._4<br>58_._1<br>62_._9<br>60_._4<br>_△_6_._2 _△_5_._8<br>_△_6_._8<br>_△_7_._6|50_._8<br>26_._5<br>0_._1<br>3_._1<br>66_._1<br>67_._4<br>72_._2<br>78_._7<br> _△_15_._3 _△_41_._0 _△_72_._1 _△_75_._6|0_._1<br>0_._1<br>0_._1<br>0_._3<br>68_._0<br>66_._0<br>72_._6<br>70_._9<br> _△_67_._9 _△_65_._9 _△_72_._5 _△_70_._6|
+|CoTTA<br>✗<br>✓<br>Improve|40_._3<br>49_._2<br>57_._1<br>49_._7<br>61_._7<br>64_._2<br> _△_9_._4 _△_12_._4 _△_7_._1|39_._8<br>50_._4<br>55_._6<br>48_._3<br>45_._7<br>57_._0<br>59_._0<br>51_._1<br>_△_5_._9 _△_6_._6<br>_△_3_._4<br>_△_2_._8|53_._1<br>61_._3<br>63_._9<br>73_._3<br>58_._2<br>63_._1<br>66_._0<br>73_._4<br>_△_5_._1<br>_△_1_._8<br>_△_2_._1<br>_△_0_._1|62_._0<br>56_._5<br>67_._5<br>66_._7<br>62_._9<br>58_._0<br>68_._9<br>68_._2<br>_△_1_._0<br>_△_1_._5<br>_△_1_._3<br>_△_1_._5|
+
+
+
+**Ablation** **study** **(Q4).** We conduct the ablation study on different components in our COME, i.e.,
+with and without the uncertainty constraint in Eq. 6. The experimental results are shown in Table 5,
+where SL indicates minimizing entropy of the subjective logic opinion and UC means the uncertainty
+constraint described by Eq. 6. Compared with non-constrained optimization, naively minimizing the
+entropy of subjective opinion can only slightly improve uncertainty estimation performance. Combining with the uncertainty constraint, the average and worst-case accuracy can be both substantially
+improved, which indicates the optimal design of our COME.
+
+
+**Influence of different hyper-parameters (Q5).** We conduct additional experiments to investigate
+the influence of different hyperparameters. The results are in Table 12 and Table 13. Our COME
+generally outperforms EM with moderate hyperparamters. For _τ_, as we mentioned before, it actually
+controls the magnitude of uncertainty mass. If we have some prior knowledge that most test samples
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 2: Distribution of model confidence.
+
+
+
+|Col1|Acc↑|FPR↓|
+|---|---|---|
+|SL<br>UC|Mean<br>Worst|Mean<br>Worst|
+|✗<br>✗<br>✓<br>✗<br>✗<br>✓<br>✓<br>✓|52.8<br>10.6<br>52.7<br>10.4<br>60.9<br>25.5<br>61.2<br>51.7|70.2<br>95.3<br>70.0<br>94.9<br>68.0<br>93.0<br>67.3<br>71.4|
+
+
+Table 5: Ablation study.
+
+
+
+should be rejected to adapt during TTA, we should choose a relatively small _τ_ and making the model
+confidence more conservative in this circumstance. As for _δ_ (or _p_ ) which represents the tolerance
+of uncertainty divergence, it should be selected per need by the user via trial and error: if users
+are extremely cautious about unreliable TTA, _δ_ should be tuned down and p should be tuned up;
+otherwise, if a better performance is required. Besides, we introduce an additional hyperparameter _λ_
+to the learning objective. The experiments results in Table 12 shows that an additional performance
+improvement can be observed when _λ ∈_ [1 _,_ 100].
+
+
+Table 6: Additional results with different _λ_ . We report the accuracy when our COME is equipped to
+Tent on ImageNet-C Gaussian noise level 5 with different _λ_ . The accuracy of the original Tent using
+entropy minimization is 52 _._ 6.
+
+
+_λ_ 0.10 1.00 10.0 30.0 50.0 80.0 100 150
+
+
+Acc. 53 _._ 7 _±_ 0 _._ 1 53 _._ 9 _±_ 0 _._ 0 54 _._ 6 _±_ 0 _._ 1 55 _._ 3 _±_ 0 _._ 1 55 _._ 8 _±_ 0 _._ 1 56 _._ 2 _±_ 0 _._ 1 56 _._ 1 _±_ 0 _._ 1 10 _._ 6 _±_ 0 _._ 3
+
+
+Table 7: Additional results with different hyperparameters. We report the accuracy on ImageNet-C
+Gaussian noise level 5 with different hyperparameters. We implement our COME with Tent. The
+accuracy of the original Tent using entropy minimization is 52.6.
+
+
+_p_ = 1 _p_ = 2 _p_ = 3 _p_ = _∞_
+
+
+_τ_ = 0 _._ 5 37 _._ 8 _±_ 0 _._ 0 38 _._ 5 _±_ 0 _._ 0 39 _._ 1 _±_ 0 _._ 0 41 _._ 1 _±_ 0 _._ 0
+_τ_ = 1 _._ 0 53 _._ 5 _±_ 0 _._ 0 53 _._ 8 _±_ 0 _._ 1 53 _._ 2 _±_ 0 _._ 0 47 _._ 2 _±_ 0 _._ 1
+_τ_ = 1 _._ 2 54 _._ 7 _±_ 0 _._ 0 54 _._ 7 _±_ 0 _._ 1 54 _._ 0 _±_ 0 _._ 1 48 _._ 9 _±_ 0 _._ 0
+_τ_ = 1 _._ 5 54 _._ 2 _±_ 0 _._ 2 54 _._ 2 _±_ 0 _._ 1 53 _._ 2 _±_ 0 _._ 1 49 _._ 1 _±_ 0 _._ 1
+
+
+6 C ONCLUSION
+
+
+In this paper, we propose a novel learning principle called COME to improve existing TTA methods.
+COME explicitly models the uncertainty raising upon unreliable test samples using the theory of
+evidence, and then regularizes the model to favor of conservative prediction confidence during
+inference time. Our method takes inspiration from Bayesian framework, and consistently outperforms
+previous EM-based TTA methods on commonly-used benchmarks. The simplicity of the uncertainty
+regularization used in our implementation is both an advantage and a limitation. On the one hand,
+constraining the uncertainty mass close to the pretrain model is easy-to-deployed and meets the
+efficiency requirement of TTA. On the other hand, this regularization may be less effective when the
+pretrained model is also overconfident. We identify this as a limitation of our work. Exploring more
+effective regularization techniques for better trade-off between the practical requirements of TTA
+and accurate uncertainty estimation can be a promising future direction. Besides, vision foundation
+models such as DINOv2 are more promising to fill domain gaps. The representation learned by these
+foundation models are naturally expected to be much more robust than ImageNet pretrained ResNet
+and ViT models we used in this manuscript. Investigating TTA techniques for more advanced vision
+foundation models are also a promising research direction.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+7 A CKNOWLEDGMENT
+
+
+This work was supported by the National Natural Science Foundation of China (62376193 and
+61925602). The authors thank ICLR anonymous peer reviewers for their helpful suggestions.
+
+
+R EFERENCES
+
+
+Taiga Abe, Estefany Kelly Buchanan, Geoff Pleiss, Richard Zemel, and John P Cunningham. Deep
+
+ensembles work, but are they necessary? _Advances in Neural Information Processing Systems_, 35:
+33646–33660, 2022.
+
+
+Eunsu Baek, Keondo Park, Jiyoon Kim, and Hyung-Sin Kim. Unexplored faces of robustness and
+
+out-of-distribution: Covariate shifts in environment and sensor domains. In _Proceedings of the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 22294–22303, 2024.
+
+
+Haoyue Bai, Gregory Canal, Xuefeng Du, Jeongyeol Kwon, Robert D Nowak, and Yixuan Li. Feed
+
+two birds with one scone: Exploiting wild data for both out-of-distribution generalization and
+detection. In _International Conference on Machine Learning_, 2023.
+
+
+Julian Bitterwolf, Maximilian Mueller, and Matthias Hein. In or out? fixing imagenet out-of
+distribution detection evaluation. In _International Conference on Machine Learning_, 2023.
+
+
+Malik Boudiaf, Romain Mueller, Ismail Ben Ayed, and Luca Bertinetto. Parameter-free online
+
+test-time adaptation. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition (CVPR)_, pp. 8344–8353, June 2022.
+
+
+Dian Chen, Dequan Wang, Trevor Darrell, and Sayna Ebrahimi. Contrastive test-time adaptation.
+
+In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp.
+295–305, 2022.
+
+
+Mircea Cimpoi, Subhransu Maji, Iasonas Kokkinos, Sammy Mohamed, and Andrea Vedaldi. Describ
+ing textures in the wild. In _Proceedings of the IEEE conference on computer vision and pattern_
+_recognition_, 2014.
+
+
+John Denker and Yann LeCun. Transforming neural-net output levels to probability distributions.
+
+_Advances in neural information processing systems_, 3, 1990.
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, Jakob Uszkoreit,
+and Neil Houlsby. An image is worth 16x16 words: Transformers for image recognition at scale.
+_ICLR_, 2021.
+
+
+Yarin Gal and Zoubin Ghahramani. Dropout as a bayesian approximation: Representing model
+
+uncertainty in deep learning. In _international conference on machine learning_, pp. 1050–1059.
+PMLR, 2016.
+
+
+Yarin Gal et al. Uncertainty in deep learning. 2016.
+
+
+Zhengqing Gao, Xu-Yao Zhang, and Cheng-Lin Liu. Unified entropy optimization for open-set
+
+test-time adaptation. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition_, pp. 23975–23984, 2024.
+
+
+Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q Weinberger. On calibration of modern neural
+
+networks. In _International conference on machine learning_, pp. 1321–1330. PMLR, 2017.
+
+
+Zongbo Han, Changqing Zhang, Huazhu Fu, and Joey Tianyi Zhou. Trusted multi-view classification
+
+with dynamic evidential fusion. _IEEE transactions on pattern analysis and machine intelligence_,
+45(2):2551–2566, 2022.
+
+
+Zongbo Han, Yifeng Yang, Changqing Zhang, Linjun Zhang, Joey Tianyi Zhou, Qinghua Hu, and
+
+Huaxiu Yao. Selective learning: Towards robust calibration with dynamic regularization. _arXiv_
+_preprint arXiv:2402.08384_, 2024.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image
+
+recognition. In _Proceedings of the IEEE conference on computer vision and pattern recognition_,
+2016.
+
+
+Dan Hendrycks and Thomas G Dietterich. Benchmarking neural network robustness to common
+
+corruptions and surface variations. _International Conference on Learning Representations_, 2019.
+
+
+Dan Hendrycks and Kevin Gimpel. A baseline for detecting misclassified and out-of-distribution
+
+examples in neural networks. _International Conference on Learning Representations_, 2017.
+
+
+Dan Hendrycks, Mantas Mazeika, and Thomas Dietterich. Deep anomaly detection with outlier
+
+exposure. _International Conference on Learning Representations_, 2019.
+
+
+Dan Hendrycks, Norman Mu, Ekin D. Cubuk, Barret Zoph, Justin Gilmer, and Balaji Lakshmi
+narayanan. AugMix: A simple data processing method to improve robustness and uncertainty.
+_Proceedings of the International Conference on Learning Representations (ICLR)_, 2020.
+
+
+Hengguan Huang, Xiangming Gu, Hao Wang, Chang Xiao, Hongfu Liu, and Ye Wang. Extrapolative
+
+continuous-time bayesian neural network for fast training-free test-time adaptation. _Advances in_
+_Neural Information Processing Systems_, 35:36000–36013, 2022.
+
+
+Yusuke Iwasawa and Yutaka Matsuo. Test-time classifier adjustment module for model-agnostic
+
+domain generalization. _Advances in Neural Information Processing Systems_, 34:2427–2440, 2021.
+
+
+Audun Jsang. _Subjective Logic:_ _A formalism for reasoning under uncertainty_ . Springer Publishing
+
+Company, Incorporated, 2018.
+
+
+Balaji Lakshminarayanan, Alexander Pritzel, and Charles Blundell. Simple and scalable predictive
+
+uncertainty estimation using deep ensembles. _Advances in neural information processing systems_,
+30, 2017.
+
+
+Jungsoo Lee, Debasmit Das, Jaegul Choo, and Sungha Choi. Towards open-set test-time adaptation
+
+utilizing the wisdom of crowds in entropy minimization. In _Proceedings_ _of_ _the_ _IEEE/CVF_
+_International Conference on Computer Vision_, pp. 16380–16389, 2023.
+
+
+Jian Liang, Lijun Sheng, Zhengbo Wang, Ran He, and Tieniu Tan. Realistic unsupervised clip fine
+tuning with universal entropy optimization. In _Forty-first International Conference on Machine_
+_Learning_ .
+
+
+Jian Liang, Dapeng Hu, and Jiashi Feng. Do we really need to access the source data? source
+
+hypothesis transfer for unsupervised domain adaptation. In _International conference on machine_
+_learning_, pp. 6028–6039. PMLR, 2020.
+
+
+Weitang Liu, Xiaoyun Wang, John Owens, and Yixuan Li. Energy-based out-of-distribution detection.
+
+_Advances in neural information processing systems_, 2020.
+
+
+David John Cameron Mackay. _Bayesian_ _methods_ _for_ _adaptive_ _models_ . California Institute of
+
+Technology, 1992.
+
+
+Andrey Malinin and Mark Gales. Predictive uncertainty estimation via prior networks. _Advances in_
+
+_neural information processing systems_, 31, 2018.
+
+
+Jooyoung Moon, Jihyo Kim, Younghak Shin, and Sangheum Hwang. Confidence-aware learning for
+
+deep neural networks. In _international conference on machine learning_, pp. 7034–7044. PMLR,
+2020.
+
+
+Anh Nguyen, Jason Yosinski, and Jeff Clune. Deep neural networks are easily fooled: High confidence
+
+predictions for unrecognizable images. In _Proceedings of the IEEE conference on computer vision_
+_and pattern recognition_, 2015.
+
+
+Shuaicheng Niu, Jiaxiang Wu, Yifan Zhang, Yaofo Chen, Shijian Zheng, Peilin Zhao, and Mingkui
+
+Tan. Efficient test-time model adaptation without forgetting. In _International_ _conference_ _on_
+_machine learning_, pp. 16888–16905. PMLR, 2022.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Shuaicheng Niu, Jiaxiang Wu, Yifan Zhang, Zhiquan Wen, Yaofo Chen, Peilin Zhao, and Mingkui
+
+Tan. Towards stable test-time adaptation in dynamic wild world. _arXiv preprint arXiv:2302.12400_,
+2023.
+
+
+Shuaicheng Niu, Chunyan Miao, Guohao Chen, Pengcheng Wu, and Peilin Zhao. Test-time model
+
+adaptation with only forward passes. _International conference on machine learning_, 2024.
+
+
+Ori Press, Ravid Shwartz-Ziv, Yann LeCun, and Matthias Bethge. The entropy enigma: Success and
+
+failure of entropy minimization. _arXiv preprint arXiv:2405.05012_, 2024.
+
+
+Rahul Rahaman et al. Uncertainty quantification and deep ensembles. _Advances in neural information_
+
+_processing systems_, 34:20063–20075, 2021.
+
+
+Murat Sensoy, Lance Kaplan, and Melih Kandemir. Evidential deep learning to quantify classification
+
+uncertainty. _Advances in neural information processing systems_, 31, 2018.
+
+
+Joost Van Amersfoort, Lewis Smith, Yee Whye Teh, and Yarin Gal. Uncertainty estimation using a
+
+single deep deterministic neural network. In _International conference on machine learning_, pp.
+9690–9700. PMLR, 2020.
+
+
+Grant Van Horn, Oisin Mac Aodha, Yang Song, Yin Cui, Chen Sun, Alex Shepard, Hartwig Adam,
+
+Pietro Perona, and Serge Belongie. The inaturalist species classification and detection dataset. In
+_Proceedings of the IEEE conference on computer vision and pattern recognition_, 2018.
+
+
+Sagar Vaze, Kai Han, Andrea Vedaldi, and Andrew Zisserman. Open-set recognition: A good
+
+closed-set classifier is all you need? _International Conference on Learning Representations_, 2022.
+
+
+Dequan Wang, Evan Shelhamer, Shaoteng Liu, Bruno Olshausen, and Trevor Darrell. Tent: Fully test
+time adaptation by entropy minimization. _International Conference on Learning Representations_,
+2021.
+
+
+Haoqi Wang, Zhizhong Li, Litong Feng, and Wayne Zhang. Vim: Out-of-distribution with virtual
+logit matching. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _conference_ _on_ _computer_ _vision_ _and_ _pattern_
+_recognition_, pp. 4921–4930, 2022a.
+
+
+Meng Wang, Tian Lin, Lianyu Wang, Aidi Lin, Ke Zou, Xinxing Xu, Yi Zhou, Yuanyuan Peng,
+
+Qingquan Meng, Yiming Qian, et al. Uncertainty-inspired open set learning for retinal anomaly
+identification. _Nature Communications_, 14(1):6757, 2023.
+
+
+Qin Wang, Olga Fink, Luc Van Gool, and Dengxin Dai. Continual test-time domain adaptation.
+
+In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp.
+7201–7211, 2022b.
+
+
+Hongxin Wei, Renchunzi Xie, Hao Cheng, Lei Feng, Bo An, and Yixuan Li. Mitigating neural
+
+network overconfidence with logit normalization. In _International conference on machine learning_,
+pp. 23631–23644. PMLR, 2022.
+
+
+Jingkang Yang, Pengyun Wang, Dejian Zou, Zitang Zhou, Kunyuan Ding, Wenxuan Peng, Haoqi
+
+Wang, Guangyao Chen, Bo Li, Yiyou Sun, et al. Openood: Benchmarking generalized out-ofdistribution detection. _Advances in Neural Information Processing Systems_, 35:32598–32611,
+2022.
+
+
+Mouxing Yang, Yunfan Li, Changqing Zhang, Peng Hu, and Xi Peng. Test-time adaptation against
+
+multi-modal reliability bias. In _The Twelfth International Conference on Learning Representations_,
+2024.
+
+
+Yuan Yige, Xu Bingbing, Hou Liang, Sun Fei, Shen Huawei, and Cheng Xueqi. Tea: Test-time
+
+energy adaptation. In _IEEE/CVF Computer Vision and Pattern Recognition Conference_, 2024.
+
+
+Jingyang Zhang, Jingkang Yang, Pengyun Wang, Haoqi Wang, Yueqian Lin, Haoran Zhang, Yiyou
+
+Sun, Xuefeng Du, Kaiyang Zhou, Wayne Zhang, Yixuan Li, Ziwei Liu, Yiran Chen, and Hai
+Li. Openood v1.5: Enhanced benchmark for out-of-distribution detection. _arXiv_ _preprint_
+_arXiv:2306.09301_, 2023.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Marvin Zhang, Sergey Levine, and Chelsea Finn. Memo: Test time robustness via adaptation and
+
+augmentation. _Advances in neural information processing systems_, 35:38629–38642, 2022.
+
+
+Aurick Zhou and Sergey Levine. Bayesian adaptation for covariate shift. _Advances_ _in_ _neural_
+
+_information processing systems_, 34:914–927, 2021.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+A PPENDICES
+
+
+**A** **Proofs** **15**
+
+
+**B** **Experimental details** **17**
+
+
+B.1 Datasets . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17
+
+
+B.2 Implementation details . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17
+
+
+**C** **Additional results** **18**
+
+
+C.1 Full results of accuracy with standard deviation (supplementary to Table 1) . . . . 18
+
+
+C.2 Full results of open-world TTA (supplementary to Table 3) . . . . . . . . . . . . . 19
+
+
+C.3 Comparison with source-free domain adaption . . . . . . . . . . . . . . . . . . . . 19
+
+
+C.4 Comparison with other other Bayesian methods . . . . . . . . . . . . . . . . . . . 20
+
+
+C.5 Influence of different hyperparameters . . . . . . . . . . . . . . . . . . . . . . . . 20
+
+
+C.6 Comparison on ImageNet-R and ImageNet-S . . . . . . . . . . . . . . . . . . . . 20
+
+
+C.7 In-Distribution performance . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21
+
+
+C.8 Comparison on ResNet-50 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21
+
+
+C.9 Time-consuming comparison . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21
+
+
+C.10 Mixed distributional shifts performance. . . . . . . . . . . . . . . . . . . . . . . . 21
+
+
+C.11 More visualization results (supplementary to Figure 1) . . . . . . . . . . . . . . . 21
+
+
+**D** **Discussion** **27**
+
+
+D.1 Alternative Design Choice . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 27
+
+
+D.2 Limitations and Future work . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 30
+
+
+A P ROOFS
+
+
+To proof Lemma 1 and Theorem 1, we need the following lemma firstly.
+
+
+**Lemma 2.** _Let_ _p, q_ _be two real numbers._ _Assuming that_ _p ≤_ _q_ _, then the_ _p_ _-norm (also called_ _ℓ_ _[p]_ _-norm)_
+_and q-norm of vector x_ = ( _x_ 1 _, · · ·_ _, x_ _n_ ) _satisfied_
+
+
+_||x||_ _p_ _≤_ _n_ [(1] _[/q][−]_ [1] _[/p]_ [)] _||x||_ _q_ _._ (10)
+
+
+_where n is the length of the vector._
+
+
+_Proof._ Recall Hölder’s inequality
+
+
+
+_n_
+�
+
+
+_i_ =1
+
+
+
+_n_
+
+_|a_ _i_ _||b_ _i_ _| ≤_ (�
+
+
+
+_n_
+�
+
+
+_i_ =1
+
+
+
+_n_
+
+_|a_ _i_ _|_ _[r]_ ) [1] _[/r]_ (�
+
+
+_i_ =1
+
+
+
+_|b_ _i_ _|_
+
+
+
+_r_
+_r−_ 1 ) [1] _[−]_ _r_ [1] _._ (11)
+
+
+
+Apply this inequality to the case that _|a_ _i_ _|_ = _|x_ _i_ _|_ _[p]_, _|b_ _i_ _|_ = 1 and _r_ = _q/p ≥_ 1, we can derive to
+
+
+
+_n_
+�
+
+
+_i_ =1
+
+
+
+_n_
+�
+
+
+_i_ =1
+
+
+
+_n_
+
+
+_p_
+
+_q_
+(�
+
+
+_i_ =1
+
+
+15
+
+
+
+_n_
+�
+
+
+_i_ =1
+
+
+
+_|a_ _i_ _||b_ _i_ _| ≤_ (
+
+
+
+(( _x_ _i_ ) _[p]_ )
+
+
+
+_q_
+
+_p_
+)
+
+
+
+_|x_ _i_ _|_ _[q]_ )
+
+
+
+_p_
+_q_ _n_ [1] _[−]_ _[p]_ _q_ _._ (12)
+
+
+
+1
+
+
+
+_q_
+
+_q−p_ _q_
+) [1] _[−]_ _[p]_
+
+
+
+_q_
+= (
+
+
+Published as a conference paper at ICLR 2025
+
+
+Then we have
+
+
+_n_
+
+_||x||_ _p_ = (�
+
+
+_i_ =1
+
+
+
+_|x_ _i_ _|_ _p_ ) [1] _[/p]_
+
+
+
+_n_
+
+_≤_ ((�
+
+
+_i_ =1
+
+
+
+(13)
+
+
+
+_|x_ _i_ _|_ _[q]_ )
+
+
+
+_p_
+_q_ _n_ [1] _[−]_ _[p]_ _q_ ) [1] _[/p]_
+
+
+
+_n_
+
+= (�
+
+
+_i_ =1
+
+
+
+_|x_ _i_ _|_ _[q]_ )
+
+
+
+1 1
+_q_ _n_ _p_ _[−]_ _q_ [1]
+
+
+
+= _n_ [1] _[/p][−]_ [1] _[/q]_ _||x||_ _q_
+
+
+Now we proceed to proof our main results.
+
+
+_Proof._ Proof of Lemma 1. Let _f_ max = max _f_ _i_ ( _x_ ), then we have
+
+_i_
+
+
+
+exp( _f_ max ) _≤_
+
+
+
+_K_
+�
+
+
+_i_ =1
+
+
+
+exp( _f_ _i_ ) _≤_ _K_ exp( _f_ max ) _,_ (14)
+
+
+
+Applying the logarithm to the inequality, then
+
+
+_f_ max _≤_ LSE( _f_ ) _≤_ _f_ max + log _K,_ (15)
+
+
+
+where LSE is the shorthand of LogSumExp function, i.e., LSE( _x_ ) := log
+
+
+
+_K_
+�
+
+_i_ =1
+
+
+
+exp _x_ _i_ .
+
+
+
+Since we assume that all the elements in logits _x_ are all positive, then _f_ max = _||f_ _||_ _∞_ . Thus combining
+with Lemma 1 we can derive that
+
+
+_K_ _[−]_ [1] _[/p]_ _||f_ _||_ _p_ _≤_ LSE( _x_ ) _≤||f_ _||_ _p_ + log _K,_ (16)
+
+
+Noted that _u_ = _K/_ LSE( _f_ ), then we have
+
+
+
+_K_
+_||f_ _||_ _p_ + log _K_ _[≤]_ _[u][ ≤]_ _[K]_ _||_ [1+1] _f_ _||_ _p_ _[/p]_
+
+
+
+_._ (17)
+
+
+
+_Proof._ Proof of Theorem 1. Assuming that the uncertainty mass _u_ is constrained as
+
+
+_u_ 0 _−_ _δ_ _≤_ _u ≤_ _u_ 0 + _δ,_ (18)
+
+
+then the LSE function of model output is also bounded by
+
+
+_K_ _K_
+_u_ 0 + _δ_ _[≤]_ [LSE(] _[f]_ [(] _[x]_ [))] _[ ≤]_ _u_ 0 _−_ _δ_ _[.]_ (19)
+
+
+Noted that
+
+max _f_ ( _x_ ) _≤_ LSE( _f_ ( _x_ )) _,_ (20)
+
+
+and thus
+
+_K_
+max _f_ ( _x_ ) _≤_ (21)
+_u_ 0 _−_ _δ_ _[.]_
+
+
+According to Eq. 5, the model confidence is calculated by
+
+
+
+_µ_ _k_ ( _x_ ) = _[α]_ _[k]_
+_k_ _S_
+
+
+
+max
+
+
+
+
+_[k]_ exp _f_ max
+
+_S_ [=] � _Ki_ =1 [exp] _[ f]_ _[i]_
+
+
+
+_,_ (22)
+
+
+
+where _α_ _i_ = exp _f_ _i_ ( _x_ ).
+
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+Assuming the _f_ _j_ is the largest element in _f_ ( _x_ ), then
+
+
+_̸_
+
+
+
+1
+_µ_ _k_ ( _x_ ) =
+_k_ _[K]_ _̸_
+
+
+
+max
+
+
+_̸_
+
+
+
+1 + [�] _[K]_ _i_ =1 _,i̸_ = _j_ [exp (] _[f]_ _[i]_ _[ −]_ _[f]_ [max] [)]
+
+
+
+_̸_
+
+
+1
+_≤_
+1 + ( _K −_ 1) exp ( _f_ min _−_ _f_ max )
+
+
+1
+_≤_ 1 + ( _K −_ 1) exp ( _−_ _u_ 0 _K−δ_ [)]
+
+
+
+_̸_
+
+
+(23)
+
+
+
+_̸_
+
+
+B E XPERIMENTAL DETAILS
+
+
+B.1 D ATASETS
+
+
+**Covariate-shifted** **OOD** **generalization** **datasets.** We conduct experiments on ImageNetC (Hendrycks & Dietterich, 2019), which consists of 15 types of algorithmically generated corruptions
+from noise, blur, weather, and digital categories. Each type of corruption has 5 levels of severity,
+resulting in 75 distinct corruptions. Besides, we conduct additional experiments on ImageNet-R and
+ImageNet-S.
+
+
+**Abnormal** **outliers** **for** **open-world** **TTA** **experiments.** We follow the settings of (Zhang et al.,
+2023), where OpenImage-O (Wang et al., 2022a), SSB-hard (Vaze et al., 2022), Textures (Cimpoi
+et al., 2014), iNaturalist (Van Horn et al., 2018) and NINCO (Bitterwolf et al., 2023) are selected as
+outliers for ImageNet. _◦_ OpenImage-O contains 17632 manually filtered images and is 7.8 _×_ larger
+than the ImageNet dataset. _◦_ SSB-hard is selected from ImageNet-21K. It consists of 49K images and
+980 categories. _◦_ Textures (Describable Textures Dataset, DTD) consists of 5,640 images depicting
+natural textures. _◦_ iNaturalist consists of 859000 images from over 5000 different species of plants
+and animals. _◦_ NINCO consists with a total of 5879 samples of 64 classes which are non-overlapped
+with ImageNet-C. These datasets are also used in previous open-set OOD generalization works (Gao
+et al., 2024; Bai et al., 2023; Liang et al.; Lee et al., 2023).
+
+
+B.2 I MPLEMENTATION DETAILS
+
+
+**Pretrained models.** The pretrained ViT model is ViT-Base (Dosovitskiy et al., 2021). The model is
+trained on the source ImageNet-1K training set and the model weights [3] are directly obtained from
+timm respository. Specifically, the pretrained ResNet model in C.8 is ResNet-50-BN (He et al.,
+2016). The model is trained on the source ImageNet-1K training set and the model weights [4] are
+directly obtained from torchvision library.
+
+
+**TEA** [5] **(Yige et al., 2024)** We follow all hyperparameters that are set in TEA unless it does not provide.
+Specifically, we use SGD as the update rule, with a momentum of 0.9, batch size of 64 and learning
+rate of 0.001/0.00025 for ViT/ResNet models. The trainable parameters are all affine parameters of
+layer/batch normalization layers for ViT/ResNet models.
+
+
+**T3A** [6] **(Iwasawa & Matsuo, 2021)** We follow all hyperparameters that are set in T3A unless it does
+not provide. Specifically, the batch size is set to 64. The number of supports to restore M is set to 20
+for all experiments.
+
+
+**LAME** [7] **(Boudiaf et al., 2022)** We follow all hyperparameters that are set in LAME unless it does
+not provide. For fair comparison, we maintain a consistent batch size of 64 for LAME, aligning it
+with the same batch size used by other methods in our evaluation. We use the kNN affinity matrix
+with the value of _k_ = 5.
+
+
+3 https://huggingface.co/google/vit-base-patch16-224
+4 https://download.pytorch.org/models/resnet50-19c8e357.pth
+5 https://github.com/yuanyige/tea
+6 https://github.com/matsuolab/T3A
+7 https://github.com/fiveai/LAME
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+**FOA** [8] **(Niu et al., 2024)** We follow all hyperparameters that are set in FOA unless it does not provide.
+Specifically, the batch size is set to 64. The number of supports to restore M is set to 20 for all
+experiments.
+
+
+**Tent** [9] **(Wang** **et** **al.,** **2021)** We follow all hyperparameters that are set in Tent unless it does not
+provide. Specifically, we use SGD as the update rule, with a momentum of 0.9, batch size of 64
+and learning rate of 0.001/0.00025 for ViT/ResNet models. The trainable parameters are all affine
+parameters of layer/batch normalization layers for ViT/ResNet models.
+
+
+**EATA** [10] **(Niu et al., 2022)** We follow all hyperparameters that are set in EATA. Specifically, the
+entropy constant _E_ 0 (for reliable sample identification) is set to 0 _._ 4 _× ln_ 1000, where 1000 is the
+number of task classes. The _ϵ_ for redundant sample identification is set to 0.05. The trade-off
+parameter _β_ for entropy loss and regularization loss is set to 2,000. The number of pre-collected
+in-distribution test samples for Fisher importance calculation is 2,000. We use SGD as the update
+rule, with a momentum of 0.9, batch size of 64 and learning rate of 0.001/0.00025 for ViT/ResNet
+models. The trainable parameters are all affine parameters of layer/batch normalization layers for
+ViT/ResNet models.
+
+
+**SAR** [11] **(Niu et al., 2023)** We follow all hyperparameters that are set in SAR. Specifically, the entropy
+threshold _E_ 0 is set to 0 _._ 4 _× ln_ 1000, where 1000 is the number of task classes. We use SGD as
+the update rule, with a momentum of 0.9, batch size of 64 and learning rate of 0.001/0.00025
+for ViT/ResNet models. For model recovery, we follow all strategy that are set in SAR(except
+for the experiments of life-long).The trainable parameters are all affine parameters of layer/batch
+normalization layers for ViT/ResNet models.
+
+
+**CoTTA** [12] **(Wang et al., 2022b)** We follow all hyperparameters that are set in CoTTA unless it does
+not provide. Specifically, we use SGD as the update rule, with a momentum of 0.9, batch size of 64
+and learning rate of 0.001/0.01 for ViT/ResNet models. The augmentation threshold _p_ _th_ is set to
+0.1. For images below threshold, we conduct 32 augmentations including color jitter, random affine,
+Gaussian blur, random horizonal flip, and Gaussian noise. The restoration probability of is set to
+0.01 and the EMA factor _α_ for teacher update is set to 0.999. The trainable parameters are all affine
+parameters of layer/batch normalization layers for ViT/ResNet models.
+
+
+**MEMO** [13] **(Zhang et al., 2022)** We follow all hyperparameters that are set in MEMO. Specifically,
+we use the AugMix [14] (Hendrycks et al., 2020) as a set of data augmentations and the augmentation
+size is set to 32. We use SGD as the optimizer,with learning rate 0.00025 and no weight decay. The
+trainable parameters are the entire model.
+
+
+**Source of standard deviation.** For all the experiments, we run multiple times and report the average
+performance and standard deviation. The source of the standard deviation consists 1) the order in
+which the test mini-batches coming online and 2) the randomness of the stochastic optimization
+methods, e.g., SGD, Adam. Since in TTA setting, the model is initialized from the publicly available
+pretrained model weights (i.e., via-base-patch16-224 from timm and resnet50 from PyTorch), there is
+no randomness introduced by model initialization.
+
+
+C A DDITIONAL RESULTS
+
+
+C.1 F ULL RESULTS OF ACCURACY WITH STANDARD DEVIATION ( SUPPLEMENTARY TO T ABLE
+1)
+
+
+We provide the full results with standard deviation as supplementary to Table 1 in Table 8. The results
+demonstrate that our COME method consistently achieves better performance than its counterparts.
+
+
+8 https://github.com/mr-eggplant/FOA
+9 https://github.com/DequanWang/tent
+10 https://github.com/mr-eggplant/EATA
+11 https://github.com/mr-eggplant/SAR
+12 https://github.com/qinenergy/cotta
+13 https://github.com/zhangmarvin/memo
+14 https://github.com/google-research/augmix
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 8: Classification accuracy comparison with standard deviation on ImageNet-C (level 5).
+Substantial ( _≥_ 0 _._ 5 ) improvement and degradation compared to the baseline are highlighted in blue or
+brown respectively.
+
+
+
+
+
+
+|Methods COME|Noise Blur Weather Digital|Col3|Col4|Col5|
+|---|---|---|---|---|
+|Methods<br>COME|Gauss.<br>Shot<br>Impul.|Defoc<br>Glass<br>Motion<br>Zoom|Snow<br>Frost<br>Fog<br>Brit.|Contr.<br>Elast.<br>Pixel<br>JPEG|
+|No Adapt<br>✗|35_._1_±_0_._0 32_._2_±_0_._0 35_._9_±_0_._0|31_._4_±_0_._0 25_._3_±_0_._0 39_._4_±_0_._0 31_._6_±_0_._0|24_._5_±_0_._0 30_._1_±_0_._0 54_._7_±_0_._0 64_._5_±_0_._0|49_._0_±_0_._0 34_._2_±_0_._0 53_._2_±_0_._0 56_._5_±_0_._0|
+|PL<br>✗<br>T3A<br>✗<br>TEA<br>✗<br>LAME<br>✗<br>FOA<br>✗|49_._9_±_0_._2 48_._8_±_0_._2 50_._9_±_0_._1 <br>34_._6_±_0_._0 31_._5_±_0_._0 35_._5_±_0_._1 <br>44_._5_±_0_._1 39_._3_±_0_._1 45_._8_±_0_._2 <br>34_._8_±_0_._0 31_._9_±_0_._0 35_._5_±_0_._0 <br>46_._6_±_0_._7 43_._9_±_0_._9 48_._3_±_0_._1|48_._5_±_0_._4 41_._2_±_0_._3 52_._7_±_0_._2 42_._7_±_0_._5 <br> 32_._7_±_0_._0 27_._5_±_0_._0 40_._7_±_0_._1 33_._5_±_0_._1 <br> 37_._6_±_0_._4 35_._4_±_0_._7 46_._4_±_0_._2 31_._4_±_9_._7 <br> 30_._9_±_0_._0 24_._4_±_0_._0 38_._9_±_0_._1 30_._7_±_0_._0 <br> 47_._1_±_0_._4 40_._7_±_0_._6 49_._3_±_0_._3 43_._7_±_1_._0|24_._6_±_1_._9 42_._5_±_1_._9 63_._6_±_0_._5 73_._1_±_0_._1 <br> 25_._6_±_0_._0 30_._8_±_0_._2 56_._5_±_0_._1 64_._9_±_0_._0 <br> 8_._9_±_0_._3 46_._4_±_0_._3 60_._1_±_0_._2 72_._5_±_0_._1 <br> 23_._4_±_0_._0 29_._5_±_0_._0 53_._3_±_0_._0 64_._2_±_0_._0 <br> 53_._8_±_0_._5 52_._8_±_0_._3 64_._2_±_1_._2 76_._2_±_0_._4|65_._3_±_0_._2 44_._1_±_0_._6 63_._9_±_0_._1 62_._6_±_0_._1<br> 50_._8_±_0_._1 38_._0_±_0_._0 54_._3_±_0_._0 58_._4_±_0_._0<br> 59_._5_±_0_._8 45_._7_±_0_._3 62_._3_±_0_._1 58_._9_±_0_._2<br> 41_._0_±_0_._1 32_._7_±_0_._0 52_._8_±_0_._0 56_._0_±_0_._0<br> 63_._8_±_0_._4 48_._5_±_0_._6 62_._1_±_0_._7 64_._0_±_0_._0|
+|Tent<br>✗<br>✓<br>Improve|52_._5_±_0_._1 52_._1_±_0_._1 53_._4_±_0_._1 <br>53_._9_±_0_._0 53_._9_±_0_._0 55_._2_±_0_._1 <br>_△_1_._4<br>_△_1_._9<br>_△_1_._8|52_._8_±_0_._1 47_._4_±_0_._5 56_._7_±_0_._0 47_._4_±_0_._1 <br> 55_._8_±_0_._1 51_._8_±_0_._1 59_._8_±_0_._0 52_._6_±_0_._0 <br>_△_2_._9<br>_△_4_._4<br>_△_3_._2<br>_△_5_._2|10_._5_±_1_._2 26_._4_±_2_._1 67_._2_±_0_._1 74_._3_±_0_._1 <br> 58_._4_±_0_._5 61_._3_±_0_._1 71_._3_±_0_._1 78_._2_±_0_._0 <br>_△_47_._9<br>_△_34_._9<br>_△_4_._1<br>_△_3_._9|67_._3_±_0_._0 50_._4_±_0_._3 66_._5_±_0_._1 64_._6_±_0_._0<br> 68_._8_±_0_._1 57_._9_±_0_._4 70_._5_±_0_._1 68_._2_±_0_._1<br>_△_1_._5<br>_△_7_._6<br>_△_4_._0<br>_△_3_._6|
+|EATA<br>✗<br>✓<br>Improve|56_._0_±_0_._2 56_._1_±_0_._3 57_._1_±_0_._1 <br>56_._1_±_0_._1 56_._5_±_0_._1 57_._2_±_0_._0 <br>_△_0_._1<br>_△_0_._3<br>_△_0_._1|54_._5_±_1_._9 54_._8_±_1_._7 59_._6_±_1_._6 58_._7_±_0_._1 <br> 58_._0_±_0_._1 57_._9_±_0_._2 62_._6_±_0_._1 59_._3_±_0_._2 <br>_△_3_._4<br>_△_3_._1<br>_△_3_._1<br>_△_0_._6|61_._8_±_0_._3 60_._1_±_0_._1 71_._4_±_0_._2 75_._3_±_0_._0 <br> 65_._6_±_0_._2 63_._5_±_0_._3 72_._6_±_0_._1 78_._0_±_0_._1 <br>_△_3_._9<br>_△_3_._4<br>_△_1_._3<br>_△_2_._7|68_._5_±_0_._1 62_._7_±_0_._2 69_._0_±_0_._3 66_._5_±_0_._2<br> 69_._5_±_0_._1 66_._6_±_0_._3 72_._5_±_0_._2 70_._5_±_0_._1<br>_△_1_._0<br>_△_3_._9<br>_△_3_._5<br>_△_4_._0|
+|SAR<br>✗<br>✓<br>Improve|51_._9_±_0_._1 51_._7_±_0_._1 52_._8_±_0_._1 <br>56_._4_±_0_._1 56_._6_±_0_._1 57_._4_±_0_._1 <br>_△_4_._5<br>_△_4_._9<br>_△_4_._6|51_._5_±_0_._5 48_._9_±_0_._2 55_._5_±_0_._1 49_._5_±_0_._2 <br> 58_._3_±_0_._2 56_._9_±_0_._1 62_._9_±_0_._1 58_._3_±_0_._2 <br>_△_6_._8<br>_△_8_._1<br>_△_7_._4<br>_△_8_._8|22_._2_±_0_._8 46_._9_±_2_._2 66_._2_±_0_._4 72_._9_±_0_._1 <br> 65_._3_±_0_._1 64_._5_±_0_._1 72_._7_±_0_._1 78_._5_±_0_._0 <br>_△_43_._1<br>_△_17_._5<br>_△_6_._5<br>_△_5_._5|65_._8_±_0_._1 50_._9_±_0_._5 64_._0_±_0_._0 62_._8_±_0_._2<br> 69_._6_±_0_._0 64_._0_±_0_._2 71_._9_±_0_._1 69_._7_±_0_._1<br>_△_3_._8<br>_△_13_._2<br>_△_7_._9<br>_△_6_._9|
+|COTTA<br>✗<br>✓<br>Improve|40_._3_±_0_._2 37_._6_±_0_._1 41_._7_±_0_._1 <br>43_._5_±_0_._0 40_._9_±_0_._3 45_._5_±_0_._4 <br>_△_3_._1<br>_△_3_._4<br>_△_3_._8|34_._3_±_0_._4 28_._3_±_0_._7 44_._0_±_0_._1 35_._6_±_0_._2 <br> 36_._9_±_0_._2 29_._7_±_0_._2 48_._1_±_1_._2 37_._8_±_0_._3 <br>_△_2_._6<br>_△_1_._4<br>_△_4_._0<br>_△_2_._2|38_._0_±_0_._1 43_._0_±_0_._2 58_._8_±_0_._3 70_._3_±_0_._3 <br> 40_._7_±_1_._4 42_._0_±_0_._4 62_._3_±_0_._6 73_._6_±_0_._2 <br>_△_2_._7<br>_▽_1_._0<br>_△_3_._5<br>_△_3_._3|58_._4_±_0_._5 39_._8_±_0_._2 58_._1_±_0_._2 59_._9_±_0_._1<br> 58_._9_±_2_._4 42_._8_±_0_._3 63_._5_±_0_._2 63_._8_±_0_._1<br>_△_0_._5<br>_△_3_._0<br>_△_5_._4<br>_△_3_._9|
+
+
+
+C.2 F ULL RESULTS OF OPEN - WORLD TTA ( SUPPLEMENTARY TO T ABLE 3)
+
+
+We provide the full results with standard deviation as supplementary to Table 3 in Tableï¡ ¯d9. The
+results demonstrate that our COME method consistently achieves better performance than its counterparts.
+
+
+Table 9: Classification and uncertainty estimation comparisons with standard deviation under **open-**
+**world** TTA settings, where _P_ [test] is a mixture of both covariate-shifted samples (Gaussian noise of
+severity level 3).
+
+
+
+
+
+
+|Col1|None NINCO iNaturist SSB-Hard Texture Places|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+|Method<br>COME|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|
+|No Adapt<br>✗|64_._4_±_0_._0<br>63_._7_±_0_._0|64_._6_±_0_._3<br>70_._3_±_1_._0|64_._4_±_0_._0<br>69_._5_±_0_._0|64_._4_±_0_._0<br>72_._5_±_0_._1|64_._7_±_0_._2<br>65_._0_±_0_._4|64_._5_±_0_._3<br>57_._4_±_0_._6|
+|PL<br>✗<br>T3A<br>✗<br>TEA<br>✗<br>LAME<br>✗<br>FOA<br>✗|69_._1_±_0_._1<br>63_._0_±_0_._3<br>64_._4_±_0_._0<br>71_._0_±_0_._3<br>64_._1_±_0_._3<br>63_._3_±_0_._5<br>64_._1_±_0_._0<br>64_._1_±_0_._3<br>67_._8_±_0_._0<br>62_._0_±_0_._6|65_._6_±_0_._0<br>70_._9_±_1_._7<br>64_._3_±_0_._2<br>71_._4_±_1_._6<br>60_._2_±_0_._6<br>72_._9_±_0_._3<br>64_._2_±_0_._3<br>72_._3_±_0_._1<br>65_._9_±_0_._3<br>69_._2_±_0_._9|68_._8_±_0_._1<br>69_._3_±_0_._2<br>64_._1_±_0_._1<br>74_._1_±_0_._6<br>62_._4_±_0_._1<br>74_._5_±_0_._2<br>64_._1_±_0_._0<br>72_._2_±_0_._2<br>67_._6_±_0_._2<br>66_._8_±_0_._5|68_._3_±_0_._0<br>76_._2_±_0_._3<br>63_._7_±_0_._0<br>80_._1_±_0_._4<br>63_._5_±_0_._1<br>79_._3_±_0_._2<br>64_._1_±_0_._0<br>73_._9_±_0_._1<br>67_._5_±_0_._2<br>76_._0_±_0_._3|66_._1_±_0_._1<br>65_._7_±_0_._3<br>64_._4_±_0_._2<br>67_._4_±_1_._4<br>60_._6_±_0_._4<br>69_._0_±_0_._9<br>64_._6_±_0_._2<br>68_._5_±_0_._3<br>65_._8_±_0_._0<br>60_._6_±_0_._5|67_._1_±_0_._3<br>59_._1_±_0_._6<br>64_._0_±_0_._3<br>69_._6_±_0_._1<br>62_._0_±_0_._2<br>65_._8_±_1_._0<br>64_._3_±_0_._3<br>61_._4_±_0_._3<br>66_._7_±_0_._1<br>52_._8_±_0_._9|
+|Tent<br>✗<br>✓<br>Improve|70_._9_±_0_._1<br>63_._6_±_0_._5<br>72_._6_±_0_._0<br>64_._9_±_0_._1<br>_△_1_._7<br>_△_1_._3|66_._4_±_0_._3<br>71_._5_±_0_._3<br>69_._0_±_0_._1<br>63_._9_±_0_._3<br>_△_2_._6<br>_▽_7_._6|70_._0_±_0_._1<br>70_._8_±_0_._4<br>72_._6_±_0_._1<br>63_._6_±_0_._1<br>_△_2_._6<br>_▽_7_._2|69_._8_±_0_._0<br>77_._4_±_0_._1<br>72_._7_±_0_._0<br>70_._6_±_0_._0<br>_△_2_._8<br>_▽_6_._8|66_._7_±_0_._4<br>67_._3_±_0_._7<br>68_._5_±_0_._0<br>60_._5_±_0_._0<br>_△_1_._8<br>_▽_6_._8|68_._0_±_0_._4<br>60_._8_±_0_._8<br>70_._7_±_0_._0<br>46_._3_±_0_._2<br>_△_2_._6<br>_▽_14_._5|
+|EATA<br>✗<br>✓<br>Improve|70_._2_±_0_._1<br>63_._5_±_0_._1<br>73_._3_±_0_._0<br>63_._1_±_0_._3<br>_△_3_._1<br>_▽_0_._4|66_._2_±_0_._1<br>68_._8_±_0_._2<br>70_._1_±_0_._0<br>60_._5_±_0_._0<br>_△_3_._9<br>_▽_8_._2|70_._2_±_0_._1<br>71_._5_±_0_._1<br>73_._2_±_0_._0<br>63_._2_±_0_._1<br>_△_3_._0<br>_▽_8_._3|69_._9_±_0_._1<br>77_._5_±_0_._1<br>73_._0_±_0_._0<br>70_._6_±_0_._1<br>_△_3_._1<br>_▽_6_._9|67_._6_±_0_._5<br>66_._5_±_0_._5<br>70_._3_±_0_._2<br>56_._8_±_0_._7<br>_△_2_._7<br>_▽_9_._7|68_._6_±_0_._2<br>62_._0_±_0_._2<br>72_._3_±_0_._0<br>45_._8_±_0_._2<br>_△_3_._7<br>_▽_16_._2|
+|SAR<br>✗<br>✓<br>Improve|69_._6_±_0_._1<br>62_._3_±_0_._1<br>73_._1_±_0_._0<br>62_._3_±_0_._4<br>_△_3_._5<br>_△_0_._1|65_._5_±_0_._5<br>70_._3_±_0_._9<br>70_._0_±_0_._2<br>65_._9_±_0_._2<br>_△_4_._5<br>_▽_4_._3|67_._1_±_0_._1<br>70_._7_±_0_._2<br>73_._3_±_0_._1<br>65_._3_±_0_._0<br>_△_6_._2<br>_▽_5_._4|67_._6_±_0_._1<br>77_._9_±_0_._2<br>73_._5_±_0_._0<br>71_._5_±_0_._3<br>_△_6_._0<br>_▽_6_._5|65_._5_±_0_._8<br>65_._8_±_1_._0<br>69_._4_±_0_._0<br>59_._3_±_0_._0<br>_△_3_._9<br>_▽_6_._5|66_._2_±_0_._1<br>59_._8_±_1_._0<br>72_._0_±_0_._2<br>48_._5_±_0_._9<br>_△_5_._8<br>_▽_11_._3|
+|COTTA<br>✗<br>✓<br>Improve|67_._7_±_0_._1<br>63_._4_±_0_._1<br>70_._4_±_0_._1<br>62_._8_±_0_._2<br>_△_2_._8<br>_▽_0_._6|65_._3_±_0_._4<br>70_._4_±_0_._8<br>66_._5_±_0_._3<br>68_._0_±_0_._6<br>_△_1_._2<br>_▽_2_._4|70_._4_±_0_._2<br>69_._5_±_0_._1<br>72_._4_±_0_._0<br>72_._9_±_0_._5<br>_△_2_._0<br>_△_3_._5|70_._1_±_0_._1<br>75_._8_±_0_._4<br>72_._1_±_0_._1<br>78_._5_±_0_._2<br>_△_2_._0<br>_△_2_._7|65_._7_±_0_._2<br>65_._0_±_0_._9<br>66_._4_±_0_._2<br>63_._8_±_0_._7<br>_△_0_._7<br>_▽_1_._2|67_._0_±_0_._3<br>58_._8_±_0_._3<br>68_._9_±_0_._4<br>54_._5_±_0_._5<br>_△_1_._9<br>_▽_4_._4|
+
+
+
+C.3 C OMPARISON WITH SOURCE - FREE DOMAIN ADAPTION
+
+
+There is a strong connection between Source-Free Domain Adaptation (SFDA) and Test-Time
+Adaptation (TTA). The primary difference is that TTA focuses on **online** adjusting during the testing.
+On the other hand, SFDA approaches generally perform **offline** . That is, the inference is deferred
+until the optimization is done. In contrast, our TTA method can achieve adaption and inference at the
+same time.
+
+
+To further validate the applicability of our method, we report the classification accuracy on ImageNetC Gaussian noise level 5 under **source-free domain adpation settings** . The results are in Table 10.
+The baselines we considered include pseudo label (PL), mutual information maximization (IM), and
+entropy minimization (EM) following (Liang et al., 2020).“-” means the model accuracy collapses to
+random guess level.
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 10: Classification accuracy comparison on ImageNet-C Gaussian noise (level 5) under sourcefree domain adaption settings. “-” means the classification accuracy collapses to random guess level.
+The accuracy of the original pretrained model is 35 _._ 1.
+
+
+EPOCH PL EM IM TENT EATA SAR
+COME ✗ ✗ ✗ ✓ ✓ ✓
+
+
+1 34 _._ 2 _±_ 3 _._ 2         - 60 _._ 7 _±_ 0 _._ 0 66 _._ 5 _±_ 0 _._ 0 66 _._ 4 _±_ 0 _._ 3 68 _._ 5 _±_ 0 _._ 1
+2         -         - 63 _._ 8 _±_ 0 _._ 1 68 _._ 4 _±_ 0 _._ 0 67 _._ 2 _±_ 0 _._ 2 69 _._ 7 _±_ 0 _._ 1
+3         -         - 65 _._ 1 _±_ 0 _._ 1 69 _._ 2 _±_ 0 _._ 0 67 _._ 8 _±_ 0 _._ 2 70 _._ 2 _±_ 0 _._ 1
+
+
+C.4 C OMPARISON WITH OTHER OTHER B AYESIAN METHODS
+
+
+There exists a few Beysian inspired TTA methods closely related to our method. (Zhou & Levine,
+2021) explores Bayesian model ensembling Zhou & Levine (2021) for TTA, which introduces
+noticeable inference latency. Since (Zhou & Levine, 2021) has not made their source code publicly
+available. For a fair comparison, we implement the proposed COME using the same backbone
+(ResNet50-v2) and dataset (ImageNet-C) as in (Zhou & Levine, 2021) and report the average
+accuracy of all corruptions and levels. The results of (Zhou & Levine, 2021) are directly copied from
+the original paper. The results are in Table 11.
+
+
+Table 11: Classification accuracy comparison with other bayesian insipired TTA methods on
+ImageNet-C under TTA settings averaged over all corruption types and levels. The result of BACS is
+copied from the original paper.
+
+
+No Adapt BN BACS TENT TENT EATA
+COME ✗ ✗ ✗ ✗ ✓ ✓
+
+
+47 _._ 3 _±_ 0 _._ 0 47 _._ 3 _±_ 0 _._ 0 56.1 48 _._ 9 _±_ 0 _._ 0 51 _._ 1 _±_ 0 _._ 0 58 _._ 1 _±_ 0 _._ 0
+
+
+C.5 I NFLUENCE OF DIFFERENT HYPERPARAMETERS
+
+
+We conduct additional experiments to investigate the influence of different hyperparameters. The
+results are in Table 12 and Table 13. Our COME generally outperforms EM with moderate hyperparamters. For _τ_, as we mentioned before, it actually controls the magnitude of uncertainty
+mass. If we have some prior knowledge that most test samples should be rejected to adapt during
+TTA, we should choose a relatively small _τ_ and making the model confidence more conservative
+in this circumstance. As for _δ_ (or _p_ ) which represents the tolerance of uncertainty divergence, it
+should be selected per need by the user via trial and error: if users are extremely cautious about
+unreliable TTA, _δ_ should be tuned down and p should be tuned up; otherwise, if a better performance
+is required. Besides, we introduce an additional hyperparameter _λ_ to the learning objective. The
+experiments results in Table 12 shows that an additional performance improvement can be observed
+when _λ ∈_ [1 _,_ 100].
+
+
+Table 12: Additional results with different _λ_ . We report the accuracy when our COME is equipped to
+Tent on ImageNet-C Gaussian noise level 5 with different _λ_ . The accuracy of the original Tent using
+entropy minimization is 52 _._ 6.
+
+
+_λ_ 0.10 1.00 10.0 30.0 50.0 80.0 100 150
+
+
+Acc. 53 _._ 7 _±_ 0 _._ 1 53 _._ 9 _±_ 0 _._ 0 54 _._ 6 _±_ 0 _._ 1 55 _._ 3 _±_ 0 _._ 1 55 _._ 8 _±_ 0 _._ 1 56 _._ 2 _±_ 0 _._ 1 56 _._ 1 _±_ 0 _._ 1 10 _._ 6 _±_ 0 _._ 3
+
+
+C.6 C OMPARISON ON I MAGE N ET -R AND I MAGE N ET -S
+
+
+We introduce two more additional datasets, i.e., ImageNet-R and ImageNet-S, to further evaluate the
+proposed method on commonly used OOD generalization benchmarks. The results are in Table 14
+and Table 15.
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 13: Additional results with different hyperparameters. We report the accuracy on ImageNet-C
+Gaussian noise level 5 with different hyperparameters. We implement our COME with Tent. The
+accuracy of the original Tent using entropy minimization is 52.6.
+
+
+_p_ = 1 _p_ = 2 _p_ = 3 _p_ = _∞_
+
+
+_τ_ = 0 _._ 5 37 _._ 8 _±_ 0 _._ 0 38 _._ 5 _±_ 0 _._ 0 39 _._ 1 _±_ 0 _._ 0 41 _._ 1 _±_ 0 _._ 0
+_τ_ = 1 _._ 0 53 _._ 5 _±_ 0 _._ 0 53 _._ 8 _±_ 0 _._ 1 53 _._ 2 _±_ 0 _._ 0 47 _._ 2 _±_ 0 _._ 1
+_τ_ = 1 _._ 2 54 _._ 7 _±_ 0 _._ 0 54 _._ 7 _±_ 0 _._ 1 54 _._ 0 _±_ 0 _._ 1 48 _._ 9 _±_ 0 _._ 0
+_τ_ = 1 _._ 5 54 _._ 2 _±_ 0 _._ 2 54 _._ 2 _±_ 0 _._ 1 53 _._ 2 _±_ 0 _._ 1 49 _._ 1 _±_ 0 _._ 1
+
+
+Table 14: Additional results on ImageNet-R
+
+|Col1|Tent EATA SAR COTTA|
+|---|---|
+|EM|37_._73_ ±_ 0_._03<br>36_._11_ ±_ 0_._12<br>51_._90_ ±_ 0_._35<br>36_._04_ ±_ 0_._06|
+|COME|39_._05_ ±_ 0_._05<br>38_._22_ ±_ 0_._23<br>56_._40_ ±_ 0_._18<br>37_._39_ ±_ 0_._08|
+
+
+
+C.7 I N -D ISTRIBUTION PERFORMANCE
+
+
+We compare the in-distribution performance of proposed COME to EM-based methods. As shown in
+Table 16, our method consistently outperforms entropy minimization.
+
+
+C.8 C OMPARISON ON R ES N ET -50
+
+
+As shown in previous work (Niu et al., 2023), the TTA performance can be influenced by different
+model architectures, especially the type of normalization layers, i.e., batch normalization, group
+normalization, layer normalization, and instance normalization. To further evaluate the proposed
+method, we conduct additional experiments on ResNet-50 with batch normalization layers under
+open-world TTA settings. The experimental results in Table 17 show that our COME still achieves
+superior performance compared to entropy minimization learning principle when equipped to Tent.
+
+
+C.9 T IME - CONSUMING COMPARISON
+
+
+We compare the time-cost of proposed COME to EM-based methods and Non-EM based methods
+in Table 18. We run all the experiments on one single NVIDIA 4090 GPU. Our COME does not
+introduce noticeably extra cost of computation.
+
+
+C.10 M IXED DISTRIBUTIONAL SHIFTS PERFORMANCE .
+
+
+We evaluate the proposed COME in two additional settings introduced by (Niu et al., 2023). These
+scenarios include 1) online imbalanced label distribution shifts, where the test data are sorted by class,
+and 2) mixed domain shifts, where the test data stream includes several randomly mixed domains with
+different distribution shifts. As shown in Table 19 and Table 20, our COME consistently outperforms
+entropy minimization with an exception of a slightly suboptimal uncertainty estimation performance
+compared to CoTTA.
+
+
+C.11 M ORE VISUALIZATION RESULTS ( SUPPLEMENTARY TO F IGURE 1)
+
+
+We provide more visualization results on two representative TTA methods, i.e., the seminal
+Tent (Wang et al., 2021) and recent SOTA SAR (Niu et al., 2023). We observe that our COME enjoys
+a more stable TTA progress with less risk of model collapse and overconfidence across various types
+of corruption. We test on ImageNet-C level 5.
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 3: Comparison on two representative TTA methods on ImageNet-C under **Gaussian Noise**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+Figure 4: Comparison on two representative TTA methods on ImageNet-C under **Shot** **Noise**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+Figure 5: Comparison on two representative TTA methods on ImageNet-C under **Impulse Noise**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 6: Comparison on two representative TTA methods on ImageNet-C under **Defocus** **Blur**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+Figure 7: Comparison on two representative TTA methods on ImageNet-C under **Glass** **Blur**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process
+with consistently improved classification accuracy and false positive rate.
+
+
+Figure 8: Comparison on two representative TTA methods on ImageNet-C under **Motion** **Blur**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 9: Comparison on two representative TTA methods on ImageNet-C under **Zoom** **Blur**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+Figure 10: Comparison on two representative TTA methods on ImageNet-C under **Frost** corruption
+of severity level 5. By contrast to EM, our COME establishes a stable TTA process with consistently
+improved classification accuracy and false positive rate. Although the SAR method can recover
+the model when it collapses to a trivial solution, its performance remains poor. Our COME method
+addresses the issue of overconfidence that leads to model collapse.
+
+
+Figure 11: Comparison on two representative TTA methods on ImageNet-C under **Fog** corruption of
+severity level 5. By contrast to EM, our COME establishes a stable TTA process with consistently
+improved classification accuracy and false positive rate.
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 12: Comparison on two representative TTA methods on ImageNet-C under **Brightness**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+Figure 13: Comparison on two representative TTA methods on ImageNet-C under **Contrast** corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+Figure 14: Comparison on two representative TTA methods on ImageNet-C under **Elastic Transform**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+25
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 15: Comparison on two representative TTA methods on ImageNet-C under **Pixelate** corruption
+of severity level 5. By contrast to EM, our COME establishes a stable TTA process with consistently
+improved classification accuracy and false positive rate.
+
+
+Figure 16: Comparison on two representative TTA methods on ImageNet-C under **Jpeg Compression**
+corruption of severity level 5. By contrast to EM, our COME establishes a stable TTA process with
+consistently improved classification accuracy and false positive rate.
+
+
+26
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 15: Additional results on ImageNet-S.
+
+|Col1|Tent EATA SAR COTTA|
+|---|---|
+|EM|31_._63_ ±_ 0_._07<br>36_._11_ ±_ 0_._19<br>33_._92_ ±_ 0_._69<br>30_._84_ ±_ 0_._35|
+|COME|39_._22_ ±_ 0_._04<br>39_._22_ ±_ 0_._32<br>43_._52_ ±_ 0_._52<br>33_._82_ ±_ 0_._73|
+
+
+
+Table 16: Comparison w.r.t. **in-distribution performance**, _i.e._, on clean/original ImageNet validation
+set, with ViT as the base model. Substantial ( _≥_ 0 _._ 5 ) improvement and degradation compared to the
+baseline are highlighted in blue or red respectively.
+
+|Col1|TENT|SAR|EATA|CoTTA|MEMO|Avg<br>.|
+|---|---|---|---|---|---|---|
+|COME|Acc_↑_|Acc_↑_|Acc_ ↑_|Acc_ ↑_|Acc_↑_|Acc_↑_|
+|✗<br>✓<br>Improve|81.4<br>83.1<br>_△_1_._7|80.7<br>83.1<br>_△_2_._5|81.3<br>83.1<br>_△_1_._8|82.1<br>82.8<br>_△_0_._7|80.3<br>80.6<br>-|81.2<br>82.6<br>_△_1_._4|
+
+
+
+D D ISCUSSION
+
+
+D.1 A LTERNATIVE D ESIGN C HOICE
+
+
+**Choices of transformation function to obtain the opinion.** By definitions, the parameters of a
+Dirichlet distribution _**α**_ must be greater than 1 and the evidence _**e**_ should be non-negative. This
+can be achieved by applying ReLU activation function or exponential function to the output logits
+as suggested in previous works (Han et al., 2022; Malinin & Gales, 2018). That is, we can get the
+evidence by
+
+_**e**_ = ReLU( _f_ ( _x_ )) (24)
+
+or
+
+_**e**_ = exp _f_ ( _x_ ) _−_ 1 _._ (25)
+
+In this paper, we choose the exponential function. Since we assume the pretrain model is trained
+with standard cross-entropy loss, using exponential function to get the evidence can keep the training
+strategy unchanged. Besides, based on our early empirical findings, using exponential function can
+achieve better classification performance compared to ReLU.
+
+
+We refer interested readers to (Malinin & Gales, 2018) and Gal’s PhD Thesis (Gal et al., 2016) for
+more detailed implementation instructions and math deviations.
+
+
+**Choices** **of** **uncertainty** **constraint.** In Lemma 1, we prove that by constraining on the model
+output logits, we can control the uncertainty mass _u_ not to diverge too far from the pretrained model.
+Previous work (Wei et al., 2022) proposes to mitigate the overconfidence issue by normalizing the
+logits during pretrain progress in supervised learning tasks. Following their implementation, we
+propose to optimize on the direction vector of _f_ ( _x_ ), i.e., _f_ ( _x_ ) _/||f_ ( _x_ ) _||_ _p_, and thus we can expect
+that the optimization progress is not related to the magnitude of _f_ ( _x_ ), i.e., its norm. Different
+from Wei et al. (2022), we recover the magnitude by multiplying the direction vector with its norm
+(detached), rather than a constant to avoid an additional hyperparameter. However, the uncertainty
+estimated by pretrain model may not be ideal. However, please kindly remind that in fully TTA
+task, we can only access unlabeled test data coming online and the inference efficiency matters.
+Thus traditional methods devised for handling overconfidence like calibration (Guo et al., 2017),
+ensembling (Zhou & Levine, 2021), BNNs (Huang et al., 2022) and other Bayesian methods like
+dropout (Gal & Ghahramani, 2016) are not applicable. The only practically available choice is
+to explore the uncertainty information contained within the model itself. As shown in previous
+works, while the softmax probability of pretrained model tend to be overconfident, subjective logic is
+much more reliable (Sensoy et al., 2018; Malinin & Gales, 2018), which can support the proposed
+regularization. Exploring more effective and efficient regularization is an interesting future research
+direction.
+
+
+**Choices of** _p_ **-norm.** The tightness for the upper and lower bounds in Lemma 1 is determined by the
+choice of _p_ . By considering the simple model where _f_ ( _x_ ) outputs the same logits for all classes, the
+ratio between the upper and lower bound is minimized by _p_ = _∞_ . A larger p can lead to a more
+strict constraint on _|u −_ _u_ _0 _|_ _≤_ _δ_ . We conduct additional experiments on varying _p_ . When using
+
+
+27
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 17: Classification and uncertainty estimation comparisons under **open-world** TTA settings with
+**ResNet-50-BN**, where _P_ [test] = 0 _._ 5 _P_ [Cov] + 0 _._ 5 _P_ [Sem] (Gaussian noise of severity level 3) and a suit of
+diverse abnormal outliers as same with Table 3. Substantial ( _≥_ 0 _._ 5 ) improvement and degradation
+compared to the baseline are highlighted in blue or red respectively.
+
+
+
+
+
+
+|Col1|None NINCO iNaturist SSB-Hard Texture Places Avg.|Col3|Col4|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|Method<br>COME|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|
+|No Adapt<br>✗|3.0<br>81.6|3.0<br>91.2|3.0<br>89.4|3.0<br>90.2|3.0<br>88.3|2.8<br>90.7|3.0<br>88.6|
+|PL<br>✗<br>TEA<br>✗|26.9<br>71.2<br>28.5<br>73.5|16.1<br>84.3<br>17.6<br>84.0|12.9<br>88.4<br>9.6<br>84.5|15.9<br>87.8<br>11.8<br>88.3|18.1<br>86.1<br>19.9<br>84.2|16.9<br>82.9<br>16.8<br>82.9|17.8<br>83.5<br>17.4<br>82.9|
+|Tent<br>✗<br>✓<br>Improve|52.5<br>67.5<br>55.0<br>67.6<br>_△_2_._6<br>-|43.7<br>79.6<br>46.3<br>75.5<br>_△_2_._6<br>_▽_4_._2|52.1<br>78.3<br>54.3<br>75.1<br>_△_2_._2<br>_▽_3_._2|51.9<br>82.1<br>54.4<br>81.9<br>_△_2_._5<br>-|44.4<br>78.6<br>45.8<br>75.6<br>_△_1_._4<br>_▽_3_._1|48.7<br>73.2<br>50.8<br>64.0<br>_△_2_._2<br>_▽_9_._2|48.9<br>76.6<br>51.1<br>73.3<br>_△_2_._2<br>_▽_3_._3|
+|EATA<br>✗<br>✓<br>Improve|55.9<br>68.2<br>58.0<br>66.2<br>_△_2_._0<br>_▽_2_._0|47.8<br>80.8<br>52.9<br>74.8<br>_△_5_._1<br>_▽_6_._0|53.1<br>78.4<br>57.6<br>73.2<br>_△_4_._5<br>_▽_5_._1|52.2<br>82.0<br>57.4<br>81.3<br>_△_5_._2<br>_▽_0_._7|48.7<br>75.3<br>52.5<br>70.7<br>_△_3_._9<br>_▽_4_._6|49.3<br>74.5<br>55.4<br>62.9<br>_△_6_._0<br>_▽_11_._6|51.2<br>76.5<br>55.6<br>71.5<br>_△_4_._5<br>_▽_5_._0|
+|SAR<br>✗<br>✓<br>Improve|51.8<br>64.6<br>56.3<br>64.0<br>_△_4_._5<br>_▽_0_._6|42.4<br>78.3<br>46.7<br>77.9<br>_△_4_._3<br>_▽_0_._3|47.6<br>81.3<br>55.3<br>77.1<br>_△_7_._7<br>_▽_4_._2|48.1<br>84.4<br>55.1<br>81.6<br>_△_6_._9<br>_▽_2_._8|42.7<br>79.1<br>46.4<br>77.5<br>_△_3_._7<br>_▽_1_._6|46.0<br>76.7<br>52.5<br>68.1<br>_△_6_._5<br>_▽_8_._6|46.4<br>77.4<br>52.0<br>74.4<br>_△_5_._6<br>_▽_3_._0|
+|COTTA<br>✗<br>✓<br>Improve|22.6<br>70.7<br>24.5<br>69.4<br>_△_1_._8<br>_▽_1_._3|14.4<br>87.4<br>14.7<br>86.1<br>-<br>_▽_1_._3|21.1<br>78.6<br>21.4<br>81.6<br>-<br>_△_2_._9|19.7<br>84.1<br>19.4<br>86.1<br>-<br>_△_2_._0|15.5<br>87.3<br>16.0<br>85.7<br>_△_0_._5<br>_▽_1_._6|15.8<br>82.0<br>16.4<br>82.6<br>_△_0_._6<br>_△_0_._7|18.2<br>81.7<br>18.7<br>81.9<br>_△_0_._5<br>-|
+|MEMO<br>✗<br>✓<br>Improve|8.0<br>83.6<br>9.1<br>77.9<br>_△_1_._1<br>_▽_5_._7|7.5<br>89.0<br>8.7<br>90.2<br>_△_1_._2<br>_△_1_._2|7.9<br>87.9<br>9.0<br>87.3<br>_△_1_._2<br>_▽_0_._7|7.9<br>89.8<br>9.1<br>89.2<br>_△_1_._2<br>_▽_0_._6|7.8<br>88.6<br>9.1<br>87.4<br>_△_1_._3<br>_▽_1_._2|7.7<br>88.4<br>8.7<br>88.8<br>_△_1_._1<br>-|7.8<br>87.9<br>9.0<br>86.8<br>_△_1_._2<br>_▽_1_._1|
+
+
+
+Table 18: Comparisons w.r.t. computation complexity. Accuracy (%) and FPR (%) are average results
+on ImageNet-C (level 5) with ViT-Base. The Wall-Clock Time (seconds) and Memory Usage (MB)
+are measured for processing 50,000 images of ImageNet-C on a single RTX 4090 GPU.
+
+
+
+
+
+|Method COME|Acc↑ FPR↓|Memory RunTime|
+|---|---|---|
+|No Adapt<br>✗|39.8<br>67.5|853<br>59|
+|LAME<br>✗<br>T3A<br>✗<br>PL<br>✗<br>FOA<br>✗<br>TEA<br>✗|38.7<br>69.7<br>41.0<br>67.7<br>51.3<br>69.1<br>53.7<br>63.6<br>46.9<br>68.3|853<br>62<br>984<br>179<br>6393<br>128<br>869<br>1687<br>17266<br>2865|
+|Tent<br>✗<br>✓<br>Improve|52.8<br>70.1<br>61.2<br>66.5<br>_△_8_._4<br>_▽_3_._6|6393<br>129<br>6393<br>130<br>-<br>-|
+|EATA<br>✗<br>✓<br>Improve|62.1<br>65.1<br>64.5<br>63.8<br>_△_2_._4<br>_▽_1_._3|6394<br>135<br>6394<br>134<br>-<br>-|
+|SAR<br>✗<br>✓<br>Improve|54.2<br>66.7<br>64.2<br>63.8<br> _△_10_._1 _▽_2_._9|6393<br>253<br>6393<br>254<br>-<br>-|
+|COTTA<br>✗<br>✓<br>Improve|46.1<br>67.9<br>49.1<br>67.5<br>_△_3_._0<br>_▽_0_._3|19612<br>738<br>19611<br>739<br>-<br>-|
+|MEMO<br>✗<br>✓<br>Improve|42.3<br>72.1<br>43.2<br>70.8<br>_△_0_._9<br>_▽_1_._3|5392<br>20576<br>5392<br>20530<br>-<br>-|
+
+
+28
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 19: Comparison w.r.t. imbalanced label shifts performance. Results obtained on ViT and
+ImageNet-C (level 5) under **imbalanced label shifts** TTA setting, where the imbalance ratio is _∞_ .
+Substantial ( _≥_ 0 _._ 5 ) improvement and degradation compared to the baseline are highlighted in blue or
+red respectively.
+
+
+
+
+
+
+|Noise Blur Weather Digital Avg.<br>Methods COME Gauss. Shot Impul Defoc Glass Motion Zoom Snow Frost Fog Brit Contr. Elast Pixel JPEG Acc↑<br>. . .|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|No Adapt<br>✗|35.1<br>32.2<br>35.9|31.4<br>25.3<br>39.4<br>31.6|24.5<br>30.1<br>54.7<br>64.5|49.0<br>34.2<br>53.2<br>56.5|39.8|
+|PL<br>✗<br>T3A<br>✗<br>TEA<br>✗<br>LAME<br>✗<br>FOA<br>✗|49.7<br>48.6<br>50.9<br>33.4<br>30.3<br>34.2<br>44.9<br>40.3<br>46.3<br>47.0<br>43.3<br>48.2<br>41.5<br>39.2<br>43.6|49.8<br>41.5<br>53.0<br>41.9<br>31.3<br>26.8<br>38.7<br>32.1<br>39.8<br>35.2<br>46.0<br>12.1<br>39.8<br>31.8<br>50.3<br>39.4<br>42.5<br>33.7<br>45.5<br>41.0|26.6<br>49.0<br>64.3<br>73.6<br>25.1<br>29.3<br>54.5<br>62.8<br>14.3<br>46.9<br>60.3<br>72.7<br>30.5<br>37.1<br>66.0<br>75.4<br>44.9<br>44.5<br>60.1<br>67.7|65.6<br>45.2<br>63.9<br>63.0<br>48.8<br>37.4<br>51.9<br>56.2<br>60.2<br>48.6<br>62.7<br>58.8<br>63.5<br>42.0<br>65.1<br>68.1<br>58.8<br>45.7<br>57.3<br>62.7|52.4<br>39.5<br>45.9<br>49.8<br>48.6|
+|Tent<br>✗<br>✓<br>Improve|52.4<br>51.9<br>53.3<br>55.0<br>55.0<br>56.2<br>_△_2_._5<br>_△_3_._2<br>_△_2_._9|53.8<br>48.1<br>57.0<br>46.2<br>57.1<br>54.6<br>61.6<br>49.3<br>_△_3_._4 _△_6_._5<br>_△_4_._6<br>_△_3_._1|10.3<br>53.5<br>67.9<br>74.2<br>62.9<br>64.0<br>72.3<br>78.1<br> _△_52_._6 _△_10_._6 _△_4_._4 _△_4_._0|67.1<br>52.3<br>66.5<br>64.9<br>69.3<br>62.7<br>71.3<br>69.0<br> _△_2_._2 _△_10_._4 _△_4_._9 _△_4_._1|54.6<br>62.6<br> _△_7_._9|
+|SAR<br>✗<br>✓<br>Improve|51.8<br>51.7<br>52.7<br>56.0<br>56.0<br>57.2<br>_△_4_._2<br>_△_4_._4<br>_△_4_._5|51.9<br>48.2<br>55.6<br>47.8<br>58.0<br>56.3<br>62.3<br>54.1<br>_△_6_._2 _△_8_._1<br>_△_6_._6<br>_△_6_._3|20.3<br>52.9<br>66.8<br>73.2<br>64.0<br>64.3<br>72.4<br>78.3<br> _△_43_._8 _△_11_._4 _△_5_._7 _△_5_._1|66.0<br>52.2<br>64.1<br>62.8<br>69.6<br>64.0<br>71.5<br>69.1<br> _△_3_._6 _△_11_._8 _△_7_._4 _△_6_._2|54.5<br>63.5<br> _△_9_._0|
+|EATA<br>✗<br>✓<br>Improve|52.0<br>53.6<br>53.9<br>54.9<br>56.4<br>54.7<br>_△_2_._8<br>_△_2_._8<br>_△_0_._8|49.3<br>49.5<br>54.4<br>55.6<br>56.5<br>56.3<br>62.1<br>59.0<br>_△_7_._3 _△_6_._8<br>_△_7_._7<br>_△_3_._4|58.1<br>56.9<br>69.6<br>74.9<br>67.0<br>65.4<br>73.4<br>78.4<br>_△_8_._9<br>_△_8_._5<br>_△_3_._9 _△_3_._5|63.6<br>61.1<br>68.0<br>64.2<br>68.0<br>68.0<br>73.0<br>70.4<br> _△_4_._4<br>_△_6_._8<br>_△_5_._0 _△_6_._1|59.0<br>64.2<br> _△_5_._3|
+|COTTA<br>✗<br>✓<br>Improve|42.9<br>40.0<br>44.6<br>51.6<br>49.0<br>52.9<br>_△_8_._6<br>_△_9_._0<br>_△_8_._3|36.0<br>29.7<br>44.8<br>37.2<br>41.7<br>37.0<br>51.6<br>43.8<br>_△_5_._7 _△_7_._4<br>_△_6_._8<br>_△_6_._6|42.3<br>46.4<br>60.7<br>72.9<br>46.7<br>53.2<br>65.9<br>74.4<br>_△_4_._4<br>_△_6_._9<br>_△_5_._2 _△_1_._5|65.0<br>45.4<br>61.6<br>62.9<br>65.6<br>52.8<br>66.7<br>65.9<br> _△_0_._5<br>_△_7_._4<br>_△_5_._1 _△_3_._0|48.8<br>54.6<br> _△_5_._8|
+|MEMO<br>✗<br>✓<br>Improve|39.7<br>36.5<br>39.8<br>40.6<br>37.5<br>40.6<br>_△_0_._8<br>_△_1_._0<br>_△_0_._8|32.4<br>25.8<br>40.3<br>34.7<br>33.4<br>26.7<br>41.2<br>35.4<br>_△_1_._0 _△_0_._9<br>_△_1_._0<br>_△_0_._7|27.5<br>32.8<br>53.5<br>66.2<br>28.7<br>33.7<br>54.7<br>67.1<br>_△_1_._2<br>_△_0_._9<br>_△_1_._2 _△_0_._8|56.0<br>35.7<br>55.9<br>58.2<br>55.9<br>36.6<br>57.2<br>59.2<br>-<br>_△_0_._9<br>_△_1_._3 _△_1_._1|42.3<br>43.2<br> _△_0_._9|
+
+
+
+Table 20: Comparison w.r.t. mixed shifts performance. Results obtained on ViT and ImageNet-C
+(level 5) under **mixed** **shifts** TTA setting, the performance is evaluated on a single data stream
+consisting of 15 mixed corruptions. Substantial ( _≥_ 0 _._ 5 ) improvement and degradation compared to
+the baseline are highlighted in blue or red respectively.
+
+|Col1|TENT SAR EATA CoTTA Avg<br>.|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|COME|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|Acc_↑_<br>FPR_↓_|
+|✗<br>✓<br>Improve|58.0<br>72.3<br>61.2<br>67.9<br>_△_3_._2<br>_▽_4_._4|53.6<br>68.2<br>62.3<br>66.9<br>_△_8_._6<br>_▽_1_._3|58.8<br>71.3<br>61.8<br>67.0<br>_△_3_._0<br>_▽_4_._3|62.0<br>69.7<br>65.1<br>70.7<br>_△_3_._1<br>_△_0_._9|58.1<br>70.4<br>62.6<br>68.1<br>_△_4_._5<br>_▽_2_._3|
+
+
+
+29
+
+
+Published as a conference paper at ICLR 2025
+
+
+infinity norm, a suboptimal classification accuracy is observed. We suppose this is because an overly
+strict constraint can be harmful to TTA. Since on reliable test samples, we still expect to reduce the
+uncertainty (in a conservative manner).
+
+
+D.2 L IMITATIONS AND F UTURE WORK
+
+
+Many state-of-the-art TTA methods are equipped with entropy minimization learning principle;, but
+the potential pitfalls lie in this optimization objective is not well understood. In this paper, we provide
+empirical analysis towards understanding the failure mode. These findings motivate us to further
+explore the connection between uncertainty learning and reliable TTA progress, which further implies
+a principle to design novel learning principle as an alternative to entropy minimization. Finally,
+we perform extensive experiments on multiple benchmarks to support our findings. In the work,
+a simple yet effective regularization on the uncertainty mass is devised, and other regularization
+techniques could be explored. Another interesting direction is further explore the relationship between
+overconfidence issue and model collapse theoretically.
+
+
+30
+
+

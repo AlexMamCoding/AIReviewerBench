@@ -1,0 +1,3950 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# NIMBA : T OWARDS R OBUST AND P RINCIPLED P ROCESSING OF P OINT C LOUDS W ITH SSM S
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Transformers have become dominant in large-scale deep learning tasks across various domains, including text, 2D and 3D vision. However, the quadratic complexity of their attention mechanism limits their efficiency as the sequence length
+increases, particularly in high-resolution 3D data such as point clouds. Recently,
+state space models (SSMs) like Mamba have emerged as promising alternatives,
+offering linear complexity, scalability, and high performance in long-sequence
+tasks. The key challenge in the application of SSMs in this domain lies in reconciling the non-sequential structure of point clouds with the inherently directional (or
+bi-directional) order-dependent processing of recurrent models like Mamba. To
+achieve this, previous research proposed reorganizing point clouds along multiple
+directions or predetermined paths in 3D space, concatenating the results to produce a single 1D sequence capturing different views. In our work we introduce a
+method to convert point clouds into 1D sequences that maintains 3D spatial structure with no need for data replication, allowing Mamba’s sequential processing
+to be applied effectively in an almost permutation-invariant manner. In contrast
+to other works, we found that our method does not require positional embeddings, and allows for shorter sequence lengths while still achieving state-of-the-art
+results in ModelNet40 and ScanObjectNN datasets and surpassing Transformerbased models in both accuracy and efficiency.
+
+
+1 I NTRODUCTION
+
+
+Today, the transformer architecture is the most common technology powering large-scale deep learning systems. Since their introduction by Vaswani et al. (2017), transformers have been widely
+adopted in text (Dubey et al., 2024; Team et al., 2023), image (Dosovitskiy et al., 2020; Touvron
+et al., 2021; Liu et al., 2021), and video (Bertasius et al., 2021; Tong et al., 2022; Liu et al., 2022;
+Wang et al., 2023) data, as well as in the multimodal setting (Radford et al., 2021; Liu et al., 2024a).
+In 3D vision and particularly point cloud analysis, transformers achieve state-of-the-art results (Guo
+et al., 2021; Yu et al., 2022; Pang et al., 2022; Wu et al., 2024), often surpassing convolution-based
+approaches (Wu et al., 2019; Li et al., 2018) at scale.
+
+
+While the structure of transformers is favorable on modern hardware, their softmax attention mechanism drastically affects the model complexity with respect to the sequence length (in text) or the
+number of patches (in image/video/point clouds) – which scales quadratically with respect to these
+quantities. Over the years, this issue inspired extensive research on alternative _sequence mixer strate-_
+_gies_, such as separable attention (Wang et al., 2020; Choromanski et al., 2020; Lee-Thorp et al.,
+2021; Chen et al., 2021; Wortsman et al., 2023; Arora et al., 2024; Ramapuram et al., 2024), as
+well as the development more efficient GPU implementations of softmax attention (Dao et al., 2022;
+Dao, 2023; Shah et al., 2024). However, the most relevant leap forward on this issue arguably came
+in recently and coincided with the design of state-space models such as Mamba (Gu & Dao, 2023)
+as well as other parallelizable token mixers (Poli et al., 2023; De et al., 2024; Yang et al., 2023;
+Qin et al., 2024; Yang et al., 2024; Beck et al., 2024). SSMs are highly parallelizable RNN-like [1]
+_sequential_ blocks that sparked from the seminal work of Gu et al. (2020; 2022), where complexity
+
+
+1
+Alternatively, SSMs can be seen as fast and well-parametrized linear attention mechanisms (Dao & Gu,
+2024a; Sieber et al., 2024; Ali et al., 2024). This connection between RNNs and linear attention dates back to
+earlier works (Katharopoulos et al., 2020; Schlag et al., 2021).
+
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+scales linearly with sequence length, unlocking long-context processing in several challenging applications such as audio (Goel et al., 2022) and DNA modeling (Nguyen et al., 2024). On top of
+improved efficiency in the long-context setting, Mamba, xLSTMs, and other new RNN/linear attention variants often show general improvements in downstream performance (see empirical study
+on text in Waleffe et al. (2024)) and reasoning capabilities e.g. in the long-range arena (Tay et al.,
+2020) and other challenging text tasks where transformers can struggle (Beck et al., 2024).
+
+
+Along with 2D vision (Liu et al., 2024c; Zhu et al., 2024; Li et al., 2024), Mamba was soon applied to several 3D data domains (Xing et al., 2024; Zhang et al., 2024b) and specifically to point
+clouds (Liang et al., 2024; Zhang et al., 2024a; Liu et al., 2024b), where it looks particularly promising since datasets such as ScanNet (Dai et al., 2017), often contain over 100 _k_ points. Compared to
+the 1D setting such as audio and text, where Mamba (just like any RNN variant) naturally processes
+data left-to-right or bidirectionally without the need for positional embeddings (Waleffe et al., 2024),
+2D and 3D data is inherently not sequential and hence pose an intriguing conceptual challenge to
+the application of Mamba. Note that instead non-causal attention-based models are _set operations_ [2],
+where position is often added directly to the features (Vaswani et al., 2017; Su et al., 2024) or to the
+attention matrix (Press et al., 2021). As such, while 1D/2D and 3D data are conceptually similar in
+attention (i.e., set operation + positional information as a feature, see e.g. Dosovitskiy et al. (2020)),
+they become puzzling when an _order-sensitive_ sequential block processes inputs. This motivates our
+question, which we explore in the 3D setting:
+
+
+_How shall we apply a sequential model to non-sequential data, e.g._ _a point cloud?_
+
+
+Addressing this question is scientifically intriguing, timely, and crucial for fully harnessing the potential of new efficient attention variants in the 3D domain. While inspecting the constantly growing
+literature on Mamba applications in 3D vision, we can see two recurring patterns [3] .
+
+
+(A) 3D point cloud data has to be converted into an _ordered_ sequence before Mamba can be ap
+plied. This has been achieved with different strategies such as reordering the points along
+axis and replicating the sequence (Liang et al., 2024; Zhang et al., 2024a) or scanning it from
+different directions (Liu et al., 2024b).
+
+
+(B) Much like in transformers, positional embeddings are used. This information is conceptually
+
+redundant since (1) positional information is contained in the feature themselves, and (2) the
+ordering of patches along the constructed sequence is already used by Mamba implicitly. Note
+that in text, Mamba is often applied without positional embeddings (Waleffe et al., 2024).
+
+
+While the performance of Mamba in 3D data already shows promise, often surpassing transformers
+in accuracy and processing speed, points A and B above showcase that applying Mamba to point
+clouds poses nontrivial challenges, potentially affecting robustness and generalization out of distribution. Towards understanding and improving our understanding of the optimal preprocessing
+strategies for Mamba-powered models for 3D data, we introduce the following contributions:
+
+
+1. We draw attention to the problem of sequence construction when applying Mamba to 2D or 3D
+data. We complement our discussion with both theoretical considerations on invariances and
+positional embeddings (Sec. 3.3) and ablations (Sec. 4).
+
+2. We introduce NIMBA [4], a Mamba-like model that feeds 3D data points based on an intuitive 3Dto-1D reordering strategy that preserves the spatial distance between points (Sec. 3.3.2). This
+strategy allows for _safe removal of positional embeddings_ without significantly affecting (most
+times, improving) performance. This is in stark contrast to all previously introduced Mamba
+strategies in point clouds where our ablation reveal a performance drop when positional embeddings are not used. Along with improved efficiency, our results (Sec. 4) showcase how
+principled ordering along a point cloud can improve performance of Mamba models in this
+setting.
+
+
+2 As noted by Kazemnejad et al. (2024), BERT encoders (Devlin et al., 2019) on text without positional
+embeddings are a bag-of-words model. Deep causal self-attention (decoders) can instead recover positional
+information at the second layer.
+
+3 Similar discussion would hold for 2D data, see e.g. Liu et al. (2024c).
+4 The name NIMBA is derived from the combination of Nimbus (latin for “dark cloud”) and Mamba.
+
+
+2
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+3. We show how our ordering strategy in NIMBA drastically improves robustness of the model
+against data transformations such as rotations and jittering (Sec. 4).
+
+
+We compare our contributions with previous work in Table 1.
+
+
+**Model** **Backbone** **Sequence length** **Bidirectional** **Pos embedding**
+
+
+PCT Transformer _N_ × ✓
+
+PointMAE Transformer _N_ × ✓
+
+PointMamba Mamba 3 _N_ × ✓
+
+Point Cloud Mamba Mamba 3 _N_ ✓ ✓
+
+OctreeMamba Mamba _N_ ✓ ✓
+Point Tramba Hybrid _N_ ✓ ✓
+PointABM Hybrid _N_ ✓ ✓
+NIMBA (Ours) Mamba _N_ × ×
+
+
+Table 1: Comparison of Models based on Architecture, Sequence Length, Directionality and Positional Embedding. We denote with _N_ number of points in the point cloud.
+
+
+2 R ELATED W ORK
+
+
+**Point** **Cloud** **Transformers.** Transformers, initially designed for NLP, have proven to be highly
+effective in point cloud analysis due to their global attention mechanisms and permutation invariance
+properties. Early models like Vision Transformer (ViT) (Dosovitskiy et al., 2020) demonstrated that
+transformers could outperform CNNs in classification by applying attention directly to patches. This
+success inspired their application to point clouds, where global feature modeling is crucial.
+Point-BERT (Yu et al., 2022) applied BERT’s masked modeling to 3D data, using a discrete tokenizer to convert point patches into tokens and self-supervised pre-training to recover masked points.
+Point-MAE (Pang et al., 2022) further advanced this with masked autoencoding, learning latent representations by reconstructing missing parts from masked inputs. These methods outperformed
+traditional models by leveraging large unlabeled datasets, but their self-attention’s quadratic complexity limits scalability. OctFormer (Wang, 2023) addressed this by using octree-based attention,
+reducing computational costs through local window partitioning while maintaining performance for
+large-scale tasks.PointGPT (Chen et al., 2023) uses an autoregressive framework inspired by GPT,
+treating point patches as sequential data to predict the next patch. This pre-training strategy shows
+strong generalization in few-shot and downstream tasks, enhancing transformers’ flexibility in point
+cloud processing. Similarly, PCT (Guo et al., 2021) leverages transformer architecture with permutation invariance to process unordered point sequences. By using farthest point sampling and nearest
+neighbor search, PCT captures local context effectively, achieving state-of-the-art performance in
+tasks like shape classification and part segmentation.
+
+
+**Point Cloud State Space Models.** The use of SSMs in point cloud analysis has recently gained attention as a promising approach to address the computational limitations of transformer-based architectures. Although transformers effectively capture global dependencies, their quadratic complexity
+impedes scaling to high-resolution point clouds. In contrast, SSMs like the Mamba architecture offer linear complexity and efficient long-range modeling. Yet a primary challenge in applying SSMs
+to point clouds is the unordered nature of the data, which does not align well with the sequential
+processing of SSMs. To address this, researchers have already proposed methods to convert point
+clouds into sequences.
+
+
+One common strategy among recent works is to design ordering methods that preserve the spatial relationships within point clouds when converting them into sequences. For example, PointMamba (Liang et al., 2024) and Point Cloud Mamba (PCM) (Zhang et al., 2024a) introduce axiswise reordering techniques and sequence replication to improve SSMs’ ability to capture both local
+and global structures. Other studies use hierarchical data structures to reflect the spatial hierarchy, such as octree-based ordering in OctreeMamba (Liu et al., 2024b), which organizes points in
+a _z_ -order sequence, maintaining spatial relationships while capturing features at multiple scales.
+While preserving spatial relationships during serialization is crucial, enhancing local feature extraction within SSMs is equally important for point cloud analysis. Although SSMs model long-range
+
+
+3
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+dependencies efficiently, capturing fine-grained local details remains important. Mamba3D (Han
+et al., 2024) addresses this by introducing a Local Norm Pooling block to improve local geometric
+representation. It also employs a bidirectional SSM operating on both tokens and feature channels,
+balancing local and global structure modeling without increasing computational complexity.
+
+
+Following (Waleffe et al., 2024; Dao & Gu, 2024a), Another line of research combines the strengths
+of Transformers and SSMs for better performance and efficiency. PoinTramba (Wang et al., 2024)
+integrates Transformers to capture detailed dependencies within point groups, while Mamba models relationships between groups using a bidirectional importance-aware ordering strategy. By reordering group embeddings based on importance scores, this approach improves performance and
+addresses random ordering issues in SSMs. SSMs are also applied to point cloud completion and
+filtering. 3DMambaIPF (Zhou et al., 2024) uses Mamba’s selection mechanism with HyperPoint
+modules to reconstruct point clouds from incomplete inputs, preserving local details often lost in
+Transformers. For filtering, it combines SSMs with differentiable rendering to reduce noise in largescale point clouds, improving alignment with real-world structures and handling datasets with hundreds of thousands of points where other methods struggle.
+
+
+These works show that SSMs effectively address key challenges in point cloud analysis, offering
+efficient and scalable solutions for various tasks. With advances in serialization, feature extraction,
+and hybrid architectures, SSMs have become a valuable approach for advancing 3D vision applications. In this work, our goal is to further strengthen these results by offering a simple, principled
+and robust solution for constructing input sequences input of Mamba-like models.
+
+
+3 M ODEL D ESIGN
+
+
+We start in Sec. 3.1 by overviewing the processing strategies common in the point cloud literature. In
+Sec. 3.2 by recalling the basic properties of Mamba and self attention, highlighting their connections.
+We continue in Sec. 3.3 by describing how Mamba-like processing of point cloud data leads to
+interesting considerations around the effects of assigning an order to patches in 3D space. We then
+analyze the PointMamba strategy in Sec. 3.3.1 and in Sec 3.3.2 we describe our methodology.
+
+
+3.1 B ASIC S TRATEGIES IN P OINT C LOUD A NALYSIS
+
+
+We outline the typical pipeline used for point cloud analysis in recent deep models. These are not
+specific to our model, but will allow us to make connections and simplify the discussion.
+
+
+**Preprocessing.** The goal of the preprocessing phase is to reduce the cardinality of the point cloud
+while preserving the structure of the data, allowing for more efficient computation in subsequent
+stages. Formally, let _P_ = _{_ **p** _i_ _|_ **p** _i_ _∈_ R [3] _, i_ = 1 _, . . ., N_ _}_ represent the point cloud, where _N_ is
+the total number of points, and **p** _i_ = ( _x_ _i_ _, y_ _i_ _, z_ _i_ ) denotes the 3D coordinates of each point. After
+normalizing the points, a 2-step process is often followed:
+
+
+1. _Center Selection: n_ _c_ points are selected using the Farthest Point Sampling (FPS) algorithm. FPS
+iteratively selects points that are farthest from each other, ensuring that the sample is representative of the original point cloud. These points are referred to as ”centers” _{C_ _i_ _}_ _[n]_ _i_ =1 _[c]_ [,] [providing]
+
+_global_ information about the object.
+
+2. _Patch_ _Creation:_ For each center, _n_ _p_ nearest points are selected using the k-Nearest Neighbors
+(kNN) algorithm. This results in a set of patches _{P_ _i_ _}_ _[n]_ _i_ =1 _[c]_ [,] [each] [centered] [around] [one] [of] [the]
+
+chosen centers, capturing more localized information about the object.
+
+
+The values of _n_ _c_ and _n_ _p_ are hyperparameters of this preprocessing stage. In our experiments, we
+followed the procedure of previous work in the literature that can be found in Appendix A.
+
+
+**Patch Embedding.** Each patch _P_ _i_ is embedded into a fixed-dimensional vector **p** _i_ through a sequence of expansions, convolutions, and linear projections. This embedding process is a pointwise
+transformation from R [BS] _[×][n]_ _[p]_ _[×]_ [3] _→_ R [BS] _[×][n]_ _[p]_ _[×][d]_ _[e]_ . Here BS is the batch size, _n_ _p_ is the number of points
+per patch, and _d_ _e_ is the embedding dimension. This embedding captures local geometric information
+within each patch, which is crucial for understanding the finer details of the object structure.
+
+
+**Center** **Embedding.** Each center _C_ _i_ is embedded into a fixed-dimensional vector **c** _i_ to capture
+global _positional_ _information_ and provide context for the relationships between different patches.
+This embedding process is a pointwise transformation from R [BS] _[×][n]_ _[c]_ _[×]_ [3] _→_ R [BS] _[×][n]_ _[c]_ _[×][d]_ _[e]_ .
+
+
+4
+
+
+**216**
+
+**217**
+
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+**222**
+
+**223**
+
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+**228**
+
+**229**
+
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+**234**
+
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+**240**
+
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+**245**
+
+**246**
+
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+**251**
+
+**252**
+
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+**257**
+
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+**263**
+
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+**268**
+
+**269**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Following the setting of transformer-based models (Vaswani et al., 2017), the center embedding
+serves a similar purpose to positional embeddings in point cloud analysis. By focusing on capturing
+spatial relationships across the entire point cloud, it is believed to provide a complementary view to
+the local information captured by patch embeddings.
+
+
+3.2 A TTENTION AND M AMBA
+
+
+In this subsection we denote by _X_ _∈_ R _[N]_ _[×][d]_ a generic input consisting of _N_ elements in _d_ dimensions. In the context of Sec. 3.1, _X_ is the sequence of patch embeddings possibly augmented with
+positional embeddings. We denote by _X_ _i_ the _i_ -th row of _X_, corresponding to an input token in text
+or a patch/point cluster in vision. We describe attention and Mamba-like processing of _X_ yielding
+updated representations _Y_ _∈_ R _[N]_ _[×][d]_ .
+
+
+**Attention.** The standard self-attention block (Vaswani et al., 2017) consists of three matrices:
+_W_ _Q_ _,_ _W_ _K_ _,_ and _W_ _V_, which are the learnt parameters of the model. These matrices, when multiplied
+with the input _X_ _∈_ R _[N]_ _[×][d]_, yield the queries _Q_ _∈_ R _[N]_ _[×][d]_, keys _K_ _∈_ R _[N]_ _[×][d]_, and values _V_ _∈_ R _[N]_ _[×][d]_ :
+_Q_ = _XW_ _Q_, _K_ = _XW_ _K_, _V_ = _XW_ _V_ . These are combined to produce the output _Y_ _∈_ R _[N]_ _[×][d]_ .
+
+
+
+5 In modern variants of Mamba such as Mamba2 (Dao & Gu, 2024a), the hidden dimension of _Z_ in Eq. 4 is
+such that Φ S6 _∈_ R _[N]_ _[×][N]_ . For earlier variants, the transformation is conceptually similar but has to be written in
+a slightly different form.
+
+
+5
+
+
+
+_Y_ = softmax
+
+
+
+_QK_ _⊤_
+
+_V,_ (1)
+
+� ~~_√_~~ _d_ �
+
+
+
+where softmax is applied row-wise. Assuming for simplicity _W_ _V_ is the identity matrix, we get
+
+_Y_ = Φ _[X]_ SDPA _[·][ X,]_ (2)
+
+where Φ SDPA _∈_ R _[N]_ _[×][N]_ mixes tokens as follows:
+
+
+
+
+_[ ⊤]_ _K_ _[X]_ 0 _[⊤]_
+
+_[ ⊤]_ _K_ _[X]_ 0 _[⊤]_
+
+
+
+0 _[⊤]_ ~~_√_~~ 1
+
+0 _[⊤]_ ~~_√_~~ 1
+
+
+
+_d_ _[X]_ [0] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+_d_ _[X]_ [1] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+
+
+
+_[ ⊤]_ _K_ _[X]_ 1 _[⊤]_
+
+_[ ⊤]_ _K_ _[X]_ 1 _[⊤]_
+
+
+
+1 _[⊤]_ _· · ·_ ~~_√_~~ 1
+
+1 _[⊤]_ _· · ·_ ~~_√_~~ 1
+
+
+
+_d_ _[X]_ [0] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+_d_ _[X]_ [1] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+
+
+
+_[ ⊤]_ _K_ _[X]_ _N_ _[⊤]_
+
+_[ ⊤]_ _K_ _[X]_ _N_ _[⊤]_
+
+
+
+_._ (3)
+
+
+
+
+
+
+
+1
+~~_√_~~
+
+
+
+~~_√_~~ _d_ _K_ 0 ~~_√_~~ _d_ _K_ 1 ~~_√_~~ _d_ _K_ _N_
+
+1 1 1
+~~_√_~~ _d_ _[X]_ [1] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_ _[X]_ 0 _[⊤]_ ~~_√_~~ _d_ _[X]_ [1] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_ _[X]_ 1 _[⊤]_ _· · ·_ ~~_√_~~ _d_ _[X]_ [1] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_ _[X]_ _N_ _[⊤]_
+
+
+... ... ... ...
+
+1 1 1
+~~_√_~~ _d_ _[X]_ _[N]_ _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_ _[X]_ 0 _[⊤]_ ~~_√_~~ _d_ _[X]_ _[N]_ _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_ _[X]_ 1 _[⊤]_ _· · ·_ ~~_√_~~ _d_ _[X]_ _[N]_ _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_ _[X]_ _N_ _[⊤]_
+
+
+
+_d_ _[X]_ [0] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+_d_ _[X]_ [1] _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+
+
+
+
+
+
+Φ _[X]_ SDPA [= softmax]
+
+
+
+Φ _[X]_
+
+
+
+
+
+
+
+
+
+
+
+
+
+_d_ _[X]_ _[N]_ _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+
+
+0 _[⊤]_ ~~_√_~~ 1
+
+
+
+1 _[⊤]_ _· · ·_ ~~_√_~~ 1
+
+
+
+
+_[ ⊤]_ _K_ _[X]_ 0 _[⊤]_
+
+
+
+_d_ _[X]_ _[N]_ _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+
+
+
+_[ ⊤]_ _K_ _[X]_ 1 _[⊤]_
+
+
+
+_d_ _[X]_ _[N]_ _[W]_ _[Q]_ _[W]_ _[ ⊤]_ _K_
+
+
+
+
+_[ ⊤]_ _K_ _[X]_ _N_ _[⊤]_
+
+
+
+_N_
+
+
+
+
+
+
+
+
+
+
+
+
+
+In causal self-attention, used e.g. in language modeling, the upper triangular portion of Φ SDPA is set
+to 0. For vision application, Φ SDPA is often used without masking.
+
+
+**Mamba.** Architectures based on state-space models (SSMs) (Gu et al., 2022; Gu & Dao, 2023;
+Dao & Gu, 2024a) compute the output _Y_ through a dynamic recurrence of input signals. _X_ is seen
+as a time-series where time flows from left to right: _X_ 1 _, X_ 2 _, . . ., X_ _N_ . Starting from _Z_ _i−_ 1 = 0 _∈_ R _[n]_
+
+
+_Z_ _i_ = _A_ _i_ _Z_ _i−_ 1 + _B_ _i_ _X_ _i_ (4a)
+
+_Y_ _i_ = _C_ _i_ _Z_ _i_ + _D_ _i_ _X_ _i_ _,_ (4b)
+
+
+where _Z_ _i_ is the hidden state of the system, and the dynamic matrices of appropriate dimensions
+_A_ _i_ _, B_ _i_ _, C_ _i_ _, D_ _i_ are functions of the model parameters as well as the input. The S6 block (Gu & Dao,
+2023; Dao & Gu, 2024a) parametrizes the recurrence as
+
+_A_ _i_ = _e_ _[−]_ [∆] _[i]_ _[W]_ _[A]_ _,_ _B_ _i_ = ∆ _i_ _W_ _B_ _X_ _i_ _,_ _C_ _i_ = _W_ _C_ _X_ _i_ _,_ _D_ _i_ = _W_ _D_ _X_ _i_ (5)
+
+
+and ∆ _i_ = softplus( _W_ ∆ _X_ _i_ + _b_ ∆ ), with _W_ ∆, _W_ _A_, _W_ _B_, _W_ _C_, _W_ _D_ are learnt _matrices_ of appropriate dimensions, and _b_ ∆ is a learnt bias. It is well known (Katharopoulos et al., 2020; Ali et al.,
+2024; Dao & Gu, 2024a; Sieber et al., 2024) that this system can be cast into an attention matrix
+representation [5], also known in the SSM literature as _convolutional_ representation (Gu et al., 2021):
+
+_Y_ = Φ _[X]_ S6 _[·][ X,]_ (6)
+
+
+
+where
+
+
+
+Φ _[X]_ S6 [=]
+
+
+
+
+
+
+
+
+
+
+
+
+_C_ 0 _B_ 0 + _D_ 0 0 _· · ·_ 0
+_C_ 1 _A_ 1 _B_ 0 _C_ 1 _B_ 1 + _D_ 1 _· · ·_ 0
+
+... ... ... ...
+
+
+_N_
+
+_C_ _N_ � _[A]_ _[k]_ _[B]_ [0] _· · ·_ _C_ _N_ _A_ _N_ _B_ _N_ _−_ 1 _C_ _N_ _B_ _N_
+
+
+
+_N_
+� _k_ =1 _[A]_ _[k]_ _[B]_ [0] _· · ·_ _C_ _N_ _A_ _N_ _B_ _N_ _−_ 1 _C_ _N_ _B_ _N_ + _D_ _N_
+
+
+
+
+
+
+ (7)
+
+ _[.]_
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+_̸_
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Architecture.** Attention and S6 layers are often used in deep networks by interleaving with MLPs,
+normalization components and skip connections. We use in this paper the backbone of the Mamba
+architecture (Gu & Dao, 2023), and refer to the original paper for details as well as to our appendix.
+
+
+3.3 P OSITIONAL E MBEDDINGS AND ARROW OF _time_ IN M AMBA AND A TTENTION
+
+
+There are two crucial macroscopic differences between Φ SDPA and Φ S6 :
+
+
+ - Φ S6 is lower triangular, while Φ SDPA is not.
+
+
+ - Φ SDPA has an _isotropic_ structure: entries close to the diagonal are computed similarly to entries
+far from the diagonal. Instead, in Φ S6 the distance to the diagonal affects computation: it affects
+in the number of _A_ _i_ s multiplied together in the formula for each entry.
+
+
+This divergence between Mamba and Softmax attention is quite deep, and implications are strictly
+related to the two propositions below:
+
+
+_̸_
+
+
+
+_̸_
+
+
+Despite the conceptual difficulty in processing 3D data with sequential models, several approaches
+have been tested in the the literature (see Sec. 2). We here present the strategy proposed by PointMamba (Liang et al., 2024): Following the notation of Sec. 3.1, centers _{C_ _i_ _}_ _[n]_ _i_ =1 _[c]_ [are] [first] [sorted]
+
+along each axis ( _x, y, z_ ) independently, resulting in three separate _ordered_ sequences: ( _C_ _i_ _[x]_ [)] _[n]_ _i_ =1 _[c]_ [,]
+
+( _C_ _i_ _[y]_ [)] _[n]_ _i_ =1 _[c]_ [,] [and][ (] _[C]_ _i_ _[z]_ [)] _[n]_ _i_ =1 _[c]_ [.] [For each axis-sorted sequence,] [we obtain the corresponding patch embed-]
+
+dings _{_ **p** _i_ _}_ and center embeddings _{_ **c** _i_ _}_, which are then concatenated in the three orders above to
+form the input sequence _X_ .
+
+
+6 Kazemnejad et al. (2024) recently proved that causal self-attention can instead recover positional information in 1D structures. Yet, modern practice still adopts positional embeddings by default also in this setting.
+
+
+6
+
+
+
+**Proposition 1** (Softmax Attention) **.** _Y_ = Φ _[X]_
+
+
+_̸_
+
+
+
+**Proposition 1** (Softmax Attention) **.** _Y_ = Φ _SDPA_ _[·][ X]_ _[is invariant to row-wise permutations]_ [ Π] _[ of the]_
+
+_input._ _For all X,_ Π _and model parameters, we have_ Φ [Π(] _SDPA_ _[X]_ [)] _[·]_ [ Π(] _[X]_ [) = Π(Φ] _SDPA_ _[X]_ _[·][ X]_ [)] _[.]_
+
+
+_̸_
+
+
+
+_SDPA_ _[·]_ [ Π(] _[X]_ [) = Π(Φ] _[X]_
+
+
+_̸_
+
+
+
+
+_[X]_ _SDPA_ _[·][ X]_ [)] _[.]_
+
+
+_̸_
+
+
+
+**Proposition** **2** (Mamba) **.** _Y_ = Φ _[X]_
+
+
+_̸_
+
+
+
+**Proposition** **2** (Mamba) **.** _Y_ = Φ _S6_ _[·][ X]_ _[is]_ _**[not]**_ _**[invariant]**_ _[to]_ _[row-wise]_ _[permutations]_ [Π] _[of]_ _[the]_ _[input:]_
+
+_there exists X,_ Π _and model parameters such that_ Φ [Π(] _[X]_ [)] _·_ Π( _X_ ) _̸_ = Π(Φ _S6_ _· X_ ) _._
+
+
+
+_S6_ _·_ Π( _X_ ) _̸_ = Π(Φ _S6_ _· X_ ) _._
+
+
+
+_̸_
+
+
+Proposition 1 directly follows from the fact that attention is a _set operation_ (Vaswani et al., 2017),
+and proposition 2 is also easy to prove (see appendix).
+
+
+**Pros of being sequential.** Cirone et al. (2024) proved that S6 – with no need for positional embeddings – can simulate any autonomous nonlinear dynamical system evolving in the direction _i →_ _i_ +1.
+This result is rooted in more general statements regarding Turing Completeness of RNNs (Siegelmann & Sontag, 1992; Chung & Siegelmann, 2021). Indeed, in language modeling, Mamba is
+used _without positional embeddings_ (Waleffe et al., 2024), in contrast to Softmax Attention without
+masking which requires positional embedding information capture distance information within _X_ [6] .
+
+
+**Cons** **of** **being** **sequential.** While in the text is convenient to drop positional embeddings, in the
+2D and 3D applications, the notion of “position” cannot be easily captured by 1D ordering in a
+sequence: when processing data _X_ where each _X_ _i_ relates to a precise position in space, the output _Y_ crucially depends on the chosen order the _X_ _i_ s are arranged into – in contrast with softmax
+attention (see propositions above). In a point cloud, we might order along the principal axis in 3D
+space and feed point clusters one at a time along these axes (Liang et al., 2024) or along an octreedetermined path (Liu et al., 2024b). The output of S6, in this case, still depends on the processing
+order, regardless of the inclusion of additional positional embeddings in _X_ and despite the potential
+bidirectional application of such models.
+
+
+In this paper, our goal is to work towards a principled strategy for processing point clouds with inherently sequential models such as Mamba. We first describe in-depth one existing approach (Liang
+et al., 2024) in Sec. 3.3.1 and then propose a patch reordering strategy that is able to match or
+improve performance compared to existing approaches, without requiring positional embedding but
+_relying solely on the sequential patch ordering_ we introduce. This both reveals sensitivity to Mamba
+in sequence construction and potential for future developments using our strategy.
+
+
+3.3.1 P OINT M AMBA S TRATEGY
+
+
+
+_̸_
+
+
+_i_ _[x]_ [)] _[n]_ _i_ _[c]_
+
+
+
+_̸_
+
+
+_i_ _[y]_ [)] _[n]_ _i_ _[c]_
+
+
+
+_̸_
+
+
+_i_ _[z]_ [)] _[n]_ _i_ _[c]_
+
+
+
+_̸_
+
+
+_[n]_ _i_ =1 _[c]_ [,] [and][ (] _[C]_ _i_ _[z]_
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+_**y**_
+
+_**z**_ **NIMBA Sequence**
+
+
+
+Mathematically, the proximity check can be described as _∥C_ _i_ _−C_ _i_ +1 _∥_ _< r_, where _∥·∥_ represents the
+Euclidean distance in 3D space. The choice of _r_ is crucial: a high threshold value (e.g., _r_ _≥_ 2 _√_ 3,
+
+the diagonal of a unit cube) means that the sequence remains similar to the initial order since the
+requirement will always be satisfied. Instead, using a low threshold (e.g., _r_ = 0) is computationally
+expensive since each center would be compared to all the others in the sequence, and will result in
+an ordering identical to the initial axis-wise order, as no centers will be considered close enough
+to trigger reordering. In our experiment we found _r_ = 0 _._ 8 to be a good balance between quality
+of reordered sequence and computational cost. Other than efficiency reasons, the choice of the
+threshold r is related to the nature of point cloud datasets. Indeed, in ModelNet and Scanobject
+datasets the objects are contained in a [ _−_ 1 _,_ 1] [3] cube. The literature confirms that this comes from
+the nomalization step, which is a standard procedure in similar works and datasets. The choice of r
+can be interpreted as a portion of the distance between the center of the scene and the border of the
+scene, which should be 40%. Figure 2 show the complete pipeline of NIMBA
+
+
+Figure 1 show the sequence created from the two strategies. When comparing to the PointMamba
+approach, NIMBA does not rely on positional embeddings and doesn’t replicate the sequence: the
+reordering strategy proposed leverages the spatial relationships of points, allowing the model to rely
+only on the patch embedding, thus enhancing accuracy and stability.
+
+
+7
+
+
+
+
+
+**1** **2** **3** **4** **5** **6** **7** **8**
+
+
+**PointMamba Sequence**
+
+
+**x-axis reorder** **y-axis reorder** **z-axis reorder**
+
+
+Figure 1: Ordering Strategy of NIMBA and PointMamba.
+
+
+
+This strategy allows for successful processing, as we report in Sec. 4, yet has several weaknesses:
+
+
+ - The method results in the sequence length being tripled, introducing redundancy and negatively
+affecting efficiency.
+
+
+ - Centers that are close in the 3D space may not be adjacent in the sequence, which can affect the
+model’s robustness and ability to capture spatial relationships effectively.
+
+
+ - As we show in Sec. 4, this method is highly sensitive to the presence of positional embedding
+information. While this is common in standard attention-based architectures, it is less natural in
+Mamba-based models. In addition, it increases number of parameters and introduces additional
+redundancy.
+
+
+3.3.2 NIMBA S TRATEGY
+
+
+To overcome the limitations of the PointMamba strategy, we propose the **NIMBA** approach, designed
+to better maintain geometric relationships by ensuring that consecutive centers in the 1D sequence
+fed to the model are close in 3D space. The NIMBA strategy is based on the concept of local
+proximity preservation:
+
+
+1. _Initial_ _Axis-Wise_ _Ordering:_ Initially, centers are flattened by ordering along the y-axis. Any
+initial order could work, but we chose the y-axis as empirical results indicated that this ordering
+reduces the computational cost of the following phase.
+
+
+2. _Proximity_ _Check:_ We scan the sequence obtained previously and we iteratively check the distance between the current and the next center. If the distance exceeds a predefined threshold _r_,
+we look for a center along the sequence that is near enough to the starting center and place it
+next to it. If no suitable center is found within the threshold, the sequence proceeds to the next
+center without modification. In this way, we ensure that consecutive centers in the sequence have
+a distance less than _r_ .
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Figure 2: Overview of NIMBA pipeline.
+
+
+4 E XPERIMENTAL R ESULTS
+
+
+To make comparisons as fair as possible, we implemented our model in the code environment of
+PointMamba (Liang et al., 2024), which in turn builds on the Point-MAE framework (Pang et al.,
+2022) [7] . Rather than fine-tuning a pre-trained model, we trained from scratch to better highlight the
+difference between each setting. In Appendix A, we provide a comprehensive dataset description
+as well as implementation details for NIMBA . We report the grid search process used to select
+the learning rates for reproducing experiments from other models. We dedicate to all methods we
+reproduce the same tuning efforts as NIMBA, and repeat all experiments three times and report the
+results as mean accuracy _±_ standard deviation.
+
+
+4.1 O BJECT C LASSIFICATION
+
+
+We evaluate our proposed model, NIMBA, against various baseline models on multiple object classification benchmarks, including ModelNet (Wu et al., 2015) and three versions of ScanObjectNN
+(OBJ-BG, OBJ-ONLY, and PB-T50-RS from Uy et al. (2019)). Results are summarized in Table 2.
+
+
+**Model** **Backbone** **Param.** **(M)↓** **Accuracy (%)↑**
+
+
+**ModelNet** **OBJ-BG** **OBJ-ONLY** **PB-T50-RS**
+
+
+PointNet (Qi et al., 2017a) _[∗]_ Neural Network 3.5 89.2 73.3 79.2 68.8
+PointNet++ (Qi et al., 2017b) _[∗]_ Neural Network 1.5 90.7 82.3 84.3 77.9
+PCT (Guo et al., 2021) _[∗]_ Transformer 2.9 90.17  -  -  
+
+Point Mamba _[†]_ Mamba 12.3 92.08 _±_ 0.16 87.80 _±_ 0.72 87.20 _±_ 0.88 82.20 _±_ 0.45
+**NIMBA** **(Ours)** Mamba 12.3 **92.10** _±_ **0.14** **89.06** _±_ **0.42** **89.29** _±_ **0.23** **83.91** _±_ **0.38**
+
+
+Point-MAE _[†]_ Transformer 22.1 92.30 _±_ 1.02 86.77 _±_ 0.91 86.83 _±_ 0.78 81.23 _±_ 0.77
+PointMamba _[†]_ Mamba 23.86 92.08 _±_ 0.19 88.01 _±_ 0.77 86.49 _±_ 0.49 83.01 _±_ 0.82
+**NIMBA** **(Ours)** Mamba 23.86 **92.10** _±_ **0.14** **89.80** _±_ **0.36** **89.76** _±_ **0.37** **84.21** _±_ **0.65**
+
+
+Table 2: Accuracy on classification tasks. Different scales are reported. _∗_ are values reported
+from the PointMamba paper (Liang et al., 2024), while _[†]_ are our reproducing choosing the bestperforming learning rate for each model and task.
+
+
+**Transformer-based Models.** Transformer-based models such as PCT and Point-MAE achieve competitive accuracies on these benchmarks. However, NIMBA surpasses these models by up to _≈_ 2%
+on several datasets while using fewer parameters. Importantly, NIMBA achieves these improvements
+without employing positional embeddings.
+
+
+**Mamba-based Models.** For Mamba-based architectures, our baseline PointMamba achieves strong
+performance. NIMBA exceeds PointMamba across all datasets, with accuracy improvements of up to
+1.5%. Additionally, when scaling up to 23.86M parameters, NIMBA continues to enhance its performance, surpassing the larger PointMamba model. These results demonstrate that NIMBA effectively
+leverages additional parameters to improve accuracy while maintaining efficiency.
+
+
+**Training Efficiency.** Beyond accuracy, we also assess the training efficiency of NIMBA compared
+to PointMamba. As shown in Table 3, NIMBA reduces the training time by _≈_ 14% on ModelNet
+and _≈_ 17% on ScanObjectNN after 300 epochs of training, highlighting the efficiency of our model.
+
+
+7 Code will be released after publication, along with a github repository.
+
+
+8
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Overall, NIMBA outperforms both transformerbased and Mamba-based baseline models without relying on positional embeddings, demonstrating its effectiveness in object classification
+tasks.
+
+
+
+4.3.2 R OBUSTNESS
+
+
+To further explore the differences between PointMamba and NIMBA, we tested both models by
+applying the following noise injections to the input point clouds:
+
+
+ - Rotation: A random 3D rotation of the object;
+
+
+ - Random Horizontal Flip (RHF): A random flip along the horizontal axis;
+
+
+ - Jittering: Points in the point cloud are perturbed with Gaussian white noise;
+
+
+9
+
+
+
+**Models** **Param.(M)↓** **Time (m)↓**
+
+
+**ModelNet** **ScanObjectNN**
+
+
+PointMamba _[†]_ 17.4 500 240
+**NIMBA (Ours)** **17.4** **430** **200**
+
+
+
+Table 3: Training time comparison in 300 epochs
+
+
+
+4.2 P ART S EGMENTATION
+
+
+
+We evaluate NIMBA on the part seg- **Models** **Param.(M)↓** **Cls.** **mIoU(%)↑** **Inst.** **mIoU(%)↑**
+mentation task using the ShapeNetPart PointNet _[∗]_ - 80.39 83.7
+dataset. As shown in Table 4, we re- PointNet++ _[∗]_ - 81.85 85.1
+port the mean IoU (mIoU) for both class- Point-MAE _[†]_ 27.1 83.91 _±_ 0.43 85.7 _±_ 0.23
+level (Cls.) and instance-level (Inst.) PointMamba **NIMBA (Ours)** _[†]_ 17.4 **17.4** 83.37 **84.36** _± ±_ 0.17 **0.06** 85.07 **85.54** _± ±_ 0.12 **0.05**
+metrics. NIMBA achieves higher Cls.
+mIoU compared to both Transformer
+Table 4: Performance comparison on the ShapeNetPart
+
+based and Mamba-based models and _∗_
+
+segmentation task. indicates values reported in the
+
+demonstrates competitive performance in PointMamba paper (Liang et al., 2024), while _[†]_ deInst. mIoU. Specifically, NIMBA outper
+notes our reproduced results using the best-performing
+
+forms our Mamba-based baseline, Point
+learning rates for each method.
+
+Mamba, by _≈_ 1% in Cls. mIoU while
+maintaining similar Inst. performance. Since all models are tuned to best independently, we attribute this performance boost to our improved reordering strategy.
+
+
+
+**Models** **Param.(M)↓** **Cls.** **mIoU(%)↑** **Inst.** **mIoU(%)↑**
+
+
+PointNet _[∗]_ - 80.39 83.7
+
+PointNet++ _[∗]_ - 81.85 85.1
+Point-MAE _[†]_ 27.1 83.91 _±_ 0.43 85.7 _±_ 0.23
+PointMamba _[†]_ 17.4 83.37 _±_ 0.17 85.07 _±_ 0.12
+**NIMBA (Ours)** **17.4** **84.36** _±_ **0.06** **85.54** _±_ **0.05**
+
+
+
+Table 4: Performance comparison on the ShapeNetPart
+segmentation task. _∗_ indicates values reported in the
+PointMamba paper (Liang et al., 2024), while _[†]_ denotes our reproduced results using the best-performing
+learning rates for each method.
+
+
+
+4.3 A BLATIONS
+
+
+Here, we present a series of ablation studies to investigate the impact of the different components
+even further. In particular, in Sec. 4.3.1 we show and compare the effects of positional embedding,
+in Sec. 4.3.2 we test the robustness of models when augmentation and noise are applied and in
+Sec. 4.3.3 we see how a bidirectional implementation of Mamba affects performances. All the
+ablations were made on the classification task on the ScanObjectNN dataset OBJ-BG variation.
+
+
+4.3.1 E FFECT OF P OSITIONAL E MBEDDING
+
+
+
+To investigate the impact of positional embedding (PE), we con- **Models** **Acc.** **with PE(%)↑** **Acc.** **without PE(%)↑** **Gap(%)↓**
+ducted a series of experiments com- Point-MAE _[†]_ 86.77 _±_ 0.91 80.24 _±_ 0.87 6.53 _±_ 1.78
+paring transformer, Mamba, and hy- PointMambaPoinTramba _[†][†]_ 87.8092.42 _± ±_ 0.72 0.48 83.6986.46 _± ±_ 0.76 0.34 4.115.96 _± ±_ 1.48 0.82
+brid models. As shown in Table **NIMBA (Ours)** **89.80** _±_ **0.36** **88.12** _±_ **0.54** **1.68** _±_ **0.90**
+5, performance generally declines
+when PE is removed, affecting both Table 5: Influence of positional emebedding (PE) on performodels with attention blocks and mance. _[∗]_ indicates values reported in the PointMamba paper
+Mamba-based models. This includes (Liang et al., 2024), while _[†]_ denotes our reproduced results
+PoinTramba, which, despite outper- using the best-performing learning rates.
+forming NIMBA under normal conditions, relies heavily on PE. Without it, NIMBA achieves better results. We observed that many
+Mamba-like models using PE often replicate sequences or add bidirectionality to maintain performance. We hypothesize this is due to redundancy: when sequences are insufficiently meaningful, the
+model scans them multiple times for better information retrieval. In contrast, NIMBA ’s reordering
+strategy preserves sequence length and performs well without PE.
+
+
+
+**Models** **Acc.** **with PE(%)↑** **Acc.** **without PE(%)↑** **Gap(%)↓**
+
+
+Point-MAE _[†]_ 86.77 _±_ 0.91 80.24 _±_ 0.87 6.53 _±_ 1.78
+PointMamba _[†]_ 87.80 _±_ 0.72 83.69 _±_ 0.76 4.11 _±_ 1.48
+PoinTramba _[†]_ 92.42 _±_ 0.48 86.46 _±_ 0.34 5.96 _±_ 0.82
+**NIMBA (Ours)** **89.80** _±_ **0.36** **88.12** _±_ **0.54** **1.68** _±_ **0.90**
+
+
+
+Table 5: Influence of positional emebedding (PE) on performance. _[∗]_ indicates values reported in the PointMamba paper
+(Liang et al., 2024), while _[†]_ denotes our reproduced results
+using the best-performing learning rates.
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Figure 3: Results of applying noise to the training set, test set, or both. NIMBA demonstrates greater
+robustness compared to PointMamba, particularly when the noise does not alter the spatial distances
+between points, such as in the case of rotation.
+
+
+ - Random Input Dropout (RID): Points are randomly removed with a probability p;
+
+ - All: A combination of all the noise types listed above.
+
+
+Each type of noise was applied to the training set, the test set, or both. As shown in Figure 3,
+NIMBA generally exhibits greater robustness to noise, particularly in the case of rotation, where we
+even observe an improvement in performance. This confirms that the reordering strategy employed
+by NIMBA is resilient to noise that preserves pairwise distances between points, such as a rotation.
+
+
+4.3.3 H YDRA
+
+
+
+5 C ONCLUSION AND F UTURE W ORK
+
+
+In this paper, we introduced NIMBA, a robust and principled approach for point cloud processing
+using state space models (SSMs). When using such causal models, a key challenge is to effectively
+convert a 3D set of data into a 1D sequence for proper analysis. We addressed this by proposing a
+spatially-aware reordering strategy that preserves spatial relationships between points. Differently
+from others, our method eliminates the need for positional embeddings and sequence replication,
+enhancing both efficiency and performance. Our experimental results demonstrate that NIMBA outperforms or matches transformer-based and other Mamba-based models on benchmark datasets such
+as ModelNet, ScanObject, and ShapeNetPart in classification and segmentation tasks.
+
+
+**Limitations** **and** **Future** **Work.** While NIMBA successfully addresses several challenges in point
+cloud analysis with SSMs, certain limitations remain. From an optimization standpoint, the model
+shows limited improvement when scaled. Additionally, when replacing the Mamba block with
+Mamba2 or integrating NIMBA into hybrid architectures, we observed performance declines, suggesting potential integration issues. We encourage further investigation into optimizing SSMs and
+leveraging their integration with transformer architecture for point cloud analysis. We believe this
+work offers a new perspective on applying non-transformer models in domains beyond natural language processing, highlighting the potential of SSMs in 3D vision applications.
+
+
+10
+
+
+
+Building on previous works that utilize scan- **Models** **Param.(M)↓** **Accuracy(%)↑**
+ning different directions (Zhang et al., 2024a; PointMamba with hydra 12.85 86.23
+Liu et al., 2024b; Wang et al., 2024), we **NIMBA with hydra** **12.85** **86.4**
+explored the impact of replacing the Mamba
+block with Hydra (Hwang et al., 2024), a bidi- Table 6: Results when substituting the Mamba
+rectional extension of Mamba using a quasisep
+block with the Hydra block in the architecture
+
+arable matrix mixer, in both PointMamba and
+our NIMBA . Hydra scans sequences in both directions simultaneously, meaning PointMamba still
+processes a sequence of length 3 _N_, while NIMBA still processes length _N_ . As shown in Table 6,
+performance generally declined in both cases, likely due to the shift to Hydra, which is based on
+Mamba2 (Dao & Gu, 2024b). We recommend future research to focus on optimizing Mamba2 in
+these contexts, as optimization remains a key challenge with such models.
+
+
+
+**Models** **Param.(M)↓** **Accuracy(%)↑**
+
+
+
+PointMamba with hydra 12.85 86.23
+**NIMBA with hydra** **12.85** **86.4**
+
+
+
+Table 6: Results when substituting the Mamba
+block with the Hydra block in the architecture
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+R EFERENCES
+
+
+Ameen Ali, Itamar Zimerman, and Lior Wolf. The hidden attention of mamba models. _arXiv_
+_preprint arXiv:2403.01590_, 2024.
+
+
+Simran Arora, Sabri Eyuboglu, Michael Zhang, Aman Timalsina, Silas Alberti, Dylan Zinsley,
+
+James Zou, Atri Rudra, and Christopher R´e. Simple linear attention language models balance
+the recall-throughput tradeoff. _arXiv preprint arXiv:2402.18668_, 2024.
+
+
+Maximilian Beck, Korbinian P¨oppel, Markus Spanring, Andreas Auer, Oleksandra Prudnikova,
+
+Michael Kopp, G¨unter Klambauer, Johannes Brandstetter, and Sepp Hochreiter. xlstm: Extended
+long short-term memory. _arXiv preprint arXiv:2405.04517_, 2024.
+
+
+Gedas Bertasius, Heng Wang, and Lorenzo Torresani. Is space-time attention all you need for video
+
+understanding? In _ICML_, volume 2, pp. 4, 2021.
+
+
+Guangyan Chen, Meiling Wang, Yi Yang, Kai Yu, Li Yuan, and Yufeng Yue. Pointgpt: Auto
+regressively generative pre-training from point clouds, 2023. URL [https://arxiv.org/](https://arxiv.org/abs/2305.11487)
+[abs/2305.11487.](https://arxiv.org/abs/2305.11487)
+
+
+Yifan Chen, Qi Zeng, Heng Ji, and Yun Yang. Skyformer: Remodel self-attention with gaussian
+
+kernel and nystr _\_ ” om method. _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, 34:2122–
+2135, 2021.
+
+
+Krzysztof Choromanski, Valerii Likhosherstov, David Dohan, Xingyou Song, Andreea Gane, Tamas
+
+Sarlos, Peter Hawkins, Jared Davis, Afroz Mohiuddin, Lukasz Kaiser, et al. Rethinking attention
+with performers. _arXiv preprint arXiv:2009.14794_, 2020.
+
+
+Stephen Chung and Hava Siegelmann. Turing completeness of bounded-precision recurrent neural
+
+networks. _Advances in neural information processing systems_, 34:28431–28441, 2021.
+
+
+Nicola Muca Cirone, Antonio Orvieto, Benjamin Walker, Cristopher Salvi, and Terry Lyons. Theo
+retical foundations of deep selective state-space models. _arXiv preprint arXiv:2402.19047_, 2024.
+
+
+Angela Dai, Angel X Chang, Manolis Savva, Maciej Halber, Thomas Funkhouser, and Matthias
+
+Nießner. Scannet: Richly-annotated 3d reconstructions of indoor scenes. In _Proceedings of the_
+_IEEE conference on computer vision and pattern recognition_, pp. 5828–5839, 2017.
+
+
+Tri Dao. Flashattention-2: Faster attention with better parallelism and work partitioning. _arXiv_
+
+_preprint arXiv:2307.08691_, 2023.
+
+
+Tri Dao and Albert Gu. Transformers are ssms: Generalized models and efficient algorithms through
+
+structured state space duality. _arXiv preprint arXiv:2405.21060_, 2024a.
+
+
+Tri Dao and Albert Gu. Transformers are ssms: Generalized models and efficient algorithms through
+
+structured state space duality, 2024b. [URL https://arxiv.org/abs/2405.21060.](https://arxiv.org/abs/2405.21060)
+
+
+Tri Dao, Dan Fu, Stefano Ermon, Atri Rudra, and Christopher R´e. Flashattention: Fast and memory
+efficient exact attention with io-awareness. _Advances in Neural Information Processing Systems_,
+35:16344–16359, 2022.
+
+
+Soham De, Samuel L. Smith, Anushan Fernando, Aleksandar Botev, George Cristian-Muraru, Al
+bert Gu, Ruba Haroun, Leonard Berrada, Yutian Chen, Srivatsan Srinivasan, Guillaume Desjardins, Arnaud Doucet, David Budden, Yee Whye Teh, Razvan Pascanu, Nando De Freitas, and
+Caglar Gulcehre. Griffin: Mixing gated linear recurrences with local attention for efficient language models, 2024.
+
+
+Jacob Devlin, Ming-Wei Chang, Kenton Lee, and Kristina Toutanova. Bert: Pre-training of deep
+
+bidirectional transformers for language understanding, 2019. URL [https://arxiv.org/](https://arxiv.org/abs/1810.04805)
+[abs/1810.04805.](https://arxiv.org/abs/1810.04805)
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Neil Houlsby, Sylvain
+
+Gelly, Xiaohua Zhang, and Jakob Uszkoreit. An image is worth 16x16 words: Transformers for
+image recognition at scale. _arXiv preprint arXiv:2010.11929_, 2020.
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad Al-Dahle, Aiesha
+
+Letman, Akhil Mathur, Alan Schelten, Amy Yang, Angela Fan, et al. The llama 3 herd of models.
+_arXiv preprint arXiv:2407.21783_, 2024.
+
+
+Karan Goel, Albert Gu, Chris Donahue, and Christopher R´e. It’s raw! audio generation with state
+space models. _International Conference on Machine Learning_, 2022.
+
+
+Albert Gu and Tri Dao. Mamba: Linear-time sequence modeling with selective state spaces, 2023.
+
+
+Albert Gu, Tri Dao, Stefano Ermon, Atri Rudra, and Christopher R´e. Hippo: Recurrent memory
+
+with optimal polynomial projections. _Advances_ _in_ _neural_ _information_ _processing_ _systems_, 33:
+1474–1487, 2020.
+
+
+Albert Gu, Isys Johnson, Karan Goel, Khaled Saab, Tri Dao, Atri Rudra, and Christopher R´e. Com
+bining recurrent, convolutional, and continuous-time models with linear state space layers. _Ad-_
+_vances in neural information processing systems_, 34:572–585, 2021.
+
+
+Albert Gu, Karan Goel, and Christopher Re. Efficiently modeling long sequences with structured
+
+state spaces. In _International_ _Conference_ _on_ _Learning_ _Representations_, 2022. URL [https:](https://openreview.net/forum?id=uYLFoz1vlAC)
+[//openreview.net/forum?id=uYLFoz1vlAC.](https://openreview.net/forum?id=uYLFoz1vlAC)
+
+
+Meng-Hao Guo, Jun-Xiong Cai, Zheng-Ning Liu, Tai-Jiang Mu, Ralph R. Martin, and Shi-Min Hu.
+
+Pct: Point cloud transformer. _Computational_ _Visual_ _Media_, 7(2):187–199, April 2021. ISSN
+2096-0662. doi: 10.1007/s41095-021-0229-5. URL [http://dx.doi.org/10.1007/](http://dx.doi.org/10.1007/s41095-021-0229-5)
+[s41095-021-0229-5.](http://dx.doi.org/10.1007/s41095-021-0229-5)
+
+
+Xu Han, Yuan Tang, Zhaoxuan Wang, and Xianzhi Li. Mamba3d: Enhancing local features for 3d
+
+point cloud analysis via state space model, 2024. [URL https://arxiv.org/abs/2404.](https://arxiv.org/abs/2404.14966)
+[14966.](https://arxiv.org/abs/2404.14966)
+
+
+Sukjun Hwang, Aakash Lahoti, Tri Dao, and Albert Gu. Hydra: Bidirectional state space models
+
+through generalized matrix mixers, 2024. [URL https://arxiv.org/abs/2407.09941.](https://arxiv.org/abs/2407.09941)
+
+
+Angelos Katharopoulos, Apoorv Vyas, Nikolaos Pappas, and Franc¸ois Fleuret. Transformers are
+
+rnns: Fast autoregressive transformers with linear attention. In _International conference on ma-_
+_chine learning_, pp. 5156–5165. PMLR, 2020.
+
+
+Amirhossein Kazemnejad, Inkit Padhi, Karthikeyan Natesan Ramamurthy, Payel Das, and Siva
+
+Reddy. The impact of positional encoding on length generalization in transformers. _Advances_
+_in Neural Information Processing Systems_, 36, 2024.
+
+
+James Lee-Thorp, Joshua Ainslie, Ilya Eckstein, and Santiago Ontanon. Fnet: Mixing tokens with
+
+fourier transforms. _arXiv preprint arXiv:2105.03824_, 2021.
+
+
+Kunchang Li, Xinhao Li, Yi Wang, Yinan He, Yali Wang, Limin Wang, and Yu Qiao. Videomamba:
+
+State space model for efficient video understanding. _arXiv preprint arXiv:2403.06977_, 2024.
+
+
+Yangyan Li, Rui Bu, Mingchao Sun, Wei Wu, Xinhan Di, and Baoquan Chen. Pointcnn: Convolu
+tion on x-transformed points. _Advances in neural information processing systems_, 31, 2018.
+
+
+Dingkang Liang, Xin Zhou, Wei Xu, Xingkui Zhu, Zhikang Zou, Xiaoqing Ye, Xiao Tan, and
+
+Xiang Bai. Pointmamba: A simple state space model for point cloud analysis, 2024. URL
+[https://arxiv.org/abs/2402.10739.](https://arxiv.org/abs/2402.10739)
+
+
+Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee. Visual instruction tuning. _Advances_
+
+_in neural information processing systems_, 36, 2024a.
+
+
+Jiuming Liu, Ruiji Yu, Yian Wang, Yu Zheng, Tianchen Deng, Weicai Ye, and Hesheng Wang. Point
+
+mamba: A novel point cloud backbone based on state space model with octree-based ordering
+strategy. _arXiv preprint arXiv:2403.06467_, 2024b.
+
+
+Yue Liu, Yunjie Tian, Yuzhong Zhao, Hongtian Yu, Lingxi Xie, Yaowei Wang, Qixiang Ye, and
+
+Yunfan Liu. Vmamba: Visual state space model, 2024c. [URL https://arxiv.org/abs/](https://arxiv.org/abs/2401.10166)
+[2401.10166.](https://arxiv.org/abs/2401.10166)
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Ze Liu, Yutong Lin, Yue Cao, Han Hu, Yixuan Wei, Zheng Zhang, Stephen Lin, and Baining Guo.
+
+Swin transformer: Hierarchical vision transformer using shifted windows. In _Proceedings of the_
+_IEEE/CVF international conference on computer vision_, pp. 10012–10022, 2021.
+
+
+Ze Liu, Jia Ning, Yue Cao, Yixuan Wei, Zheng Zhang, Stephen Lin, and Han Hu. Video swin trans
+former. In _Proceedings of the IEEE/CVF conference on computer vision and pattern recognition_,
+pp. 3202–3211, 2022.
+
+
+Eric Nguyen, Michael Poli, Marjan Faizi, Armin Thomas, Michael Wornow, Callum Birch-Sykes,
+
+Stefano Massaroli, Aman Patel, Clayton Rabideau, Yoshua Bengio, et al. Hyenadna: Long-range
+genomic sequence modeling at single nucleotide resolution. _Advances_ _in_ _neural_ _information_
+_processing systems_, 36, 2024.
+
+
+Yatian Pang, Wenxiao Wang, Francis EH Tay, Wei Liu, Yonghong Tian, and Li Yuan. Masked au
+toencoders for point cloud self-supervised learning. In _European conference on computer vision_,
+pp. 604–621. Springer, 2022.
+
+
+Michael Poli, Stefano Massaroli, Eric Nguyen, Daniel Y Fu, Tri Dao, Stephen Baccus, Yoshua
+
+Bengio, Stefano Ermon, and Christopher R´e. Hyena hierarchy: Towards larger convolutional
+language models. In _International Conference on Machine Learning_, pp. 28043–28078. PMLR,
+2023.
+
+
+Ofir Press, Noah A Smith, and Mike Lewis. Train short, test long: Attention with linear biases
+
+enables input length extrapolation. _arXiv preprint arXiv:2108.12409_, 2021.
+
+
+Charles R. Qi, Hao Su, Kaichun Mo, and Leonidas J. Guibas. Pointnet: Deep learning on point
+
+sets for 3d classification and segmentation, 2017a. [URL https://arxiv.org/abs/1612.](https://arxiv.org/abs/1612.00593)
+[00593.](https://arxiv.org/abs/1612.00593)
+
+
+Charles R. Qi, Li Yi, Hao Su, and Leonidas J. Guibas. Pointnet++: Deep hierarchical feature
+learning on point sets in a metric space, 2017b. URL [https://arxiv.org/abs/1706.](https://arxiv.org/abs/1706.02413)
+[02413.](https://arxiv.org/abs/1706.02413)
+
+
+Zhen Qin, Songlin Yang, Weixuan Sun, Xuyang Shen, Dong Li, Weigao Sun, and Yiran Zhong.
+
+Hgrn2: Gated linear rnns with state expansion. _arXiv preprint arXiv:2404.07904_, 2024.
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, et al. Learning transferable visual
+models from natural language supervision. In _International conference on machine learning_, pp.
+8748–8763. PMLR, 2021.
+
+
+Jason Ramapuram, Federico Danieli, Eeshan Dhekane, Floris Weers, Dan Busbridge, Pierre Ablin,
+
+Tatiana Likhomanenko, Jagrit Digani, Zijin Gu, Amitis Shidani, et al. Theory, analysis, and best
+practices for sigmoid self-attention. _arXiv preprint arXiv:2409.04431_, 2024.
+
+
+Imanol Schlag, Kazuki Irie, and J¨urgen Schmidhuber. Linear transformers are secretly fast weight
+
+programmers. In _International Conference on Machine Learning_, pp. 9355–9366. PMLR, 2021.
+
+
+Jay Shah, Ganesh Bikshandi, Ying Zhang, Vijay Thakkar, Pradeep Ramani, and Tri Dao.
+
+Flashattention-3: Fast and accurate attention with asynchrony and low-precision. _arXiv preprint_
+_arXiv:2407.08608_, 2024.
+
+
+Jerome Sieber, Carmen Amo Alonso, Alexandre Didier, Melanie N Zeilinger, and Antonio Orvieto.
+
+Understanding the differences in foundation models: Attention, state space models, and recurrent
+neural networks. _arXiv preprint arXiv:2405.15731_, 2024.
+
+
+Hava T Siegelmann and Eduardo D Sontag. On the computational power of neural nets. In _Proceed-_
+
+_ings of the fifth annual workshop on Computational learning theory_, pp. 440–449, 1992.
+
+
+Jianlin Su, Murtadha Ahmed, Yu Lu, Shengfeng Pan, Wen Bo, and Yunfeng Liu. Roformer: En
+hanced transformer with rotary position embedding. _Neurocomputing_, 568:127063, 2024.
+
+
+13
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Yi Tay, Mostafa Dehghani, Samira Abnar, Yikang Shen, Dara Bahri, Philip Pham, Jinfeng Rao,
+
+Liu Yang, Sebastian Ruder, and Donald Metzler. Long range arena: A benchmark for efficient
+transformers. In _International Conference on Learning Representations_, 2020.
+
+
+Gemini Team, Rohan Anil, Sebastian Borgeaud, Yonghui Wu, Jean-Baptiste Alayrac, Jiahui Yu,
+
+Radu Soricut, Johan Schalkwyk, Andrew M Dai, Anja Hauth, et al. Gemini: a family of highly
+capable multimodal models. _arXiv preprint arXiv:2312.11805_, 2023.
+
+
+Zhan Tong, Yibing Song, Jue Wang, and Limin Wang. Videomae: Masked autoencoders are data
+efficient learners for self-supervised video pre-training. _Advances in neural information process-_
+_ing systems_, 35:10078–10093, 2022.
+
+
+Hugo Touvron, Matthieu Cord, Matthijs Douze, Francisco Massa, Alexandre Sablayrolles, and
+
+Herv´e J´egou. Training data-efficient image transformers & distillation through attention. In
+_International conference on machine learning_, pp. 10347–10357. PMLR, 2021.
+
+
+Mikaela Angelina Uy, Quang-Hieu Pham, Binh-Son Hua, Duc Thanh Nguyen, and Sai-Kit Yeung.
+
+Revisiting point cloud classification: A new benchmark dataset and classification model on realworld data, 2019. [URL https://arxiv.org/abs/1908.04616.](https://arxiv.org/abs/1908.04616)
+
+
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N Gomez,
+
+Łukasz Kaiser, and Illia Polosukhin. Attention is all you need. _Advances_ _in_ _Neural_ _Informa-_
+_tion Processing Systems_, 2017.
+
+
+Roger Waleffe, Wonmin Byeon, Duncan Riach, Brandon Norick, Vijay Korthikanti, Tri Dao, Albert
+
+Gu, Ali Hatamizadeh, Sudhakar Singh, Deepak Narayanan, et al. An empirical study of mambabased language models. _arXiv preprint arXiv:2406.07887_, 2024.
+
+
+Limin Wang, Bingkun Huang, Zhiyu Zhao, Zhan Tong, Yinan He, Yi Wang, Yali Wang, and
+
+Yu Qiao. Videomae v2: Scaling video masked autoencoders with dual masking. In _Proceedings_
+_of_ _the_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_, pp. 14549–14560,
+2023.
+
+
+Peng-Shuai Wang. Octformer: Octree-based transformers for 3d point clouds. _ACM Transactions_
+
+_on_ _Graphics_, 42(4):1–11, July 2023. ISSN 1557-7368. doi: 10.1145/3592131. URL [http:](http://dx.doi.org/10.1145/3592131)
+[//dx.doi.org/10.1145/3592131.](http://dx.doi.org/10.1145/3592131)
+
+
+Sinong Wang, Belinda Z Li, Madian Khabsa, Han Fang, and Hao Ma. Linformer: Self-attention
+
+with linear complexity. _arXiv preprint arXiv:2006.04768_, 2020.
+
+
+Zicheng Wang, Zhenghao Chen, Yiming Wu, Zhen Zhao, Luping Zhou, and Dong Xu. Pointramba:
+
+A hybrid transformer-mamba framework for point cloud analysis, 2024. URL [https://](https://arxiv.org/abs/2405.15463)
+[arxiv.org/abs/2405.15463.](https://arxiv.org/abs/2405.15463)
+
+
+Mitchell Wortsman, Jaehoon Lee, Justin Gilmer, and Simon Kornblith. Replacing softmax with relu
+
+in vision transformers. _arXiv preprint arXiv:2309.08586_, 2023.
+
+
+Wenxuan Wu, Zhongang Qi, and Li Fuxin. Pointconv: Deep convolutional networks on 3d point
+
+clouds. In _Proceedings of the IEEE/CVF Conference on computer vision and pattern recognition_,
+pp. 9621–9630, 2019.
+
+
+Xiaoyang Wu, Li Jiang, Peng-Shuai Wang, Zhijian Liu, Xihui Liu, Yu Qiao, Wanli Ouyang, Tong
+
+He, and Hengshuang Zhao. Point transformer v3: Simpler faster stronger. In _Proceedings of the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 4840–4851, 2024.
+
+
+Zhirong Wu, Shuran Song, Aditya Khosla, Fisher Yu, Linguang Zhang, Xiaoou Tang, and Jianx
+iong Xiao. 3d shapenets: A deep representation for volumetric shapes, 2015. URL [https:](https://arxiv.org/abs/1406.5670)
+[//arxiv.org/abs/1406.5670.](https://arxiv.org/abs/1406.5670)
+
+
+Zhaohu Xing, Tian Ye, Yijun Yang, Guang Liu, and Lei Zhu. Segmamba: Long-range sequential
+
+modeling mamba for 3d medical image segmentation. _arXiv preprint arXiv:2401.13560_, 2024.
+
+
+Songlin Yang, Bailin Wang, Yikang Shen, Rameswar Panda, and Yoon Kim. Gated linear attention
+
+transformers with hardware-efficient training. _arXiv preprint arXiv:2312.06635_, 2023.
+
+
+14
+
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Songlin Yang, Bailin Wang, Yu Zhang, Yikang Shen, and Yoon Kim. Parallelizing linear transform
+ers with the delta rule over sequence length. _arXiv preprint arXiv:2406.06484_, 2024.
+
+
+Li Yi, Vladimir G Kim, Duygu Ceylan, I-Chao Shen, Mengyan Yan, Hao Su, Cewu Lu, Qixing
+
+Huang, Alla Sheffer, and Leonidas Guibas. A scalable active framework for region annotation in
+3d shape collections. _ACM Transactions on Graphics (ToG)_, 35(6):1–12, 2016.
+
+
+Xumin Yu, Lulu Tang, Yongming Rao, Tiejun Huang, Jie Zhou, and Jiwen Lu. Point-bert:
+Pre-training 3d point cloud transformers with masked point modeling. In _Proceedings_ _of_ _the_
+_IEEE/CVF conference on computer vision and pattern recognition_, pp. 19313–19322, 2022.
+
+
+Tao Zhang, Xiangtai Li, Haobo Yuan, Shunping Ji, and Shuicheng Yan. Point could mamba: Point
+
+cloud learning via state space model. _arXiv preprint arXiv:2403.00762_, 2024a.
+
+
+Zeyu Zhang, Akide Liu, Ian Reid, Richard Hartley, Bohan Zhuang, and Hao Tang. Motion mamba:
+
+Efficient and long sequence motion generation with hierarchical and bidirectional selective ssm.
+_arXiv preprint arXiv:2403.07487_, 2024b.
+
+
+Qingyuan Zhou, Weidong Yang, Ben Fei, Jingyi Xu, Rui Zhang, Keyi Liu, Yeqi Luo, and Ying He.
+
+3dmambaipf: A state space model for iterative point cloud filtering via differentiable rendering,
+2024. [URL https://arxiv.org/abs/2404.05522.](https://arxiv.org/abs/2404.05522)
+
+
+Lianghui Zhu, Bencheng Liao, Qian Zhang, Xinlong Wang, Wenyu Liu, and Xinggang Wang. Vi
+sion mamba: Efficient visual representation learning with bidirectional state space model. _arXiv_
+_preprint arXiv:2401.09417_, 2024.
+
+
+15
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+A A PPENDIX
+
+
+A.1 D ATASETS
+
+
+In our experiments, we evaluate the performance of our model using three publicly available 3D
+datasets: ModelNet40, ScanObjectNN and ShapeNetPart.
+
+
+**ModelNet40** (Wu et al., 2015): It is a widely used benchmark synthetic dataset used to evaluate 3D
+object classification models. It consists of 12,311 CAD models across 40 categories, representing
+clean and noise-free 3D shapes, such as airplanes, chairs, and cars, offering a diverse set of 3D
+shapes.
+
+
+**ScanObjectNN** (Uy et al., 2019): It presents a more challenging real-world scenario by offering
+around 15,000 objects across 15 categories, scanned from real-world indoor scenes. Unlike the
+controlled environment of CAD datasets, the objects in ScanObjectNN are captured in cluttered
+and noisy environments, introducing additional complexity due to background noise, occlusion, and
+deformation. The diversity of real-world settings in this dataset makes it particularly suited for
+evaluating the robustness of models in practical object classification tasks. The dataset comes in
+three variants with different degree of difficulty:
+
+
+    - OBJ-ONLY: the easiest variant in which there is only the object in the scene. This is the
+most similar variant to a CAD analogous.
+
+    - OBJ-BG: an intermediate variant in which there is also the background. We focused mostly
+on this variant since it is the most similar to the real world.
+
+    - PB-T50-RS: the hardest version that adds some perturbations to the objects and can be used
+as a benchmark to test the robustness on the classification task
+
+
+**ShapeNetPart** (Yi et al., 2016) It is a widely recognized benchmark for 3D shape segmentation
+tasks. This dataset is a subset of the larger ShapeNet repository and includes 31,693 3D CAD
+models categorized into 16 common object classes such as chairs, planes, and tables. Each model
+is richly annotated with detailed geometric and semantic labels, providing valuable information for
+training and evaluating segmentation algorithms.
+
+
+A.2 T RAINING DETAILS
+
+
+In this section, we give more details on the training setting that we used for our experiments.
+
+
+To make a fair comparison, we followed the work proposed by PointMamba (Liang et al.,
+2024), PointMAE (Pang et al., 2022) and PCT (Guo et al., 2021) and we show the specific settings
+for the 3 different datasets and tasks: object classification on the synthetic ModelNet40 in Table 7,
+object classification on ScanObjectNN in Table 8 and segmentation on ShapeNet in Table 9. We
+used a model of dimension 384 with 12 encoder layers and 6 heads across all experiments while
+there are some slight differences in the number of points sampled, number of patches and number
+of points per patch across the experiments, but still following the works mentioned above.
+
+
+The main hyperparameter that we tuned in all the experiments reproduced is the learning
+rate and we did it with the following criteria:
+
+
+1. We first did a wide grid search in the range [0 _._ 3 _−_ 0 _._ 00001] with the values
+
+
+[0 _._ 3 _,_ 0 _._ 1 _,_ 0 _._ 03 _,_ 0 _._ 01 _,_ 0 _._ 003 _,_ 0 _._ 001 _,_ 0 _._ 0003 _,_ 0 _._ 0001 _,_ 0 _._ 00003 _,_ 0 _._ 00001]
+
+
+and took the best value as _lr_ _[∗]_ . This search has the nice property of having a scale 3 factor
+between each value and gives the order of magnitude the learning rate should have.
+
+2. With _lr∗_ we created a new grid search with the values
+
+
+
+and took the best value as _newlr_ _[∗]_ . This search, other than fine-graining the choice of best
+learning rate, also ensures that _lr_ _[∗]_ is not a boundary value.
+
+
+16
+
+
+
+
+[3 _lr_ _[∗]_ _,_ 2 _lr_ _[∗]_ _, lr_ _[∗]_ _,_ _[lr]_ _[∗]_
+
+
+
+3 []]
+
+
+
+
+_[∗]_
+
+2 _[, lr]_ 3 _[∗]_
+
+
+**864**
+
+**865**
+
+
+**866**
+
+**867**
+
+**868**
+
+**869**
+
+**870**
+
+**871**
+
+
+**872**
+
+**873**
+
+**874**
+
+**875**
+
+**876**
+
+**877**
+
+
+**878**
+
+**879**
+
+**880**
+
+**881**
+
+**882**
+
+
+**883**
+
+**884**
+
+**885**
+
+**886**
+
+**887**
+
+**888**
+
+
+**889**
+
+**890**
+
+**891**
+
+**892**
+
+**893**
+
+**894**
+
+
+**895**
+
+**896**
+
+**897**
+
+**898**
+
+**899**
+
+**900**
+
+
+**901**
+
+**902**
+
+**903**
+
+**904**
+
+**905**
+
+
+**906**
+
+**907**
+
+**908**
+
+**909**
+
+**910**
+
+**911**
+
+
+**912**
+
+**913**
+
+**914**
+
+**915**
+
+_̸_ _̸_
+
+**916**
+
+**917**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+3. We checked if _newlr_ _[∗]_ was equal to _lr_ _[∗]_ and if not we went back to the previous point and
+used _newlr_ _[∗]_ as _lr_ _[∗]_ . We kept up doing so until _newlr_ _[∗]_ was equal to _lr_ _[∗]_
+
+
+4. We then ran the experiment 3 times with _newlr_ _[∗]_ with 3 different seeds in all our experiments, and report the mean accuracy _±_ standard deviation.
+
+
+**Configuration** **Details** **Value**
+
+
+_̸_ _̸_
+
+
+
+Model Configuration
+
+
+Points Configuration
+
+
+Training settings
+
+
+_̸_ _̸_
+
+
+
+Transformer Dimension 384
+Num. of Encoder Layers 12
+Num. of heads 6
+
+
+Num. of Points 1024
+
+Num. of Patches 64
+Num. of Point per Patches 32
+
+
+Optimizer AdamW
+Learning Rate 1e-4
+Weight Decay 5e-2
+Scheduler Type Cosine
+Num. of Epochs 300
+Num. of Warm-up Epochs 10
+Batch Size 32
+Seeds 0, 123, 777
+
+
+_̸_ _̸_
+
+
+
+Table 7: Training configuration for classification on ModelNet40
+
+
+**Configuration** **Details** **Value**
+
+
+_̸_ _̸_
+
+
+
+Model Configuration
+
+
+Points Configuration
+
+
+Training settings
+
+
+_̸_ _̸_
+
+
+
+Transformer Dimension 384
+Num. of Encoder Layers 12
+Num. of heads 6
+
+
+Num. of Points 2048
+
+Num. of Patches 128
+Num. of Point per Patches 32
+
+
+Optimizer AdamW
+Learning Rate 5e-4
+Weight Decay 5e-2
+Scheduler Type Cosine
+Num. of Epochs 300
+Num. of Warm-up Epochs 10
+Batch Size 32
+Seeds 0, 123, 777
+
+
+_̸_ _̸_
+
+
+
+Table 8: Training configuration for classification on ScanObjectNN
+
+
+B M ISSING PROOFS
+
+
+B.1 P ROOF OF P ROPOSITION 2
+
+
+_̸_ _̸_
+
+
+
+The general formula describing S6 computation is _Y_ _k_ = _C_ _k_ � _j_ =0 [(][�] _k_ = _j_ +1 _[A]_ _[k]_ [)] _[B]_ _[k]_ _[X]_ _[j]_ [.] [Let us pick]
+
+_N_ = 2, we have _Y_ 0 = _C_ 0 _B_ 0 _X_ 0 and _Y_ 1 = _C_ 1 _A_ 1 _B_ 0 _X_ 0 + _C_ 1 _B_ 1 _X_ 1 . Let Π swap the first and second
+inputs. For the reversed sequence, we have _Y_ [ˆ] 0 = _C_ [ˆ] 0 _B_ [ˆ] 0 _X_ 1 and _Y_ [ˆ] 1 = _C_ [ˆ] 1 _A_ [ˆ] 1 _B_ [ˆ] 0 _X_ 1 + _C_ [ˆ] 1 _B_ [ˆ] 1 _X_ 0 .
+We have to prove that for any realized value of _A, B, C,_ _A,_ [ˆ] _B,_ [ˆ] _C_ [ˆ], there exists a sequence _X_ such
+that _Y_ 1 _̸_ = _Y_ [ˆ] 0, i.e. _C_ 1 _A_ 1 _B_ 0 _X_ 0 + _C_ 1 _B_ 1 _X_ 1 _̸_ = _C_ [ˆ] 0 _B_ [ˆ] 0 _X_ 1 . It is clear that converse would imply
+_C_ 1 _A_ 1 _B_ 0 _X_ 0 = ( _C_ [ˆ] 0 _B_ [ˆ] 0 _−_ _C_ 1 _B_ 1 ) _X_ 1, i.e. a strong relationship between the values of _X_ 0 and _X_ 1 .
+
+
+
+The general formula describing S6 computation is _Y_ _k_ = _C_ _k_
+
+
+_̸_ _̸_
+
+
+
+� _kj_ =0 [(][�] _k_ _[k]_
+
+
+_̸_ _̸_
+
+
+
+_̸_ _̸_
+
+
+17
+
+
+**918**
+
+**919**
+
+
+**920**
+
+**921**
+
+**922**
+
+**923**
+
+**924**
+
+**925**
+
+
+**926**
+
+**927**
+
+**928**
+
+**929**
+
+**930**
+
+**931**
+
+
+**932**
+
+**933**
+
+**934**
+
+**935**
+
+**936**
+
+
+**937**
+
+**938**
+
+**939**
+
+**940**
+
+**941**
+
+**942**
+
+
+**943**
+
+**944**
+
+**945**
+
+**946**
+
+**947**
+
+**948**
+
+
+**949**
+
+**950**
+
+**951**
+
+**952**
+
+**953**
+
+**954**
+
+
+**955**
+
+**956**
+
+**957**
+
+**958**
+
+**959**
+
+
+**960**
+
+**961**
+
+**962**
+
+**963**
+
+**964**
+
+**965**
+
+
+**966**
+
+**967**
+
+**968**
+
+**969**
+
+**970**
+
+**971**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Configuration** **Details** **Value**
+
+
+Transformer Dimension 384
+Model Configuration
+Num. of Encoder Layers 12
+
+
+
+Table 9: Training configuration for classification on ShapeNetPart
+
+
+18
+
+
+
+Points Configuration
+
+
+Training settings
+
+
+
+Num. of Points 2048
+
+Num. of Patches 128
+Num. of Point per Patches 32
+
+
+Learning Rate 1e-4
+Weight Decay 5e-2
+Scheduler Type Cosine
+Num. of Epochs 300
+Num. of Warm-up Epochs 10
+Batch Size 16
+Seeds 42, 123, 777
+
+

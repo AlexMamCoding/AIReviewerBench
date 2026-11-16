@@ -1,0 +1,2019 @@
+Published as a conference paper at ICLR 2025
+
+# IRIS: LLM-A SSISTED S TATIC A NALYSIS FOR D ETECTING S ECURITY V ULNERABILITIES
+
+
+
+**Ziyang Li**
+University of Pennsylvania
+liby99@cis.upenn.edu
+
+
+
+**Saikat Dutta**
+Cornell University
+saikatd@cornell.edu
+
+
+A BSTRACT
+
+
+
+**Mayur Naik**
+University of Pennsylvania
+mhnaik@cis.upenn.edu
+
+
+
+Software is prone to security vulnerabilities. Program analysis tools to detect
+them have limited effectiveness in practice due to their reliance on human labeled
+specifications. Large language models (or LLMs) have shown impressive code
+generation capabilities but they cannot do complex reasoning over code to detect
+such vulnerabilities especially since this task requires whole-repository analysis.
+We propose IRIS, a neuro-symbolic approach that systematically combines LLMs
+with static analysis to perform whole-repository reasoning for security vulnerability detection. Specifically, IRIS leverages LLMs to infer taint specifications
+and perform contextual analysis, alleviating needs for human specifications and
+inspection. For evaluation, we curate a new dataset, CWE-Bench-Java, comprising 120 manually validated security vulnerabilities in real-world Java projects. A
+state-of-the-art static analysis tool CodeQL detects only 27 of these vulnerabilities
+whereas IRIS with GPT-4 detects 55 (+28) and improves upon CodeQL’s average
+false discovery rate by 5% points. Furthermore, IRIS identifies 4 previously unknown vulnerabilities which cannot be found by existing tools. IRIS is available
+[publicly at https://github.com/iris-sast/iris.](https://github.com/iris-sast/iris)
+
+
+1 I NTRODUCTION
+
+
+Security vulnerabilities pose a major threat to the safety of software applications and its users. In
+2023 alone, more than 29,000 CVEs were reported—almost 4000 higher than in 2022 (CVE Trends).
+Detecting vulnerabilities is extremely challenging despite advances in techniques to uncover them.
+A promising such technique called static taint analysis is widely used in popular tools such as GitHub
+CodeQL (Avgustinov et al., 2016), Facebook Infer (FB Infer), Checker Framework (Checker Framework), and Snyk Code (Snyk.io). These tools, however, face several challenges that greatly limit
+their effectiveness and accessibility in practice.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 1: Overview of the IRIS neuro-symbolic system. It checks a given whole repository for a
+given type of vulnerability (CWE) and outputs a set of potential vulnerable paths with explanations.
+
+
+**False** **negatives** **due** **to** **missing** **taint** **specifications** **of** **third-party** **library** **APIs.** First, static
+taint analysis predominantly relies on _specifications_ of third-party library APIs as sources, sinks, or
+sanitizers. In practice, developers and analysis engineers have to manually craft such specifications
+based on their domain knowledge and API documentation. This is a laborious and error-prone
+process that often leads to missing specifications and incomplete analysis of vulnerabilities. Further,
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+even if such specifications may exist for many libraries, they need to be periodically updated to
+capture changes in newer versions of such libraries and also cover new libraries that are developed.
+
+
+**False** **positives** **due** **to** **lack** **of** **precise** **context-sensitive** **and** **intuitive** **reasoning.** Second, it is
+well-known that static analysis often suffers from low precision, i.e., it may generate many false
+alarms (Kang et al., 2022; Johnson et al., 2013). Such imprecision stems from multiple sources. For
+instance, the source or sink specifications may be spurious, or the analysis may over-approximate
+over branches in code or possible inputs. Further, even if the specifications are correct, the context
+in which the detected source or sink is used may not be exploitable. Hence, a developer may need
+to triage through several potentially false security alerts, wasting significant time and effort.
+
+
+**Limitations of prior data-driven approaches to improve static taint analysis.** Many techniques
+have been proposed to address the challenges of static taint analysis. For instance, Livshits et al.
+(2009) proposed a probabilistic approach, MERLIN, to automatically mine taint specifications. A
+more recent work, Seldon (Chibotaru et al., 2019), improves the scalability of this approach by
+formulating the taint specification inference problem as a linear optimization task. However, such
+approaches rely on analyzing the code of third-party libraries to extract specifications, which is expensive and hard to scale. Researchers have also developed statistical and learning-based techniques
+to mitigate false positive alerts (Jung et al., 2005; Heckman & Williams, 2009; Hanam et al., 2014).
+However, such approaches still have limited effectiveness in practice (Kang et al., 2022).
+
+
+Large Language Models (or LLMs) have made impressive strides in code generation and summarization. LLMs have also been applied to code related tasks such as program repair (Xia et al.,
+2023), code translation (Pan et al., 2024), test generation (Lemieux et al., 2023), and static analysis (Li et al., 2024). Recent studies (Steenhoek et al., 2024; Khare et al., 2023) evaluated LLMs’
+effectiveness at detecting vulnerabilities at the method level and showed that LLMs fail to do complex reasoning with code, especially because it depends on the _context_ in which the method is used
+in the project. On the other hand, recent benchmarks like SWE-Bench (Jimenez et al., 2023) show
+that LLMs are also poor at doing project-level reasoning. Hence, an intriguing question is whether
+LLMs can be combined with static analysis to improve their reasoning capabilities. In this work, we
+answer this question in the context of vulnerability detection and make the following contributions:
+
+
+**Approach.** We propose **IRIS**, a neuro-symbolic approach for vulnerability detection that combines
+the strengths of static analysis and LLMs. Fig. 1 presents an overview of IRIS. Given a project
+to analyze for a given vulnerability class (or CWE), IRIS applies LLMs for mining CWE-specific
+taint specifications. IRIS augments such specifications with CodeQL, a tool for static taint analysis.
+Our intuition here is because LLMs have seen numerous usages of such library APIs, they have an
+understanding of the relevant APIs for different CWEs. Further, to address the imprecision problem
+of static analysis, we propose a contextual analysis technique with LLMs that reduces the false
+positive alarms and minimizes the triaging effort for developers. Our key insight is that encoding
+the code-context and path-sensitive information in the prompt elicits more reliable reasoning from
+LLMs. Finally, our neuro-symbolic approach allows LLMs to do more precise whole-repository
+reasoning and minimizes the human effort involved in using static analysis tools.
+
+
+**Dataset.** We curate a dataset of manually vetted and compilable Java projects, **CWE-Bench-Java**,
+containing 120 vulnerabilities (one per project) across four common vulnerability classes. The
+projects in the dataset are complex, containing 300K lines of code on average, and 10 projects
+with more than a million lines of code each, making it a challenging benchmark for vulnerability
+detection. The dataset and the corresponding scripts to fetch, build, and analyze the Java projects
+[are available publicly at https://github.com/iris-sast/cwe-bench-java.](https://github.com/iris-sast/cwe-bench-java)
+
+
+**Results.** We evaluate IRIS on CWE-Bench-Java using 7 diverse open- and closed-source LLMs.
+Overall, IRIS obtains the best results with GPT-4, detecting 55 vulnerabilities, which is 28 (103 _._ 7%)
+more than CodeQL, the existing best-performing static analyzer. We show that the increase is not
+at the expense of false positives, as IRIS with GPT-4 achieves an average false discovery rate of
+84 _._ 82%, which is 5 _._ 21% lower than that of CodeQL. Further, when applied to the latest versions of
+30 Java projects, IRIS with GPT-4 discovered 4 previously unknown vulnerabilities.
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|cronutils/validation/CronValidator.java cronutils/parser/CronParser.java<br>@ p o u v b e l r i cr c i d tcb a1e eho xo tl (se Iea lrn i aaCs iloV nAna trsl Vgti iurd a( / p }* u * b l hP i 4a c r es C e nr go es .n wt fr op Ii ra ln mr lg as te,w ( (i e}f "t i Fh rn ga ec ul tr o eSn st sr {e aix gnp egr (3e )es )xs,pi ro een )s (. ;s 'i. .o. n. %) * "{/<br>S t t r r y i n .t{ g dv Ca ol nu se, e2 oma lei ann ttt iEV oxa ncl oei (npd )Wta ;iit too /hnr C eo mn pt le ax tt 6c (o en .t ge ex tt M) s{ }t t r y r o rw{ p/ n r* s. s. i. n* e / g a l A ac ia lt m ec e dh n t E x c e p t i o n<br>} c r a o n P da r l. te rg p a r s ( v l u e ) . v a l i d a t /5 e .( e .) ) .; { / / . . . S t i x e o . g M t o p a r s e ' % s s,<br>c o n<br>. b u i l d C o n s t r a i n t V i o l a t i T e e sage())|Col2|
+|---|---|
+|@override<br>public boolean isValid(<br>  Stringvalue, ConstraintValidatorContext context) {<br>  try {<br>    cronParser.parse(value).validate();// ...<br>  }catch (IllegalArgumentExceptione) {<br>    context<br>      .buildConstraintViolationWithTemplate(e.getMessage())<br>      .addConstraintViolation();// ...<br>cronutils/validation/CronValidator.java<br>/** Parse string with cron expression. ... */<br>public Cronparse(final Stringexpression) {<br> try {/* ... */ }catch {<br> throw new IllegalArgumentException(<br>    String.format("Failed to parse '%s'. %s",<br> expression, e.getMessage()), e);<br>  }<br>}<br>cronutils/parser/CronParser.java<br>1<br>3<br>4<br>2<br>5<br>6|public Cronparse(final Stringexpression) {<br> try {/* ... */ }catch {<br> throw new IllegalArgumentException(<br>    String.format("Failed to parse '%s'. %s",<br> expression, e.getMessage()), e);<br>  }<br>}<br>4|
+|<br>    cronParser.parse(value).validate();// ...<br><br>5|<br>    cronParser.parse(value).validate();// ...<br><br>5|
+|}catch (IllegalArgumentExceptione) {<br>    context<br>      .buildConstraintViolationWithTemplate(e.getMessage())<br>      .addConstraintViolation();// ...<br>6|}catch (IllegalArgumentExceptione) {<br>    context<br>      .buildConstraintViolationWithTemplate(e.getMessage())<br>      .addConstraintViolation();// ...<br>6|
+|}catch (IllegalArgumentExceptione) {<br>    context<br>      .buildConstraintViolationWithTemplate(e.getMessage())<br>      .addConstraintViolation();// ...<br>6||
+
+
+
+Figure 2: An example of Code Injection (CWE-94) vulnerability found in cron-utils (CVE-202141269) that CodeQL fails to detect. We number the program points of the vulnerable path.
+
+
+2 M OTIVATING E XAMPLE
+
+
+We illustrate the effectiveness of IRIS in detecting a previously known code-injection (CWE094) vulnerabilit y in cron-utils (ver. 9.1.5), a Java librar y for Cron data manipulation. Fig. 2
+
+when invoked, and hence may be a source of malicious data. Additionally, external APIs like
+buildConstraintViolationWithTemplate can execute arbitrary Java EL expressions,
+hence they should be treated as sinks that are vulnerable to Code Injection attacks. Finally, the
+analysis also requires identifying any sanitizers that block the flow of untrusted data.
+
+
+Modern static analysis tools, like CodeQL, are effective at tracing taint data flows across complex
+codebases. However, CodeQL fails to detect this vulnerability due to missing specifications. CodeQL includes many manually curated specifications for sources and sinks across more than 360
+popular Java library modules. However, manually obtaining such specifications requires significant
+human effort to analyze, specify, and validate. Further, even with perfect specifications, CodeQL
+may often generate numerous false positives due to a lack of contextual reasoning, increasing the
+developer’s burden of triaging the results.
+
+
+In contrast, IRIS takes a different approach by inferring project- and vulnerability-specific specifications _on-the-fly_ by using LLMs. The LLM-based components in IRIS correctly identify the untrusted
+source and the vulnerable sink. IRIS augments CodeQL with these specifications and successfully
+detects the unsanitized dataflow path between the detected source and sink in the repository. However, augmented CodeQL produces many false positives, which are hard to eliminate using logical
+rules. To solve this challenge, IRIS encodes the detected code paths and the surrounding context
+into a simple prompt and uses an LLM to classify it as true or false positive. Specifically, out of 8
+paths reported by static analysis, 5 false positives are filtered out, leaving the path in Fig. 2 as one of
+the final alarms. Overall, we observe that IRIS can detect many such vulnerabilities that are beyond
+the reach of CodeQL-like static analysis tools, while keeping false alarms to a minimum.
+
+
+3 IRIS F RAMEWORK
+
+
+At a high level, IRIS takes a Java project _P_, the vulnerability class _C_ to detect, and a large language
+model LLM, as inputs. IRIS statically analyzes the project _P_, checks for vulnerabilities specific to
+_C_, and returns a set of potential security alerts _A_ . Each alert is accompanied by a unique code path
+from a taint source to a taint sink that is vulnerable to _C_ (i.e., the path is unsanitized).
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+|CandS ide ac tti eo n x3 t. r2 LabeS e Sc ot uio rn e3 /.3 StaticS e Tc at ii non A3 n.4 ConteS xe tc uti ao ln A3 n.5<br>E actor l c Sinks t alysis alysis<br>ExternalAPICandidates APILabels<br>package clas s method type target Data-Flow Path Vulnerability Analysis<br>cjj Claa ravv saa nsx. .i vo a … FC O o b n j ns e ct c tr t ia mI pi en ann tp t hu sPV ot e… aa dS tl t ai r “d de Pa oa … cm eer b ne su ta ti ad rl tO id ib nC oj go ne …n sc ”st ot rr …a ”… ss s io i nu n kr k c e pr a ae r a… rt g au u mr m en e t- n ev t ra [ [l 0 0u ] ]e tb C ho r ro S o S Tol t n t e r r pa i i pnan n n rg g awi s s v ee eI(V a x tla l p ill u r oei e ) ngd, Wa( { il… tA) )r{ s p w e ho ux xa h eu ec tr i es eI cr eeec rnhs up ie rxd at acV gc i ao oi ba a fsu ln opn n ll u id n aTw ils ae bte hve i a etr (ar Ch d a il i ssi b un a Wd t eno ylpl a ede c iu t oa s: e It ginn d fsT b t,h tr eue 4hoe ci )en l til ieg gd<br>oIn Pte rrn ea rl u o r m rC u sa m n d i d a t e t y F p eu en c t i o n t P r a g er ta m L a bels ew le t…… h… m t c o ie n ns t ces xa it e e t il. h,t so n e c o m dfi Esk 0a g e s i .nn a<br>F i e l d E x p r e s s i o n a c c e p “ A c c e p t a v i s i t s o u r c p a r a m e t e r [ 0 ] c o n i t n e t x V t i . o b l u a (i el .d gC eo tn …s (t )a p e c r o lt e t t i n y r a t u o s e d n n o 9j r o n<br>a s r a m v t y C -|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).||
+|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|**Vulnerability Analysis**||
+|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|
+|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|Section 3.3<br>**Label Source/Sinks**<br>Section 3.2<br>**Candidate Extractor**<br>javax.va…<br>java.io  ObjectInputStreamreadObject<br>**package  class       method**<br>ConstraintValida…<br>buildConstra…<br>**class      method documentation**<br>FieldExpressionaccept “Accept a visitor…”<br>CronParserparse “Parse string…”<br>**External API Candidates**<br>**Internal Function Param Candidates**<br>source  return-value<br>sink   argument[0]<br>source  parameter[0]<br>sink   parameter[0]<br>**type   target**<br>**type   target**<br>**Function Param Labels**<br>**API Labels**<br>…<br>…<br>Section 3.4<br>**Static Taint Analysis**<br>**Data-Flow Path**<br>boolean isValid(<br> String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br> intViolationWith<br> Template(e.get…())<br>…<br>…<br>Section 3.5<br>**Contextual Analysis**<br>Cron parse(<br> String expr) {<br>**Vulnerability Analysis**<br>**   Is Vulnerable:**The<br>source is user input being<br>parsed and validated,<br>which can lead to an<br>exception with a controlled<br>message. The sink is using<br>the exception message in a<br>context that could<br>potentially be used for<br>execution, satisfying the<br>criteria for a Code Injection<br>vulnerability (CWE-094).|**type   target**<br>**Function Param Labels**|**type   target**<br>**Function Param Labels**|**type   target**<br>**Function Param Labels**|
+|FieldExpressionaccept “Accept a visitor…”|FieldExpressionaccept “Accept a visitor…”|source  parameter[0]|source  parameter[0]|source  parameter[0]|
+|FieldExpressionaccept “Accept a visitor…”|||||
+|CronParserparse “Parse string…”|CronParserparse “Parse string…”|sink   parameter[0]|sink   parameter[0]|sink   parameter[0]|
+
+
+…
+
+
+
+
+
+
+
+…
+
+
+|Data-Flow Path<br>b o o Sl te ra in gi s vV aa ll ui ed,(<br>n …) {<br>C r o Sn rp ia nr s ee(<br>t g xpr) {<br>…<br>throw new IllegalA…<br>…<br>c o n i Tt n ee t mx V pt i l. o ab l tu a e(i t el i .d o gC n eo W tn i …s t (t h )r )a|Col2|Col3|
+|---|---|---|
+|**Data-Flow Path**<br>boolean isValid(<br>  String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br>  intViolationWith<br>  Template(e.get…())<br>…<br>…<br>Cron parse(<br>  String expr) {|boolean isValid(<br>  String value, …)|{|
+|**Data-Flow Path**<br>boolean isValid(<br>  String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br>  intViolationWith<br>  Template(e.get…())<br>…<br>…<br>Cron parse(<br>  String expr) {|boolean isValid(<br>  String value, …)||
+|**Data-Flow Path**<br>boolean isValid(<br>  String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br>  intViolationWith<br>  Template(e.get…())<br>…<br>…<br>Cron parse(<br>  String expr) {|boolean isValid(<br>  String value, …)||
+|**Data-Flow Path**<br>boolean isValid(<br>  String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br>  intViolationWith<br>  Template(e.get…())<br>…<br>…<br>Cron parse(<br>  String expr) {|throw newIllegalA…||
+|**Data-Flow Path**<br>boolean isValid(<br>  String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br>  intViolationWith<br>  Template(e.get…())<br>…<br>…<br>Cron parse(<br>  String expr) {|throw newIllegalA…||
+|**Data-Flow Path**<br>boolean isValid(<br>  String value, …) {<br>throw newIllegalA…<br>context.buildConstra<br>  intViolationWith<br>  Template(e.get…())<br>…<br>…<br>Cron parse(<br>  String expr) {|context.buildConstra<br>  intViolationWith<br>  Template(e.get…())|context.buildConstra<br>  intViolationWith<br>  Template(e.get…())|
+
+
+
+Figure 3: An illustration of the IRIS pipeline.
+
+
+As illustrated in Fig. 3, IRIS has four main stages: First, IRIS builds the given Java project and uses
+static analysis to extract all candidate APIs, including invoked external APIs and internal function
+parameters. Second, IRIS queries an LLM to label these APIs as sources or sinks that are specific
+to the given vulnerability class _C_ . Third, IRIS transforms the labeled sources and sinks into specifications that can be fed into a static analysis engine, such as CodeQL, and runs a vulnerability
+class-specific taint analysis query to detect vulnerabilities of that class in the project. This step generates a set of vulnerable code paths (or alerts) in the project. Finally, IRIS triages the generated
+
+
+
+
+
+
+
+
+
+we discuss how we address each challenge by leveraging LLMs.
+
+
+
+
+
+3.2 C ANDIDATE S OURCE /S INK E XTRACTION
+
+
+
+A project may use various third-party APIs whose specifications may be unknown—reducing the
+effectiveness of taint analysis. In addition, internal APIs might accept untrusted input from downstream libraries. Hence, our goal is to automatically infer specifications for such APIs. We define
+a specification _S_ _[C]_ as a 3-tuple _⟨T, F, R⟩_, where _T_ _∈{ReturnValue, Argument, Parameter, . . ._ _}_
+is the type of node to match in G, _F_ is an N-tuple of strings describing the package, class,
+method name, signature, and argument/parameter position (if applicable) of an API, and _R_ _∈_
+_{Source, Sink, Taint-Propagator, Sanitizer}_ is the role of the API. For example, the specification
+_⟨Argument,_ (java.lang _,_ Runtime _,_ exec _,_ (String[]) _,_ 0) _, Sink⟩_ denotes that the first argument of exec method of Runtime class is a sink for a vulnerability class (OS command injection).
+A static analysis tool maps these specifications to sets of nodes _**V**_ _source_ _[C]_ [or] _**[ V]**_ _sink_ _[C]_ [in][ G][.]
+
+
+
+_source_ _[C]_ [or] _**[ V]**_ _[C]_
+
+
+
+_sink_ [in][ G][.]
+
+
+
+To identify taint specifications _**S**_ _[C]_
+
+
+
+_source_ _[C]_ [and] _**[ S]**_ _[C]_
+
+
+
+To identify taint specifications _**S**_ _source_ _[C]_ [and] _**[ S]**_ _sink_ _[C]_ [, we first extract] _**[ S]**_ [ext] [:] [external library APIs that are]
+
+invoked in the given Java project and are potential candidates to be taint sources or sinks. We also
+extract _**S**_ [int], internal library APIs that are public and may be invoked by a downstream library. We
+
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 4: LLM user prompt and response for contextual analysis of dataflo w paths. In the user
+prompt, we mark with color the CWE and path information that is filling the pr ompt template. For
+cleaner presentation, we modify the snippets and left out the system prompt.
+
+
+use CodeQL to extract such candidates and their corresponding metadata such as method n ame, type
+signature, enclosing packages and classes, and even JavaDoc documentations, if applicable.
+
+
+3.3 I NFERRING T AINT S PECIFICATIONS USING LLM S
+
+
+
+We develop an automated specification inference technique: _LabelSpecs_ ( _**S**_ [#] _,_ LLM _, C_ _,_ _R_ ) = _**S**_ _R_ _[C]_ [,]
+
+where _**S**_ [#] = _**S**_ [ext] _∪_ _**S**_ [int] are candidate specifications for sources and sinks. In this work, we do
+not consider sanitizer specifications, because they typically do not vary for the vulnerability classes
+that we consider. We use LLMs to infer taint specifications. Specifically, external APIs in _**S**_ [ext] can
+be classified as either source or sink, while internal APIs in _**S**_ [int] can have their formal parameters
+identified as sources. In the Appendix, we show the user prompts for inferring source and sink
+specifications from external APIs and internal function formal parameters.
+
+
+Due to the sheer number of APIs to be labeled, we insert a batch of APIs in a single prompt and
+ask the LLM to respond with JSON formatted strings. The batch size is a tunable hyper-parameter.
+We adopt few-shot (usually 3-shot) prompting strategy for labeling external APIs, while zero-shot
+is used for labeling internal APIs. Notably for internal APIs, we also include information from
+repository readme and JavaDoc documentations, if applicable. In practice, we find that this extra
+information helps LLM understand the high-level purpose and usage of the codebase, resulting in
+better labeling accuracy. At the end of this stage, we have successfully obtained _**S**_ _source_ _[C]_ [and] _**[S]**_ _sink_ _[C]_
+
+which are going to be used by the static analysis engine in the next stage.
+
+
+3.4 V ULNERABILITY D ETECTION
+
+
+Once we obtain all the source and sink specifications from the LLM, the next step is to combine it
+with a static analysis engine to detect vulnerable paths, i.e., _Unsanitized_ ~~_P_~~ _aths_ ( _V_ _s_ _, V_ _t_ ), in a given
+project. In this work, we use CodeQL (GitHub, 2024a) for this step. CodeQL represents programs
+as data flow graphs and provides a query language, akin to Datalog (Smaragdakis & Bravenboer,
+2010), to analyze such graphs. Many security vulnerabilities can be modeled using _queries_ written
+in CodeQL and can be executed against data flow graphs extracted from such programs. Given a
+data flow graph G _[P]_ of a project _P_, CWE-specific source and sink specifications, and a query for a
+given vulnerability class _C_, CodeQL returns a set of unsanitized paths in the program. Formally,
+
+
+
+_CodeQL_ (G _[P]_ _,_ _**S**_ _[C]_
+
+
+
+_source_ _[C]_ _[,]_ _**[ S]**_ _[C]_
+
+
+
+_sink_ _[C]_ _[,][ Query]_ _[C]_ [) =] _[ {][Path]_ [1] _[, . . .,][ Path]_ _[k]_ _[}][.]_
+
+
+
+CodeQL itself contains numerous specifications of third-party APIs for each vulnerability class.
+However, as we show later in our evaluation, despite having such specialized queries and extensive
+specifications, CodeQL fails to detect a majority of vulnerabilities in real-world projects. For our
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+analysis, we write a specialized CodeQL query for each vulnerability that uses our mined specifications instead of those provided by CodeQL. Details of our queries are described in the Appendix.
+
+
+3.5 T RIAGING OF A LERTS VIA C ONTEXTUAL A NALYSIS
+
+
+Inferring taint specifications only solves part of the challenge. We observe that while LLMs help
+uncover many new API specifications, sometimes they detect specifications that are not relevant
+to the vulnerability class being considered, resulting in too many predicted sources or sinks and
+consequently many spurious alerts as a result. For context, even a few hundred taint specifications may sometimes produce thousands of _Unsanitized_ ~~_P_~~ _aths_ ( _V_ _s_ _, V_ _t_ ) that a developer needs
+to triage. To reduce the developer burden, we also develop an LLM-based filtering method,
+_FilterPath_ ( _Path,_ G _,_ LLM _, C_ ) = True _|_ False that classifies a detected vulnerable path ( _Path_ ) in
+G as a true or false positive by leveraging context-based and natural language information.
+
+
+Fig. 4 presents an example prompt for contextual analysis. The prompt includes CWE information
+and code snippets for nodes along the path, with an emphasis on the source and sink. For the
+intermediate steps, we include the file names and the line of code. When the path is too long, we
+keep only a subset of nodes to limit the size of the prompt. More details and design decisions of
+this prompt are described in the Appendix. We expect the LLM to respond in JSON format with the
+final verdict as well as an explanation to the verdict. The JSON format prompts the LLM to generate
+the explanation before delivering the final verdict, as presenting the judgment after the reasoning
+process is known to yield better results. In addition, if the verdict is false, we ask the LLM to
+indicate whether the source or sink is a false positive, which helps to prune other paths and thereby
+save on the number of calls to the LLM.
+
+
+3.6 E VALUATION M ETRICS
+
+
+We evaluate the performance of IRIS and its baselines using three key metrics: number of vulnerability detected ( _#Detected_ ), average false discovery rate ( _AvgFDR_ ), and average F1 ( _AvgF1_ ). For
+evaluation, we assume that we have a dataset _D_ = _{P_ 1 _, . . ., P_ _n_ _}_ where each _P_ _i_ is a Java project, and
+known to contain at least one vulnerability. The label for a project _P_ is provided as a set of crucial
+program points **V** vul _[P]_ [=] _[{][V]_ [1] _[, . . ., V]_ _[n]_ _[}]_ [ where the vulnerable paths should pass through, indicated by]
+
+_Path_ _∩_ **V** vul _[P]_ _̸_ [=] _[ ∅]_ [.] [In practice, these are typically the patched methods that can be collected from each]
+
+vulnerability report. If at least one detected vulnerable path passes through a fixed location for the
+given vulnerability, then we consider the vulnerability detected. Let _Paths_ _[P]_ be the set of detected
+paths for each project _P_ from prior stages. The metrics are formally defined as follows:
+
+
+_̸_
+
+
+
+_̸_
+
+
+_#VulPath_ ( _P_ ) = _|{Path ∈_ _Paths_ _[P]_ _| Path_ _∩_ **V** _[P]_ _̸_
+
+
+
+_̸_
+
+
+_#VulPath_ ( _P_ ) = _|{Path ∈_ _Paths_ _| Path_ _∩_ **V** vul _[P]_ _̸_ [=] _[ ∅}|][,]_ _Rec_ ( _P_ ) = 1 _#VulPath_ ( _P_ ) _>_ 0 _,_
+
+[)]
+
+_#Detected_ ( _D_ ) = [�] _P ∈D_ _[Rec]_ [(] _[P]_ [)] _[,]_ _Prec_ ( _P_ ) = _[#VulPath]_ _[P]_ [(] _[P]_ _[,]_
+
+
+
+_̸_
+
+
+_̸_
+
+[)]
+_P ∈D_ _[Rec]_ [(] _[P]_ [)] _[,]_ _Prec_ ( _P_ ) = _[#VulPath]_ _Paths_ _[P]_ [(] _[P]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_|Paths_ _[P]_ _|_ _[,]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_AvgFDR_ ( _D_ ) = avg _P ∈D,|Paths_ _P_ _|>_ 0 1 _−_ _Prec_ ( _P_ ) _,_ _AvgF1_ ( _D_ ) = _|D|_ 1
+
+
+
+_̸_
+
+
+_̸_
+
+
+� _P ∈D_
+
+
+
+_̸_
+
+
+_̸_
+
+
+2 _·Prec_ ( _P_ ) _·Rec_ ( _P_ )
+_Prec_ ( _P_ )+ _Rec_ ( _P_ ) _[.]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+Specifically, a lower _AvgFDR_ is preferable, as it indicates a lower ratio of false positives. We note
+that _Prec_ ( _P_ ) might sometimes be undefined due to division-by-zero if the detection tool retrieves no
+path ( _|Paths_ _[P]_ _|_ = 0). Therefore, for _AvgFDR_ to be meaningful, we only consider the projects where
+at least one positive result is produced ( _|Paths_ _[P]_ _|_ _>_ 0). _AvgF1_ avoids this issue since _Rec_ ( _P_ ) = 0
+when no positive labels exist, forcing the F1 term to be zero regardless of _Prec_ ( _P_ ).
+
+
+4 CWE-B ENCH -J AVA : A D ATASET OF S ECURITY V ULNERABILITIES IN J AVA
+
+
+To evaluate our approach, we require a dataset of vulnerable versions of Java projects with several
+important characteristics: 1) Each benchmark should have relevant **vulnerability** **metadata**, such
+as the CWE ID, CVE ID, fix commit, and vulnerable project version, 2) each project in the dataset
+must be **compilable**, which is a key requirement for static analysis and data flow graph extraction,
+3) the projects must be **real-world**, which are typically more complex and hence challenging to
+analyze compared to synthetic benchmarks, and 4) finally, each vulnerability and its location (e.g.,
+method) in the project must be **validated** so that this information can be used for robust evaluation
+of vulnerability detection tools. Unfortunately, no existing dataset satisfies all these requirements.
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|1 Select Vul Classes 2 Fetch Vulnerabilities 3 Obtain Git Info<br>4C CW CrE o- -2 s2 s: VP Ca ot lh ie- T ar na jmv eee r FSns ica xnrl GG Bii tt HH iuu dbb UA aVd nEv d,i,s Co tr cy mD a p#ta lb eVa Es :e l ai Mb nitr aa r nii xe s a.i lo WS t EVa 9t li 4ss :t 2ic 1s<br>C C W W W E E E - - 7 7 9 8 9 4 : : : O C r o aS d sC s do - I m S ti t e ca t io d iI epn t sj ie nc gtion 5i O b ut a i ln C R L e CW o.E, M A iC V E N P 1k 0g 6, 5 G dH u f b VU eR rL . C, v eu cln ke sra #b Cle V v Ee :r . 4 30 N - u C Cm W E - -u 2 2 : : 1 5 2 5 0<br>- C W E - 7 8 : 1 3<br>- C W E - 7 9 : 3 1<br>- 6 u h -<br>✓s C A fin xdhy ide nk c i gn. ki go ci of f i ms xo mim n if te o s rj mav aa t ic o #o n Cd a Ve n E i d :s 2fi 6x 5ed i M M MA a AnV VuE EaN Nl lyb v u es ri pl sd e ioc nif sy Jav #a Ca Vn Ed : 149 ✓ ✓ ✓C V M …uW al nnE ue i ars a l lbc yl i a l li as ty bs i ef ni le o vd t u ic ln no edr #rr e ae Cp bc Vet le El ny :d c e o 1n d 2c e 0y P - - r A Mo vj ae g xc . . t S SS L Li O Oze C C: : : 3 70 M0K|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|**Select Vul Classes**<br>CWE-22: Path-Traversal<br>CWE-78: OS Command Injection<br>CWE-79: Cross-Site Scripting<br>CWE-94: Code Injection<br>**1**<br>**Fetch Vulnerabilities**<br>**2**<br>Obtain CVE, CWE, MAVEN Pkg,<br>GitHub URL, etc.<br>**i**<br>GitHub Advisory Database<br>#CVE: 1065<br>**Obtain Git Info**<br>**3**<br>GitHub URL, vulnerable ver.<br>and fix Ver.<br>libraries.io<br>#CVE: 430<br>**4**<br>**Cross-Validate Fixes**<br>snyk.io<br>Adding fix information and<br>fixing commits<br>#CVE: 265<br>**5**<br>**Build and Compile**<br>MAVEN build<br>Manually specify Java and<br>MAVEN versions<br>**i**<br>#CVE: 149<br>**6**<br>**Manual Checks**<br>CWE is classified correctly<br>#CVE: 120<br>✓<br>Vulnerability not in dependency<br>✓<br>Manually label vulnerable code<br>✓<br>…<br>Check if some java code is fixed<br>✓<br>Num Vuls: 120<br>- CWE-22: 55<br>- CWE-78: 13<br>- CWE-79: 31<br>- CWE-94: 21<br>Project Size:<br>- Avg. SLOC: 300K<br>- Max. SLOC: 7M<br>**Statistics**|**Select Vul Classes**<br>CWE-22: Path-Traversal<br>CWE-78: OS Command Injection<br>CWE-79: Cross-Site Scripting<br>CWE-94: Code Injection<br>**1**<br>**Fetch Vulnerabilities**<br>**2**<br>Obtain CVE, CWE, MAVEN Pkg,<br>GitHub URL, etc.<br>**i**<br>GitHub Advisory Database<br>#CVE: 1065<br>**Obtain Git Info**<br>**3**<br>GitHub URL, vulnerable ver.<br>and fix Ver.<br>libraries.io<br>#CVE: 430<br>**4**<br>**Cross-Validate Fixes**<br>snyk.io<br>Adding fix information and<br>fixing commits<br>#CVE: 265<br>**5**<br>**Build and Compile**<br>MAVEN build<br>Manually specify Java and<br>MAVEN versions<br>**i**<br>#CVE: 149<br>**6**<br>**Manual Checks**<br>CWE is classified correctly<br>#CVE: 120<br>✓<br>Vulnerability not in dependency<br>✓<br>Manually label vulnerable code<br>✓<br>…<br>Check if some java code is fixed<br>✓<br>Num Vuls: 120<br>- CWE-22: 55<br>- CWE-78: 13<br>- CWE-79: 31<br>- CWE-94: 21<br>Project Size:<br>- Avg. SLOC: 300K<br>- Max. SLOC: 7M<br>**Statistics**|**Select Vul Classes**<br>CWE-22: Path-Traversal<br>CWE-78: OS Command Injection<br>CWE-79: Cross-Site Scripting<br>CWE-94: Code Injection<br>**1**<br>**Fetch Vulnerabilities**<br>**2**<br>Obtain CVE, CWE, MAVEN Pkg,<br>GitHub URL, etc.<br>**i**<br>GitHub Advisory Database<br>#CVE: 1065<br>**Obtain Git Info**<br>**3**<br>GitHub URL, vulnerable ver.<br>and fix Ver.<br>libraries.io<br>#CVE: 430<br>**4**<br>**Cross-Validate Fixes**<br>snyk.io<br>Adding fix information and<br>fixing commits<br>#CVE: 265<br>**5**<br>**Build and Compile**<br>MAVEN build<br>Manually specify Java and<br>MAVEN versions<br>**i**<br>#CVE: 149<br>**6**<br>**Manual Checks**<br>CWE is classified correctly<br>#CVE: 120<br>✓<br>Vulnerability not in dependency<br>✓<br>Manually label vulnerable code<br>✓<br>…<br>Check if some java code is fixed<br>✓<br>Num Vuls: 120<br>- CWE-22: 55<br>- CWE-78: 13<br>- CWE-79: 31<br>- CWE-94: 21<br>Project Size:<br>- Avg. SLOC: 300K<br>- Max. SLOC: 7M<br>**Statistics**|**Select Vul Classes**<br>CWE-22: Path-Traversal<br>CWE-78: OS Command Injection<br>CWE-79: Cross-Site Scripting<br>CWE-94: Code Injection<br>**1**<br>**Fetch Vulnerabilities**<br>**2**<br>Obtain CVE, CWE, MAVEN Pkg,<br>GitHub URL, etc.<br>**i**<br>GitHub Advisory Database<br>#CVE: 1065<br>**Obtain Git Info**<br>**3**<br>GitHub URL, vulnerable ver.<br>and fix Ver.<br>libraries.io<br>#CVE: 430<br>**4**<br>**Cross-Validate Fixes**<br>snyk.io<br>Adding fix information and<br>fixing commits<br>#CVE: 265<br>**5**<br>**Build and Compile**<br>MAVEN build<br>Manually specify Java and<br>MAVEN versions<br>**i**<br>#CVE: 149<br>**6**<br>**Manual Checks**<br>CWE is classified correctly<br>#CVE: 120<br>✓<br>Vulnerability not in dependency<br>✓<br>Manually label vulnerable code<br>✓<br>…<br>Check if some java code is fixed<br>✓<br>Num Vuls: 120<br>- CWE-22: 55<br>- CWE-78: 13<br>- CWE-79: 31<br>- CWE-94: 21<br>Project Size:<br>- Avg. SLOC: 300K<br>- Max. SLOC: 7M<br>**Statistics**|Num Vuls: 120<br>- CWE-22: 55<br>- CWE-78: 13<br>- CWE-79: 31<br>- CWE-94: 21<br>Project Size:<br>- Avg. SLOC: 300K<br>- Max. SLOC: 7M<br>**Statistics**|
+||||||
+|**4**<br>**Cross-Validate Fixes**<br>snyk.io<br>Adding fix information and<br>fixing commits<br>#CVE: 265<br>Check if some java code is fixed<br>✓|**4**<br>**Cross-Validate Fixes**<br>snyk.io<br>Adding fix information and<br>fixing commits<br>#CVE: 265<br>Check if some java code is fixed<br>✓|**5**<br>**Build and Compile**<br>MAVEN build<br>Manually specify Java and<br>MAVEN versions<br>**i**<br>#CVE: 149|**5**<br>**Build and Compile**<br>MAVEN build<br>Manually specify Java and<br>MAVEN versions<br>**i**<br>#CVE: 149|**5**<br>**Build and Compile**<br>MAVEN build<br>Manually specify Java and<br>MAVEN versions<br>**i**<br>#CVE: 149|
+|**4**<br>**Cross-Validate Fixes**<br>snyk.io<br>Adding fix information and<br>fixing commits<br>#CVE: 265<br>Check if some java code is fixed<br>✓|||||
+
+
+
+Figure 5: Steps for curating CWE-Bench-Java, and dataset statistics.
+
+
+To address these requirements, we curate our own datase t of v ulnerabilities. For this paper, we
+focus only on vulnerabilities in Java libraries that are availabl e via the widely used Maven package
+manager. We choose Java because it is commonly used to develop server-side, Android, and web
+applications, which are prone to security risks. Further, due to Java’s long history, there are many
+existing CVEs in numerous Java projects that are available for analysis. We initially use the GitHub
+Advisory database (GitHub, 2024b;c) to obtain such vulnerabilities, and further filter it with crossvalidated information from multiple sources, including manual verification. Fig. 5 illustrates the
+complete set of steps for curating CWE-Bench-Java.
+
+
+As shown in the statistics (Fig. 5), the sheer size of these projects make them challenging to ana
+2.15.3 and its built-in Security queries specifically designed for each CWE. Other baselines
+included are Facebook Infer (FB Infer), SpotBugs (Lavazza et al., 2020), and Snyk (Snyk.io). We
+expand further on the other experimental setups in the Appendix.
+
+
+5.2 RQ1: E FFECTIVENESS OF IRIS ON D ETECTING E XISTING V ULNERABILITIES
+
+
+The results in Table 1 highlight IRIS’s superior performance compared to CodeQL. Specifically,
+IRIS, when paired with GPT-4, identifies 55 vulnerabilities—28 more than CodeQL. While GPT-4
+shows the highest efficacy, smaller, specialized LLMs like DeepSeekCoder 7B still detect 52 vulnerabilities, suggesting that our approach can effectively leverage smaller-scale models, enhancing
+accessibility. Notably, this increase in detected vulnerabilities does not compromise precision, as
+evidenced by IRIS’s lower average false discovery rate (FDR) with GPT-4 compared to CodeQL.
+Moreover, IRIS improves average F1 by 0.1, reflecting a better balance between precision and recall. We note that the reported average FDR is a coarse measure as our metrics may consider a true
+(but unknown) vulnerability found by IRIS as a false positive. Hence, the reported FDR is an upper
+bound. To get a better sense of detection accuracy, we manually analyzed 50 random alarms reported
+by IRIS (using GPT-4) and found that 27/50 alarms exhibit potential attack surfaces, _yielding a more_
+_refined estimated false discovery rate of 46%._ Hence, IRIS will likely be more effective in practice.
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 1: Overall performance comparison of CodeQL vs IRIS on Detection Rate ( _↑_ ), Average FDR
+( _↓_ ), and Average F1 ( _↑_ ). We present results of IRIS with LLMs including GPT-4 and GPT-3.5, L3
+8B and 70B, Q2.5C 32B, G2 27B, and DSC 7B.
+
+
+**Method** **#Detected** (/120) **Detection Rate** (%) **Avg FDR** (%) **Avg F1 Score**
+
+
+CodeQL 27 22 _._ 50 90 _._ 03 0 _._ 076
+
+
+
+**IRIS** +
+
+
+
+GPT-4 **55** ( _↑_ 28) **45** _._ **83** ( _↑_ 23 _._ 33) **84** _._ **82** ( _↓_ 5 _._ 21) **0** _._ **177** ( _↑_ 0 _._ 101)
+GPT-3.5 47 ( _↑_ 20) 39 _._ 17 ( _↑_ 16 _._ 67) 90 _._ 42 ( _↑_ 0 _._ 39) 0 _._ 096 ( _↑_ 0 _._ 020)
+L3 8B 41 ( _↑_ 14) 34 _._ 17 ( _↑_ 11 _._ 67) 95 _._ 55 ( _↑_ 5 _._ 52) 0 _._ 058 ( _↓_ 0 _._ 018)
+L3 70B 54 ( _↑_ 27) 45 _._ 00 ( _↑_ 22 _._ 50) 90 _._ 96 ( _↑_ 0 _._ 93) 0 _._ 113 ( _↑_ 0 _._ 037)
+Q2.5C 32B 47 ( _↑_ 20) 39 _._ 17 ( _↑_ 16 _._ 67) 92 _._ 38 ( _↑_ 2 _._ 35) 0 _._ 097 ( _↑_ 0 _._ 021)
+G2 27B 45 ( _↑_ 18) 37 _._ 50 ( _↑_ 15 _._ 00) 91 _._ 23 ( _↑_ 1 _._ 20) 0 _._ 100 ( _↑_ 0 _._ 024)
+DSC 7B 52 ( _↑_ 25) 43 _._ 33 ( _↑_ 20 _._ 83) 95 _._ 40 ( _↑_ 5 _._ 37) 0 _._ 062 ( _↓_ 0 _._ 014)
+
+
+
+Table 2 presents a detailed breakdown of detected vulnerabilities, comparing IRIS against various
+baselines. With the exception of IRIS using Llama-3 8B, which underperforms in detecting CWE-22
+vulnerabilities, IRIS consistently outperforms all other baselines. Notably, CWE-78 (OS Command
+Injection) remains particularly challenging for all LLMs. Our manual investigation revealed that the
+vulnerability patterns in CWE-78 are highly intricate, often involving OS command injections via
+gadget-chains (Cao et al., 2023) or external side effects, such as file writes, which are difficult to
+track using static analysis. This highlights the inherent limitations of static analysis, as opposed to
+dynamic approaches—an area that we leave for future work.
+
+
+5.3 RQ2: P REVIOUSLY U NKNOWN V ULNERABILITIES BY IRIS
+
+
+We applied IRIS with GPT-4 to the latest versions of 30 Java projects. Among the 16 inspected
+projects where IRIS raised at least one alert, we identified 4 vulnerabilities, including 3 instances of
+path injection (CWE-22) and one case of code-injection (CWE-94). To ensure that these vulnerabilities were indeed uncovered due to IRIS’s integration with LLMs, we verified that CodeQL alone
+did not detect them. We highlight one such vulnerability in Fig. 8. CodeQL was unable to detect
+this issue due to a missing source specification, while GPT-4 successfully flagged the API endpoint
+restoreFromCheckpoint as a potential entry point for attack.
+
+
+5.4 RQ3: Q UALITY OF LLM-I NFERRED T AINT S PECIFICATIONS
+
+
+The LLM-inferred taint specifications are fundamental to IRIS’s effectiveness. To assess the quality
+of these specifications, we conducted two experiments. First, we used CodeQL’s taint specifications as a benchmark to estimate the recall of both source and sink specifications inferred by LLMs
+(Fig. 6). However, since CodeQL offers a limited set of specifications, we also needed to assess
+the quality of inferred specifications outside of its known coverage. To this end, we manually analyzed 960 randomly selected samples of LLM-inferred source and sink labels (30 per combination
+of CWE and LLM) and estimated the overall precision of the specifications (Fig. 7).
+
+
+**LLM-inferred** **sinks** **can** **replace** **CodeQL** **sinks.** Overall, LLMs demonstrated high recall when
+tested against CodeQL’s sink specifications (Fig. 6), with GPT-4 scoring the highest (87 _._ 11%).
+
+
+Table 2: Per-CWE statistics of number of vulnerabilities detected ( _#Detected_ ) by baselines and IRIS.
+The compared baselines are CodeQL (QL), Facebook Infer (Infer), Spotbugs (SB), and Snyk. The
+values in parentheses show the differences of detection by IRIS against CodeQL.
+
+|Baselines IRIS with<br>CWE #Vuls<br>QL Infer SB Snyk GPT -4 GPT -3 .5 L3 8B L3 70B DSC 7B|Baselines|IRISwith|
+|---|---|---|
+|**CWE**<br>**#Vuls**<br>**Baselines**<br>**IRIS** with<br>**QL**<br>**Infer**<br>**SB**<br>**Snyk**<br>**GPT-4**<br>**GPT-3.5**<br>**L3 8B**<br>**L3 70B**<br>**DSC 7B**|**QL**<br>**Infer**<br>**SB**<br>**Snyk**|**GPT-4**<br>**GPT-3.5**<br>**L3 8B**<br>**L3 70B**<br>**DSC 7B**|
+
+
+
+CWE-22 55 22 0 2 21 **31** ( _↑_ 9) 25 ( _↑_ 3) 19 ( _↓_ 3) 29 ( _↑_ 7) 25 ( _↑_ 3)
+CWE-78 13 1 0 1 1 **3** ( _↑_ 2) 1 (= 0) 2 ( _↑_ 1) 2 ( _↑_ 1) **3** ( _↑_ 2)
+CWE-79 31 4 0 1 1 13 ( _↑_ 9) 13 ( _↑_ 9) 9 ( _↑_ 9) **14** ( _↑_ 10) **14** ( _↑_ 10)
+CWE-94 21 0 0 0 0 8 ( _↑_ 8) 8 ( _↑_ 8) **11** ( _↑_ 11) 9 ( _↑_ 9) 10 ( _↑_ 10)
+
+
+**All** 120 27 0 4 23 **55** ( _↑_ 28) 47 ( _↑_ 20) 41 ( _↑_ 14) 54 ( _↑_ 27) 52 ( _↑_ 25)
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+Figure 6: Recall of LLM-inferred taint specifications against CodeQL’s taint specifications.
+
+
+
+Figure 7: Estimated precision of LLM-inferred
+specifications on randomly sampled labels.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 8: A previously unknown vulnerability found in alluxio 2.9.4. The snippets are slightly modified for presentation purpose. A user with database restoration permission may supply a database
+checkpoint Zip file with malicious entry name. When unzipped, the entry may be written to an arbitrary directory, causing a Zip-Slip vulnerability (CWE-022) that could corrupt the hosting server.
+
+
+While the recall for source specifications was generally lower, we found that CodeQL tends to overapproximate its source specifications to compensate for a low detection rate. On the other hand,
+GPT-4 achieved high precision (over 70%) in manual evaluations (Fig. 7), aligning with the lower
+false discovery rate previously reported in Table 1. For other LLMs, the combination of high recall
+
+drastic reduction in overall recall.
+
+
+**Performance** **gain** **of** **contextual** **analysis** **depends** **on** **LLM’s** **reasoning** **capability.** As shown
+in Fig. 9, contextual analysis is highly necessary for the precision and F1 score improvements.
+However, only GPT-4, GPT-3.5, and Llama-3 70B see a positive impact after contextual analysis,
+while the smaller models see negative. The false positive reduction of contextual analysis is the
+most effective when the LLM possesses decent reasoning capability. Indeed, smaller models are
+more likely to respond with “vulnerable” than larger models.
+
+
+6 R ELATED W ORK
+
+
+**Learning-based approaches for vulnerability detection.** Numerous prior techniques incorporate
+deep learning for detecting vulnerabilities. This includes Graph Neural Network based models such
+as Zhou et al. (2019); Chakraborty et al. (2020); Dinella et al. (2020); Hin et al. (2022); Li et al.
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 3: Ablation on LLM inferred source
+and sink specifications (CodeQL (QL) versus
+GPT-4), evaluated using the _#Detected_ metrics. When replacing either source or sink
+with CodeQL specs, we see significantly less
+vulnerabilities detected.
+
+
+**CWE** **22** **78** **79** **94** **Total**
+
+
+Src QL + Snk QL 22 1 4 0 27 ( _↓_ 28)
+Src GPT4 + Snk QL 28 3 5 0 36 ( _↓_ 19)
+Src QL + Snk GPT4 10 1 9 4 24 ( _↓_ 31)
+
+Figure 9: Improvements of Avg. Precision and
+Src GPT4 + Snk GPT4 31 3 13 8 55 Avg. F1 after contextual analysis.
+
+
+(2021a); LSTM-based models such as Li et al. (2020; 2021b); and fine-tuning of Transformerbased models such as Fu & Tantithamthavorn (2022); Steenhoek et al. (2023); Cheng et al. (2022).
+These approaches focus on method-level detection of vulnerabilities and provide only a binary label
+classifying a method as vulnerable or not. In contrast, IRIS performs whole-project analysis and
+provides a distinct code path from a source to a sink and can be tailored for detecting different CWEs.
+More recently, multiple studies demonstrated that LLMs are not effective at detecting vulnerabilities
+in real-world code (Steenhoek et al., 2024; Ding et al., 2024; Khare et al., 2023). While these studies
+only focused on method-level vulnerability detection, it reinforces our motivation that detecting
+vulnerabilities requires whole-project reasoning, which LLMs currently cannot do alone.
+
+
+**Static** **analysis** **tools.** Apart from CodeQL (Avgustinov et al., 2016), other static analysis tools
+(CPPCheck; Semgrep, 2023; FlawFinder; FB Infer; Code Checker) also include analyses for vulnerability detection. More general query engines (Scholz et al., 2016; Li et al., 2023b) have also
+been applied to find program bugs. But these tools are not as feature-rich and effective as CodeQL (Li et al., 2023a; Lipp et al., 2022). Recently, proprietary tools such as Snyk (Snyk.io) and
+SonarQube (SonarQube) are also gaining in popularity, although sharing the same fundamental limitations of missing specifications and false positives, which IRIS improves upon. We envision our
+technique to benefit all such tools. Works such as MERLIN (Livshits et al., 2009), Seldon (Chibotaru
+et al., 2019) and InspectJS (Dutta et al., 2022) tackle the problem of specification inference through
+probabilistic modeling. Specifically, like IRIS, InspectJS also augments CodeQL with specifications
+inferred using machine learning. However, InspectJS relies on the quality of seed specifications and
+requires expensive analysis of each third-party library, which IRIS does not—making it more scalable. Future work could explore incorporating probability estimates for specifications.
+
+
+**LLM-based approaches for software engineering.** Researchers are increasingly combining LLMs
+with program reasoning tools for challenging tasks such as fuzzing (Lemieux et al., 2023; Xia et al.,
+2024), program repair (Xia et al., 2023; Joshi et al., 2023; Xia & Zhang, 2022), and fault localization (Yang et al., 2023). While we are on a similar direction as (Li et al., 2024; Wang et al.,
+2024), to our knowledge, our work is among the first to combine LLMs with static analysis to detect
+application-level security vulnerabilities via whole-project analysis.
+
+
+7 C ONCLUSION AND L IMITATIONS
+
+
+We presented IRIS, a novel neuro-symbolic approach that combines LLMs with static analysis for
+vulnerability detection. We curate a dataset, CWE-Bench-Java, containing 120 security vulnerabilities across four classes in real-world projects. Our results show that systematically combining
+LLMs with static analysis significantly improves upon traditional static analysis alone in terms of
+both detected bugs and the alleviation of developer burden.
+
+
+**Limitations.** There are still many vulnerabilities that IRIS cannot detect. Future approaches may
+explore a tighter integration of these two tools to improve performance. In addition, IRIS makes
+numerous calls to LLMs for specification inference and filtering false positives, increasing the potential cost of analysis. While our results on Java are promising, it is unknown if IRIS will perform
+well on other languages. Moreover, there is still a gap between the IRIS generated report and the
+report that the developers would like to see. We plan to explore this further in future work.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGMENTS
+
+
+We thank the anonymous reviewers for their valuable feedback and suggestions that helped improve
+this work. We also thank Claire Wang for helping with open-sourcing the project. This research was
+supported by NSF award CCF 2313010.
+
+
+R EFERENCES
+
+
+Pavel Avgustinov, Oege de Moor, Michael Peyton Jones, and Max Sch¨afer. QL: Object-oriented
+
+queries on relational data. In _European Conference on Object-Oriented Programming_, 2016.
+
+
+Sicong Cao, Xiaobing Sun, Xiaoxue Wu, Lili Bo, Bin Li, Rongxin Wu, Wei Liu, Biao He,
+
+Yu Ouyang, and Jiajia Li. Improving Java deserialization gadget chain mining via overridingguided object generation. In _International Conference on Software Engineering_, 2023.
+
+
+Saikat Chakraborty, Rahul Krishna, Yangruibo Ding, and Baishakhi Ray. Deep learning based
+vulnerability detection: Are we there yet? _IEEE_ _Transactions_ _on_ _Software_ _Engineering_, 48:
+3280–3296, 2020.
+
+
+Checker Framework, 2024. [https://checkerframework.org/.](https://checkerframework.org/)
+
+
+Xiao Cheng, Guanqin Zhang, Haoyu Wang, and Yulei Sui. Path-sensitive code embedding via
+contrastive learning for software vulnerability detection. In _International Symposium on Software_
+_Testing and Analysis_, 2022.
+
+
+Victor Chibotaru, Benjamin Bichsel, Veselin Raychev, and Martin Vechev. Scalable taint specifica
+tion inference with big code. In _Conference on Programming Language Design and Implementa-_
+_tion_, 2019.
+
+
+Code Checker, 2023. [https://github.com/Ericsson/codechecker.](https://github.com/Ericsson/codechecker)
+
+
+CPPCheck, 2023. [https://cppcheck.sourceforge.io/.](https://cppcheck.sourceforge.io/)
+
+
+CVE Trends, 2024. [https://www.cvedetails.com.](https://www.cvedetails.com)
+
+
+Elizabeth Dinella, Hanjun Dai, Ziyang Li, Mayur Naik, Le Song, and Ke Wang. Hoppity: Learn
+ing graph transformations to detect and fix bugs in programs. In _International_ _Conference_ _on_
+_Learning Representations_, 2020.
+
+
+Yangruibo Ding, Yanjun Fu, Omniyyah Ibrahim, Chawin Sitawarin, Xinyun Chen, Basel Alomair,
+
+David Wagner, Baishakhi Ray, and Yizheng Chen. Vulnerability detection with code language
+models: How far are we? _arXiv preprint arXiv:2403.18624_, 2024.
+
+
+Saikat Dutta, Diego Garbervetsky, Shuvendu K Lahiri, and Max Sch¨afer. Inspectjs: Leveraging
+
+code similarity and user-feedback for effective taint specification inference for Javascript. In
+_International_ _Conference_ _on_ _Software_ _Engineering:_ _Software_ _Engineering_ _in_ _Practice_ _(SEIP)_
+_Track_, 2022.
+
+
+FB Infer, 2023. [https://fbinfer.com/.](https://fbinfer.com/)
+
+
+FlawFinder, 2023. [https://dwheeler.com/flawfinder.](https://dwheeler.com/flawfinder)
+
+
+Michael Fu and Chakkrit Tantithamthavorn. LineVul: A transformer-based line-level vulnerability
+
+prediction. In _International Conference on Mining Software Repositories_, 2022.
+
+
+GitHub. Codeql, 2024a. [https://codeql.github.com.](https://codeql.github.com)
+
+
+GitHub. Github advisory database, 2024b. [https://github.com/advisories.](https://github.com/advisories)
+
+
+GitHub. Github security advisories, 2024c. [https://github.com/github/](https://github.com/github/advisory-database)
+[advisory-database.](https://github.com/github/advisory-database)
+
+
+Quinn Hanam, Lin Tan, Reid Holmes, and Patrick Lam. Finding patterns in static analysis alerts:
+
+improving actionable alert ranking. In _International Conference on Mining Software Repositories_,
+2014.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Jingxuan He and Martin Vechev. Large language models for code: Security hardening and adver
+sarial testing. In _Conference on Computer and Communications Security_, 2023.
+
+
+Sarah Heckman and Laurie Williams. A model building process for identifying actionable static
+
+analysis alerts. In _International_ _Conference_ _on_ _Software_ _Testing,_ _Verification_ _and_ _Validation_,
+2009.
+
+
+David Hin, Andrey Kan, Huaming Chen, and Muhammad Ali Babar. Linevd: Statement-level vul
+nerability detection using graph neural networks. In _International Conference on Mining Software_
+_Repositories_, 2022.
+
+
+Carlos E Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir Press, and Karthik
+
+Narasimhan. SWE-Bench: Can language models resolve real-world github issues? _arXiv preprint_
+_arXiv:2310.06770_, 2023.
+
+
+Brittany Johnson, Yoonki Song, Emerson Murphy-Hill, and Robert Bowdidge. Why don’t soft
+ware developers use static analysis tools to find bugs? In _International Conference on Software_
+_Engineering_, 2013.
+
+
+Harshit Joshi, Jos´e Cambronero Sanchez, Sumit Gulwani, Vu Le, Gust Verbruggen, and Ivan
+
+Radiˇcek. Repair is nearly generation: Multilingual program repair with LLMs. In _AAAI_ _Con-_
+_ference on Artificial Intelligence_, 2023.
+
+
+Yungbum Jung, Jaehwang Kim, Jaeho Shin, and Kwangkeun Yi. Taming false alarms from a
+domain-unaware C analyzer by a Bayesian statistical post analysis. In _International Static Anal-_
+_ysis Symposium_, 2005.
+
+
+Hong Jin Kang, Khai Loong Aw, and David Lo. Detecting false alarms from automatic static analysis
+
+tools: How far are we? In _International Conference on Software Engineering_, 2022.
+
+
+Avishree Khare, Saikat Dutta, Ziyang Li, Alaia Solko-Breslin, Rajeev Alur, and Mayur Naik. Un
+derstanding the effectiveness of large language models in detecting security vulnerabilities. _arXiv_
+_preprint arXiv:2311.16169_, 2023.
+
+
+Luigi Lavazza, Davide Tosi, and Sandro Morasca. An empirical study on the persistence of spot
+bugs issues in open-source software evolution. In _Quality_ _of_ _Information_ _and_ _Communications_
+_Technology_, 2020.
+
+
+Caroline Lemieux, Jeevana Priya Inala, Shuvendu K Lahiri, and Siddhartha Sen. CODAMOSA:
+
+Escaping coverage plateaus in test generation with pre-trained large language models. In _Interna-_
+_tional Conference on Software Engineering_, 2023.
+
+
+Haonan Li, Yu Hao, Yizhuo Zhai, and Zhiyun Qian. Enhancing static analysis for practical bug
+
+detection: An llm-integrated approach. In _International_ _Conference_ _on_ _Object-Oriented_ _Pro-_
+_gramming, Systems, Languages, and Applications_, 2024.
+
+
+Kaixuan Li, Sen Chen, Lingling Fan, Ruitao Feng, Han Liu, Chengwei Liu, Yang Liu, and Yixiang
+
+Chen. Comparison and evaluation on static application security testing (SAST) tools for Java. In
+_Joint Meeting on European Software Engineering Conference and Symposium on the Foundations_
+_of Software Engineering_, 2023a.
+
+
+Yi Li, Shaohua Wang, and Tien Nhut Nguyen. Vulnerability detection with fine-grained interpre
+tations. In _Joint Meeting on European Software Engineering Conference and Symposium on the_
+_Foundations of Software Engineering_, 2021a.
+
+
+Zhen Li, Deqing Zou, Shouhuai Xu, Hai Jin, Yawei Zhu, Zhaoxuan Chen, Sujuan Wang, and Jialai
+
+Wang. Sysevr: A framework for using deep learning to detect software vulnerabilities. _IEEE_
+_Transactions on Dependable and Secure Computing_, 19:2244–2258, 2021b.
+
+
+Zhuguo Li, Deqing Zou, Shouhuai Xu, Zhaoxuan Chen, Yawei Zhu, and Hai Jin. VulDeeLocator: A
+
+deep learning-based fine-grained vulnerability detector. _IEEE_ _Transactions_ _on_ _Dependable_ _and_
+_Secure Computing_, 19:2821–2837, 2020.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Ziyang Li, Jiani Huang, and Mayur Naik. Scallop: A language for neurosymbolic programming. In
+
+_Conference on Programming Language Design and Implementation_, 2023b.
+
+
+Stephan Lipp, Sebastian Banescu, and Alexander Pretschner. An empirical study on the effectiveness
+
+of static C code analyzers for vulnerability detection. In _International_ _Symposium_ _on_ _Software_
+_Testing and Analysis_, 2022.
+
+
+Benjamin Livshits, Aditya V. Nori, Sriram K Rajamani, and Anindya Banerjee. Merlin: Specifica
+tion inference for explicit information flow problems. In _Conference on Programming Language_
+_Design and Implementation_, 2009.
+
+
+Rangeet Pan, Ali Reza Ibrahimzada, Rahul Krishna, Divya Sankar, Lambert Pouguem Wassi,
+
+Michele Merler, Boris Sobolev, Raju Pavuluri, Saurabh Sinha, and Reyhaneh Jabbarvand. Lost
+in translation: A study of bugs introduced by large language models while translating code. In
+_International Conference on Software Engineering_, 2024.
+
+
+Bernhard Scholz, Herbert Jordan, Pavle Suboti´c, and Till Westmann. On fast large-scale program
+
+analysis in Datalog. In _International Conference on Compiler Construction_, 2016.
+
+
+Semgrep. The Semgrep platform. [https://semgrep.dev/, 2023.](https://semgrep.dev/)
+
+
+Yannis Smaragdakis and Martin Bravenboer. Using Datalog for fast and easy program analysis. In
+
+_International Datalog 2.0 Workshop_, 2010.
+
+
+Snyk.io, 2024. [https://snyk.io.](https://snyk.io)
+
+
+SonarQube, 2024. [https://www.sonarsource.com/products/sonarqube.](https://www.sonarsource.com/products/sonarqube)
+
+
+Benjamin Steenhoek, Hongyang Gao, and Wei Le. Dataflow analysis-inspired deep learning for
+
+efficient vulnerability detection. _arXiv preprint arXiv:2212.08108_, 2023.
+
+
+Benjamin Steenhoek, Md Mahbubur Rahman, Monoshi Kumar Roy, Mirza Sanjida Alam, Earl T
+
+Barr, and Wei Le. A comprehensive study of the capabilities of large language models for vulnerability detection. _arXiv preprint arXiv:2403.17218_, 2024.
+
+
+Chengpeng Wang, Wuqi Zhang, Zian Su, Xiangzhe Xu, Xiaoheng Xie, and Xiangyu Zhang.
+
+LLMDFA: Analyzing dataflow in code with large language models. In _Neural Information Pro-_
+_cessing Systems_, 2024.
+
+
+Chunqiu Steven Xia and Lingming Zhang. Less training, more repairing please: revisiting auto
+mated program repair via zero-shot learning. In _Joint Meeting on European Software Engineering_
+_Conference and Symposium on the Foundations of Software Engineering_, 2022.
+
+
+Chunqiu Steven Xia, Yuxiang Wei, and Lingming Zhang. Automated program repair in the era of
+
+large pre-trained language models. In _International Conference on Software Engineering_, 2023.
+
+
+Chunqiu Steven Xia, Matteo Paltenghi, Jia Le Tian, Michael Pradel, and Lingming Zhang. Fuzz4all:
+
+Universal fuzzing with large language models. In _International Conference on Software Engineer-_
+_ing_, 2024.
+
+
+Aidan ZH Yang, Ruben Martins, Claire Le Goues, and Vincent J Hellendoorn. Large language
+
+models for test-free fault localization. _arXiv preprint arXiv:2310.01726_, 2023.
+
+
+Yaqin Zhou, Shangqing Liu, J. Siow, Xiaoning Du, and Yang Liu. Devign: Effective vulnerability
+
+identification by learning comprehensive program semantics via graph neural networks. In _Neural_
+_Information Processing Systems_, 2019.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+A I MPLEMENTATION D ETAILS OF IRIS
+
+
+A.1 S ELECTING C ANDIDATE S PECIFICATIONS
+
+
+While extracting external APIs, we filter out commonly-used Java libraries that are unlikely to contain any potential sources or sinks. Such libraries include testing libraries like JUnit and Hamcrest
+or mocking libraries like Mockito. While we filter out methods that are defined in the project, we
+specifically allow methods that are inherited from an external class or interface. An example is the
+getResource method of the generic class Class in java.lang package, which takes a path
+as a string and accesses a file in the module. Many projects commonly inherit this class and use
+this method. If the input path is unchecked, it may lead to a Path-Traversal vulnerability if the path
+accesses resources outside the given module. Hence, detecting such API usages is crucial.
+
+
+Taint sources are typically values returned by methods that obtain inputs from external sources,
+such as response of an HTTP request or a command line argument. Hence, we select external
+APIs that have a “non-void” return type as candidate sources. Another type of taint sources are
+commonly seen in Java libraries. When used by downstream libraries, tainted information maybe
+passed into the library through function calls. Therefore, we also collect the formal parameters for
+public internal function as source candidates. Due to the excessive amount of such candidates, we
+pose a further constraint that the public internal function must be directly invoked by a unit test case
+within the same repository. Here, the test cases are identified by checking whether the residing file
+path has src/test within it.
+
+
+On the other hand, taint sinks are typically arguments to an external API. This involves _explicit_ arguments, such as the command argument passed to Runtime.exec(String command) method,
+and _implicit_ this argument to non-static functions, such as the file variable in the function call
+file.delete(). This is the only type of sink that we consider within IRIS.
+
+
+We note that this is not the entire story as there might be other kinds of sources and
+sinks. Other types of source candidates include the formal parameter of protected but overridden internal functions (the req parameter in protected HTTPServeletResponse
+doGet(HTTPServeletRequest req)), arguments to an impure external function (the
+buffer argument to void read(byte[] buffer, int size)), etc. Sink candidates include the return value of public facing functions, thrown exceptions, and even static methods without
+any parameter (System.exit()). Due to the complexity, we do not tackle such kind of sources
+of sinks in this work. However, we plan to explore further in future work.
+
+
+A.2 LLM P ROMPTS FOR S PECIFICATION I NFERENCE
+
+
+There are two prompts that we use to query LLM for specification inference. The first one is used
+to label external APIs as either sources or sinks, illustrated in Listing 1. At a high level, this is a
+classification task that classifies each API into one of _{Source, Sink, Taint-Propagator, None}_ . As
+shown in the listing, the system prompt involves general instruction about the task and the expected
+output format, which is JSON. In the user prompt, we give the description of CWE, since the source
+and sink specifications of external APIs are dependent on the CWE. We additionally give few-shot
+examples that cover both sources and sinks for the given CWE. At the end, we list out a batch of
+methods akin to the format of CSV. Notably for sink specifications, we expect the LLM to give
+extra information about which exact argument to be considered as the sink. This include explicit
+arguments as well as the implicit this argument. We also note that while taint-propagators are
+included in the prompt, we do not actually use it in the subsequent stages of IRIS. Primarily, the
+notion of taint-propagator is to help LLMs differentiate between sinks and summary models, which
+are sometimes mistakened as sinks. In general, we find the prompt to serve the purpose well.
+
+
+The second prompt, depicted in Listing 2, is used to label the formal parameters of internal APIs as
+sources. Since we are analyzing internal API, the information such as project README and function
+documentations are commonly available. The goal is to find whether this internal API might be
+invoked by a downstream library with a malicious input passed to this formal parameter. This
+information is not CWE specific, hence no CWE information is included in this prompt.
+
+
+We hypothesize that since LLMs are pre-trained on internet-scale data, they have knowledge about
+the behavior of widely used libraries and their APIs. Hence, it is natural to ask whether LLMs can be
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+2
+
+
+
+
+
+9
+
+
+11
+
+
+12
+
+
+14
+
+
+17
+
+
+21
+
+
+Listing 1: LLM prompt for labelling external APIs as sources or sinks.
+
+
+used to identify APIs that are relevant as sources or sinks for any vulnerability class. If successful,
+LLMs can alleviate manual effort, and drastically improve the effectiveness of static analysis tools.
+
+
+A.3 D ESIGN D ECISIONS OF LLM P ROMPTS
+
+
+Here are some reasoning behind the design decisions for the LLM prompts:
+
+
+1. **Few-shot for labeling external API** : Since the LLM is tasked with labeling source, sink,
+and taint-propagator APIs, we provide one example for each category, along with a negative
+example of an API that does not fall into any of these categories. We typically select
+examples from the Java standard libraries because they are widely used and their labels are
+readily available.
+
+
+2. **Zero-shot for labeling internal API** : As labels for internal APIs are not available, we rely
+on the zero-shot capabilities of the language model. To mitigate potential performance
+loss, we include additional information, such as documentation associated with important
+internal APIs.
+
+
+3. _±_ 5 **lines** **surrounding** **the** **source** **and** **sink** **location** **during** **contextual** **analysis** : We
+chose _±_ 5 lines as a balanced approach to provide sufficient context while managing performance and cost. While technically possible to use a larger window, we observed that
+excessive context can overwhelm the language model, leading to reduced accuracy. Addi
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+2
+
+
+
+
+
+8
+
+
+10
+
+
+11
+
+
+13
+
+
+15
+
+
+17
+
+
+Listing 2: LLM prompt for labeling formal parameters of internal APIs as sources.
+
+
+tionally, a larger context increases computational costs significantly, particularly given the
+large number of candidate APIs and paths that must be queried.
+
+4. **Selecting subset of nodes in the alarm path during contextual analysis** : We use a hyperparameter _S_ to control the number of intermediate steps included in the prompt. For
+paths with more than _S_ intermediate steps, we divide the path into _S_ equal segments and
+select one step from each. This selection prioritizes function calls, as they may indicate
+sanitizations. If no function call is present, a node is randomly selected from the segment.
+In our experiments, we observe that setting _S_ to 10 provides a good balance between the
+cost and accuracy so that the prompt contains enough context and would not be too long.
+
+
+A.4 C ODE QL Q UERIES FOR S TATIC A NALYSIS
+
+
+Listing 3 presents our CodeQL query for Path-Traversal vulnerabilities (CWE 22). Lines 1029 describe a taint analysis configuration that describes which nodes in the data flow graph
+should be considered as sources or sinks. Here, Line 12 specifies our custom predicate
+isLLMDetectedSource that checks whether the method called is taint source based on our
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+1 import java
+
+2 // other imports ...
+
+3 import MySources
+
+4 import MySinks
+
+
+5
+
+
+6 /**
+
+7 - [A] [taint-tracking] [configuration] [for] [tracking] [flow] [from] [remote] [sources]
+
+to the
+
+
+8 - [creation] [of] [a] [path.]
+
+9 - [/]
+
+
+10 module MyTaintedPathConfig implements DataFlow::ConfigSig {
+
+11 predicate isSource(DataFlow::Node source) {
+
+12 isLLMDetectedSource(source)
+
+
+13 }
+
+
+14
+
+
+15 predicate isSink(DataFlow::Node sink) {
+
+16 isLLMDetectedSink(sink)
+
+
+17 }
+
+
+18
+
+
+19 predicate isBarrier(DataFlow::Node sanitizer) {
+
+20 sanitizer.getType() instanceof BoxedType or
+
+21 sanitizer.getType() instanceof PrimitiveType or
+
+22 sanitizer.getType() instanceof NumberType or
+
+23 sanitizer instanceof PathInjectionSanitizer
+
+24 }
+
+
+25
+
+
+26 predicate isAdditionalFlowStep(DataFlow::Node n1, DataFlow::Node n2) {
+
+27 isLLMDetectedStep(n1, n2)
+
+28 }
+
+
+29 }
+
+
+30
+
+
+31 /** Tracks flow from remote sources to the creation of a path. */
+
+32 module MyTaintedPathFlow = TaintTracking::Global<MyTaintedPathConfig>;
+
+
+33
+
+
+34 from MyTaintedPathFlow::PathNode source, MyTaintedPathFlow::PathNode sink
+
+35 where MyTaintedPathFlow::flowPath(source, sink)
+
+
+36 select
+
+
+37 getReportingNode(sink.getNode()),
+
+
+38 source,
+
+39 sink,
+
+40 "This path depends on a $@.",
+
+41 source.getNode(),
+
+42 sourceType(source.getNode())
+
+
+Listing 3: CodeQL script for detecting vulnerabilities for Path-Traversal (CWE 22).
+
+
+specifications. Similarly, our predicates isLLMDetectedSink checks whether the node is a taint
+sink based on our specifications. Line 16 checks if a method call or method argument node is a taint
+sink based on our specifications. We generate the source and sink specifications as predicates in QL
+file as shown in Listings 4 and 5 respectively. Given a taint configuration and the source and sink
+specifications, CodeQL can automatically perform taint analysis on a given project.
+
+
+We use templates to convert LLM inferred specifications into CodeQL queries. There are three kinds
+of queries:
+
+
+1. a formal parameter of an internal function as a source;
+
+
+2. the return value of an external function as a source; and
+
+
+3. an argument to an external function as a sink.
+
+
+Example queries for the two kinds of sources are specified in Listing 4, while the example query for
+the sink is illustrated in Listing 5. As shown in the listings, we not only match on function package,
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+class, and name, but also match on individual arguments or parameters. Moreover, our query handles generic functions or function in generic classes through the getSourceDeclaration()
+predicate provided by CodeQL. Notably, when the number of inferred specifications is too large, we
+will split the single predicate into multiple hierarchical ones, improving the CodeQL performance.
+
+
+1 predicate isLLMDetectedSource(DataFlow::Node src) {
+
+2 // Sources: Return value from external APIs
+
+
+3 (
+
+4 src.asExpr().(Call).getCallee().getName() = "getName" and
+
+5 src.asExpr().(Call).getCallee().getDeclaringType().
+getSourceDeclaration().hasQualifiedName("java.util.zip", "ZipEntry")
+
+6 )
+
+
+7 ...
+
+
+8 or
+
+
+9 // Sources: Function formal parameters of internal API
+
+10 exists(Parameter p |
+
+11 src.asParameter() = p and
+
+12 p.getCallable().getName() = "setUserName" and
+
+13 p.getCallable().getDeclaringType().getSourceDeclaration().
+hasQualifiedName("org.apache.dolphinscheduler.dao.entity", "DqRule")
+
+and
+
+
+14 ( p.getName() = "userName" )
+
+15 )
+
+
+16 ...
+
+
+17 }
+
+
+Listing 4: CodeQL predicate for source specifications.
+
+
+1 predicate isLLMDetectedSink(DataFlow::Node snk) {
+
+2 exists(Call c |
+
+3 c.getCallee().getName() = "createTempFile" and
+
+4 c.getCallee().getDeclaringType().getSourceDeclaration().
+hasQualifiedName("java.io", "File") and
+
+5 ( c.getArgument(0) = snk.asExpr().(Argument) )
+
+6 )
+
+
+7 or
+
+
+8 ...
+
+
+9 }
+
+
+Listing 5: CodeQL predicate for sink specifications.
+
+
+A.5 V ISUALIZATION OF M ETRICS
+
+
+We provide a visualization of our _VulDetected_ metric in Fig. 10. For evaluation, we assume that
+the label for a project _P_ is provided as a set of crucial program points **V** vul _[P]_ [=] _[{][V]_ [1] _[, . . ., V]_ _[n]_ _[}]_ [ where]
+
+the vulnerable paths should pass through. In practice, these are typically the patched methods that
+can be collected from each vulnerability report. As illustrated in Fig. 10, if at least one detected
+vulnerable path passes through a fixed location for the given vulnerability, then we consider the
+vulnerability detected. Let _Paths_ _[P]_ be the set of detected paths for each project _P_ from prior stages.
+The vulnerable paths inside project _P_ is given by:
+
+_VulPaths_ ( _P_ ) = _{Path ∈_ _Paths_ _[P]_ _| Path_ _∩_ **V** vul _[P]_ _̸_ [=] _[ ∅}]_
+
+
+B A DDITIONAL D ETAILS OF CWE-B ENCH -J AVA
+
+
+B.1 D ETAILS OF D ATASET E XTRACTION P ROCESS
+
+
+Because we use CodeQL for static analysis, we further need to build each project for CodeQL to
+extract data flow graphs from the projects. To build each project, we need to determine the correct
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 10: A visualization of our metrics used for vulnerability detection, where the snippets are
+adapted from Zip4j v2.11.5-2, with slight changes for clearer presentation. While both sinks are
+potential causes of Path-Traversal (CWE-22), only the dataflow path on the left passes through the
+fixed sanitizer function. Therefore, we consider only the path on the left as a vulnerability.
+
+
+Table 4: Vulnerability dataset collection statistics.
+
+
+**Step** **CWE-22** **CWE-78** **CWE-79** **CWE-94** **Total**
+
+
+Initial CVEs 236 39 681 109 1065
+
+W/ Github URL and Version 119 37 219 55 430
+
+W/ Fix Commit 89 27 99 50 265
+Compilable 56 17 50 26 149
+Fixes in Java Code 56 16 25 47 144
+
+Manual Validation 55 13 31 21 120
+
+
+Java and Maven compiler versions. We developed a semi-automated script that tries to build each
+project with different combinations of Java and Maven versions. The fourth row in Table 4 presents
+the number of projects we were able to build successfully. Overall, this results in **(** _⋆_ **)** 149 projects.
+
+
+Finally, we manually check each fix commit and validate whether the commit actually contains a
+fix to the given CVE in a Java file. For instance, we found that in some cases the fix is in files
+written in other languages (such as Scala or JSP). While code written in other languages may flow to
+the Java components in the project during runtime or via compilation, it is not possible to correctly
+determine if static analysis can correctly detect such a vulnerability. Hence, we exclude such CVEs.
+Further, we exclude cases where the vulnerability was in a dependency and the fix was just a version
+upgrade or if the vulnerability was mis-classified. Finally, we end up with **(** _⋆_ **)** 120 projects that
+we evaluate with IRIS. For this task, we divide the CVEs among two co-authors of the project,
+who independently validate each case. The co-authors cross-check each other’s results and discuss
+together to come up with the final list of projects.
+
+
+The closest dataset to ours, in terms of features, is the Java dataset curated by Li et al. (2023a), containing 165 CVEs. While we initially considered using their dataset for our work, we found several
+issues. First, their dataset does not come with build scripts, which makes it hard to automatically
+run each project with CodeQL. Second, their dataset only has few CVEs for all but one CWE, which
+makes it difficult to thoroughly analyze a tool for different vulnerability classes. Finally, they do not
+provide any automated scripts to curate more CVEs. Hence, we curated our own dataset and our
+framework also allows to easily extend to more vulnerability classes.
+
+
+B.2 C OMPARISON OF OUR CWE-B ENCH -J AVA WITH E XISTING V ULNERABILITY D ATASETS
+
+
+We compare CWE-Bench-Java with existing datasets for vulnerability detection in Java, C, and C++
+codebases, on the following criteria:
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 5: Comparison of CWE-Bench-Java with existing vulnerability datasets.
+
+
+**Dataset** **Languages** **CVE Info** **Real-World** **Fix Locations** **Compilable** **Vetted**
+
+
+BigVul C/C++ ✓ ✓ ✗ ✗ ✗
+Reveal C/C++ ✗ ✓ ✗ ✗ ✗
+CVEFixes C/C++, Java, ... ✓ ✓ ✓ ✓ ✗
+DiverseVul C/C++ ✗ ✓ ✓ ✗ ✗
+DeepVD C/C++ ✗ ✓ ✗ ✗ ✗
+Juliet C++, Java ✗ ✗ ✓ ✓ ✓
+Li et al. (2023a) Java ✓ ✓ ✓ ✗ ✓
+SVEN (He & Vechev, 2023) C++ ✗ ✓ ✓ ✗ ✓
+
+
+CWE-Bench-Java (Ours) Java ✓ ✓ ✓ ✓ ✓
+
+
+1. **CVE Info** : whether CVE Metadata is contained in the dataset;
+
+
+2. **Real-World** : whether the dataset contains real-world projects;
+
+
+3. **Fix Locations** : whether the dataset contains fix information about the vulnerabilities;
+
+
+4. **Compilable** : whether the dataset ensures that the projects are end-to-end and automatically
+compilable; and
+
+
+5. **Vetted** : whether the vulnerability in the dataset is manually verified and confirmed.
+
+
+As shown in Table 5, compared to existing datsets, CWE-Bench-Java, is the only one that checks
+every criterion. This underscores the significance of our new dataset.
+
+
+C E VALUATION D ETAILS
+
+
+C.1 E XPERIMENTAL S ETTINGS
+
+
+We select two closed-source LLMs from OpenAI: GPT 4 (gpt-4-0125-preview) and GPT 3.5
+(gpt-3.5-turbo-0125) for our evaluation. GPT 4 and GPT 3.5 queries used in the paper are
+performed through OpenAI API during April and May of 2024.
+
+
+We also select instruction-tuned versions of six state-of-the-art open-source LLMs via huggingface
+API: Llama 3 8B and 70B, DeepSeekCoder 7B, QWEN-2.5-Coder 32B, and Gemma-2 27B. To
+run the open-source LLMs we use two groups of machines: a 2.50GHz Intel Xeon machine, with
+40 CPUs, four GeForce RTX 2080 Ti GPUs, and 750GB RAM, and another 3.00GHz Intel Xeon
+machine with 48 CPUs, 8 A100s, and 1.5T RAM.
+
+
+We use CodeQL version 2.15.3 as the backbone of our static analysis. We have patched CodeQL
+with an additional feature that augments the Dataflow edge between throw statement and its closest
+surrounding try-catch block. [We use this CodeQL pull request as the base of our patch.](https://github.com/github/codeql/pull/9914)
+
+
+C.2 C ODE QL B ASELINE
+
+
+For baseline comparison with CodeQL, we use the built-in Security queries specifically designed
+for each CWE that comes with CodeQL 2.15.3. Note that there are multiple security queries for each
+CWE, and each produce alarms of different levels (error, warning, and recommendation). For each
+CWE, we take the union of alerts generated by all queries and do not differentiate between alarms
+of different levels. For instance, there are 3 queries from CodeQL for detecting CWE-22 vulnerabilities, namely TaintedPath, TaintedPathLocal, and ZipSlip. While TaintedPath
+and ZipSlip produce error level alarms, TaintedPathLocal produces only alarm recommendations. To CodeQL’s advantage, all alarms are treated equally in our comparisons.
+
+
+C.3 H YPER -P ARAMETERS AND F EW -S HOT E XAMPLES
+
+
+During IRIS, we have 2 prompts that are used to label external and internal APIs. Recall that the
+prompts contain batched APIs. We use batch size of 20 and 30 for internal and external, respectively.
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+In terms of few-shot examples passed to labeling external APIs, we use 4 examples for CWE-22, 3
+examples for CWE-78, 3 examples for CWE-79, and 3 examples for CWE-94. We use a temperature
+of 0, maximum tokens to 2048, and top-p of 1 for inference with all the LLMs. For GPT 3.5 and
+GPT 4, we also fix a seed to mitigate randomness as much as possible.
+
+
+C.4 D ETAILS OF S ELECTED LLM S
+
+
+We include the versions of the 7 selected LLMs in Table 6.
+
+
+Table 6: Versions and model IDs of the selected LLMs in our evaluation.
+
+
+**LLM Version and Size** **Model ID**
+
+
+GPT 4 gpt-4-0125-preview
+GPT 3.5 gpt-3.5-turbo-0125
+Llama 3 8B meta-llama/Meta-Llama-3-8B-Instruct
+Llama 3 70B meta-llama/Meta-Llama-3-70B-Instruct
+DeepSeekCoder 7B deepseek-ai/deepseek-coder-7b-instruct
+Qwen-2.5-Coder 32B Instruct Qwen/Qwen2.5-Coder-32B-Instruct
+Gemma-2 27B google/gemma-2-27b-it
+
+
+C.5 S TATISTICS OF U NIQUE AND R ECURRING S PECIFICATIONS
+
+
+
+Table 7: Unique source and sink specifications
+across all projects in CWE-Bench-Java.
+
+
+**CWE** **22** **78** **79** **94**
+
+
+**#Unique Sources** 1348 899 598 810
+**#Unique Sinks** 1069 575 514 1281
+
+
+
+Table 8: Recurring source and sink specifications in CWE-Bench-Java.
+
+
+**CWE** **22** **78** **79** **94**
+
+
+**#Recurring Sources** 908 232 1118 626
+**#Recurring Sinks** 919 201 911 961
+
+
+
+**Continuous taint specification inference is necessary.** Our results show that there is a high number
+of both unique and recurring sources and sinks. Table 7 presents the number of inferred source and
+sink specifications that occur only in a single project in CWE-Bench-Java, whereas Table 8 presents
+the specifications that occur in at least two projects. This indicates that even if previously inferred
+specifications are useful, a significant number of new relevant APIs still remain and need to be
+labeled for effective vulnerability detection. This observation strongly motivates the design of IRIS
+that infers these specifications _on-the-fly_ for each project via LLMs, instead of relying on a fixed
+corpus of specifications like CodeQL.
+
+
+C.6 S TATISTICS OF I NFERRED T AINT S PECIFICATIONS
+
+
+We show the statistics of inferred taint specifications in Table 9. As shown by the percentage, GPT-4
+generates smaller set of sources and sinks than smaller-scale LLMs like DeepSeekCoder 7B.
+
+
+Table 9: Ratio of API candidates labeled as source (S) or sink (N) by GPT-4 and DeepSeekCoder
+(DSC) 7B, per CWE and in total.
+
+|GPT4 DSC7B<br>CWE #Cand -<br>.<br>%S %N %S %N|GPT4<br>-|DSC7B|
+|---|---|---|
+|**CWE**<br>**#Cand.**<br>**GPT-4**<br>**DSC 7B**<br>%S<br>%N<br>%S<br>%N|%S<br>%N|%S<br>%N|
+
+
+
+22 130,974 2.03% 1.90% 4.27% 4.01%
+78 25,605 4.73% 3.37% 3.67% 3.33%
+79 37,138 5.69% 4.69% 4.28% 4.56%
+94 36,325 5.12% 7.83% 6.11% 6.21%
+
+
+**Total** 230,042 3.41% 3.45% 4.50% 4.37%
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+C.7 E RROR A NALYSIS : C AUSE OF U NDETECTED V ULNERABILITIES
+
+
+In general, we find the following three main causes of undetected vulnerabilities by employing IRIS:
+
+
+1. **Vulnerability** **cannot** **be** **modeled** **by** **simple** **taint** **dataflows** : for instance, the vulnerability CVE-2020-11977 (CWE-94) is manifested by an unexpected exit(1) call, with no
+direct taint dataflow going into it. In fact, the taint dataflow goes into the condition of an
+“if” statement surrounding the exit. In this case, the model of sink API cannot capture the
+vulnerability.
+
+
+2. **Missing** **dataflow** **edge** **due** **to** **side-effects** : for instance a taint information is written to
+a temporary file, and is later read from the same file, subsequently causing a vulnerability. However, the dataflow edge is carried through side-effects, which is not captured by
+CodeQL.
+
+3. **Missing dataflow edge due to unspecified library usage** : The vulnerability can only be
+manifested through a concrete usage of the library; but within the library itself there is no
+possible dataflow to connect the source and the sink.
+
+
+Overall, we view the above as general limitations for the static analysis. In terms of LLM induced
+false negatives, here are the two main failure modes:
+
+
+1. **Missing** **taint-propagator** **labels** **from** **LLM** : this would cause missing dataflow edges
+stopping source to flow to sink.
+
+
+2. **Missing source or sink specifications from LLM** : if there is no relevant source/sink specification then the static analysis tool would not have the anchor for analysis.
+
+
+D A NALYSIS R UNTIME
+
+
+We include the full table containing statistics to provide more details about projects and our analysis
+(Table 10). For each project, we present its corresponding CWE ID, the lines-of-code (SLOC), the
+time it takes to run the full analysis, the number candidate APIs and the number of labeled source
+and sinks by Llama 3 8B. We also color code cells of interest: For SLOC, we mark a cell as red if
+_>_ 1M; yellow if _>_ 100k. For Time, we mark a cell as red if _≥_ 1h; yellow if _≥_ 5m. For the number of
+candidates, we mark a cell as red if _>_ 10k. Lastly for the numbers of sources and sinks, we mark a
+cell as red if the number is larger than 200.
+
+
+Table 10: Details of analysis runtime, candidates, and inferred sources and sinks for all projects
+(Llama 3 8B).
+
+
+**CWE-ID** **Project** **SLOC** **Time** **#Candidates** **#Sources** **#Sinks**
+
+
+22 DSpace 218.2K 15s 3.61K 162 217
+22 spark 10.7K 1m 679 35 27
+22 spark 9.77K 57s 598 33 22
+22 wildfly 496.28K 4m 14.13K 457 425
+22 vertx-web 51.01K 1m 2.06K 80 77
+
+22 camel 1.16M 8m 293 22 9
+
+22 hutool 135.34K 4m 6.17K 115 211
+
+22 tika 106.3K 2m 3.84K 277 177
+22 retrofit 19.28K 1m 880 28 13
+22 jspwiki 149.45K 1m 1.83K 62 80
+22 camel 1.21M 11m 4.43K 53 80
+22 tapestry-5 160.06K 1m 3.04K 91 66
+22 spring-cloud-co 18.56K 1m 1.16K 40 64
+22 spring-cloud-co 18.44K 59s 1.16K 40 64
+22 rocketmq 94.64K 1m 2.78K 28 54
+22 mpxj 181.55K 1m 1.6K 37 43
+22 flink 1.14M 2h 5.16K 39 61
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+22 java 1M 2m 8.04K 96 41
+22 commons-io 29.24K 58s 1.07K 12 47
+
+22 karaf 135.22K 1m 5.43K 150 210
+22 james-project 434.32K 4m 14.58K 209 226
+
+22 vertx-web 49.28K 1m 2.36K 83 96
+22 esapi-java-lega 35.26K 59s 1.48K 43 67
+22 xwiki-commons 103.05K 1m 3.76K 104 137
+22 zip4j 16.78K 58s 532 6 34
+22 one-java-agent 5.19K 51s 327 11 20
+22 myfaces 161.02K 1m 2.4K 68 44
+22 undertow 86.03K 1m 2.58K 66 93
+22 DependencyCheck 28.57K 1m 1.23K 47 66
+22 plexus-archiver 13.04K 51s 573 34 47
+22 plexus-archiver 13.04K 51s 573 34 47
+22 zt-zip 6.64K 52s 337 14 31
+22 curekit 511 43s 73 2 4
+
+22 goomph 12.68K 59s 1.12K 35 111
+22 dolphinschedule 90.69K 1m 3.36K 65 92
+22 dolphinschedule 91.94K 1m 3.4K 65 92
+22 testng 95.53K 1m 2.08K 33 73
+
+22 shiro 38.68K 1m 1.5K 41 42
+22 plexus-archiver 15.51K 57s 666 37 56
+22 plexus-utils 23.3K 58s 754 16 36
+22 yamcs 693.6K 2m 11K 98 113
+22 yamcs 693.6K 2m 11K 98 113
+22 shiro 38.94K 1m 1.53K 41 43
+22 sling-org-apach 8.34K 54s 695 28 25
+78 xstream 43.49K 1m 1.39K 91 30
+
+78 xstream 59.79K 1m 1.64K 107 42
+
+78 xstream 52.25K 1m 1.64K 107 43
+
+78 docker-commons- 2.79K 54s 362 25 20
+78 workflow-cps-pl 17.02K 1m 1.38K 72 61
+78 workflow-cps-gl 4.31K 55s 523 40 38
+78 workflow-multib 3.45K 53s 500 30 30
+78 activemq 442.42K 4m 6.34K 234 192
+78 plexus-utils 22.76K 1m 714 34 17
+78 git-client-plug 16.41K 1m 1.06K 83 50
+78 perfecto-plugin 667 54s 107 5 10
+78 nifi 915.95K 11m 22.44K 894 614
+78 script-security 8.17K 1m 678 40 46
+79 antisamy 6.38K 57s 381 42 33
+79 antisamy 6.38K 56s 381 42 33
+79 jspwiki 149.33K 1m 1.84K 156 110
+79 jspwiki 149.33K 1m 1.84K 156 110
+79 jspwiki 149.33K 1m 1.84K 156 110
+79 jspwiki 157.09K 1m 1.85K 157 110
+79 hibernate-valid 93.6K 1m 2.06K 79 57
+
+79 cxf 798.53K 1h 16.54K 821 756
+79 xxl-job 9.32K 60s 540 42 41
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+79 json-sanitizer 1.47K 52s 67 4 5
+79 hawkbit 112.09K 1m 4.07K 144 151
+
+79 nacos 203.78K 2m 4.08K 201 139
+79 antisamy 4.93K 1m 362 43 34
+79 esapi-java-lega 35.26K 1m 1.48K 107 85
+79 antisamy 5.14K 1m 377 44 36
+79 jolokia 29.97K 1m 1.66K 117 97
+79 keycloak 60.6K 1m 2.1K 170 136
+79 cxf 722.83K 15m 15.09K 766 710
+79 sling-org-apach 1.37K 55s 136 4 13
+
+79 xwiki-rendering 97.01K 1m 1.22K 73 92
+
+79 jstachio 53.02K 54s 792 40 46
+79 xwiki-rendering 97.63K 1m 1.24K 74 92
+94 spring-security 43.9K 1m 1.83K 120 176
+94 xstream 52.25K 1m 1.64K 111 145
+
+94 cron-utils 13.08K 1m 476 13 26
+
+94 spring-cloud-ga 25.56K 1m 2.01K 130 153
+94 dubbo 175.63K 2m 6.73K 342 383
+
+94 incubator-dubbo 96.35K 1m 3.68K 194 255
+94 spring-security 57.34K 1m 2.43K 192 234
+
+94 kubernetes-clie 806.35K 3m 2.33K 93 130
+
+94 commons-text 24.87K 1m 962 40 47
+94 ff4j 46.21K 1m 2.39K 133 274
+94 spring-boot-adm 18.29K 1m 1.83K 92 157
+94 sqlite-jdbc 17.71K 59s 732 50 74
+
+
+24
+
+

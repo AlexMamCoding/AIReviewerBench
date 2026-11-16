@@ -1,0 +1,4041 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# Q-S PARSE : A LL L ARGE L ANGUAGE M ODELS CAN BE F ULLY S PARSELY -A CTIVATED
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+We introduce, **Q-Sparse**, a simple yet effective approach to training sparselyactivated large language models (LLMs). Q-Sparse enables **full sparsity of acti-**
+**vations** in LLMs which can bring significant efficiency gains in inference. This
+is achieved by applying top- _K_ sparsification to the activations and the straightthrough-estimator to the training. We also introduce **Block** **Q-Sparse** for batch
+training and inference. The key results from this work are, (1) Q-Sparse can
+achieve results comparable to those of baseline LLMs while being much more
+efficient at inference time; (2) We present an inference-optimal scaling law for
+sparsely-activated LLMs; (3) Q-Sparse is effective in different settings, including
+training-from-scratch, continue-training of off-the-shelf LLMs, and finetuning; (4)
+Q-Sparse works for both full-precision and 1-bit LLMs (e.g., **BitNet b1.58** (Wang
+et al., 2023)). Particularly, the synergy of BitNet b1.58 and Q-Sparse (can be
+equipped with MoE) provides the cornerstone and a clear path to revolutionize the
+efficiency, including cost and energy consumption, of future LLMs.
+
+
+1 I NTRODUCTION
+
+
+Large language models (LLMs) have achieved remarkable performance on a wide range of natural
+language processing (NLP) tasks. However, the deployment of LLMs in real-world applications
+is challenging due to their high computational cost and memory footprint, especially during the
+inference stage. To address this challenge, recent works (Ma et al., 2024; Wang et al., 2023; Song
+et al., 2024b; Xia et al., 2023; Leviathan et al., 2023) have focused on improving the efficiency of
+LLMs with various approaches, including quantization (Ma et al., 2024; Wang et al., 2023; Frantar
+et al., 2023), pruning (Xia et al., 2023), distillation (Gu et al., 2023), better decoding (Leviathan
+et al., 2023), and so on. One promising approach is to use sparsity to reduce the number of activated
+parameters in LLMs.
+
+
+Sparsity contributes two factors to the efficiency of LLMs. First, sparsity can reduce the amount of
+computation of the matrix multiplication as zero elements are not computed. Second, sparsity can
+reduce the amount of input/output (I/O) that transfers the parameters between the memory and the
+computation units. The I/O transfer serves as the major bottleneck in the inference stage of LLMs.
+
+
+One common approach to sparsity in LLMs is to use weight sparsity, which prunes the model weights
+to save the computation. However, unstructured weight sparsity is difficult to parallelize in GPU
+devices, while structured weight sparsity has a large impact to the accuracy of the model.
+
+
+Another approach is to use activation sparsity, which reduces the number of activated elements in
+the activation tensors. Activation sparsity can be achieved by using the mixture-of-experts (MoE)
+mechanism (Lepikhin et al., 2021; Fedus et al., 2021), modifying the activation function (Mirzadeh
+et al., 2023; Song et al., 2024b), or predicting the position to be sparsed (Liu et al., 2023). However,
+these approaches do not enable full sparsity of activations in LLMs, which can limit the efficiency
+gains during the inference stage. Moreover, compared to the dense models, the scaling laws for the
+sparsely-activated LLMs have not been well studied.
+
+
+To explore the full potential of sparsity in LLMs, we introduce **Q-Sparse**, a simple yet effective
+approach to enable full sparsity of activations in LLMs. The major modification on LLMs is in
+the linear projection (i.e., matrix multiplication). As shown in Figure 1, for each linear projection,
+it has a top-K sparsification function that selects the top-K activations in the input tensor. For the
+
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+backprogation, we use the straight through estimator to compute the gradients of the activations. We
+also introduce a squared ReLU function for the feed-forward layers to further improve the sparsity of
+the activations. Q-Sparse can be used with both full-precision and quantized LLMs. Furthermore,
+we introduce, **Block** **Q-Sparse**, a block sparsity implementation to make Q-Sparse compatible with
+batch training and inference.
+
+
+To study the scaling law of sparsely-activated LLMs, we conduct a series of scaling experiments and
+derive an inference-optimal scaling law for sparsely-activated LLMs. We summarize the findings
+from the scaling experiments and the implications of the scaling law as below:
+
+
+    - The performance of the sparsely-activated models is better than the dense baselines with the
+same inference compute budget (i.e., activated parameters or FLOPs).
+
+    - As the parameters _N_ scales, the performance gap between the sparsely-activated models
+and the dense baselines decreases.
+
+    - The performance of the sparsely-activated models with around 40% sparsity ratio can match
+the performance of the dense baselines with the same model size and training tokens.
+
+    - Given the same inference budget _N_ _a_, a sparsely-activated full-precision model with a
+sparsity ratio of 45.58% (or 1 _._ 84 _N_ _a_ parameters) can achieve the best performance. For the
+1.58-bit models, the optimal sparsity ratio is 61.25%.
+
+
+We also conduct experiments to evaluate the effectiveness of Q-Sparse in different settings, including training-from-scratch, continue-training of off-the-shelf LLMs, and finetuning. We show that
+Q-Sparse can achieve results comparable to those of baseline LLMs with the same training cost while
+being much more efficient at inference time.
+
+
+2 Q-S PARSE : F ULLY S PARSELY -A CTIVATED LLM S
+
+
+2.1 A RCHITECTURE
+
+
+The Q-Sparse architecture is based on the Transformer architecture (Vaswani et al., 2017; Touvron
+et al., 2023) with modifications to enable sparsity in the activations.
+
+
+**Top-K Sparsity**
+
+
+The Transformer architecture uses _nn.Linear_ to perform the projection in both attention and feedforward layers, which can be written as:
+
+
+**Y** = **X** _·_ **W** _[T]_ (1)
+
+where **X** _∈_ R _[N]_ _[×][D]_ is the input tensor, **W** _∈_ R _[M]_ _[×][D]_ is the weight tensor, and **Y** _∈_ R _[N]_ _[×][M]_ is the
+output tensor. The _nn.Linear_ operation is equivalent to the matrix multiplication operation.
+
+
+We introduce a top-K sparsity function on top of the matrix multiplication operation. The top-K
+sparsity function is defined as:
+
+**Y** = ( **X** _⊙_ **M** ) _·_ **W** _[T]_ _,_ **M** = Top _k_ ( _|_ **X** _|_ ) (2)
+
+
+where **M** _∈_ R _[N]_ _[×][D]_ is the mask tensor that indicates the top-K activations in the input tensor **X** in
+terms of the absolute values, _⊙_ is the element-wise multiplication operation, and Top _k_ is the function
+that selects the top-K elements in the tensors. To reduce the interval around zero, we re-scale the
+tensor by its _L_ 2 norm after performing the top-K sparsity function.
+
+
+**Quantized Top-K Sparsity**
+
+
+Recent works (Wang et al., 2023) have shown that quantization can be used to reduce the memory
+footprint and computational cost of LLMs without the loss of performance. We introduce a quantized
+version of the top-K sparsity function. The quantized top-K sparsity function is defined as:
+
+**Y** = (Q( **X** ) _⊙_ **M** ) _·_ **W** _[T]_ (3)
+
+
+where Q( _·_ ) is the quantization function that quantizes the input tensor **X** to a 8-bit representation:
+
+Q( _X_ ) = RoundClip( [127] _[γ]_ [= max(] _[|]_ **[X]** _[|]_ [)] (4)
+
+_γ_ + _ϵ_ **[X]** _[,][ −]_ [128] _[,]_ [ 127)] _[,]_
+
+
+2
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+|-1|0|1|-1|0|
+|---|---|---|---|---|
+|**1**|**0**|**1**|**-1**|**1**|
+
+
+|t 5 0 -1 1 2<br>-1 0 1 -1 0<br>1 0 1 -1 1<br>-3 2|Col2|Col3|
+|---|---|---|
+|**-3**|**-3**|**-3**|
+|**-3**|**-3**|**2**|
+
+
+|-1|0|1|-1|0|
+|---|---|---|---|---|
+||||||
+||||||
+|**1**|**0**|**1**|**-1**|**1**|
+||||||
+||||||
+
+
+|Col1|Col2|Col3|TopKSp|Col5|Col6|
+|---|---|---|---|---|---|
+|**-3**|**1**|**0**|**2**|**-1**|**0**|
+
+
+|-1|0|1|-1|0|
+|---|---|---|---|---|
+|**0**|**1**|**-1**|**0**|**1**|
+|**-1**|**-1**|**1**|**0**|**1**|
+|**1**|**0**|**1**|**-1**|**1**|
+|**0**|**-1**|**1**|**0**|**0**|
+|**-1**|**1**|**1**|**0**|**-1**|
+
+
+
+**Block Q-Sparse**
+
+
+While the top-K sparsification can be used in the single-sample mode, it is not friendly with the batch
+mode for the current GPU devices. Recent work (Zhou et al., 2021; Lin et al., 2023) shows that N:M
+sparsity, where N out of M consecutive elements to be zero, is more hardware friendly and can be
+used in the batch mode with an optimized GPU kernel. To leverage this feature of the modern GPU
+devices, we introduce Block Q-Sparse . The key idea of Block Q-Sparse is to apply the top-K sparsity
+function on the activations in the block level, and the block size is set to _M_ so that there are always
+_M_ _−_ _K_ zeros out of _M_ consecutive values. The top-K sparsity function is applied to the activations
+in each block independently. The block level sparsity can be used to reduce the memory footprint
+and computational cost of the LLMs in the batch mode.
+
+
+2.2 T RAINING
+
+
+Most of the existing works (Mirzadeh et al., 2023) on training sparsely-activated models use the
+vanilla back-propagation algorithm to compute the gradient through the sparsity function:
+
+
+_∂_ **Y** _∂_ **Y**
+(9)
+_∂_ **X** [=] _∂_ ( **X** _⊙_ **M** ) _[⊙]_ **[M]**
+
+
+3
+
+
+
+**Output**
+
+
+
+
+
+**Index Select**
+
+
+
+**Sparse Input**
+
+
+**Input**
+
+
+
+**TopK Sparsification**
+
+
+**Weight**
+
+
+
+
+
+
+
+
+
+Figure 1: Q-Sparse achieves a superior inference-optimal scaling law than the dense models. It saves
+significant compute of matrix multiplication by top- _K_ sparsification of the activations.
+
+
+RoundClip( _X, a, b_ ) = min(max(round( _X_ ) _, a_ ) _, b_ ) (5)
+where _ϵ_ is a small constant to avoid division by zero, and _γ_ is the maximum absolute value in the
+input tensor **X** .
+
+
+Q-Sparse can be used with both full-precision and quantized LLMs. Specifically, the quantized
+version of Q-Sparse is compatible with 1-bit LLMs, such as BitNet b1.58 (Wang et al., 2023). When
+using Q-Sparse with 1-bit LLMs, the quantization function is performed on the weight tensor **W** :
+
+**Y** = (Q( **X** ) _⊙_ **M** ) _·_ Q _w_ ( **W** ) _[T]_ (6)
+where Q _w_ ( _·_ ) is the absmean function that quantizes the weight tensor **W** to a 1.58-bit representation:
+
+Q _w_ ( _W_ ) = RoundClip( **[W]** _[α]_ [ =][ mean][(] _[|]_ **[W]** _[|]_ [)] (7)
+
+_α_ + _ϵ_ _[,][ −]_ [1] _[,]_ [ 1)] _[,]_
+
+where _α_ is the mean absolute value in the weight tensor **W** .
+
+
+**Squared ReLU**
+
+
+To further improve the sparsity of the activations, we use the squared ReLU function (So et al., 2021)
+for the feed-forward layers. The squared ReLU function is defined as ReLU( **X** ) [2] . Following the
+LLaMA architecture, we use the gated linear unit (GLU) for the feed-forward layers. The squared
+ReLU function is applied with the GLU function into a ReLU [2] GLU function. It is defined as:
+
+
+
+ReLU [2] GLU( **X** ) = **XW** _[T]_
+
+
+
+gate [)] (8)
+
+
+
+up _[T]_ _[⊙]_ [ReLU] [2] [(] **[XW]** _[T]_
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+|Col1|Dense baseline<br>QS ( /STE)|
+|---|---|
+||~~-parse w~~<br>Q-Sparse (w/o STE)|
+|||
+|||
+|||
+|||
+
+
+
+where _L_ ( _N_ ) is the performance of the model with _N_ parameters, _E_ is the performance of the model
+with infinite parameters, _A_ is a constant, and _α_ is the scaling exponent. Note that the number of
+training tokens are fixed in this setting, which is part of the constant _E_ .
+
+
+4
+
+
+
+
+
+0
+
+
+
+0 5 10 15 20
+# Layers
+
+
+
+Figure 2: The average magnitude of each projection’s gradient of dense baseline, Q-Sparse with and
+without STE across different layers. The visualization is conducted with 300M model size on a subset
+of the valid set of C4 (Raffel et al., 2019). It shows that the gradient vanishes without STE.
+
+
+where **M** is the mask tensor that indicates the top-K activations in the input tensor **X**, and _⊙_ is the
+element-wise multiplication operation.
+
+
+The vanilla back-propagation algorithm has a limitation. It zero-outs the gradients of the non-activated
+elements, which can lead to the vanishing gradient problem, especially when the sparsity ratio is high.
+In this work, we propose to use the straight-through estimator (Bengio et al., 2013) to back-propagate
+the gradients through the sparsity function. In this way, the gradients are passed through the sparsity
+function without being zeroed-out. The straight-through estimator is defined as:
+
+
+_∂_ **Y** _∂_ **Y**
+(10)
+_∂_ **X** [=] _∂_ ( **X** _⊙_ **M** )
+
+
+We visualize the average _l_ 2 norm of each projection’s gradient across different layers for dense model,
+Q-Sparse with and without STE. We adopt top-K as 50% for Q-Sparse . Without STE, the gradient is
+much smaller at the bottom layers, while STE can preserve the magnitude of the gradients. As shown
+in Figure 2, STE estimator significantly eases the issue of gradient vanishing, especially at the bottom
+of the layers. We present more visualizations for each components in the Figure 8 of Appendix A.
+
+
+2.3 Q-S PARSE FOR C ONTINUE -T RAIN AND F INETUNING S ETTINGS
+
+
+Q-Sparse can be used in different settings, including training-from-scratch, continue-training, and
+finetuning. In the continue-train and finetuning settings, we use the same architecture and training
+procedure as in the training-from-scratch setting. The only difference is that we initialize the model
+with the pre-trained weights and continue training with the sparsity function enabled.
+
+
+For the pre-trained models that do not have the squared ReLU function in the feed-forward layers, we
+apply the top-K sparsity function after the activated function (e.g., SiLU) in the feed-forward layers.
+It can improve the sparsity of the activations without changing the model architecture.
+
+
+3 S CALING L AWS
+
+
+Recent work on large language models has shown that the performance of LLMs scales with the
+model size and the amount of training data. Hoffmann et al. (2022) argues that the converged
+performance of a dense Transformer model with _N_ parameters follows a power-law scaling law,
+which can be written as:
+
+
+
+_L_ ( _N_ ) ≜ _E_ + _[A]_ (11)
+
+_N_ _[α]_
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**216**
+
+**217**
+
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+**222**
+
+**223**
+
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+**228**
+
+**229**
+
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+**234**
+
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+**240**
+
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+**245**
+
+**246**
+
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+**251**
+
+**252**
+
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+**257**
+
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+**263**
+
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+**268**
+
+**269**
+
+
+|Col1|Col2|Col3|Col4|DenseBaseline|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||Top 70% Activated<br>||
+|||||~~Top 50% Activated~~<br>Top 40% Activated||
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+
+
+|Col1|Col2|300M|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||700M<br>~~13B~~||||
+|||||||
+|||~~.~~|~~.~~|||
+|||||||
+|||||||
+|||||||
+
+
+
+_L_ ( _N, S_ ) ≜ _E_ + _[A]_ [(] _[S]_ [)] (14)
+
+_N_ _[α]_ [(] _[S]_ [)]
+
+
+5
+
+
+
+3.9
+
+
+3.8
+
+
+3.7
+
+
+3.6
+
+
+3.5
+
+
+3.4
+
+
+3.3
+
+
+
+20% 40% 60%
+Sparsity Ratio (S)
+
+
+
+
+
+3.9
+
+
+3.8
+
+
+3.7
+
+
+3.6
+
+
+3.5
+
+
+
+300M 1.3B 3B 7B
+Model Size (N)
+
+
+
+Figure 3: The scaling curves of the sparsely-activated models regrading to the model size given a
+fixed sparsity ratio _S_ (Left), and regrading to the sparsity ratio given a fixed model size _N_ (Right).
+
+
+In this work, we investigate the scaling law of sparsely-activated LLMs. We find that the performance
+of sparsely-activated LLMs also follows a power-law scaling law, which can be written as:
+
+
+
+_L_ ( _N, S_ ) ≜ _E_ + _[A]_ [(] _[S]_ [)] (12)
+
+_N_ _[α]_
+
+
+
+_β_
+_A_ ( _S_ ) = _B_ + _C_ exp ( (13)
+1 _−_ _S_ [)]
+
+
+where _L_ ( _N, S_ ) is the performance of the sparsely-activated model with _N_ parameters and a sparsity
+ratio of _S_, and _α_ and _β_ are the scaling exponents.
+
+
+In the following part, we will introduce how we derive the scaling law and the corresponding findings.
+
+
+3.1 S CALING E XPERIMENTS AND F INDINGS
+
+
+To determine the form of the scaling law of sparse-activated LLMs, we begin with a series of scaling
+experiments. In the experiments, we train a series of language models with Q-Sparse of various
+scales, ranging from 300M to 7B. The models are trained on the Redpajama dataset (TogetherAI,
+2023). We use the Sentencepiece tokenizer from LLaMA to preprocess data. Besides Q-Sparse, we
+also train the dense baselines with the same datasets and settings. More details can be found in the
+Appendix B.
+
+
+The observed losses of the sparsely-activated models and the dense baselines are shown in Figure 3.
+We summarize the findings as below:
+
+
+    - The performance of the sparsely-activated models scales with the model size and the sparsity
+ratio.
+
+
+    - Given a fixed sparsity ratio _S_, the performance of the sparsely-activated models follows a
+power-law scaling law with regards to the model size _N_ .
+
+
+    - Given a fixed parameters _N_, the performance of the sparsely-activated models follows an
+exponential-law scaling law with regards to the sparsity ratio _S_ .
+
+
+    - As the parameters _N_ scales, the performance gap between the sparsely-activated models
+and the dense baselines decreases.
+
+
+According to these findings, our main hypothesis is that the performance of the sparsely-activated
+models follows a combination of a power-law scaling law with regards to the model size _N_ and an
+exponential-law scaling law with regards to the sparsity ratio _S_ .
+
+
+3.2 P OWER L AW IN THE M ODEL S IZE _N_
+
+
+With a fixed sparsity ratio _S_, the scaling law should follows Kaplan et al. (2020)’s scaling law, which
+can be written as:
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||10% Sparsity<br>45% Sparsity|10% Sparsity<br>45% Sparsity|
+|||||||
+|||||||
+|||||70% Sparsity||
+|||||||
+|||||||
+|||||||
+|||||||
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||30% Sparsity<br>60% Sparsity|30% Sparsity<br>60% Sparsity|
+|||||||
+|||||||
+|||||80% Sparsity||
+|||||||
+|||||||
+|||||||
+|||||||
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|Col14|Col15|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|3.24<br>3.28<br>3.31<br>3.34<br>3.38<br>3.41<br>3.45<br>3.48<br>3.52<br>3.55<br>3.59<br>3.62<br>3.66<br>3.69<br>3.72<br>3.76<br>9|
+
+
+
+Following Hoffmann et al. (2022), _δ_ is set as 10 _[−]_ [3] . We select the best fit from a grid of initialisations
+around possible local optimas. _E_, _B_, _C_, _α_ and _β_ are estimated as 1.86, 0.01, 1.89, 0.10 and 0.05,
+respectively.
+
+
+6
+
+
+
+3.5
+
+
+3.4
+
+
+3.3
+
+
+3.2
+
+
+3.5
+
+
+3.4
+
+
+3.3
+
+
+3.2
+
+
+
+300M 3B 7B
+# Activated Params (N a )
+
+
+300M 3B 7B
+# Activated Params (N a )
+
+
+
+70%
+
+
+60%
+
+
+50%
+45.58%
+40%
+
+
+30%
+
+
+20%
+
+
+10%
+
+
+300M 700M 1.3B 7B
+# Activated Params (N a )
+
+
+70%
+
+
+61.25%
+
+
+50%
+
+
+40%
+
+
+30%
+
+
+20%
+
+
+10%
+
+
+300M 700M 1.3B 7B
+# Activated Params (N a )
+
+
+
+Figure 4: The inference-optimal scaling curves of the sparsely-activated models with full-precision
+(Top) and 1.58-bit (Bottom) weight. It shows that a sparisty of 45.58% for full-precision models
+and 61.25% for 1.58-bit models can achieve the best performance with the same inference compute
+budget (i.e., activated parameters or FLOPs).
+
+
+where _α_ ( _S_ ) is the scaling exponent, and the scaling factor _A_ ( _S_ ) is a function of the sparsity ratio _S_ .
+Given any model size _N_, the function _L_ ( _N, S_ ) should follow the Lipschitz continuity with regards
+to the sparsity ratio _S_ . Therefore, the scaling exponent _α_ ( _S_ ) should be a non-decreasing function.
+Given any model size _N_, the function _L_ ( _N, S_ ) is increasing with the sparsity ratio _S_, so _α_ ( _S_ ) should
+be a non-increasing function. Above all, the scaling exponent _α_ ( _S_ ) should be a constant, and the
+scaling function can be written as:
+
+
+
+_L_ ( _N, S_ ) ≜ _E_ + _[A]_ [(] _[S]_ [)] (15)
+
+_N_ _[α]_
+
+
+
+3.3 E XPONENTIAL L AW IN THE S PARSITY R ATIO _S_
+
+
+According to the above finding, the performance of the sparsely-activated models follows an
+exponential-law scaling law with regards to the sparsity ratio _S_ . Therefore, the scaling factor
+_A_ ( _S_ ) should also follow an exponential law. Besides, given any model size _N_, the scaling function
+is increasing with the sparsity ratio _S_ . Therefore, the scaling factor _A_ ( _S_ ) should be a non-decreasing
+function. The scaling factor _A_ ( _S_ ) can be written as:
+
+_β_
+_A_ ( _S_ ) = _B_ + _C_ exp ( (16)
+1 _−_ _S_ [)]
+
+where _B_ is the scaling factor for extremely sparse LLMs, _C_ is the scaling factor for dense LLMs,
+and _β_ is the scaling exponent of the scaling factor _A_ ( _S_ ) with regards to the sparsity ratio _S_ .
+
+
+3.4 F ITTING THE P ARAMETERS
+
+
+We fit the parameters of the scaling law to the observed losses of the sparsely-activated models. We
+use the L-BFGS algorithm (Nocedal, 1980) to minimize the Huber loss (Huber, 1992) between the
+predicted and observed log loss.
+
+
+
+(17)
+�
+
+
+
+log _L_ [ˆ] ( _N_ _i_ _, S_ _i_ ) _−_ log _L_ _i_
+�
+
+
+
+min
+_E,B,C,β,α_
+
+
+
+�
+
+
+Runs _i_
+
+
+
+Huber _δ_
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+|Col1|Col2|
+|---|---|
+||Dense Ba<br>|
+||Q-Sparse|
+|||
+|||
+|||
+|||
+|||
+|||
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+|||BitNet b1.5<br>|
+|||1.58~~bi~~t Q-|
+||||
+||||
+||||
+||||
+||||
+||||
+
+
+|Col1|Col2|
+|---|---|
+||Q-Sparse<br>|
+||Block Q-Sparse|
+|||
+|||
+|||
+|||
+|||
+|||
+|||
+
+
+
+It shows that the performance of the sparsely-activated models is better than the dense baselines
+with the same inference compute budget. We further solve the optimal sparsity ratio _S_ _[∗]_, finding that
+_S_ _[∗]_ _≈_ 45 _._ 58% . It means that a sparsely-activated model with a sparsity ratio of 45.58% (or 1 _._ 84 _N_ _a_
+parameters) can achieve the best performance with the same inference budget _N_ _a_ . We follow the
+same process to estimate the inference-optimal scaling law for 1.58-bit Q-Sparse models. We find that
+the optimal sparsity ratio is 61.25% (or 2 _._ 58 _N_ _a_ parameters). Figure 4 shows the inference-optimal
+scaling curves of the sparsely-activated models with full-precision and 1.58-bit weight. It shows that
+with the same performance, the sparsely-activated models can achieve a significant reduction in the
+number of activated parameters or FLOPs during inference.
+
+
+The inference-optimal scaling law shows that the performance of the sparsely-activated models
+can be optimized by adjusting the sparsity ratio _S_ . It can be used to guide the training of the
+sparsely-activated models and to optimize the performance of the models during inference.
+
+
+7
+
+
+
+4.50
+
+
+4.25
+
+
+4.00
+
+
+3.75
+
+
+3.50
+
+
+3.25
+
+
+3.00
+
+
+2.75
+
+
+2.50
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+(a) 7B LLaMA LLM
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+(b) 7B BitNet b1.58
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+(c) 700M Block Q-Sparse
+
+
+
+4.50
+
+
+4.25
+
+
+4.00
+
+
+3.75
+
+
+3.50
+
+
+3.25
+
+
+3.00
+
+
+2.75
+
+
+2.50
+
+
+
+5.0
+
+
+4.8
+
+
+4.6
+
+
+4.4
+
+
+4.2
+
+
+4.0
+
+
+3.8
+
+
+3.6
+
+
+3.4
+
+
+3.2
+
+
+
+Figure 5: The training loss curve of Q-Sparse and the baseline with full-precision (a) and 1.58-bit (b)
+weight, Block Q-Sparse . We adopt top- _K_ as 70% for the experiments of BF16 and 1.58-bit weight,
+resulting in 40% overall sparsity. For the comparison with Block Q-Sparse, the sparsity ratio is 50%
+and the block size is set as 32.
+
+
+3.5 D IMINISHING G AP BETWEEN S PARSELY -A CTIVATED M ODELS AND D ENSE B ASELINES
+
+
+Given the above scaling law, we can derive the performance of the sparsely-activated models and the
+dense baselines with the same model size _N_ and the same sparsity ratio _S_ . The performance gap
+between the sparsely-activated models and the dense baselines decreases as the model size _N_ scales.
+The performance gap can be written as:
+
+
+
+_L_ ( _N, S_ ) _−_ _L_ ( _N,_ 0) = _[A]_ [(] _[S]_ [)]
+
+
+
+
+_[A]_ [(] _[S]_ [)]
+
+_N_ _[α]_ [(] _[S]_ [)] _[−]_ _N_ _[A]_ _[α]_ [(][0] [(0)] [)]
+
+
+
+
+_[A]_ [(][0][)] _[A]_ [(][0][)]
+
+_N_ _[α]_ [(0)] [=] _N_ _[α]_
+
+
+
+
+[(][0][)]
+
+_N_ _[α]_ [(] _[A]_ _A_ [(] _[S]_ [)]
+
+
+
+(18)
+_A_ (0) _[−]_ [1)]
+
+
+
+Since _α_ is a constant that satisfies _α >_ 0, the performance gap decreases as the model size _N_ scales.
+It means that given a large enough model size _N_, the performance of the sparsely-activated models
+can eventually match the performance of the dense baselines with the same model size.
+
+
+3.6 I NFERENCE -O PTIMAL S CALING L AW
+
+
+The scaling law can also be transformed into a form that is dependent on the activated parameters _N_ _a_,
+which reflects the effective compute (i.e., FLOPs) of the model during inference:
+
+
+
+_L_ ( _N_ _a_ _, S_ ) ≜ _E_ + _A_ ( _S_ )( [1] _[ −]_ _[S]_
+
+
+
+_N_ _a_
+
+
+
+) _[α]_ (19)
+
+
+
+where _N_ _a_ is the number of activated parameters in the model, which is equal to _N_ _×_ (1 _−_ _S_ ) . Since
+_A_ ( _S_ ) is an increasing function and (1 _−_ _S_ ) _[α]_ is a decreasing function, there exists a sparsity ratio
+_S_ _[∗]_ _>_ 0 that minimizes the loss of the sparsely-activated models. This leads to the inference-optimal
+scaling law of the sparsely-activated models:
+
+
+
+_L_ ( _N_ _a_ ) ≜ _E_ + _A_ ( _S_ _[∗]_ )( [1] _[ −]_ _[S]_ _[∗]_
+
+
+
+_N_ _a_
+
+
+
+) _[α]_ (20)
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+4 E XPERIMENTS
+
+
+We conduct experiments to evaluate the effectiveness of Q-Sparse in different settings, including
+training-from-scratch, continue-training of off-the-shelf LLMs, and finetuning.
+
+
+4.1 T RAINING - FROM -S CRATCH
+
+
+**Setting** We train a series of language models with Q-Sparse in both full-precision and 1.58 bits.
+The models are trained with 50B tokens on the Redpajama dataset (TogetherAI, 2023). We compare
+Q-Sparse with the dense baselines with the same datasets and settings.
+
+
+**Results** The observed losses of the sparsely-activated models and the dense baselines are shown in
+Figure 5a. It shows that Q-Sparse with 40% sparsity ratio can match the performance of the dense
+baselines with the same model size and training tokens. The loss curves of 700M models are shown
+in Figure 7a of Appendix A.
+
+
+**BitNet b1.58 +** **Q-Sparse** We further evaluate the effectiveness of Q-Sparse on 1-bit LLMs. We
+train a series of BitNet b1.58 models with Q-Sparse of various scales. We plot the training loss
+curves of both Q-Sparse and the BitNet b1.58 baseline. Figure 5b shows that the performance of the
+sparsely-activated BitNet b1.58 models is better than the dense baselines with the same inference
+compute budget. It demonstrates that Q-Sparse is compatible to 1-bit LLMs and their synergy can
+be used to optimize the performance of the models during inference. We present the loss curves of
+700M models in Figure 7b of Appendix A.
+
+
+**Block** **Q-Sparse** We evaluate the effectiveness of Block Q-Sparse . We compare it with Q-Sparse
+of the same sparsity ratio. The sparsity ratio is 50%, and the block size is set to 32 (i.e., N:M=16:32).
+The experiments are performed with the model sizes of 300M and 700M. The training loss curves of
+Q-Sparse and Block Q-Sparse are shown in Figure 5c. We present the loss curves of 300M models in
+Figure 7c of Appendix A. It shows that Block Q-Sparse has a similar convergence to Q-Sparse with
+the same sparsity. It demonstrates that Block Q-Sparse can match the performance of Q-Sparse when
+training from scratch.
+
+
+**Ablation Study of top-K Sparisty and STE** To evaluate the effect of the top-K sparsity function,
+we compare the performance of the sparsely-activated models with the top-K sparsity function and
+the ReLU sparsity function. Moreover, we study the effect of the STE by comparing the models with
+and without STE. Figure 6 illustrates the results. It shows that either removing STE or replacing
+with ReLU function significantly hurt the performance. Besides, the sparsity ratio of the models
+with the ReLU function decreases as the training processes. In constrast, the sparisty ratio remains
+unchanged with the top-K sparisty function. As shown in Figure 9 of Appendix A, we break down
+the contribution of the sparsity ratio from different components, finding that the decreasing sparisty
+is mainly from the QKV projection, the gating projection and the up projection of the feed-forward
+layers. This proves the superior of top-K over ReLU function.
+
+
+4.2 C ONTINUE -T RAINING
+
+
+**Setting** We continue-train the Mistral 7B model (Jiang et al., 2023) for 40B tokens on the FineWebEdu dataset (Lozhkov et al., 2024). We use the Sentencepiece tokenizer from Mistral to preprocess
+data. We use the batch size of 4M tokens and the learning rate of 5e-5. We use the Adam optimizer
+with the weight decay of 0.01. More training details can be found in Appendix B.
+
+
+**Results** For a fair comparison, we continue-train the Mistral 7B model with the same recipe
+as the dense baseline. We compare Q-Sparse with the ReLUfication (Mirzadeh et al., 2023) and
+dReLU Sparsification (Song et al., 2024b) methods, which sparsify the model by changing the
+activation function. Following the origin paper (Mirzadeh et al., 2023), we adopt a two-stage
+training strategy that first replaces the non-ReLU activation and then adds the ReLU functions.
+For the dReLU Sparsification method, we implement the dReLU sparsification method following
+the origin paper (Song et al., 2024b). We evaluate these models on a range of language tasks
+using EleutherAI LM Harness (Gao et al., 2024), including 25-shot ARC-Challenge (Yadav et al.,
+
+
+8
+
+
+65%
+
+
+60%
+
+
+55%
+
+
+50%
+
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+20
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||<br> <br>|TopK (w/ STE)<br>TopK (w/o STE<br>ReLU|
+||||
+||||
+||||
+||||
+
+
+|Col1|Col2|Col3|Col4|TopK<br>TopK<br>ReLU|(w/ STE)<br>(w/o STE)|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+
+
+
+Figure 6: The training loss curves (Left) and the overall sparsity ratio (Right) of different sparsity
+functions. All models are trained with 300M size and 50B tokens.
+
+
+Table 1: The results of the continue-training for Q-Sparse and the baselines on the end tasks.
+
+
+**Models** **Activated** **ARC** **HS** **MMLU** **WG** **TQA** **Avg.**
+
+
+Dense Baseline 7.0B 61.8 81.4 59.8 77.5 42.7 64.6
+
+
+ReLUfication (Mirzadeh et al., 2023) 5.0B 57.2 78.8 54.7 74.7 38.8 60.8
+dReLU Sparsification (Song et al., 2024b) 5.4B 59.2 78.0 54.0 75.8 38.3 61.0
+
+
+2.9B 59.0 79.0 55.6 74.0 41.0 61.7
+**Q-Sparse (this work)**
+3.8B 60.5 80.7 58.0 75.9 43.5 63.7
+
+
+2019), 10-shot HellaSwag (Zellers et al., 2019), 5-shot Winogrande (Sakaguchi et al., 2020), 5-shot
+MMLU (Hendrycks et al., 2021) and zero-shot TruthfulQA (Lin et al., 2022). Results are shown
+in Table 1. It shows that Q-Sparse achieves comparable performance to the dense baseline while
+being much more efficient at inference time. Moreover, Q-Sparse outperforms the ReLUfication and
+dReLU Sparsification methods in terms of the performance and the sparsity ratio.
+
+
+To break down the sparsity of each component in the model, we present the sparsity ratio of the query,
+key, value, output, up, down, and gate tensors in Table 3 of Appendix A. It shows that Q-Sparse
+achieves a higher sparsity ratio than the ReLUfication and dReLU Sparsification methods. The
+sparsity ratio of the query, key, value, output, up, and down tensors is higher than 40%, and the
+sparsity ratio of the gate tensor is higher than 60%. It demonstrates that Q-Sparse can achieve full
+sparsity of activations in LLMs.
+
+
+4.3 S UPERVISED F INETUNING
+
+
+**Setting** We finetune the base model of Mistral 7B (Jiang et al., 2023) and Qwen1.5 7B (Bai et al.,
+2023) on Open-Orca dataset (Lian et al., 2023) for both the dense baselines and Q-Sparse . The batch
+size is set as 128. The learning rates are selected from {3e-6, 5e-6, 7e-6}. All models are trained with
+1 epoch for a fair comparison. The hyper-parameters are detailed in Appendix B. The evaluation is
+consistent with the experiments shown in Section 4.2.
+
+
+**Results** The results are shown in Table 2. It shows that Q-Sparse with 3.6B activated parameters
+achieves significant better performance than the Qwen1.5 4B dense model. Moreover, Q-Sparse with
+around 4B activated parameters achieves comparable performance to the Mistral 7B model and the
+Qwen1.5 7B model. It demonstrates that Q-Sparse can be used to finetune a dense pretrained model
+to a much more efficient sparse model with almost no loss at accuracy.
+
+
+4.4 E VALUATION OF B LOCK Q-S PARSE
+
+
+**Setting** We finetune the base model of Mistral 7B (Jiang et al., 2023) and Qwen1.5 7B (Bai et al.,
+2023) on Open-Orca dataset (Lian et al., 2023) for Block Q-Sparse . The block size is set as 32,
+
+
+9
+
+
+
+45%
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+
+
+
+18
+
+
+16
+
+
+14
+
+
+12
+
+
+10
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 2: The results of the supervised fine-tuning for Q-Sparse, Block Q-Sparse and the dense
+baselines on the end tasks.
+
+
+**Models** **Activated** **ARC** **HS** **MMLU** **WG** **TQA** **Avg.**
+
+
+Qwen1.5-4B 3.2B 42.8 68.2 53.6 67.1 47.9 55.9
+Qwen1.5-7B 6.5B 47.7 74.6 61.5 71.4 50.7 61.2
+
+
+3.6B 47.0 71.1 56.7 67.6 50.5 58.6
+**Block Q-Sparse**
+4.1B 47.2 73.1 59.7 69.0 49.7 59.7
+
+
+3.6B 46.3 72.6 59.1 67.5 50.3 59.2
+**Q-Sparse**
+4.1B 47.9 73.2 59.2 69.4 51.1 60.1
+
+
+Mistral-7B 7.0B 62.5 82.6 61.2 77.6 50.3 66.8
+
+
+3.8B 59.7 80.6 58.7 75.5 50.3 65.0
+**Block Q-Sparse**
+4.3B 60.0 81.4 59.9 76.8 51.3 65.9
+
+
+3.8B 60.5 81.5 60.0 77.1 50.5 65.9
+**Q-Sparse**
+4.3B 61.4 81.6 60.6 77.6 50.7 66.4
+
+
+which is recommended by the previous work (Lin et al., 2023) on N:M sparse kernels. The other
+hyper-parameters are consistent with the experiments shown in Section 4.3.
+
+
+**Results** Table 2 summarizes the results for Block Q-Sparse . Similar to the results of Q-Sparse,
+Block Q-Sparse achieves comparable performance to the dense baselines with much fewer activated
+parameters. It demonstrates that Block Q-Sparse can be used for a much more efficient sparse model
+while supporting the batch mode.
+
+
+5 R ELATED W ORK
+
+
+The magnitude of the inputs to the linear projections in LLMs often follow a long-tailed distribution,
+thus activation sparsity is a natural approach to reduce the inference cost while maintaining competitive performance. Liu et al. (2023) showed that the activation sparsity exists, can be predicted
+with low-cost algorithms. Mirzadeh et al. (2023) demonstrated that compared with widely-adopted
+SiLU function, using ReLU function has a negligible impact on convergence and performance while
+reducing computation and weight transfer. They further inserted the ReLU function before each linear
+projection to boost the overall sparsity of LLMs. PowerInfer (Song et al., 2023) uses the sparsity of
+down projection in feed-forward layers to design a GPU-CPU hybrid inference engine: hot-activated
+neurons are preloaded onto the GPU, while cold neurons are computed on the CPU. It reduces GPU
+memory demands and CPU-GPU data transfers. TurboSparse (Song et al., 2024b) proposed dReLU
+activation function to further improve the performance and activation sparsity. ProSparse (Song et al.,
+2024a) adopted progressive sparsity regularization to smoothly increase the sparsity, which mitigates
+performance degradation from radical shifts in activation distributions.
+
+
+6 C ONCLUSION AND F UTURE W ORK
+
+
+We introduce Q-Sparse, a simple yet effective approach to enable full activation sparsity in LLMs.
+Q-Sparse can achieve comparable performance to dense LLMs while being much more efficient at
+inference time. We present an inference-optimal scaling law for sparsely-activated LLMs. Q-Sparse
+is effective in different settings, including pre-training, continue-training and fine-tuning. More
+importantly, Q-Sparse is orthogonal and can be seamlessly integrated with MoE, and works for 1-bit
+LLMs (e.g., BitNet b1.58 (Wang et al., 2023)).
+
+
+Recent works (Song et al., 2023; Liu et al., 2024) have shown promising end-to-end speedup with
+activation sparsity. The custom kernel for Q-Sparse can be easily implemented since Q-Sparse adopts
+the token-level sparsity. We leave this as a part of future work. In addition, we would like to scale up
+the training of 1-bit LLMs (i.e., BitNet b1.58) with fully sparse activations (i.e., Q-Sparse ) in terms
+of both model size and training tokens. Furthermore, we will incorporate YOCO (Sun et al., 2024) to
+address the issue of KV cache for LLM inference.
+
+
+10
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+7 E THICS STATEMENT
+
+
+In this work, we explore to use activation sparsity to improve the efficiency of large language models.
+Like most of the existing pre-trained models, our method may have some potential bias originating
+from the pre-training data.
+
+
+8 R EPRODUCIBILITY S TATEMENT
+
+
+Q-Sparse is simple and can be easily implemented for the existing architecture of large language
+models. We present details about Q-Sparse in Section 2, including top- _K_ sparsification to the
+activations and the straight-through-estimator to the training. Besides, we provide the detailed
+hyper-parameters in Appendix B. The code will be released for reproducibility.
+
+
+R EFERENCES
+
+
+Jinze Bai, Shuai Bai, Yunfei Chu, Zeyu Cui, Kai Dang, Xiaodong Deng, Yang Fan, Wenbin Ge,
+
+Yu Han, Fei Huang, Binyuan Hui, Luo Ji, Mei Li, Junyang Lin, Runji Lin, Dayiheng Liu, Gao Liu,
+
+Chengqiang Lu, Keming Lu, Jianxin Ma, Rui Men, Xingzhang Ren, Xuancheng Ren, Chuanqi Tan,
+Sinan Tan, Jianhong Tu, Peng Wang, Shijie Wang, Wei Wang, Shengguang Wu, Benfeng Xu, Jin
+Xu, An Yang, Hao Yang, Jian Yang, Shusheng Yang, Yang Yao, Bowen Yu, Hongyi Yuan, Zheng
+Yuan, Jianwei Zhang, Xingxuan Zhang, Yichang Zhang, Zhenru Zhang, Chang Zhou, Jingren
+
+Zhou, Xiaohuan Zhou, and Tianhang Zhu. Qwen technical report. _CoRR_, abs/2309.16609, 2023.
+
+
+Yoshua Bengio, Nicholas Léonard, and Aaron C. Courville. Estimating or propagating gradients
+
+through stochastic neurons for conditional computation. _CoRR_, abs/1308.3432, 2013.
+
+
+William Fedus, Barret Zoph, and Noam Shazeer. Switch transformers: Scaling to trillion parameter
+
+models with simple and efficient sparsity. _CoRR_, abs/2101.03961, 2021.
+
+
+Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. OPTQ: accurate quantization
+
+for generative pre-trained transformers. In _The Eleventh International Conference on Learning_
+_Representations_, 2023.
+
+
+Leo Gao, Jonathan Tow, Baber Abbasi, Stella Biderman, Sid Black, Anthony DiPofi, Charles Foster,
+
+Laurence Golding, Jeffrey Hsu, Alain Le Noac’h, Haonan Li, Kyle McDonell, Niklas Muennighoff,
+Chris Ociepa, Jason Phang, Laria Reynolds, Hailey Schoelkopf, Aviya Skowron, Lintang Sutawika,
+Eric Tang, Anish Thite, Ben Wang, Kevin Wang, and Andy Zou. A framework for few-shot
+language model evaluation, 07 2024. [URL https://zenodo.org/records/12608602.](https://zenodo.org/records/12608602)
+
+
+Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. Knowledge distillation of large language models.
+
+_arXiv preprint arXiv:2306.08543_, 2023.
+
+
+Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, and Jacob
+
+Steinhardt. Measuring massive multitask language understanding. In _9th International Conference_
+_on Learning Representations, ICLR 2021, Virtual Event, Austria, May 3-7, 2021_ . OpenReview.net,
+2021.
+
+
+Jordan Hoffmann, Sebastian Borgeaud, Arthur Mensch, Elena Buchatskaya, Trevor Cai, Eliza
+
+Rutherford, Diego de Las Casas, Lisa Anne Hendricks, Johannes Welbl, Aidan Clark, Tom
+Hennigan, Eric Noland, Katie Millican, George van den Driessche, Bogdan Damoc, Aurelia Guy,
+Simon Osindero, Karen Simonyan, Erich Elsen, Jack W. Rae, Oriol Vinyals, and Laurent Sifre.
+Training compute-optimal large language models. _CoRR_, abs/2203.15556, 2022.
+
+
+Peter J Huber. Robust estimation of a location parameter. In _Breakthroughs in statistics: Methodology_
+
+_and distribution_, pp. 492–518. Springer, 1992.
+
+
+Albert Q. Jiang, Alexandre Sablayrolles, Arthur Mensch, Chris Bamford, Devendra Singh Chaplot,
+
+Diego de Las Casas, Florian Bressand, Gianna Lengyel, Guillaume Lample, Lucile Saulnier,
+Lélio Renard Lavaud, Marie-Anne Lachaux, Pierre Stock, Teven Le Scao, Thibaut Lavril, Thomas
+Wang, Timothée Lacroix, and William El Sayed. Mistral 7b. _CoRR_, abs/2310.06825, 2023.
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Jared Kaplan, Sam McCandlish, Tom Henighan, Tom B. Brown, Benjamin Chess, Rewon Child,
+
+Scott Gray, Alec Radford, Jeffrey Wu, and Dario Amodei. Scaling laws for neural language models.
+_CoRR_, abs/2001.08361, 2020.
+
+
+Dmitry Lepikhin, HyoukJoong Lee, Yuanzhong Xu, Dehao Chen, Orhan Firat, Yanping Huang,
+
+Maxim Krikun, Noam Shazeer, and Zhifeng Chen. Gshard: Scaling giant models with conditional
+computation and automatic sharding. In _ICLR 2021_, 2021.
+
+
+Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast inference from transformers via speculative
+
+decoding. In _International_ _Conference_ _on_ _Machine_ _Learning,_ _ICML_ _2023,_ _23-29_ _July_ _2023,_
+_Honolulu, Hawaii, USA_, 2023.
+
+
+Wing Lian, Bleys Goodson, Eugene Pentland, Austin Cook, Chanvichet Vong, and "Teknium".
+
+Openorca: An open dataset of gpt augmented flan reasoning traces. [https://https://](https://https://huggingface.co/Open-Orca/OpenOrca)
+[huggingface.co/Open-Orca/OpenOrca, 2023.](https://https://huggingface.co/Open-Orca/OpenOrca)
+
+
+Bin Lin, Ningxin Zheng, Lei Wang, Shijie Cao, Lingxiao Ma, Quanlu Zhang, Yi Zhu, Ting Cao,
+
+Jilong Xue, Yuqing Yang, and Fan Yang. Efficient GPU kernels for N: m-sparse weights in
+deep learning. In Dawn Song, Michael Carbin, and Tianqi Chen (eds.), _Proceedings of the Sixth_
+_Conference on Machine Learning and Systems, MLSys 2023, Miami, FL, USA, June 4-8, 2023_ .
+mlsys.org, 2023.
+
+
+Stephanie Lin, Jacob Hilton, and Owain Evans. Truthfulqa: Measuring how models mimic human
+
+falsehoods. In _Proceedings_ _of_ _the_ _60th_ _Annual_ _Meeting_ _of_ _the_ _Association_ _for_ _Computational_
+_Linguistics (Volume 1: Long Papers), ACL 2022, Dublin, Ireland, May 22-27, 2022_, pp. 3214–3252.
+Association for Computational Linguistics, 2022.
+
+
+James Liu, Pragaash Ponnusamy, Tianle Cai, Han Guo, Yoon Kim, and Ben Athiwaratkun. Training
+free activation sparsity in large language models, 2024. URL [https://arxiv.org/abs/](https://arxiv.org/abs/2408.14690)
+[2408.14690.](https://arxiv.org/abs/2408.14690)
+
+
+Zichang Liu, Jue Wang, Tri Dao, Tianyi Zhou, Binhang Yuan, Zhao Song, Anshumali Shrivastava,
+
+Ce Zhang, Yuandong Tian, Christopher Ré, and Beidi Chen. Deja vu: Contextual sparsity for
+efficient llms at inference time. In Andreas Krause, Emma Brunskill, Kyunghyun Cho, Barbara
+Engelhardt, Sivan Sabato, and Jonathan Scarlett (eds.), _International_ _Conference_ _on_ _Machine_
+_Learning, ICML 2023, 23-29 July 2023, Honolulu, Hawaii, USA_, volume 202 of _Proceedings of_
+_Machine Learning Research_, pp. 22137–22176. PMLR, 2023.
+
+
+Anton Lozhkov, Loubna Ben Allal, Leandro von Werra, and Thomas Wolf. Fineweb-edu, May 2024.
+
+[URL https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu.](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu)
+
+
+Shuming Ma, Hongyu Wang, Lingxiao Ma, Lei Wang, Wenhui Wang, Shaohan Huang, Li Dong,
+
+Ruiping Wang, Jilong Xue, and Furu Wei. The era of 1-bit llms: All large language models are in
+1.58 bits. _CoRR_, abs/2402.17764, 2024.
+
+
+Iman Mirzadeh, Keivan Alizadeh, Sachin Mehta, Carlo C. Del Mundo, Oncel Tuzel, Golnoosh Samei,
+
+Mohammad Rastegari, and Mehrdad Farajtabar. Relu strikes back: Exploiting activation sparsity
+in large language models. _CoRR_, abs/2310.04564, 2023.
+
+
+Jorge Nocedal. Updating quasi-newton matrices with limited storage. _Mathematics of computation_,
+
+35(151):773–782, 1980.
+
+
+Colin Raffel, Noam Shazeer, Adam Roberts, Katherine Lee, Sharan Narang, Michael Matena, Yanqi
+
+Zhou, Wei Li, and Peter J. Liu. Exploring the limits of transfer learning with a unified text-to-text
+transformer. _CoRR_, abs/1910.10683, 2019.
+
+
+Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavatula, and Yejin Choi. WinoGrande: an
+
+adversarial winograd schema challenge at scale. In _The_ _Thirty-Fourth_ _AAAI_ _Conference_ _on_
+_Artificial Intelligence_, pp. 8732–8740, 2020.
+
+
+David R. So, Wojciech Manke, Hanxiao Liu, Zihang Dai, Noam Shazeer, and Quoc V. Le. Primer:
+
+Searching for efficient transformers for language modeling. _CoRR_, abs/2109.08668, 2021.
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Chenyang Song, Xu Han, Zhengyan Zhang, Shengding Hu, Xiyu Shi, Kuai Li, Chen Chen, Zhiyuan
+
+Liu, Guangli Li, Tao Yang, and Maosong Sun. Prosparse: Introducing and enhancing intrinsic
+activation sparsity within large language models. _CoRR_, abs/2402.13516, 2024a.
+
+
+Yixin Song, Zeyu Mi, Haotong Xie, and Haibo Chen. Powerinfer: Fast large language model serving
+
+with a consumer-grade GPU. _CoRR_, abs/2312.12456, 2023.
+
+
+Yixin Song, Haotong Xie, Zhengyan Zhang, Bo Wen, Li Ma, Zeyu Mi, and Haibo Chen. Turbo
+
+sparse: Achieving llm sota performance with minimal activated parameters. _arXiv_ _preprint_
+_arXiv:2406.05955_, 2024b.
+
+
+Yutao Sun, Li Dong, Yi Zhu, Shaohan Huang, Wenhui Wang, Shuming Ma, Quanlu Zhang, Jianyong
+
+Wang, and Furu Wei. You only cache once: Decoder-decoder architectures for language models.
+_CoRR_, abs/2405.05254, 2024.
+
+
+TogetherAI. Redpajama: an open dataset for training large language models, 2023. URL [https:](https://github.com/togethercomputer/RedPajama-Data)
+
+[//github.com/togethercomputer/RedPajama-Data.](https://github.com/togethercomputer/RedPajama-Data)
+
+
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timothée
+
+Lacroix, Baptiste Rozière, Naman Goyal, Eric Hambro, Faisal Azhar, Aurelien Rodriguez, Armand
+Joulin, Edouard Grave, and Guillaume Lample. LLaMA: open and efficient foundation language
+models. _CoRR_, abs/2302.13971, 2023.
+
+
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez,
+
+Lukasz Kaiser, and Illia Polosukhin. Attention is all you need. In _Advances in Neural Information_
+_Processing_ _Systems_ _30:_ _Annual_ _Conference_ _on_ _Neural_ _Information_ _Processing_ _Systems_ _2017,_
+_December 4-9, 2017, Long Beach, CA, USA_, pp. 5998–6008, 2017.
+
+
+Hongyu Wang, Shuming Ma, Li Dong, Shaohan Huang, Huaijie Wang, Lingxiao Ma, Fan Yang,
+
+Ruiping Wang, Yi Wu, and Furu Wei. Bitnet: Scaling 1-bit transformers for large language models.
+_CoRR_, abs/2310.11453, 2023.
+
+
+Mengzhou Xia, Tianyu Gao, Zhiyuan Zeng, and Danqi Chen. Sheared llama: Accelerating language
+
+model pre-training via structured pruning. _CoRR_, abs/2310.06694, 2023.
+
+
+Vikas Yadav, Steven Bethard, and Mihai Surdeanu. Quick and (not so) dirty: Unsupervised selection
+
+of justification sentences for multi-hop question answering. In Kentaro Inui, Jing Jiang, Vincent
+Ng, and Xiaojun Wan (eds.), _EMNLP-IJCNLP_, 2019.
+
+
+Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi, and Yejin Choi. HellaSwag: can a
+
+machine really finish your sentence? In _Proceedings of the 57th Conference of the Association for_
+_Computational Linguistics_, pp. 4791–4800, 2019.
+
+
+Aojun Zhou, Yukun Ma, Junnan Zhu, Jianbo Liu, Zhijie Zhang, Kun Yuan, Wenxiu Sun, and
+
+Hongsheng Li. Learning N: M fine-grained structured sparse neural networks from scratch. In _9th_
+_International Conference on Learning Representations, ICLR 2021, Virtual Event, Austria, May_
+_3-7, 2021_ . OpenReview.net, 2021.
+
+
+A M ORE E XPERIMENTS
+
+
+In this section, we present more details about the experiments shown in Section 4. Table 3 shows the
+sparsity of each component of Q-Sparse and the baselines. Figure 7a and Figure 7b demonstrates that
+Q-Sparse achieve the similar convergence compared with the dense baseline, and can be used for the
+training of BitNet b1.58. Figure 7c presents the training loss curves of Q-Sparse and Block Q-Sparse .
+
+
+We present the gradient’s magnitude of each component for the dense baseline, Q-Sparse with and
+without STE estimator. As shown in Figure 8, STE estimator significantly eases the issue of gradient
+vanishing, especially at the bottom of the layers.
+
+
+13
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Figure 8: The gradient magnitude of each linear projection of dense baseline, Q-Sparse with and
+without STE estimator across different layers.
+
+
+B H YPERPARAMETERS
+
+
+14
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+(c) 300M Block Q-Sparse
+
+
+
+
+
+4.4
+
+
+4.2
+
+
+4.0
+
+
+3.8
+
+
+3.6
+
+
+3.4
+
+
+3.2
+
+
+3.0
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+(a) 700M LLaMA LLM
+
+
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+(b) 700M BitNet b1.58
+
+
+
+
+
+4.4
+
+
+4.2
+
+
+4.0
+
+
+3.8
+
+
+3.6
+
+
+3.4
+
+
+3.2
+
+
+3.0
+
+
+
+5.0
+
+
+4.8
+
+
+4.6
+
+
+4.4
+
+
+4.2
+
+
+4.0
+
+
+3.8
+
+
+3.6
+
+
+3.4
+
+
+3.2
+
+
+
+Figure 7: The training loss curve of Q-Sparse and the baseline with full-precision (a) and 1.58-bit (b)
+weight, Block Q-Sparse . We adopt top- _K_ as 70% for the experiments of BF16 and 1.58-bit weight,
+resulting in 40% overall sparsity. For the comparison with Block Q-Sparse, the sparsity ratio is 50%
+and the block size is set as 32.
+
+
+
+0 5 10 15 20
+# Layers
+
+
+(d) Output projection
+
+
+
+4.0
+
+
+3.5
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+0 5 10 15 20
+# Layers
+
+
+(c) Value projection
+
+
+
+
+
+
+
+0 5 10 15 20
+# Layers
+
+
+(a) Query projection
+
+
+
+0 5 10 15 20
+# Layers
+
+
+(b) Key projection
+
+
+
+
+
+4.0
+
+
+3.5
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+
+
+0 5 10 15 20
+# Layers
+
+
+(g) Down projection
+
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+0 5 10 15 20
+# Layers
+
+
+(e) Gate projection
+
+
+
+
+
+0 5 10 15 20
+# Layers
+
+
+(f) Up projection
+
+
+
+
+100%
+
+
+90%
+
+
+80%
+
+
+70%
+
+
+60%
+
+
+50%
+
+
+
+
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+50%
+
+
+45%
+
+
+40%
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||||||
+||||||||
+|To<br>To<br>R<br>R|To<br>To<br>R<br>R|||ate|||
+|To<br>To<br>R<br>R|To<br>To<br>R<br>R|pK (w/ ST<br>pK (w/ ST<br>eLU - QKV<br>LU - U/|E) - QKV<br>  E) - Up/G<br> <br>  ate|ate|ate|ate|
+|||p|||||
+||||||||
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|||||||||
+|||||||||
+||<br> <br>|TopK (w/<br>TopK (w/<br>|STE) - Ou<br>  STE) - Do<br>|tput<br>    wn||||
+|<br>|<br>|~~eLU - O~~<br>ReLU - Do|~~  tput~~<br>  wn|||||
+|||||||||
+
+
+
+Table 5: Hyper-parameters for the scaling experiments of both BitNet b1.58 and LLaMA LLM with
+Q-Sparse.
+
+
+15
+
+
+
+35%
+
+
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+
+0 10B 20B 30B 40B 50B
+#Tokens
+
+
+
+Figure 9: The sparsity ratio of each model’s component of different sparsity functions.
+
+
+**Models** **Activated** **QKV** **Out** **Up** **Gate** **Down** **Overall**
+
+
+Dense Baseline 7.0B 0.0 0.0 0.0 0.0 0.0 0.0
+
+
+ReLUfication (Mirzadeh et al., 2023) 5.0B 12.3 0.0 10.3 10.3 79.3 28.3
+dReLU Sparsification (Song et al., 2024b) 5.4B 0.1 0.0 0.1 0.1 85.5 23.0
+
+
+2.9B 51.4 50.0 50.0 50.0 80.0 58.2
+**Q-Sparse (this work)**
+3.8B 42.0 40.0 40.0 40.0 60.4 45.7
+
+
+Table 3: The activated parameters and the sparsity ratio of the continue-training for Q-Sparse and the
+baselines on the test set of Wikitext2.
+
+
+**Size** **Hidden Size** **GLU Size** **#Heads** **#Layers** **Seq Length**
+
+
+300M 1024 2730 16 24 2048
+
+700M 1536 4096 24 24 2048
+
+1.3B 2048 5460 32 24 2048
+
+7B 4096 11008 32 32 2048
+
+
+Table 4: Model configurations for the scaling experiments of both BitNet b1.58 and LLaMA LLM
+with Q-Sparse.
+
+
+**Model** **Size** **Learning Rate** **Weight Decay** **Batch Size** **Adam** _β_
+
+
+
+BitNet b1.58
+
+
+LLaMA LLM
+
+
+
+300M 1 _._ 8 _×_ 10 _[−]_ [3] _→_ 1 _._ 5 _×_ 10 _[−]_ [3] 0 _._ 1 _→_ 0 0.5M (0.9, 0.95)
+700M 1 _._ 5 _×_ 10 _[−]_ [3] _→_ 1 _×_ 10 _[−]_ [3] 0 _._ 1 _→_ 0 0.5M (0.9, 0.95)
+1.3B 1 _._ 2 _×_ 10 _[−]_ [3] _→_ 8 _×_ 10 _[−]_ [4] 0 _._ 1 _→_ 0 0.5M (0.9, 0.95)
+7B 1 _×_ 10 _[−]_ [3] _→_ 6 _×_ 10 _[−]_ [4] 0 _._ 1 _→_ 0 0.5M (0.9, 0.95)
+
+
+300M 6 _._ 0 _×_ 10 _[−]_ [4] 0.1 0.5M (0.9, 0.95)
+700M 2 _._ 5 _×_ 10 _[−]_ [4] 0.1 0.5M (0.9, 0.95)
+1.3B 2 _._ 0 _×_ 10 _[−]_ [4] 0.1 0.5M (0.9, 0.95)
+7B 1 _._ 5 _×_ 10 _[−]_ [4] 0.1 0.5M (0.9, 0.95)
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Hyperparameters** **Value**
+
+
+Training updates 10K
+Tokens per sample 4M
+Adam _β_ (0.9, 0.95)
+Learning rate 5e-5
+End learning rate 1e-6
+Learning rate schedule Polynomial decay
+Warmup updates 375
+
+
+Gradient clipping 2.0
+Dropout ✗
+Attention dropout ✗
+Weight decay 0.01
+
+
+Table 6: Hyper-parameters for the continue-training of Mistral 7B with Q-Sparse on Findweb Edu
+dataset.
+
+
+**Hyperparameters** **Value**
+
+
+Training epoch 1
+Batch Size 128
+Adam _β_ (0.9, 0.95)
+Learning rate {3e-6, 5e-6, 7e-6}
+Learning rate schedule Cosine decay
+Warmup ratio 0.03
+
+
+Dropout ✗
+Attention dropout ✗
+Weight decay ✗
+
+
+Table 7: Hyper-parameters for the supervised fine-tuning of Mistral 7B and Qwen-1.5 7B with
+Q-Sparse and Block Q-Sparse on OpenOrca dataset.
+
+
+16
+
+

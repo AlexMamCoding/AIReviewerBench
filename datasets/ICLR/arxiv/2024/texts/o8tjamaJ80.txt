@@ -1,0 +1,1878 @@
+Published as a conference paper at ICLR 2024
+
+# A DVERSARIAL A UTO M IXUP
+
+
+**Huafeng Qin** [1] _[,][∗][,][†]_ **Xin Jin** [1] _[,][∗]_ **Yun Jiang** [1] **Mounim A. El-Yacoubi** [2] **Xinbo Gao** [3]
+
+1 Chongqing Technology and Business University
+2 Telecom SudParis, Institut Polytechnique de Paris
+3 Chongqing University of Posts and Telecommunications
+_∗_ Equal contribution _†_ Corresponding author
+
+
+A BSTRACT
+
+
+Data mixing augmentation has been widely applied to improve the generalization
+ability of deep neural networks. Recently, offline data mixing augmentation, _e.g._
+handcrafted and saliency information-based mixup, has been gradually replaced
+by automatic mixing approaches. Through minimizing two sub-tasks, namely,
+mixed sample generation and mixup classification in an end-to-end way, AutoMix
+significantly improves accuracy on image classification tasks. However, as the optimization objective is consistent for the two sub-tasks, this approach is prone to
+generating consistent instead of diverse mixed samples, which results in overfitting for target task training. In this paper, we propose AdAutomixup, an adversarial automatic mixup augmentation approach that generates challenging samples
+to train a robust classifier for image classification, by alternatively optimizing the
+classifier and the mixup sample generator. AdAutomixup comprises two modules,
+a mixed example generator, and a target classifier. The mixed sample generator
+aims to produce hard mixed examples to challenge the target classifier, while the
+target classifier’s aim is to learn robust features from hard mixed examples to improve generalization. To prevent the collapse of the inherent meanings of images,
+we further introduce an exponential moving average (EMA) teacher and cosine
+similarity to train AdAutomixup in an end-to-end way. Extensive experiments
+on seven image benchmarks consistently prove that our approach outperforms the
+state of the art in various classification scenarios. The source code is available at
+[https://github.com/JinXins/Adversarial-AutoMixup.](https://github.com/JinXins/Adversarial-AutoMixup)
+
+
+1 I NTRODUCTION
+
+
+Due to their robust feature representation capacity, Deep neural network models, such as convolutional neural networks (CNN) and transformers, have been successfully applied in various tasks,
+_e.g._, image classification (Li et al., 2022c; Krizhevsky et al., 2012; Li et al., 2022a; 2024), object
+detection (Bochkovskiy et al., 2020), and natural language processing (Vaswani et al., 2017). One of
+the important reasons is that they generally exploit large training datasets to train massive network
+parameters. When the data is insufficient, however, they become prone to over-fitting and make
+overconfident predictions, which may degrade the generalization performance on test examples.
+
+
+To alleviate these drawbacks, data augmentation (DA) is proposed to generate samples to improve
+generalization on downstream target tasks. _Mixup_ (Zhang et al., 2017), a recent DA scheme, has
+received increasing attention as it can produce virtual mixup examples via a simple convex combination of pairs of examples and their labels to effectively train a deep learning (DL) model. DA
+approaches (Li et al., 2021; Shorten & Khoshgoftaar, 2019; Cubuk et al., 2018; 2020; Fang et al.,
+2020; Ren et al., 2015; Li et al., 2020), proposed for image classification, can be broadly split into
+three categories: 1) Handcrafted-based mixup augmentation approaches, where patches from one
+image are randomly cut and pasted onto another. The ground truth label of the latter is mixed with
+the label of the former proportionally to the area of the replaced patches. Representative approaches
+include CutMix (Yun et al., 2019), Cutout (DeVries & Taylor, 2017), ManifoldMixup (Verma et al.,
+2019), and ResizeMix (Qin et al., 2020). CutMix and ResizeMix, as shown in Fig. 1, generate mixup
+samples by randomly replacing a patch in an image with patches from another; 2) Saliency-guided
+mixup augmentation approaches that generate, based on image saliency maps, high-quality samples by preserving regions of maximum saliency. Representative approaches (Uddin et al., 2020;
+Walawalkar et al., 2020; Kim et al., 2020; Park et al., 2021; Liu et al., 2022c) learn the optimal
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+Sample A
+
+
+
+MixUp FMix
+
+
+
+ResizeMix
+
+
+
+AttentiveMix AutoMix
+
+
+
+Sample B CutMix
+
+
+
+GridMix SmoothMix PuzzleMix **AdAutoMix**
+
+
+
+Figure 1: Mixed images of various approaches. (a) Accuracy of ResNet18 trained by different mixup
+approaches with 200 epochs on CIFAR100. (b) Mixed images of various mixup-based approaches.
+
+
+mixing policy by maximizing the saliency regions; 3) Automatic Mixup-based augmentation approaches, that learn a model, _e.g._ DL model, instead of a policy, to automatically generate mixed
+images. (Liu et al., 2022d) for example, proposed an AutoMix model for DA, consisting of a target classifier and a generative network, to automatically generate mixed samples to train a robust
+classifier by alternatively optimizing the target classifier and the generative network.
+
+
+The handcrafted mixup augmentation approaches, however, randomly mix images without considering their contexts and labels. The target objects, therefore, may be missed in the mixed images,
+resulting in a label mismatch problem. Saliency-guided-based mixup augmentation methods can alleviate the problem as the images are combined with supervising information, namely the maximum
+saliency region. These mixup models, related to the first two categories above, share the same learning paradigm: an augmented training dataset generated by random or learnable mixing policy and a
+DL model for image classification. As image generation is not directly related to the target task, _i.e._,
+classification, the generated images guided by human prior knowledge, _i.e._, saliency-based, may not
+be effective for target network training. Moreover, it is impossible to generate all possible mixed
+instances for target training. The randomly selected synthesized samples thus may not be representative of the classification task, ultimately degrading classifier generalization. Besides, such generated samples will be input to the target network repeatedly, resulting in inevitable overfitting over
+long epoch training. To overcome these problems, automatic mixup-based augmentation approaches
+generate augmented images by a sub-network with a good complexity-accuracy trade-off. This approach comprises two sub-tasks: a mixed sample generation module and a classification module,
+conjointly optimized by minimizing the classification loss in an end-to-end way. As the optimizing goal is consistent for the two sub-tasks, however, the generation module may not be effectively
+guided and may produce, consequently, simple mixed samples to achieve such a goal, which limits
+sample diversification. The classifier trained on such simple examples is prone, therefore, to suffer
+from overfitting, leading to poor generalization performance on the testing set. Another limitation is
+that current automatic mixup approaches mix two images only for image generation, where the rich
+and discriminating information is not efficiently exploited.
+
+
+To solve these problems, we propose in this paper _AdAutomixup_, an adversarial automatic mixup
+augmentation approach to automatically generate mixed samples with adversarial training in an
+end-to-end way, as shown in Fig. 2. First, an attention-based generator is investigated to dynamically learn discriminating pixels from a sample pair associated with the corresponding mixed labels.
+Second, we combine the attention-based generator with the target classifier to build an adversarial
+network, where the generator and the classifier are alternatively updated by adversarial training.
+Unlike AutoMix (Liu et al., 2022d), a generator is learned to increase the training loss of the target network through generating adversarial samples, while the classifier learns more robust features
+from hard examples to improve generalization. Furthermore, any set of images, instead of two images only, can be taken as an input to our generator for mixing image generation, which results in
+more diversification of the mixed samples. Our main contributions are summarized as follows.
+
+
+(a) We present an online data mixing approach based on an adversarial learning policy, trained
+
+end-to-end to automatically produce mixed samples.
+
+(b) We propose an adversarial framework to jointly optimize the target network training and the
+
+mixup sample generator. The generator aims to produce hard samples to increase the target network loss while the target network, trained on such hard samples, learns a robust representation
+to improve classification. To avoid the collapse of the inherent meanings of images, we apply
+an exponential moving average (EMA) and cosine similarity to reduce the search space.
+
+(c) We explore an attention-based mix sample generator that can combine multiple samples instead
+
+of only two samples to generate mixed samples. The generator is flexible as its architecture is
+not changed with the increase of input images.
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+2 R ELATED W ORK
+
+
+**Hand-crafted based mixup augumentaion** Mixup (Zhang et al., 2017), the first hybrid data augmentation method, generates mixed samples by subtracting any two samples and their one-hot labels. ManifoldMixup (Verma et al., 2019) extended this mixup from input space to feature space.
+To exploit spatial locality, CutMix (Yun et al., 2019) crops out a region and replace it with a patch
+of another image. To improve MixUp and CutMix, FMix (Harris et al., 2020) uses random binary
+masks obtained by applying a threshold to low-frequency images sampled from the frequency space.
+RecursiveMix (Yang et al., 2022) iteratively resizes the input image patch from the previous iteration and pastes it into the current patch. To solve the strong ”edge” problem caused by CutMix,
+SmoothMix (Jeong et al., 2021) blends mixed images based on soft edges, with the training labels
+computed accordingly.
+
+
+**Saliency guided based mixup augmentation** SaliencyMix (Uddin et al., 2020), SnapMix (Huang
+et al., 2020) and Attentive-CutMix (Walawalkar et al., 2020) generate mixed images based on the
+salient region detected by the Class Activation Mapping(CAM) (Selvaraju et al., 2019) or saliency
+detector. Similarly, PuzzleMix (Kim et al., 2020) and Co-Mixup (Kim et al., 2021) propose an optimization strategy to obtain the optimal mask by maximizing the sample saliency region. These
+approaches, however, suffer from a lack of sample diversification as they always deterministically
+select regions with maximum saliency. To solve the problem, Saliency Grafting (Park et al., 2021)
+scales and thresholds the saliency map to grant all salient regions are considered to increase sample diversity. Inspired by the success of Vit (Dosovitskiy et al., 2021; Liu et al., 2021) in computer vision, adaptive mixing policies based on attentive maps, _e.g._, TransMix (Chen et al., 2021),
+TokenMix (Liu et al., 2022a), TokenMixup (Choi et al., 2022), MixPro (Zhao et al., 2023), and
+SMMix (Chen et al., 2022), were proposed to generate mixed images.
+
+
+**Automatic** **Mixup** **based** **augmentation** Mixup approaches in the first two categories allow a
+trade-off between precise mixing policies and optimization complexity, as the image mixing task is
+not directly related to the target classification task during the training process. To solve this problem, AutoMix (Liu et al., 2022d) divides the mixup classification into two sub-tasks, mixed sample
+generation and mixup classification, and proposes an automatic mixup framework where the two
+sub-tasks are optimized jointly, instead of independently. During training, the generator continuously produces the mixed samples while the target classifier is preserved for classification. In recent
+years, adversarial data augmentation (Zhao et al., 2020) and generative adversarial networks (Antoniou et al., 2017) were proposed to automatically generate images for data augmentation. To solve
+the domain shift problem, Adversarial MixUp (Zhang et al., 2023; Xu et al., 2019) have been investigated to synthesize mix samples or features for domain adaptation. Although there are very few
+works for automatic mixup, it will become a research trend in the future.
+
+
+3 A D A UTO M IX
+
+
+In this section, we present the implementation of AdAutoMix, which is composed of a target classifier and a generator, as shown in Fig. 2. First, we introduce the mixup classification problem and
+define the loss functions. Then, we detail our attention-based generator that learns dynamically the
+augmentation mask policy for image generation. Finally, we show how the target classifier and the
+generator are jointly optimized in an end-to-end way.
+
+
+3.1 D EEP LEARNING - BASED CLASSIFIERS
+
+
+Assume that S = _{x_ _s_ _|s_ = 1 _,_ 2 _, ..., S}_ is a training set, where _S_ is the number of the images. We
+select any _N_ samples from S to obtain a sample set X = _{x_ 1 _, x_ 2 _, ..., x_ _N_ _}_, with Y = _{y_ 1 _, y_ 2 _, ..., y_ _N_ _}_
+its corresponding label set. Let _ψ_ _W_ be any feature extraction model, _e.g._, ResNet (He et al., 2016),
+where _W_ is a trainable weight vector. The classifier maps example _x_ _∈_ X into label _y_ _∈_ Y. A
+DL classifier _ψ_ _W_ is implemented to predict the posterior class probability, and _W_ are learned by
+minimizing the classification loss, _i.e._ the cross entropy (CE) loss in Eq.(1):
+
+
+L ce ( _ψ_ _W_ _, y_ ) = _−y_ log( _ψ_ _W_ ( _x_ )) _._ (1)
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Update a target model**
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+**Alternatively**
+
+
+
+
+
+
+
+
+
+
+
+Figure 2: Illustration of AdAutoMix framework. AdAutoMix consists of a generator module and
+a target module, which are alternatively trained end-to-end. The generator module aims to produce
+hard samples to challenge the target network while the target network, trained on such hard samples,
+learns a robust feature representation for classification.
+
+
+For _N_ samples in sample set X, the average cross-entropy (ACE) loss is computed by Eq.(2):
+
+
+
+L ace ( _ψ_ _W_ _,_ Y) =
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+(L ce ( _ψ_ _W_ ( _x_ _n_ ) _, y_ _n_ ) _∗_ _λ_ _n_ ) _._ (2)
+
+
+
+where _∗_ is the scalar multiplication. In the mixup classification task, we input any _N_ images
+associated with mixed ratios _λ_ to a generator _G_ _θ_ ( _·_ ) that outputs a mixed sample _x_ _mix_, as defined in Eq.(8) from section 3.2. Similarly, the label for such a mixed image _x_ _mix_ is obtained by
+_y_ _mix_ = [�] _[N]_ _n_ =1 _[y]_ _[n]_ _[ ⊙]_ _[λ]_ _[n]_ [.] _[ψ]_ _[W]_ [is optimized by average mixup cross-entropy (AMCE) loss in Eq.(][3][):]
+
+
+
+L amce ( _ψ_ _W_ _,_ Y) = L ce ( _ψ_ _W_ ( _x_ _mix_ ) _, y_ _mix_ ) _._ (3)
+
+
+Similarly, we also compute the mixup cross-entropy (MCE) by Eq.(4):
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+L mce ( _ψ_ _W_ _, y_ _mix_ ) = L ce ( _ψ_ _W_ (
+
+
+
+( _x_ _n_ _∗_ _λ_ _n_ )) _, y_ _mix_ ) _._ (4)
+
+
+
+3.2 G ENERATOR
+
+
+
+As described in Section 2, most existing approaches mix two samples by manually designed policies
+or automatic learning policies, which results in insufficient exploitation of the supervised information that might be provided by the training samples for data augmentation. In our work, we present a
+universal generation framework to extend the two-image mixing to multiple-image mixing. To learn
+a robust mixing policy matrix, we leverage a self-attention mechanism to propose an attention-based
+mixed sample generator, as shown in Fig. 3. As described in Section 3.1, X = _{x_ _n_ _|n_ = 1 _,_ 2 _, ..., N_ _}_
+is a sample set with _N_ original training samples and Y = _{Y_ _n_ _|n_ = 1 _,_ 2 _, ..., N_ _}_ are the corresponding labels. We define _λ_ = _{λ_ 1 _, λ_ 2 _, ..., λ_ _N_ _}_ as the mixed ratio set for the images with their sum
+constrained to be equal to 1. As shown in Fig. 3, each image in an image set is first mapped to
+a feature map with encoder _E_ _φ_, which is updated by an exponential moving average of the target
+classifier, _i.e.φ_ [�] = _ξφ_ [�] + (1 _−_ _ξ_ ) _W_ _[′]_, where _W_ _[′]_ is the partial weight of the target classifier. In our
+experiments, existing classifiers, ResNet18, ResNet34, and ResNeXt50, are used as target classifiers, and _W_ _[′]_ is the weight vector of the first three layers in the target classifier. Then, the mixed
+ratios are embedded into the resulting feature map to enable the generator to learn mask policies
+for image mixing. For example, given _n_ th image _x_ _n_ _∈_ _R_ _[W][ ×][H]_, where _W_ and _H_ represent image
+size, we input it to an encoder and take outputs from its _l_ th layer as feature map _z_ _n_ _[l]_ _[∈]_ _[R]_ _[C][×][w][×][h]_ [,]
+
+
+
+size, we input it to an encoder and take outputs from its _l_ th layer as feature map _z_ _n_ _[l]_ _[∈]_ _[R]_ _[C][×][w][×][h]_ [,]
+
+where _C_ is the number of channels, and _w_ and _h_ represent map size . Then, we build a matrix with
+size _w × h_ with all values equal to 1, multiplied by the corresponding ratio _λ_ _n_ to obtain embedding
+matrix _M_ _λ_ _n_ . We embed _λ_ _n_ with the _l_ th feature map in a simple and efficient way by concatenating
+_z_ bedding vectors by three CNNs with _λ_ _[l]_ _n_ [=] _[concat]_ [(] _[M]_ _[λ]_ _n_ _[, z]_ _n_ _[l]_ [)] _[∈]_ _[R]_ [(] _[C]_ [+1)] _[×]_ 1 _[w][×]_ _×_ _[h]_ 1 [.] [The embedding feature map] kernel (as shown in Fig. 3), respectively. _[ z]_ _λ_ _[l]_ _n_ [is mapped to three em-] Therefore, we
+
+obtain three vectors _q_ _n_, _k_ _n_, and _v_ _n_ for the _n_ th image _x_ _n_ . Note that the channel number is reduced
+
+
+
+_n_ _[l]_ [)] _[∈]_ _[R]_ [(] _[C]_ [+1)] _[×][w][×][h]_ [.] [The embedding feature map] _[ z]_ _[l]_
+
+
+
+_λ_ _[l]_ _n_ [=] _[concat]_ [(] _[M]_ _[λ]_ _n_ _[, z]_ _[l]_
+
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+Figure 3: Mixed module: the cross attention block (CAB), used to learn the policy matrix for each
+image, is combined with _v_ _i_ (1 = 1 _,_ 2 _, ..., N_ ) values to compute the policy matrix for image mixing.
+
+
+to its half for _q_ _n_ and _k_ _n_ to save computation time and is set to 1 for _v_ _n_ . In this way, the embedding
+vectors of all images are computed and denoted by _q_ 1, _q_ 2,..., _q_ _N_, _k_ 1, _k_ 2,..., _k_ _N_, and _v_ 1, _v_ 2,..., _v_ _N_ . The
+cross attention block (CAB) (as shown in Fig. 3) for the _n_ th image is computed by Eq. (5):
+
+
+_̸_
+
+
+
+_N_
+� _i_ =1 _,i̸_ = _n_ _[q]_ _n_ _[T]_
+
+~~_√_~~ _d_
+
+�
+
+
+
+_̸_
+
+_v_ _n_ _,_ (5)
+
+�
+
+
+
+_P_ _n_ = _Softmax_ _̸_
+
+
+
+_i̸_ = _n_ _[q]_ _n_ _[k]_ _[i]_
+
+~~_√_~~ _d_
+
+
+
+_̸_
+
+
+_d_
+
+
+
+_̸_
+
+
+where _d_ is the normalization term. We concatenate _N_ attention matrices by Eq. (6):
+
+
+_P_ = _Softmax_ ( _Concat_ ( _P_ 1 _, P_ 2 _, ..., P_ _N_ )) _._ (6)
+
+
+
+_̸_
+
+
+The matrix _P_ _∈_ _R_ _[N]_ _[×][wh][×][wh]_ is resized to _P_ _[′]_ _∈_ _R_ _[N]_ _[×][W][ ×][H]_ by upsampling. We split _N_ matrices,
+_P_ 1 _[′]_ _[, P]_ 2 _[ ′]_ _[, ..., P]_ _N_ _[ ′]_ [from] _[ P]_ _[ ′]_ [, treated as mask policy matrices to mix images in the sample set][ X][ by Eq.(][7][):]
+
+
+
+_̸_
+
+
+_x_ _mix_ =
+
+
+
+_̸_
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_̸_
+
+
+_x_ _n_ _⊙_ _P_ _n_ _[′]_ _[,]_ (7)
+
+
+
+_̸_
+
+
+where _⊙_ denotes the Hadamard product. To facilitate representation, the mixed image generation
+procedure is denoted as a generator _G_ _θ_ by Eq.(8):
+
+
+_x_ _mix_ = _G_ _θ_ (X _, λ_ ) _,_ (8)
+
+
+where _θ_ represents all the learnable parameters of the generator.
+
+
+3.3 A DVERSARIAL AUGMENTATION
+
+
+This section provides the adversarial framework we propose to jointly optimize the target network
+_ψ_ _W_ and the generator _G_ _θ_ through adversarial learning. Concretely, the generator _G_ _θ_ attempts to
+produce an augmented mixed image set to increase the loss of target network _ψ_ _W_ while target
+network _ψ_ _W_ aims to minimize the classification loss. An equilibrium can be reached where the
+learned representation reaches maximized performance.
+
+
+3.3.1 A DVERSARIAL LOSS
+
+
+As shown in Eq.(8), the generator takes X and the set of mixed ratio _λ_ as input and outputs a synthesized image _x_ _mix_ to challenge the target classifier. The latter receives either a real or a synthesized
+image from the generator as its input and then predicts its probability of belonging to each class.
+The adversarial loss is defined by the following minimax problem to train both players by Eq.(9):
+
+
+
+_̸_
+
+
+_W_ _[∗]_ _, θ_ _[∗]_ =argmin
+
+
+
+_̸_
+
+
+_θ_ [[] X [E]
+
+
+
+_̸_
+
+
+_W_ [max] _θ_
+
+
+
+_̸_
+
+
+X [E] _∈_ S [[L] [amce] [(] _[ψ]_ _[W]_ _[,]_ [ Y][)]]] _[,]_ (9)
+
+
+
+_̸_
+
+
+where S and X are the training set and image set, respectively. A robust classifier should correctly
+classify not only the mixed images, but also the original ones, so we incorporate two regularization
+terms L mce ( _ψ_ _W_ ( _x_ _mix_ _, y_ _mix_ )) and L ace ( _ψ_ _W_ _,_ Y) to enhance performance. Accordingly, the objective function is rewritten as shown by Eq.(10):
+
+
+
+_̸_
+
+
+_W_ _[∗]_ _, θ_ _[∗]_ =argmin
+
+
+
+_̸_
+
+
+_θ_ [[] X [E]
+
+
+
+_̸_
+
+
+_W_ [max] _θ_
+
+
+
+_̸_
+
+
+X [E] _∈_ S [[L] [amce] [(] _[ψ]_ _[W]_ _[,]_ [ Y][) +] _[ α]_ [L] [mce] [(] _[ψ]_ _[W]_ _[, y]_ _[mix]_ [) + (1] _[ −]_ _[α]_ [)L] [ace] [(] _[ψ]_ _[W]_ _[,]_ [ Y][)]]] _[.]_ (10)
+
+
+
+_̸_
+
+
+To optimize parameter _θ_, _G_ _θ_ ( _·_ ) produces images with given image sets to challenge the classifier. It
+is possible, therefore, that the inherent meanings of images ( _i.e._ their semantic meaning) collapse.
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+To tackle this issue, we introduce cosine similarity and a teacher model as two regularization terms
+to control the quality of mixed images. The loss is changed accordingly, as shown by Eq.(11):
+
+
+
+(11)
+
+
+
+_W_ _[∗]_ _, θ_ _[∗]_ =argmin
+
+
+
+_θ_ [[] X [E]
+
+
+
+_W_ [max] _θ_
+
+
+
+
+[E]
+
+X _∈_ S [[L] [amce] [(] _[ψ]_ _[W]_ _[,]_ [ Y][) +] _[ α]_ [L] [mce] [(] _[ψ]_ _[W]_ _[, y]_ _[mix]_ [) + (1] _[ −]_ _[α]_ [)L] [ace] [(] _[ψ]_ _[W]_ _[,]_ [ Y][)]
+
+
+
+_−_ _β_ L amce ( _ψ_ _W_ � _[,]_ [ Y][) + (1] _[ −]_ _[β]_ [)L] [cosine] []]] _[,]_
+
+where L cosine = [�] _[N]_ _n_ =1 _[cosine]_ [(] _[ψ]_ _W_ [�] [(] _[x]_ _[mix]_ [)] _[, ψ]_ _W_ [�] [(] _[x]_ _[n]_ [))] _[ ∗]_ _[λ]_ _[n]_ [,] _[ cosine]_ [(] _[·]_ [)][ is cosine similarity function,]
+
+and _ψ_ _W_ � [is] [a] [teacher] [model] [whose] [weights] [are] [updated] [as] [an] [exponential] [moving] [average] [of] [the]
+target (EMA) models weights, _i.e._ _W_ [�] _←_ _ξW_ [�] + (1 _−_ _ξ_ ) _W_ . Notice that L ce ( _ψ_ _W_ _, y_ ) is the standard
+cross-entropy loss. L ace ( _ψ_ _W_ _,_ Y) loss facilitates the backbone to provide a stable feature map at
+early stage so that it speeds up convergence. Target loss L amce ( _ψ_ _W_ _,_ Y) aims to learn task-relevant
+information in the generated mixed samples. L mce ( _ψ_ _W_ _, y_ _mix_ ) facilitates the capture of task-relevant
+information in the original mixed samples. L cosine and L amce ( _ψ_ _W_ � _[,]_ [ Y][)][ are used to control the quality]
+of generation mix images.
+
+
+3.4 A DVERSARIAL OPTIMIZATION
+
+
+Similarly to many existing adversarial training algorithms, it is hard to directly find a saddle point
+( _W_ *, _θ_ *) solution to the minimax problem in Eq.(11). Alternatively, a pair of gradient descent and
+ascent are employed to update the target network and the generator.
+
+
+Consider target classifier _ψ_ _W_ ( _·_ ) with a loss function L ce ( _·_ ), where the trained generator _G_ _θ_ ( _·_ ) maps
+multiple original samples to a mixed sample. The learning process of the target network can be
+defined as the minimization problem in Eq.(12):
+
+
+
+_W_ [[] X [E]
+
+
+
+(12)
+
+
+
+_W_ _[∗]_ =argmin
+
+
+
+
+[E]
+
+X _∈_ S [[L] [amce] [(] _[ψ]_ _[W]_ _[,]_ [ Y][) +] _[ α]_ [L] [mce] [(] _[ψ]_ _[W]_ _[, y]_ _[mix]_ [) + (1] _[ −]_ _[α]_ [)L] [ace] [(] _[ψ]_ _[W]_ _[,]_ [ Y][)]
+
+
+
+_−_ _β_ L amce ( _ψ_ _W_ � _[,]_ [ Y][) + (1] _[ −]_ _[β]_ [)L] [cosine] []]] _[.]_
+
+
+The problem in Eq. (12) is usually solved by vanilla SGD with a learning rate of _δ_ and a batch size
+of _B_, and the training procedure for each batch can be computed by Eq.(13):
+
+
+
+(13)
+
+
+
+_K_
+�[L amce ( _ψ_ _W_ _,_ Y) + _α_ L mce ( _ψ_ _W_ _, y_ _mix_ ) + (1 _−_ _α_ )L ace ( _ψ_ _W_ _,_ Y)
+
+
+
+_W_ ( _t_ + 1) = _W_ ( _t_ ) _−_ _δ∇_ _W_
+
+
+
+1
+
+_K_
+
+
+
+_k_ =1
+
+_−_ _β_ L amce ( _ψ_ _W_ � _[,]_ [ Y][) + (1] _[ −]_ _[β]_ [)L] [cosine] []] _[.]_
+
+
+
+where _K_ is the number of mixed images or image sets produced from patch set _B_ . As the cosine
+similarity and the teacher model are independent of _W_, Eq.(13) can be rewritten as Eq.(14):
+
+
+
+_K_
+�
+
+
+
+_W_ ( _t_ + 1) = _W_ ( _t_ ) _−_ _δ∇_ _W_
+
+
+
+1
+
+_K_
+
+
+
+
+[L amce ( _ψ_ _W_ _,_ Y) + _α_ L mce ( _ψ_ _W_ _, y_ _mix_ ) + (1 _−_ _α_ )L ace ( _ψ_ _W_ _,_ Y)] _._ (14)
+
+
+
+_k_ =1
+
+
+Note that the training procedure can be regarded as an average over _K_ instances of gradient computation, which can reduce gradient variance and accelerate the convergence of the target network.
+However, training may suffer easily from over-fitting due to the limited training data over a long
+training epoch. To overcome this problem, different from AutoMix (Liu et al., 2022d), our mixup
+augmentation generator generates a set of harder mixed samples to increase the loss of the target
+classifier, which results in a minimax problem to self-train the network. Such a self-supervised objective may be sufficiently challenging to prevent the target classifier from overfitting the objective.
+Therefore, the objective is defined as the following maximization problem in Eq.(15):
+
+
+
+
+[[] X [E] _∈_ S [[L] [amce] [(] _[ψ]_ _[W]_ _[,]_ [ Y][)] _[ −]_ _[β]_ [L] [amce] [(] _[ψ]_ _W_ [�] _[,]_ [ Y][) + (1] _[ −]_ _[β]_ [)L] [cosine] []]] _[.]_ (15)
+
+
+
+_θ_ [[] X [E]
+
+
+
+_θ_ _[∗]_ =argmax
+
+
+
+To solve the above problem, we employ a gradient ascent to update the parameter with a learning
+rate of _γ_, which is defined in Eq.(16):
+
+
+
+_K_
+�
+
+
+
+_θ_ ( _t_ + 1) = _θ_ ( _t_ ) + _γ∇_ _W_
+
+
+
+1
+
+_K_
+
+
+
+
+[L amce ( _ψ_ _W_ _,_ Y) _−_ _β_ L amce ( _ψ_ _W_ � _[,]_ [ Y][) + (1] _[ −]_ _[β]_ [)L] [cosine] []] _[.]_ (16)
+
+
+
+_k_ =1
+
+
+Intuitively, the optimization of Eq.(16) is the combination of two sub-tasks, the maximization of
+L ce ( _ψ_ _W_ ( _x_ _mix_ _, y_ _mix_ )) and the minimization of _β_ L amce ( _ψ_ _W_ � _[,]_ [ Y][)] _[−]_ [(1] _[−][β]_ [)L] [cosine] [. This tends to push]
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+the synthesized mixed samples far away from the real samples to increase diversity, while ensuring
+the synthesized mixed samples are recognizable for a teacher model and kept, within a constraint
+similarity to the feature representation of original images, so as to avoid collapsing the inherent
+meanings of images. This scheme enables generating challenging samples by closely tracking the
+updates of the classifier. We provide some mixed samples in Appendix B.2 and B.3.
+
+
+4 E XPERIMENTS
+
+
+To estimate our approach performance, we conducted extensive experiments on seven classification benchmarks, namely CIFAR100 (Krizhevsky et al., 2009), Tiny-ImageNet (Chrabaszcz et al.,
+2017), ImageNet-1K (Krizhevsky et al., 2012), CUB-200 (Wah et al., 2011), FGVC-Aircraft (Maji
+et al., 2013) and Standford-Cars (Krause et al., 2013) (Appendix A.1). For fair assessment, we
+compare our AdAutoMixup with some current Mixup methods, _i.e._ Mixup (Zhang et al., 2017),
+CutMix (Yun et al., 2019), ManifoldMix (Verma et al., 2019), FMix (Harris et al., 2020), ResizeMix (Qin et al., 2020), SaliencyMix (Uddin et al., 2020), PuzzleMix (Kim et al., 2020) and
+AutoMix (Liu et al., 2022d). To verify our approach generalizability, five baseline networks,
+namely ResNet18, ResNet34, ResNet50 (He et al., 2016), ResNeXt50 (Xie et al., 2017), SwinTransformer (Liu et al., 2021) and ConvNeXt(Liu et al., 2022b), are used to compute classification
+accuracy. We have implemented our algorithm on the open-source library OpenMixup (Li et al.,
+2022b). Some common parameters follow the experimental settings of AutoMix and we provide
+our own hyperparameters in Appendix A.2. For all classification results, we report the mean performance of 3 trials where the median of top-1 test accuracy in the last 10 training epochs is recorded
+for each trial. To facilitate comparison, we mark the best and second best results in bold and cyan.
+
+
+4.1 C LASSIFICATION RESULTS
+
+
+4.1.1 DATASET CLASSIFICATION
+
+
+We first train ResNet18 and ResNeXt50 on CIFAR100 for 800 epochs, using the following experimental setting: The basic learning rate is 0.1, dynamically adjusted by cosine scheduler,
+SGD (Loshchilov & Hutter, 2016) optimizer with momentum of 0.9, weight decay of 0.0001, batch
+size of 100. To train ViT-based models, _e.g._ Swin-Tiny Transformer and ConvNeXt-Tiny, we train
+them with AdamW (Loshchilov & Hutter, 2019) optimizer with weight decay of 0.05, batch size
+of 100, 200 epochs. On Tiny-ImageNet, except for a learning rate of 0.2 and training over 400
+epochs, training settings are similar to the ones used in CIFAR100. On ImageNet-1K, we train
+ResNet18, ResNet34 and ResNet50 for 100 epochs using PyTorch-style setting . The experiments
+implementation details are provided in Appendix A.3
+
+
+Table 1 and Fig. 1 show that our method outperforms the existing approaches on CIFAR100. After
+training by our approach, ResNet18 and ResNeXt50 achieve an accuracy improvement of **0.28** % and
+**0.58** % w.r.t the second best results, respectively. Similarly, ViT-based approaches achieve the highest
+classification accuracy of 84.33 % and 83.54% and outperform the previous best approaches with
+an improvement of **1.66** % and **0.24** %. On the Tiny-ImageNet datasets, our AdAutoMix consistently
+outperforms existing approaches in terms of improving the classification performance of ResNet18
+and ResNeXt50, _i.e._ **1.86** % and **2.17** % significant improvement w.r.t the second best approaches.
+Also, Table 1 shows that AdAutoMix achieves an accuracy improvement (0.36% for ResNet18,
+0.3% for ResNet34, and 0.13% ResNet50) on the ImageNet-1K large scale dataset.
+
+
+Table 1: Top-1 accuracy (%) _↑_ of mixup methods on CIFAR-100, Tiny-ImageNet and ImageNet-1K.
+
+|Method|CIFAR100<br>ResNet18 ResNeXt50|CIFAR100<br>Swin-T ConvNeXt-T|Tiny-ImageNet<br>ResNet18 ResNeXt50|ImageNet-1K<br>ResNet18 ResNet34 ResNet50|
+|---|---|---|---|---|
+|Vanilla<br>MixUp<br>CutMix<br>SaliencyMix<br>FMix<br>PuzzleMix<br>ResizeMix<br>AutoMix<br>**AdAutoMix**|78.04<br>81.09<br>79.12<br>82.10<br>78.17<br>81.67<br>79.12<br>81.53<br>79.69<br>81.90<br>81.13<br>82.85<br>80.01<br>81.82<br>82.04<br>83.64<br>**82.32**<br>**84.22**|78.41<br>78.70<br>76.78<br>81.13<br>80.64<br>82.46<br>80.40<br>82.82<br>80.72<br>81.79<br>80.33<br>82.29<br>80.16<br>82.53<br>82.67<br>83.30<br>**84.33**<br>**83.54**|61.68<br>65.04<br>63.86<br>66.36<br>65.53<br>66.47<br>64.60<br>66.55<br>63.47<br>65.08<br>65.81<br>67.83<br>63.74<br>65.87<br>67.33<br>70.72<br>**69.19**<br>**72.89**|70.04<br>73.85<br>76.83<br>69.98<br>73.97<br>77.12<br>68.95<br>73.58<br>77.17<br>69.16<br>73.56<br>77.14<br>69.96<br>74.08<br>77.19<br>70.12<br>74.26<br>77.54<br>69.50<br>73.88<br>77.42<br>70.50<br>74.52<br>77.91<br>**70.86**<br>**74.82**<br>**78.04**|
+|Gain|**+0.28**<br>**+0.58**|**+1.66**<br>**+0.24**|**+1.86**<br>**+2.17**|**+0.36**<br>**+0.30**<br>**+0.13**|
+
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 2: Accuracy (%) _↑_ of mixup approaches on CUB-200, FGVC-Aircrafts and Standford-Cars.
+
+|Method|CUB200<br>-<br>ResNet18 ResNet50|FGVC -Aircrafts<br>ResNet18 ResNeXt50|
+|---|---|---|
+|Vanilla<br>MixUp<br>CutMix<br>ManifoldMix<br>SaliencyMix<br>FMix<br>PuzzleMix<br>ResizeMix<br>AutoMix<br>**AdAutoMix**|77.68<br>82.38<br>78.39<br>82.98<br>78.40<br>83.17<br>79.76<br>83.76<br>77.95<br>81.71<br>77.28<br>83.34<br>78.63<br>83.83<br>78.50<br>83.41<br>79.87<br>83.88<br>**80.88**<br>**84.57**|80.23<br>85.10<br>79.52<br>85.18<br>78.84<br>84.55<br>80.68<br>86.60<br>80.02<br>84.31<br>79.36<br>86.23<br>80.76<br>86.23<br>78.10<br>84.08<br>81.37<br>86.72<br>**81.73**<br>**87.16**|
+|Gain|**+1.01**<br>**+0.69**|**+0.36**<br>**+0.44**|
+
+
+
+4.1.2 F INE - GRAINED CLASSIFICATION
+
+
+On CUB-200, FGVC-Aircrafts, and Standford-Cars, we fine-tune pretrained ResNet18, ResNet50,
+and ResNeXt50 using SGD optimizer with momentum of 0.9, weight decay of 0.0005, batch size
+of 16, 200 epochs, learning rate of 0.001, dynamically adjusted by cosine scheduler. The results in
+Table 2 show that AdAutoMix achieves the best performance and significantly improves the performance of vanilla ( **3.20** %/ **2.19** % on CUB-200, **1.5** %/ **2.06** % on Aircraft and **2.87** %/ **1.44** % on Cras),
+which implies that AdAutoMix is also robust to more challenging scenarios.
+
+
+4.2 C ALIBRATION
+
+
+DNNs are prone to suffer from getting overconfident in classification tasks. Mixup methods can
+effectively alleviate this problem. To this end, we compute the expected calibration error (ECE) of
+various mixup approaches on the CIFAR100 dataset. It can be seen from the experimental results in
+Fig. 4 that our method achieves the lowest ECE, _i.e._ 3.2%, w.r.t existing approaches. We provide
+more experimental results in Table 6 in Appendix A.5
+
+
+MixUp CutMix FMix GridMix PuzzleMix AutoMix **AdAutoMix**
+
+
+ECE=15.3% ECE=4.4% ECE=8.9% ECE=6.5% ECE=3.7% ECE=3.4% ECE=3.2%
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+||||EC|E=|6.5%|
+
+
+
+Confidence
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+||||EC|E=15|.3%|
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+|||E|CE=4|.4%|
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+||||E|CE=8|.9%|
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+||||ECE=|3.7%|
+
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+||EC|E=3|.4%|
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+||E|CE=3.2%|
+
+
+Figure 4: Calibration plots of Mixup variant on CIFAR100 using ResNet18.
+
+
+4.3 R OBUSTNESS
+
+
+We carried out experiments on CIFAR100-C (Hendrycks & Dietterich, 2019) to verify robustness
+against corruption. A corrupted dataset is manually generated to include 19 different corruption
+types (noise, blur, fog, brightness, etc.). We compare our AdAutoMix with some popular mixup
+algorithms: CutMix, FMix, PuzzleMix, and AutoMix. Table 4 shows that our approach achieves the
+highest recognition accuracy for both clean and corrupted data, _i.e._ 1.53% and 0.40% classification
+accuracy improvement w.r.t AutoMix. We further investigate robustness against the FGSM (Goodfellow et al., 2015) white box attack of 8/255 _ℓ_ _∞_ epsilon ball following (Zhang et al., 2017) . Our
+AdAutoMix significantly outperforms existing methods, as shown in Table 4.
+
+
+
+4.4 O CCLUSION R OBUSTNESS Swin-Tiny Transformer Random PatchDrop
+
+
+
+ResNet-50 Random PatchDrop
+
+
+
+To analyze the AdAutoMix robustness against
+random occlusion (Naseer et al., 2021), we
+build image sets by randomly masking images
+from datasets CIFAR100 and CUB200 with
+16 _×_ 16 patches, using different mask ratios (0100%). We input the resulting occluded images Occlusion ratio (%) Occlusion ratio (%)
+into two classifiers, Swin-Tiny Transformer and Figure 5: Robustness against image occlusion
+ResNet-50, trained by various Mixup models to with different occlusion ratios.
+compute test accuracy. From the results in Fig. 5 and in Table 7 in Appendix A.6, we observe that
+AdAutoMix achieves the highest accuracy with different occlusion ratios.
+
+
+
+Occlusion ratio (%)
+
+
+
+Occlusion ratio (%)
+
+
+
+Figure 5: Robustness against image occlusion
+with different occlusion ratios.
+
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 3: Top-1 accuracy (%) _↑_ with ResNet50 on CUB200 and Standford-Cars.
+
+|Dataset|Vanilla MixUp CutMix PuzzleMix AutoMix AdAutoMix|
+|---|---|
+|CUB<br>Cars|81.76<br>82.79<br>81.67<br>82.59<br>82.93<br>**83.36(+0.43)**<br>88.88<br>89.45<br>88.99<br>89.37<br>88.71<br>**89.65(+0.20)**|
+
+
+
+4.5 T RANSFER L EARNING
+
+
+We further study the transferable abilities of the features learned by AdAutoMix for downstream
+classification tasks. The experimental settings in subsection 4.1.2 are used for transfer learning
+on CUB-200 and Standford-Cars, except for training now over 100 epochs. ResNet50 trained on
+ImageNet-1K is finetuned on CUB200 and Standford-Cars for classification. Table 3 shows that
+AdAutoMix achieves the best performance, which proves the efficacy of our approach for downstream tasks.
+
+
+
+4.6 A BLATION EXPERIMENT
+Table 4: Top-1 accuracy and FGSM error of ResNet18 with other methods.
+
+In AdAutoMix, four hyperparameters, namely the num- Clean Corruption FGSM
+ber of input images _N_, the weights _α_, _β_, and mixed ratios Method Acc(%) _↑_ Acc(%) _↑_ Error(%) _↓_
+_λ_, which are important to achieve high performance, are FMix 78.91 50.58 88.35
+fixed in all experiments. To save time, we train the clas- PuzzleMix 79.96 51.04 80.52
+sifier on ResNet18 for 200 epochs by our AdAutoMixup. AutoMix 80.02 50.75 82.67
+The accuracy of ResNet18 with different _α_, _β_, _N_, and AdAutoMix **81.55** **51.44** **75.66**
+
+|Method|Clean Corruption FGSM<br>Acc(%)↑ Acc(%)↑ Error(%)↓|
+|---|---|
+|CutMix<br>FMix<br>PuzzleMix<br>AutoMix<br>AdAutoMix|79.45<br>46.66<br>88.24<br>78.91<br>50.58<br>88.35<br>79.96<br>51.04<br>80.52<br>80.02<br>50.75<br>82.67<br>**81.55**<br>**51.44**<br>**75.66**|
+
+_λ_ are shown in Fig. 6 (a), (b), (c), and (d). Also, the Table 5: Ablation experiments on
+classification accuracy of AdAutoMixup with different CIFAR100 based on ResNet18 and
+_λ_ and _N_ are depicted in Table. 9 and Table. 10 in Ap- ResNeXt50.
+pendix A.8. AdAutoMix, with _N_ =3, _α_ =0.5, _β_ =0.3, and Method ResNet18CIFAR100ResNeXt50
+_λ_ =1 as default, achieves the best performances on the Base( _N_ = 3) 79.38 82.84
+various datasets. In addition, two regularization terms, +0 _._ 5L mce + 0 _._ 5L ace 80.04 84.12
+L mce ( _ψ_ _W_ _, y_ _mix_ ) and L ace ( _ψ_ _W_ _,_ Y), attempt to improve _−_ 0 _._ 3L amce + 0 _._ 7L cosine **81.55** **84.40**
+
+|CIFAR100 based ResNeXt50.|on ResNet18 and|
+|---|---|
+|Method|CIFAR100<br>ResNet18<br>ResNeXt50|
+|Base(_N_ = 3)<br>+0_._5Lmce + 0_._5Lace<br>_−_0_._3Lamce + 0_._7Lcosine|79.38<br>82.84<br>80.04<br>84.12<br>**81.55**<br>**84.40**|
+
+classifier robustness, and another two regularization terms, namely cosine similarity L cosine and
+EMA model L amce ( _ψ_ _W_ � _[,]_ [ Y][)][,] [aim] [to] [avoid] [the] [collapsing] [of] [the] [inherent] [meaning] [of] [images] [in]
+AdAutoMix. We thus carry out experiments to evaluate the performance of each module concerning
+classifier performance improvement. To facilitate the description, we remove the four modules from
+AdAutoMix and denote the resulting approach as basic AdAutoMix. Then, we gradually incorporate the two modules L mce ( _ψ_ _W_ _,_ Y) and L ace ( _ψ_ _W_ _,_ Y), and the two modules L amce ( _ψ_ _W_ � _[,]_ [ Y][)] [and]
+L cosine, and compute the classification accuracy. The experimental results in Table. 5 show that the
+L mce ( _ψ_ _W_ _, y_ _mix_ ) and L ace ( _ψ_ _W_ _,_ Y) improve classifier accuracy by about 0.66%. However, after incorporating L amce ( _ψ_ _W_ � _[,]_ [ Y][)][ and][ L] [cosine] [to constraint the synthesized mixed images, we observe that]
+the classification accuracy is significantly increased, namely 1.51% accuracy improvement, which
+implies that these two modules are capable of controlling the quality of generated images in the
+adversarial training. Also, we show the accuracy of our approach with gradually increasing individual regularization terms in Table. 8 in the Appendix. A.8. There is a similar trend that each
+regularization term improves accuracy.
+
+
+
+Table 5: Ablation experiments on
+
+
+
+
+
+(a). α weight (b). β weight (c). N samples
+
+
+
+(d). λ ratio
+
+
+
+Hyperparameter sensitivity analysis
+
+Figure 6: Ablation of hyperparameter _α_, _β_, input samples and _λ_ of AdAutoMix on CIFAR100.
+
+
+5 C ONCLUSION
+
+
+In this paper, we have proposed _AdAutoMixup_, a framework that jointly optimizes the target classifier and the mixing image generator in an adversarial way. Specifically, the generator produces
+hard mixed samples to increase the classification loss while the classifier is trained on the hard samples to improve generalization. In addition, the generator can handle multiple sample mixing cases.
+The experimental results on the six datasets demonstrate the efficacy of our approach.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+A CKNOWLEDGEMENT
+
+
+This work was supported in part by the Scientific Innovation 2030 Major Project for New Generation
+of AI under Grant 2020AAA0107300, in part by the National Natural Science Foundation of China
+(Grant No. 61976030), the Science Fund for Creative Research Groups of the Chongqing University
+(Grant No. CXQT21034), in part by the National Natural Science Foundation of China (Grant No.
+62221005), in part by the National Natural Science Foundation of China (Grant No. U22A2096),
+in part by the Research on JY human-machine hybrid enhanced intelligence theory and method
+for command and decision-making (Grant No. 8091B012112), and in part by the Fund of Henan
+Provincial Science and Technology Department (Grant No. 222102210301). We thank all members
+who contribute to the OpenMixup community.
+
+
+R EFERENCES
+
+
+Antreas Antoniou, Amos J. Storkey, and Harrison Edwards. Data augmentation generative adver
+sarial networks. _ArXiv_, abs/1711.04340, 2017. 3
+
+
+Alexey Bochkovskiy, Chien-Yao Wang, and Hong-Yuan Mark Liao. Yolov4: Optimal speed and
+
+accuracy of object detection. _ArXiv_, abs/2004.10934, 2020. 1
+
+
+Jie-Neng Chen, Shuyang Sun, Ju He, Philip Torr, Alan Yuille, and Song Bai. Transmix: Attend to
+
+mix for vision transformers, 2021. 3
+
+
+Mengzhao Chen, Mingbao Lin, Zhihang Lin, Yu xin Zhang, Fei Chao, and Rongrong Ji. Smmix:
+
+Self-motivated image mixing for vision transformers. _ArXiv_, abs/2212.12977, 2022. 3
+
+
+Hyeong Kyu Choi, Joonmyung Choi, and Hyunwoo J. Kim. Tokenmixup: Efficient attention-guided
+
+token-level data augmentation for transformers. _ArXiv_, abs/2210.07562, 2022. 3
+
+
+Patryk Chrabaszcz, Ilya Loshchilov, and Frank Hutter. A downsampled variant of imagenet as an
+
+alternative to the cifar datasets. _arXiv preprint arXiv:1707.08819_, 2017. 7, 14
+
+
+Ekin D Cubuk, Barret Zoph, Dandelion Mane, Vijay Vasudevan, and Quoc V Le. Autoaugment:
+
+Learning augmentation policies from data. _arXiv preprint arXiv:1805.09501_, 2018. 1
+
+
+Ekin D Cubuk, Barret Zoph, Jonathon Shlens, and Quoc V Le. Randaugment: Practical automated
+
+data augmentation with a reduced search space. In _Proceedings of the IEEE/CVF Conference on_
+_Computer Vision and Pattern Recognition Workshops_, pp. 702–703, 2020. 1
+
+
+Terrance DeVries and Graham W Taylor. Improved regularization of convolutional neural networks
+
+with cutout. _arXiv preprint arXiv:1708.04552_, 2017. 1
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is worth 16x16 words: Transformers for image recognition at
+scale. In _International Conference on Learning Representations (ICLR)_, 2021. 3
+
+
+Jiemin Fang, Yuzhu Sun, Kangjian Peng, Qian Zhang, Yuan Li, Wenyu Liu, and Xinggang Wang.
+
+Fast neural network adaptation via parameter remapping and architecture search. _arXiv preprint_
+_arXiv:2001.02525_, 2020. 1
+
+
+Ian J. Goodfellow, Jonathon Shlens, and Christian Szegedy. Explaining and harnessing adversarial
+
+examples. In _International Conference on Learning Representations (ICLR)_, 2015. 8
+
+
+Ethan Harris, Antonia Marcu, Matthew Painter, Mahesan Niranjan, and Adam Pr¨ugelBennett Jonathon Hare. Fmix: Enhancing mixed sample data augmentation. _arXiv_ _preprint_
+_arXiv:2002.12047_, 2(3):4, 2020. 3, 7
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recog
+nition. In _Proceedings of the Conference on Computer Vision and Pattern Recognition (CVPR)_,
+pp. 770–778, 2016. 3, 7
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Dan Hendrycks and Thomas Dietterich. Benchmarking neural network robustness to common cor
+ruptions and perturbations. _arXiv preprint arXiv:1903.12261_, 2019. 8
+
+
+Shaoli Huang, Xinchao Wang, and Dacheng Tao. Snapmix: Semantically proportional mixing for
+
+augmenting fine-grained data. In _AAAI Conference on Artificial Intelligence_, 2020. 3
+
+
+Jongheon Jeong, Sejun Park, Minkyu Kim, Heung-Chang Lee, Do-Guk Kim, and Jinwoo Shin.
+
+Smoothmix: Training confidence-calibrated smoothed classifiers for certified robustness. In _Neu-_
+_ral Information Processing Systems_, 2021. 3
+
+
+Jang-Hyun Kim, Wonho Choo, and Hyun Oh Song. Puzzle mix: Exploiting saliency and local
+
+statistics for optimal mixup. In _International Conference on Machine Learning_, pp. 5275–5285.
+PMLR, 2020. 1, 3, 7
+
+
+Jang-Hyun Kim, Wonho Choo, Hosan Jeong, and Hyun Oh Song. Co-mixup: Saliency guided joint
+
+mixup with supermodular diversity. _arXiv preprint arXiv:2102.03065_, 2021. 3
+
+
+Jonathan Krause, Michael Stark, Jia Deng, and Li Fei-Fei. 3d object representations for fine-grained
+
+categorization. In _4th_ _International_ _IEEE_ _Workshop_ _on_ _3D_ _Representation_ _and_ _Recognition_
+_(3dRR-13)_, 2013. 7, 14
+
+
+Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple layers of features from tiny images.
+
+2009. 7, 14
+
+
+Alex Krizhevsky, Ilya Sutskever, and Geoffrey E Hinton. Imagenet classification with deep convo
+lutional neural networks. In _Advances in neural information processing systems_, pp. 1097–1105,
+2012. 1, 7, 14
+
+
+Siyuan Li, Zicheng Liu, Zedong Wang, Di Wu, Zihan Liu, and Stan Z. Li. Boosting discriminative
+
+visual representation learning with scenario-agnostic mixup. _ArXiv_, abs/2111.15454, 2021. 1
+
+
+Siyuan Li, Zedong Wang, Zicheng Liu, Cheng Tan, Haitao Lin, Di Wu, Zhiyuan Chen, Jiang
+bin Zheng, and Stan Z. Li. Moganet: Multi-order gated aggregation network. _arXiv_ _preprint_
+_arXiv:2211.03295_, 2022a. 1
+
+
+Siyuan Li, Zedong Wang, Zicheng Liu, Di Wu, and Stan Z. Li. Openmixup: Open mixup toolbox
+
+and benchmark for visual representation learning. _arXiv preprint arXiv:2209.04851_, 2022b. 7
+
+
+Siyuan Li, Di Wu, Fang Wu, Zelin Zang, Kai Wang, Lei Shang, Baigui Sun, Haoyang Li, and
+
+Stan.Z.Li. Architecture-agnostic masked image modeling - from vit back to cnn. _arXiv preprint_
+_arXiv:2205.13943_, 2022c. 1
+
+
+Siyuan Li, Weiyang Jin, Zedong Wang, Fang Wu, Zicheng Liu, Cheng Tan, and Stan Z. Li. Semire
+ward: A general reward model for semi-supervised learning. In _International_ _Conference_ _on_
+_Learning Representations_, 2024. 1
+
+
+Yonggang Li, Guosheng Hu, Yongtao Wang, Timothy Hospedales, Neil M Robertson, and Yongxin
+
+Yang. Differentiable automatic data augmentation. In _European Conference on Computer Vision_,
+pp. 580–595. Springer, 2020. 1, 16
+
+
+Jihao Liu, B. Liu, Hang Zhou, Hongsheng Li, and Yu Liu. Tokenmix: Rethinking image mixing for
+
+data augmentation in vision transformers. In _European Conference on Computer Vision_, 2022a.
+3
+
+
+Ze Liu, Yutong Lin, Yue Cao, Han Hu, Yixuan Wei, Zheng Zhang, Stephen Lin, and Baining Guo.
+
+Swin transformer: Hierarchical vision transformer using shifted windows. In _International Con-_
+_ference on Computer Vision (ICCV)_, 2021. 3, 7
+
+
+Zhuang Liu, Hanzi Mao, Chao-Yuan Wu, Christoph Feichtenhofer, Trevor Darrell, and Saining Xie.
+
+A convnet for the 2020s, 2022b. 7
+
+
+Zicheng Liu, Siyuan Li, Ge Wang, Cheng Tan, Lirong Wu, and Stan Z. Li. Decoupled mixup for
+
+data-efficient learning. _ArXiv_, abs/2203.10761, 2022c. 1
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Zicheng Liu, Siyuan Li, Di Wu, Zihan Liu, Zhiyuan Chen, Lirong Wu, and Stan Z Li. Automix:
+
+Unveiling the power of mixup for stronger classifiers. In _European_ _Conference_ _on_ _Computer_
+_Vision_, pp. 441–458. Springer, 2022d. 2, 3, 6, 7
+
+
+Ilya Loshchilov and Frank Hutter. Sgdr: Stochastic gradient descent with warm restarts. _arXiv_
+
+_preprint arXiv:1608.03983_, 2016. 7
+
+
+Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. In _International Confer-_
+
+_ence on Learning Representations (ICLR)_, 2019. 7
+
+
+Subhransu Maji, Esa Rahtu, Juho Kannala, Matthew Blaschko, and Andrea Vedaldi. Fine-grained
+
+visual classification of aircraft. _arXiv preprint arXiv:1306.5151_, 2013. 7, 14
+
+
+Muzammal Naseer, Kanchana Ranasinghe, Salman Hameed Khan, Munawar Hayat, Fahad Shahbaz
+
+Khan, and Ming-Hsuan Yang. Intriguing properties of vision transformers. In _Neural Information_
+_Processing Systems_, 2021. 8
+
+
+Joonhyung Park, June Yong Yang, Jinwoo Shin, Sung Ju Hwang, and Eunho Yang. Saliency graft
+ing: Innocuous attribution-guided mixup with calibrated label mixing. In _AAAI_ _Conference_ _on_
+_Artificial Intelligence_, 2021. 1, 3
+
+
+Jie Qin, Jiemin Fang, Qian Zhang, Wenyu Liu, Xingang Wang, and Xinggang Wang. Resizemix:
+
+Mixing data with preserved object information and true labels. _arXiv preprint arXiv:2012.11101_,
+2020. 1, 7
+
+
+Shaoqing Ren, Kaiming He, Ross Girshick, and Jian Sun. Faster r-cnn: Towards real-time object
+
+detection with region proposal networks. _arXiv preprint arXiv:1506.01497_, 2015. 1
+
+
+Ramprasaath R. Selvaraju, Michael Cogswell, Abhishek Das, Ramakrishna Vedantam, Devi Parikh,
+
+and Dhruv Batra. Grad-cam: Visual explanations from deep networks via gradient-based localization. _arXiv preprint arXiv:1610.02391_, 2019. 3
+
+
+Connor Shorten and Taghi M Khoshgoftaar. A survey on image data augmentation for deep learning.
+
+_Journal of Big Data_, 6(1):1–48, 2019. 1
+
+
+AFM Uddin, Mst Monira, Wheemyung Shin, TaeChoong Chung, Sung-Ho Bae, et al. Saliencymix: A saliency guided data augmentation strategy for better regularization. _arXiv_ _preprint_
+_arXiv:2006.01791_, 2020. 1, 3, 7
+
+
+Ashish Vaswani, Noam M. Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez,
+
+Lukasz Kaiser, and Illia Polosukhin. Attention is all you need. In _NIPS_, 2017. 1
+
+
+Vikas Verma, Alex Lamb, Christopher Beckham, Amir Najafi, Ioannis Mitliagkas, David Lopez
+Paz, and Yoshua Bengio. Manifold mixup: Better representations by interpolating hidden states.
+In _International Conference on Machine Learning_, pp. 6438–6447, 2019. 1, 3, 7
+
+
+Catherine Wah, Steve Branson, Peter Welinder, Pietro Perona, and Serge Belongie. The caltech-ucsd
+
+birds-200-2011 dataset. California Institute of Technology, 2011. 7, 14
+
+
+Devesh Walawalkar, Zhiqiang Shen, Zechun Liu, and Marios Savvides. Attentive cutmix: An en
+hanced data augmentation approach for deep learning based image classification. In _ICASSP 2020_
+
+_- 2020 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)_, pp.
+3642–3646, 2020. 1, 3
+
+
+Saining Xie, Ross Girshick, Piotr Doll´ar, Zhuowen Tu, and Kaiming He. Aggregated residual trans
+formations for deep neural networks. In _Proceedings of the IEEE conference on computer vision_
+_and pattern recognition_, pp. 1492–1500, 2017. 7
+
+
+Minghao Xu, Jian Zhang, Bingbing Ni, Teng Li, Chengjie Wang, Qi Tian, and Wenjun Zhang.
+
+Adversarial domain adaptation with domain mixup. In _AAAI Conference on Artificial Intelligence_,
+2019. 3
+
+
+Lingfeng Yang, Xiang Li, Borui Zhao, Renjie Song, and Jian Yang. Recursivemix: Mixed learning
+
+with history. _ArXiv_, abs/2203.06844, 2022. 3
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+Sangdoo Yun, Dongyoon Han, Seong Joon Oh, Sanghyuk Chun, Junsuk Choe, and Youngjoon Yoo.
+
+Cutmix: Regularization strategy to train strong classifiers with localizable features. In _Proceed-_
+_ings_ _of_ _the_ _International_ _Conference_ _on_ _Computer_ _Vision_ _(ICCV)_, pp. 6023–6032, 2019. 1, 3,
+7
+
+
+Hongyi Zhang, Moustapha Cisse, Yann N Dauphin, and David Lopez-Paz. mixup: Beyond empirical
+
+risk minimization. _arXiv preprint arXiv:1710.09412_, 2017. 1, 3, 7, 8, 16
+
+
+Jiajin Zhang, Hanqing Chao, Amit Dhurandhar, Pin-Yu Chen, Ali Tajer, Yangyang Xu, and
+
+Pingkun Yan. Spectral adversarial mixup for few-shot unsupervised domain adaptation. _ArXiv_,
+abs/2309.01207, 2023. 3, 16
+
+
+Long Zhao, Ting Liu, Xi Peng, and Dimitris N. Metaxas. Maximum-entropy adversarial data aug
+mentation for improved generalization and robustness. _ArXiv_, abs/2010.08001, 2020. 3, 16
+
+
+QiHao Zhao, Yangyu Huang, Wei Hu, Fan Zhang, and J. Liu. Mixpro: Data augmentation with
+
+maskmix and progressive attention labeling for vision transformer. _ArXiv_, abs/2304.12043, 2023.
+3
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+A A PPENDIX
+
+
+A.1 D ATASET I NFORMATION
+
+
+We briefly introduce image datasets used in this paper. (1) CIFAR-100 (Krizhevsky et al., 2009)
+contains 50,000 training images and 10,000 test images in 32 _×_ 32 resolutions, with 100 class
+settings. (2) Tiny-ImageNet (Chrabaszcz et al., 2017) contains 10,000 training images and 10,000
+validation images of 200 classes in 64 _×_ 64 resolutions. (3) ImageNet-1K (Krizhevsky et al., 2012)
+contains 1,281,167 training images and 50,000 validation images of 1000 classes. (4) CUB-2002011 (Wah et al., 2011) contains 11,788 images from 200 wild bird species. FGVC-Aircrafts (Maji
+et al., 2013) contains 10,000 images of 100 classes of aricrafts and Standford-Cars (Krause et al.,
+2013) contains 8,144 training images and 8,041 test images of 196 classes.
+
+
+A.2 E XPERIMENTS H YPERPARAMETERS D ETAILS
+
+
+In our work, the feature layer _l_ is set to 3, and the momentum coefficient starts from _ξ_ = 0.999 and
+is increased to 1 in a cosine curve. Also, AdAutoMix uses the same set of hyperparameters in all
+experiments as follows: _α_ =0.5, _β_ =0.3, _λ_ =1.0, _N_ =3 or _N_ =2.
+
+
+A.3 E XPERIMENTS I MPLEMENTATION D ETAILS
+
+
+On CIFAR100, RandomFlip and RandomCrop with 4-pixel padding are used as basic data augmentations for images with size 32 _×_ 32. For ResNet18 and ResNeXt50, we use the following
+experimental setting: SGD optimizer with momentum of 0.9, weight decay of 0.0001, batch size of
+100, and training with 800 epochs. The basic learning rate is 0.1, dynamically adjusted by the cosine scheduler; CIFAR version of ResNet variants are used, _i.e._, replacing the 7 _×_ 7 convolution and
+MaxPooling by a 3 _×_ 3 convolution. To train Vit-based approaches, _e.g._ Swin-Tiny Transformer, we
+resize images to 224 _×_ 224 and train them with AdamW optimizer with weight decay of 0.05, batch
+size of 100, and total training 200 epochs. The basic learning rate is 0.0005, dynamically adjusted
+by the cosine scheduler. For ConvNeXt-Tiny training, the images keep the 32 _×_ 32 resolution, and
+we train it based on the setting of Vit-based approaches except for the basic learning rate of 0.002.
+the _α_ and _β_ are set to 0.5 and 0.3 for CIFAR on ResNet18 and ResNeXt50.
+
+
+On Tiny-ImageNet, RandomFlip and RandomResizedCrop for 64 _×_ 64 are used as basic data augmenting. Except for a learning rate of 0.2 and training over 400 epochs, training settings are similar
+to the ones used in CIFAR100.
+
+
+On ImageNet-1K, we use a Pytorch-style training setup, which optimizes the model for 100 epochs
+by SGD optimizer with a batch size of 256, a basic learning rate of 0.1, the SGD weight decay of
+0.0001, and the SGD momentum of 0.9.
+
+
+On CUB-200, FVGC-Aircrafts and Standford-Cars, we use the official PyTorch pre-trained models
+on ImageNet-1k are adopted as initialization, using SGD optimizer with momentum of 0.9, weight
+decay of 0.0005, batch size of 16, 200 epochs, learning rate of 0.001, dynamically adjusted by cosine
+scheduler. the _α_ and _β_ are set to 0.5 and 0.1.
+
+
+A.4 D ETAILS OF THE EXPERIMENTS FOR THE OTHER M IXUP
+
+
+You can access detailed experimental settings and results at [https://github.com/Westlake-](https://github.com/Westlake-AI/openmixup)
+[AI/openmixup, which also provides the open-source code for most of the compared Mixup methods.](https://github.com/Westlake-AI/openmixup)
+
+
+A.5 R ESULTS OF C ALIBRATION
+
+
+Table 6: The expected calibration error (ECE) of ResNet18 and Swin-Tiny Transformer (Swin-Tiny)
+with various Mixup methods trained on CIFAR100 dataset for 200 epochs.
+
+Classifiers Mixup CutMix FMix GridMix PuzzleMix AutoMix AdAutoMix
+ResNet18 15.3 4.4 8.9 6.5 3.7 3.4 **3.2 (-0.2)**
+Swin-Tiny 13.4 10.1 **9.2** 9.3 16.7 10.5 **9.2 (-0.0)**
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+MixUp CutMix FMix GridMix PuzzleMix AutoMix **AdAutoMix**
+
+
+ECE=14.3% ECE=10.1% ECE=9.2% ECE=9.3% ECE=16.7% ECE=10.5% ECE=9.2%
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+||||ECE=9|.3%|
+
+
+
+Confidence
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||E|CE=14.3|
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+|||E|CE=10.|1%|
+
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||EC|E=9.2%|
+
+
+|Col1|PuzzleM|
+|---|---|
+|||
+|||
+|||
+|||
+||ECE|
+
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||E|CE=10.5%|
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+|||E|CE=9|.2%|
+
+
+
+Figure 7: _Calibration_ plots of Mixup variants and AdAutoMix on CIFAR-100 using ResNet-18.
+The red line indicates the expected prediction tendency.
+
+
+A.6 T HE ACCURACY OF VARIOUS M IXUP APPROACHES ON O CCLUSION IMAGE SET
+
+
+Table 7: The accuracies of ResNet50 and Swin-Tiny Transformer trained by various Mixup approaches on CIFAR100 and CUB200 datasets with different occlusion ratios.
+
+|Method|Swin-Tiny Transformer on CIFAR100<br>0% 10% 20% 30% 40% 50% 60% 70% 80% 90%|
+|---|---|
+|MixUP<br>PuzzleMix<br>AutoMix<br>AdAutoMix|76.82<br>74.54<br>71.88<br>67.98<br>63.18<br>55.26<br>44.20<br>30.07<br>15.69<br>6.14<br>80.45<br>78.98<br>77.52<br>75.47<br>71.16<br>64.42<br>53.40<br>38.53<br>21.39<br>7.91<br>82.68<br>81.40<br>79.05<br>75.44<br>70.61<br>64.30<br>55.25<br>40.92<br>23.09<br>9.73<br>84.33<br>82.41<br>80.16<br>76.84<br>72.09<br>66.74<br>58.09<br>46.48<br>28.02<br>9.91|
+|Method|ResNet-50 on CUB200<br>0%<br>10%<br>20%<br>30%<br>40%<br>50%<br>60%<br>70%<br>80%<br>90%|
+|Vanilla<br>CutMix<br>PuzzleMix<br>AutoMix<br>AdAutoMix|82.15<br>74.75<br>61.89<br>46.24<br>30.81<br>16.67<br>8.94<br>4.63<br>2.23<br>1.07<br>83.05<br>76.45<br>64.44<br>50.86<br>39.47<br>28.99<br>20.78<br>14.46<br>8.64<br>2.21<br>84.01<br>80.99<br>76.01<br>68.45<br>58.15<br>43.44<br>28.41<br>15.38<br>5.76<br>2.39<br>84.10<br>81.90<br>78.05<br>73.18<br>64.96<br>51.21<br>36.85<br>22.35<br>8.63<br>3.88<br>84.57<br>82.46<br>80.16<br>75.84<br>66.19<br>55.74<br>40.19<br>25.44<br>10.04<br>4.39|
+
+
+
+0% Occlusion 30% Occlusion 50% Occlusion 70% Occlusion 90% Occlusion
+
+
+Figure 8: The images with different occlusion ratios.
+
+
+A.7 T HE CURVES OF EFFICIENCY AGAINST ACCURACY
+
+
+The training time of various mixup data augmentation approaches against accuracy is shown in
+Fig. 9. AdAutoMix take more computation time, but it consistently outperforms previous state-ofthe-art methods with different ResNet architectures on different datasets.
+
+
+ResNet-50 on ImageNet-1K ResNet-18 on CIFAR100 ResNet-18 on Standford-Cars
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Col1|Col2|Col3|Ad|AutoMix|Col6|
+|---|---|---|---|---|---|
+||||AutoM<br>Co-M|ix<br>ixup||
+||R|esizeMix|Puzzl|eMix||
+||C<br>M|utMix<br>ixUp||||
+
+
+|CutMi<br>Mix|AdA<br>AutoMix|utoMix|Col4|
+|---|---|---|---|
+|CutMi<br>Mix|x<br>|ResizeMix<br><br>~~P~~|~~uzzleMix~~|
+|CutMi<br>Mix|Up|FMix||
+|Vanilla||||
+
+
+|Aut<br>ResizeMi<br>CutMix<br>Vanilla|oMix|AdAut|oMix|
+|---|---|---|---|
+|Aut<br>Vanilla<br>CutMix<br>~~ResizeMi~~||PuzzleM|ix|
+|Aut<br>Vanilla<br>CutMix<br>~~ResizeMi~~|FMix|||
+|Aut<br>Vanilla<br>CutMix<br>~~ResizeMi~~|MixUp|||
+
+
+
+Training Time (hours)
+
+
+Figure 9: The plot of efficiency vs. accuracy
+
+
+A.8 A D A UTO M IX MODULES EXPERIMENT
+
+
+Table 8 lists the accuracy of our AdAutoMix by gradually increasing regularization terms. The
+experimental results imply that each regularization term is capable of improving the robustness of
+AdAutoMix.
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 9 shows the accuracy of our AdAutoMix with different _λ_ . The experimental results show that
+AdAutoMix with _λ_ = 1 as default achieves the best performances on CIFAR100 dataset.
+
+
+Table 10 shows the accuracy of our AdAutoMix with different input image number _N_ . From Table
+10, we can see that AdAutoMix achieve the highest accuracy with _N_ =3 on CIFAR100.
+
+|Col1|Table 8: Loss function experiments on CIFAR100 based on ResNet18.|
+|---|---|
+|Method|Base<br>Base+0_._5Lace<br>Base+0_._5Lace + 0_._5Lmce<br>Base+0_._5Lace + 0_._5Lmce<br>Base+0_._5Lace + 0_._5Lmce<br>_−_0_._3Lamce<br>_−_0_._3Lamce + 0_._7Lcosine|
+|ResNet18|79.38<br>79.98<br>80.04<br>81.32<br>81.55|
+
+
+
+Table 9: Classification accuracy of ResNet 18 with different _λ_ ratio.
+
+CIFAR100
+
+Method 0.2 1.0 2.0 5.0 10.0
+
+ResNet18 82.27 **82.32** 81.73 80.02 81.05
+
+ResNeXt50 84.22 **84.40** 83.99 84.31 83.63
+
+
+Table 10: Classification accuracy of ResNet18 trained by AdAutoMix with different input image
+number _N_, where _N_ = 1 means that it is vanilla method.
+
+|inputs|CIFAR100<br>Top1 -Acc(%) Top5 -Acc(%) Times s/iter|
+|---|---|
+|N = 1<br>N = 2<br>N = 3<br>N = 4<br>N = 5|78.04<br>94.60<br>0.1584<br>82.16<br>95.88<br>0.1796<br>**82.32**<br>**95.92**<br>**0.2418**<br>81.78<br>95.68<br>0.2608<br>80.79<br>95.80<br>0.2786|
+
+
+
+A.9 A CCURACY OF R ES N ET -18 TRAINED BY A D A UTO M IX WITH AND WITHOUT
+
+ADVERSARIAL METHODS .
+
+
+Figure10 shows the accuracy of ResNet-18 trained by our AdAutoMix with and without adversarial
+training on CIFAR100. The experimental results demonstrate AdAutoMix with adversarial training
+achieves higher classification accuracy on CIFAR100 dataset, which implies that the proposed adversarial framework is capable of generating harder samples to improve the robustness of classifier.
+
+
+ResNet-18 on CIFAR100
+
+
+Figure 10: The Top-1 accuracy plot of AdAutoMix training with and without adversarial methods.
+
+
+A.10 C OMPARISON WITH OTHER ADVERSARIAL DATA AUGMENTATION
+
+
+We further compare Mixup (Zhang et al., 2017) and our AdAutoMix with existing Adversarial
+Data Augmentation methods, _e.g._ DADA (Li et al., 2020), ME-ADA (Zhao et al., 2020), and
+SAMix (Zhang et al., 2023). Table 11 depicts the classification accuracy of various approaches.
+The experimental results in Table 11 demonstrate that our AdAutoMix outperforms existing Adversarial Data Augmentation methods and achieves the highest accuracy on the CIFAR100 dataset.
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 11: Experiments with AdAutoMix and other Adversarial Data Augmentation methods.
+
+|Col1|Baseline MixUp DADA ME -ADA SAMix AdAutoMix|
+|---|---|
+|ResNet-18|76.42<br>78.52<br>78.86<br>77.45<br>54.01<br>**81.55**|
+
+
+
+A.11 A LGORITHM OF A D A UTO M IX
+
+
+
+**Algorithm 1** AdAutoMix training process
+**Input:** Encoder _E_ _φ_ _, E_ _φ_ �, Classifier _ψ_ _W_ _, ψ_ _W_ � [, Samples][ S][, lambda] _[ λ]_ [, Generator] _[ G]_ _[θ]_ [(] _[·]_ [)][, coefficient] _[ ξ]_
+and feature map _z_ _n_ _[l]_
+
+
+
+_n_
+1: _E_ _φ_ � _.parmas_ = _E_ _φ_ _.params_
+2: **for** X _,_ Y in S loder **do**
+3: _z_ _[l]_ [=] _[ E]_ [�] [X]
+
+
+
+_n_ [=] _[ E]_ _φ_ [�] [(][X][)]
+
+
+
+4: _x_ _mix_ = _G_ _θ_ ( _z_ _n_ _[l]_ _[, λ]_ [)]
+
+5: _L_ _amce_ = _ψ_ _W_ ( _x_ _mix_ _, λ,_ Y)
+6: _L_ _amce_ � _[, L]_ _[cosine]_ [=] _[ ψ]_ _W_ � [(] _[x]_ _[mix]_ _[, λ,]_ [ Y][)]
+7: **for** 1 _< t_ 1 _< T_ 1 **do**
+8: _Update W_ ( _t_ + 1) according to Eq.14
+9: **end for**
+10: **for** 1 _< t_ 2 _< T_ 2 **do**
+11: _Update θ_ ( _t_ + 1) according to Eq.16
+12: **end for**
+13: _Update_ ( _E_ _φ_ � _.params, E_ _φ_ _.params_ )
+14: _E_ _φ_ � _.params_ = _ξ ∗_ _E_ _φ_ � _.params_ + (1 _−_ _ξ_ ) _∗_ _E_ _φ_ _.params_
+15: **end for**
+
+
+B V ISUALIZATION OF M IXED S AMPLES
+
+
+B.1 C LASS ACTIVATION MAPPING (CAM) OF DIFFERENT MIXUP SAMPLES .
+
+
+The Class activation mapping (CAM) of various Mixup models are shown in Fig. 11.
+
+
+
+MixUp CutMix
+
+
+
+PuzzleMix AutoMix
+
+
+
+**AdAutoMix**
+
+
+
+Methods
+
+
+λ = 0.5
+
+
+CAM for
+
+Purple Finch
+
+Predication
+
+
+CAM for
+
+
+Eastern
+
+Towhee
+
+Predication
+
+
+Figure 11: The class activation map of various Mixup models ( _λ_ = 0 _._ 5).
+
+
+17
+
+
+Published as a conference paper at ICLR 2024
+
+
+B.2 M IXED S AMPLES ON CUB-200
+
+
+The mixed samples generated by our approach trained on CUB200 dataset are depicted in Fig. 12.
+
+
+Figure 12: Visualization of mixed samples on CUB-200.
+
+
+B.3 M IXED S AMPLES ON CIFAR100
+
+
+The mixed samples generated by our approach trained on CIFAR100 dataset are shown in Fig. 13.
+
+
+Figure 13: Visualization of mixed samples on CIFAR100.
+
+
+18
+
+
+Published as a conference paper at ICLR 2024
+
+
+B.4 D IVERSITY OF SAMPLES GENERATED BY VARIOUS APPROACHES
+
+
+To demonstrate that AdAutoMix is capable of generating diversity samples, we show the synthesising images of AdAutoMix and AutoMix on ImageNet-1K. From Fig. 14, we can see that AdAutoMix produces mixed samples with more differences. By contrast, AutoMix generates similar
+images at different iteration epochs, which implies that the proposed AdAutoMix has the capacity
+to produce diverse images by adversarial training.
+
+
+20 epoch 50 epoch 100 epoch
+
+
+Figure 14: Mixed samples with different epochs.
+
+
+19
+
+

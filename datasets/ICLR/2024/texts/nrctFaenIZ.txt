@@ -1,0 +1,1546 @@
+Under review as a conference paper at ICLR 2024
+
+# G RAD S KIP : C OMMUNICATION -A CCELERATED L OCAL G RADIENT M ETHODS WITH B ETTER C OMPUTATIONAL C OMPLEXITY
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+We study a class of distributed optimization algorithms that aim to alleviate high
+communication costs by allowing clients to perform multiple local gradient-type
+training steps prior to communication. While methods of this type have been studied
+for about a decade, the empirically observed acceleration properties of local training
+have eluded all attempts at theoretical understanding. In a recent breakthrough,
+Mishchenko et al. (2022) proved that local training, when properly executed,
+leads to provable communication acceleration, and this holds in the strongly convex
+regime without relying on any data similarity assumptions. However, their ProxSkip
+method requires all clients to take the same number of local training steps in
+each communication round. Inspired by a common sense intuition, we start our
+investigation by conjecturing that clients with “less important” data should be
+able to get away with fewer local training steps without this impacting the overall
+communication complexity of the method. It turns out that this intuition is correct:
+we managed to redesign the original ProxSkip method to achieve this. In particular,
+we prove that our modified method, for which we coined the name GradSkip,
+converges linearly under the same assumptions and has the same accelerated
+communication complexity, while the number of local gradient steps can be reduced
+relative to a local condition number. We further generalize our method by extending
+the randomness of probabilistic alternations to arbitrary unbiased compression
+operators and by considering a generic proximable regularizer. This generalization,
+which we call GradSkip+, recovers several related methods in the literature as
+special cases. Finally, we present an empirical study on carefully designed toy
+problems that confirm our theoretical claims.
+
+
+1 I NTRODUCTION
+
+
+_Federated Learning (FL)_ is an emerging distributed machine learning paradigm where diverse data
+
+holders or clients (e.g., smart watches, mobile devices, laptops, hospitals) collectively aim to train a
+single machine learning model without revealing local data to each other or the orchestrating central
+server (McMahan et al., 2017; Kairouz et al, 2019; Wang, 2021). Training such models amounts to
+solving federated optimization problems of the form
+
+
+
+min _x∈_ R _d_
+
+
+
+� _f_ ( _x_ ) := _n_ [1]
+
+
+
+� _ni_ =1 _[f]_ _[i]_ [(] _[x]_ [)] � _,_ (1)
+
+
+
+where _d_ is the (typically large) number of parameters of the model _x ∈_ R _[d]_ we aim to train, and _n_ is
+the (potentially large) total number of devices in the federated environment. We denote by _f_ _i_ ( _x_ ) the
+loss or risk associated with the data _D_ _i_ stored on client _i ∈_ [ _n_ ] := _{_ 1 _,_ 2 _, . . ., n}_ . Formally, our goal
+is to minimize the overall loss/risk denoted by _f_ ( _x_ ).
+
+
+Due to their efficiency, _gradient-type_ _methods_ with its numerous extensions (Duchi et al., 2011;
+Zeiler, 2012; Ghadimi and Lan, 2013; Kingma and Ba, 2015; Schmidt et al., 2017; Qian et al., 2019;
+Gorbunov et al., 2020a) is by far the most dominant method for solving (1) in practice.
+
+
+The simplest implementation of gradient descent for federated setup requires all workers _i ∈_ [ _n_ ] in
+each time step _t ≥_ 0 to _(i)_ compute local gradient _∇f_ _i_ ( _x_ _t_ ) at the current model _x_ _t_, _(ii)_ update the
+current global model _x_ _t_ using locally computed gradient _∇f_ _i_ ( _x_ _t_ ) via (2) with some step size _γ_ _>_ 0,
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_(iii)_ average the updated local models _x_ ˆ _i,t_ +1 via (3) to get the new global model _x_ _t_ +1 .
+
+
+ˆ
+_x_ _i,t_ +1 = _x_ _t_ _−_ _γ∇f_ _i_ ( _x_ _t_ ) _,_ (2)
+
+
+
+_x_ _t_ +1 = _n_ 1
+
+
+
+� _ni_ =1 _[x]_ [ˆ] _[i,t]_ [+1] _[.]_ (3)
+
+
+
+Challenges that characterize FL as a separate distributed training setup, dictating adjustments to the
+training algorithm, include _high communication costs_, _heterogeneous data distribution_, and _system_
+_heterogeneity_ across clients. Next, we discuss these challenges and potential algorithmic solutions.
+
+
+**1.1.** **Communication Costs.** In federated optimization, communication costs often become a primary
+bottleneck due to slow and unreliable wireless links between clients and the central server (McMahan
+et al., 2017). Eliminating the communication step (3) entirely would cause clients to train solely on
+local data, leading to a poor model because of the limited local data.
+
+
+A simple trick to reduce communication costs is to perform the costly synchronization step (3)
+infrequently, allowing multiple local gradient steps (2) in each communication round (Mangasarian,
+1995). This trick appears in the celebrated FedAvg algorithm of McMahan et al. (2016; 2017) and
+its further variations (Haddadpour and Mahdavi, 2019; Li et al., 2019a; Khaled et al., 2019a;b;
+
+´
+Karimireddy et al., 2020; Horvath et al., 2022) under the name of _local gradient methods_ . However,
+until very recently, theoretical guarantees on the convergence rates of local gradient methods were
+worse than the rate of classical gradient descent, which synchronizes after every gradient step.
+
+
+In a recent line of works (Mishchenko et al., 2022; Malinovsky et al., 2022; Condat and Richtarik, ´
+2022; Sadiev et al., 2022), initiated by Mishchenko et al. (2022), a novel local gradient method,
+called ProxSkip, was proposed which performs _a_ _random_ _number_ of local gradient steps before
+each communication (alternation between local training and synchronization is probabilistic) and
+guarantees strong communication acceleration properties. First, they reformulate the problem (1)
+into an equivalent regularized consensus problem of the form
+
+
+
+� 0+ _∞_ ifotherwise _x_ 1 = _···_ = _x_ _n_ _,_ (4)
+
+
+
+min
+_x_ 1 _,...,x_ _n_ _∈_ R _[d]_
+
+
+
+� _n_ 1
+
+
+
+_n_
+� _i_ =1 _[f]_ _[i]_ [(] _[x]_ _[i]_ [) +] _[ ψ]_ [(] _[x]_ [1] _[, . . ., x]_ _[n]_ [)] � _,_ _ψ_ ( _x_ 1 _, . . ., x_ _n_ ) :=
+
+
+
+where communication between the clients and averaging local models _x_ 1 _, . . ., x_ _n_ is encoded as taking
+the proximal step with respect to _ψ_, i.e., prox _ψ_ ([ _x_ 1 _. . . x_ _n_ ] _[⊤]_ ) = [¯ _x . . ._ ¯ _x_ ] _[⊤]_ _,_ where _x_ ¯ := _n_ [1] � _ni_ =1 _[x]_ _[i]_ [.]
+
+
+
+the proximal step with respect to _ψ_, i.e., prox _ψ_ ([ _x_ 1 _. . . x_ _n_ ] _[⊤]_ ) = [¯ _x . . ._ ¯ _x_ ] _[⊤]_ _,_ where _x_ ¯ := _n_ [1] � _ni_ =1 _[x]_ _[i]_ [.]
+
+With this reformulation, ProxSkip method of Mishchenko et al. (2022) performs the proximal
+(equivalently averaging) step with small probability _p_ = [1] _/_ ~~_[√]_~~ _κ_ ~~,~~ where _κ_ is the condition number of
+the problem. Then the key result of the method for smooth and strongly convex setup is _O_ ( _κ_ log [1] _/_ _ϵ_ )
+iteration complexity with _O_ ( _[√]_ _κ_ log [1] _/_ _ϵ_ ) communication rounds to achieve _ϵ >_ 0 accuracy. Follow-up
+works extend the method to variance-reduced gradient methods (Malinovsky et al., 2022), randomized
+application of proximal operator (Condat and Richtarik, 2022), and accelerated primal-dual algorithms ´
+(Sadiev et al., 2022). Our work was inspired by the development of this new generation of local
+gradient methods, also known as Local Training (LT) methods, which we detail shortly.
+
+
+An orthogonal approach utilizes communication compression strategies on the transferred information.
+Informally, instead of communicating full precision models infrequently, we might communicate
+a compressed version of the local model in each iteration via an application of lossy compression
+operators. Such strategies include sparsification (Alistarh et al., 2018; Mishchenko et al., 2020;
+Wang et al., 2018), quantization (Alistarh et al., 2017; Sun et al., 2019; Wang et al., 2022), sketching
+(Hanzely et al., 2018; Safaryan et al., 2021) and low-rank approximation (Vogels et al., 2019).
+
+
+Our work contributes to the first approach to handling high communication costs that is less understood
+in theory and, at the same time, immensely popular in the practice of FL.
+
+
+**1.2.** **Statistical Heterogeneity.** Because of the decentralized nature of the training data, distributions
+of local datasets can vary from client to client. This heterogeneity in data distributions poses an
+additional challenge since allowing multiple local steps would make the local models deviate from
+each other, an issue widely known as _client drift_ . On the other hand, if training datasets are identical
+across the clients (commonly referred to as a homogeneous setup), then the mentioned drifting
+issue disappears, and the training can be done without any communication whatsoever. Now, if
+we interpolate between these two extremes, then under some data similarity conditions (which are
+typically expressed as gradient similarity conditions), multiple local gradient steps should be useful.
+In fact, initial theoretical guarantees of local gradient methods utilize such assumptions (Haddadpour
+and Mahdavi, 2019; Yu et al., 2019; Li et al., 2019b; 2020).
+
+
+2
+
+
+
+_n_
+
+
+Under review as a conference paper at ICLR 2024
+
+
+In the fully heterogeneous setup, client drift reduction techniques were designed and analyzed to
+mitigate the adverse effect of local model deviations (Karimireddy et al., 2020; Gorbunov et al.,
+2021). A very close analogy is variance reduction techniques called error feedback mechanisms for
+the compression noise added to lessen the number of bits required to transfer (Condat et al., 2022).
+
+
+**1.3.** **System Heterogeneity.** Lastly, system heterogeneity refers to the diversity of clients in terms of
+their computation capabilities or the amount of resources they are willing to use during the training.
+In a typical FL setup, all participating clients must perform the same amount of local gradient steps
+before each communication. Consequently, a highly heterogeneous cluster of devices results in
+significant and unexpected delays due to slow clients or stragglers.
+
+
+One approach addressing system heterogeneity or dealing with slow clients is client selection
+strategies (Luo et al., 2021; Reisizadeh et al., 2020; Wang and Joshi, 2019). Basically, client sampling
+can be organized in such a way that slow clients do not delay global synchronization, and clients with
+similar computational capabilities are sampled in each communication round.
+
+
+Unlike the above strategy, we suggest clients take local steps based on their resources. We consider
+the full participation setup where each client decides how much local computation to perform
+before communication. Informally, slow clients do less local work than fast clients, and during the
+synchronization of locally trained models, the slowdown caused by the stragglers will be minimized.
+
+
+2 S UMMARY OF C ONTRIBUTIONS
+
+
+We now briefly summarize the key contributions of our work.
+
+
+**2.1.** GradSkip **:** **efficient gradient skipping algorithm.** We design a new local gradient-type method
+for distributed optimization with communication and computation constraints. The proposed GradSkip
+(see Algorithm 1) is an extension of the recently developed ProxSkip method (Mishchenko et al., 2022),
+which was the first method showing communication acceleration property of performing multiple local
+steps without any data similarity assumptions. GradSkip inherits the same accelerated communication
+complexity from ProxSkip while further improving computational complexity, allowing clients to
+terminate their local gradient computations independently from each other.
+
+
+The key technical novelty of the proposed algorithm is the construction of auxiliary shifts _h_ [ˆ] _i,t_
+to handle gradient skipping for each client _i_ _∈_ [ _n_ ] . GradSkip also maintains shifts _h_ _i,t_ initially
+introduced in ProxSkip to handle communication skipping across the clients. We prove that GradSkip
+converges linearly in strongly convex and smooth setup, has the same _O_ ( _[√]_ _κ_ max log [1] _/_ _ϵ_ ) accelerated
+communication complexity as ProxSkip, and requires clients to compute (in expectation) at most
+min( _κ_ _i_ _,_ _[√]_ _κ_ max ) local gradients in each communication round (see Theorem 3.6), where _κ_ _i_ is the
+condition number for client _i_ _∈_ [ _n_ ] and _κ_ max = max _i_ _κ_ _i_ . Thus, for GradSkip, clients with wellconditioned problems _κ_ _i_ _<_ _[√]_ _κ_ max perform much less local work to achieve the same convergence
+rate of ProxSkip, which assumes _[√]_ _κ_ max local steps on average for all clients.
+
+
+**2.2.** GradSkip+ **:** **general GradSkip method.** Next, we generalize the construction and the analysis of
+GradSkip by extending it in two directions: handling optimization problems with arbitrary proximable
+regularizer and incorporating general randomization procedures using unbiased compression operators
+with custom variance bounds. With such enhancements, we propose our second method, GradSkip+
+(see Algorithm 2), which recovers several methods in the literature as a special case, including the
+standard proximal gradient descent ( ProxGD ), ProxSkip (Mishchenko et al., 2022), RandProx-FB
+(Condat and Richt´arik, 2022) and GradSkip .
+
+
+**2.3.** VR-GradSkip+ **:** **reducing the variance of stochastic gradient skipping.** Finally, we propose
+and analyze variance-reduced extension (see Algorithm 3 in the Appendix) in the case when minibatch stochastic gradients are implemented instead of full-batch gradients for local computations.
+Our VR-GradSkip+ method can be viewed as a successful combination of ProxSkip-VR method of
+Malinovsky et al. (2022) and GradSkip providing computational efficiency through processing smaller
+batch of samples and probabilistically skipping stochastic gradient computations. We deferred the
+presentation of the part of our contribution in the appendix due to space limitations.
+_Remark_ 2.1 (Local Training (LT) vs Accelerated Gradient Descent (AGD)) _._ Nesterov’s AGD method
+Nesterov (2004) matches the communication complexity of our GradSkip algorithm. Its distributed
+implementation takes one local step per round, suggesting LT methods might lag behind AGD. In
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Algorithm 1** GradSkip
+
+1: **Input:** stepsize _γ_ _>_ 0, synchronization probability _p_, probabilities _q_ _i_ _>_ 0 controlling local steps,
+initial local iterates _x_ 1 _,_ 0 = _· · ·_ = _x_ _n,_ 0 _∈_ R _[d]_, initial shifts _h_ 1 _,_ 0 _, . . ., h_ _n,_ 0 _∈_ R _[d]_, total number of
+iterations _T_ _≥_ 1
+2: **for** _t_ = 0 _,_ 1 _, . . ., T_ _−_ 1 **do**
+3: **server:** Flip a coin _θ_ _t_ _∈{_ 0 _,_ 1 _}_ with Prob( _θ_ _t_ = 1) = _p_ _⋄_ Decide when to skip
+
+communication
+4: **for all devices** _**i ∈**_ **[** _**n**_ **] in parallel do**
+5: Flip a coin _η_ _i,t_ _∈{_ 0 _,_ 1 _}_ with Prob( _η_ _i,t_ = 1) = _q_ _i_ _⋄_ Decide when to skip gradient steps
+
+ˆ (see Lemma 3.1)
+6: _h_ _i,t_ +1 = _η_ _i,t_ _h_ _i,t_ + (1 _−_ _η_ _i,t_ ) _∇f_ _i_ ( _x_ _i,t_ ) _⋄_ Update the local auxiliary shifts _h_ [ˆ] _i,t_
+
+ˆ ˆ
+7: _x_ _i,t_ +1 = _x_ _i,t_ _−_ _γ_ ( _∇f_ _i_ ( _x_ _i,t_ ) _−_ _h_ [ˆ] _i,t_ +1 ) _⋄_ Update the local auxiliary iterate _x_ _i,t_
+
+via shifted gradient step
+8: **if** _θ_ _t_ = 1 **then**
+
+
+
+_⋄_ Average shifted iterates, but only very rarely!
+�
+
+
+
+9: _x_ _i,t_ +1 = _n_ [1]
+
+
+
+� _nj_ =1
+
+
+
+� _x_ ˆ _j,t_ +1 _−_ _[γ]_ _p_ _[h]_ [ˆ] _[j,t]_ [+1]
+
+
+
+10: **else**
+
+ˆ
+11: _x_ _i,t_ +1 = _x_ _i,t_ +1 _⋄_ Skip communication!
+12: **end if**
+13: _h_ _i,t_ +1 = _h_ [ˆ] _i,t_ +1 + _γ_ _[p]_ [(] _[x]_ _[i,t]_ [+1] _[ −]_ _[x]_ [ˆ] _[i,t]_ [+1] [)] _⋄_ Update the local shifts _h_ _i,t_
+
+14: **end for**
+
+15: **end for**
+
+
+contrast, almost all methods in production are based on local training, as evidenced by FL frameworks
+like He et al. (2020); Ro et al. (2021); Beutel et al. (2022).
+
+
+The preference for LT over AGD among practitioners stems from LT’s advantages, especially in generalization and communication complexity. Both areas are closely tied with local training, becoming
+prominent in current research. LT’s ability to enhance generalization remains under exploration in FL.
+Current studies link this improvement to personalization, meta-learning Hanzely and Richtarik (2021); ´
+Hanzely et al. (2020), and representation learning Collins et al. (2022). Practically, LT effectively
+tackles nonconvex challenges, while AGD faces difficulty approximating stationary points of smooth
+nonconvex functions. Additionally, AGD is more sensitive to the knowledge of the condition number
+than LT methods, which are versatile and work across a wide range of numbers of local steps.
+
+
+In statistically heterogeneous cases, AGD often underperforms. Our experiments prove this by
+showing that when device condition numbers vary, AGD converges slower than GradSkip . Though
+our work does not primarily aim to directly compare AGD and LT, such a comparative study, to our
+knowledge, remains a gap in current research and could offer valuable insights.
+
+
+3 G RAD S KIP
+
+
+In this section, we present our first algorithm, GradSkip, and discuss its benefits in detail. Later, we
+will generalize it, unifying several other methods as special cases. Recall that our target is to address
+three challenges in FL mentioned in the introductory part, which are _(i)_ reduction in communication
+cost via infrequent synchronization of local models, _(ii)_ statistical or data heterogeneity, and _(iii)_
+reduction in computational cost via limiting local gradient calls based on the local subproblem.
+
+
+**3.1.** **Algorithm structure.** For the sake of presentation, we describe the progress of the algorithm
+using two variables _x_ _i,t_ _,_ ˆ _x_ _i,t_ for the local models and two variables _h_ _i,t_ _,_ _h_ [ˆ] _i,t_ for the local gradient
+shifts. Essentially, we want to maintain two variables for the local models since clients get synchronized infrequently. The shifts _h_ _i,t_ are designed to reduce the client drift caused by the statistical
+heterogeneity. Finally, we introduce auxiliary shifts _h_ [ˆ] _i,t_ to take care of the different number of local
+steps. The GradSkip method is formally presented in Algorithm 1.
+
+
+As an initialization step, we choose probability _p >_ 0 to control communication rounds, probabilities
+_q_ _i_ _>_ 0 for each client _i_ _∈_ [ _n_ ] to control local gradient steps and initial control variates (or shifts)
+_h_ _i,_ 0 _∈_ R _[d]_ to control the client drift. Besides, we fix the stepsize _γ_ _>_ 0 and assume that all clients
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+commence with the same local model, namely _x_ 1 _,_ 0 = _· · ·_ = _x_ _n,_ 0 _∈_ R _[d]_ . Then, each iteration of the
+method comprises two stages, the local stage and the communication stage, operating probabilistically.
+Specifically, the probabilistic nature of these stages is the following. The local stage requires
+computation only with some predefined probability; otherwise, the stage is void. Similarly, the
+communication stage requires synchronization between all clients only with probability _p_ ; otherwise,
+the stage is void. In the local stage (lines 5–7), all clients _i_ _∈_ [ _n_ ] in parallel update their local
+variables (ˆ _x_ _i,t_ +1 _,_ _h_ [ˆ] _i,t_ +1 ) using values ( _x_ _i,t_ _, h_ _i,t_ ) from previous iterate either by computing the local
+gradient _∇f_ _i_ ( _x_ _i,t_ ) or by just copying the previous values. Afterward, in the communication stage
+(lines 8–13), all clients in parallel update their local variables ( _x_ _i,t_ +1 _, h_ _i,t_ +1 ) from (ˆ _x_ _i,t_ +1 _,_ _h_ [ˆ] _i,t_ +1 )
+by either averaging across the clients or copying previous values.
+
+
+**3.2.** **Reduced local computation.** Clearly, communication costs are reduced as the averaging step
+occurs only when _θ_ _t_ = 1 with probability _p_ of our choice. However, it is not directly apparent how
+the computational costs are reduced during the local stage. Indeed, both options _η_ _i,t_ = 1 and _η_ _i,t_ = 0
+involve the expression _∇f_ _i_ ( _x_ _i,t_ ) as if local gradients need to be evaluated in every iteration. As we
+show in the following lemma, this is not the case.
+
+**Lemma 3.1** (Fake local steps) **.** _Suppose that Algorithm 1 does not communicate for_ _τ_ _≥_ 1 _consecutive_
+_iterates,_ _i.e.,_ _θ_ _t_ = _θ_ _t_ +1 = _· · ·_ = _θ_ _t_ + _τ_ _−_ 1 = 0 _for_ _some_ _fixed_ _t_ _≥_ 0 _._ _Besides,_ _let_ _for_ _some_ _client_
+_i_ _∈_ [ _n_ ] _we have_ _η_ _i,t_ = 0 _._ _Then, regardless of the coin tosses_ _{η_ _i,t_ + _j_ _}_ _[τ]_ _j_ =1 _[, client]_ _[ i]_ _[ does fake local]_
+
+_steps without any gradient computation in τ_ _iterates._ _Formally, for all j_ = 1 _,_ 2 _, . . ., τ_ + 1 _, we have_
+
+
+ˆ ˆ
+_x_ _i,t_ + _j_ = _x_ _i,t_ + _j_ = _x_ _i,t_ _,_ _h_ _i,t_ + _j_ = _h_ _i,t_ + _j_ = _h_ _i,t_ = _∇f_ _i_ ( _x_ _i,t_ ) _._ (5)
+
+
+Let us reformulate the above lemma. During the local stage of GradSkip, when clients do not
+communicate with the server, _i_ _[th]_ client terminates its local gradient steps once the local coin tosses
+_η_ _i,t_ = 0 . Thus, smaller probability _q_ _i_ implies sooner coin toss _η_ _i,t_ = 0 in expectation, hence, less
+amount of local computation for client _i_ . Therefore, we can relax the computational requirements of
+clients by adjusting these probabilities _q_ _i_ and controlling the amount of local gradient computations.
+
+
+Next, let us find out how the expected number of local gradient steps depends on probabilities _p_ and
+_q_ _i_ . Let Θ and _H_ _i_ be random variables representing the number of coin tosses (Bernoulli trials) until
+the first occurrence of _θ_ _t_ = 1 and _η_ _i,t_ = 0 respectively. Equivalently, Θ _∼_ Geo( _p_ ) is a geometric
+random variable with parameter _p_, and _H_ _i_ _∼_ Geo(1 _−_ _q_ _i_ ) are geometric random variables with
+parameter 1 _−_ _q_ _i_ for _i_ _∈_ [ _n_ ] . Notice that, within one communication round, _i_ _[th]_ client performs
+min(Θ _, H_ _i_ ) number of local gradient computations, which is again a geometric random variable with
+parameter 1 _−_ (1 _−_ (1 _−_ _q_ _i_ ))(1 _−_ _p_ ) = 1 _−_ _q_ _i_ (1 _−_ _p_ ) . Therefore, as formalized in the next lemma,
+the expected number of local gradient steps is E [min(Θ _, H_ _i_ )] = [1] _/_ (1 _−q_ _i_ (1 _−p_ )) .
+
+**Lemma 3.2** (Expected number of local steps) **.** _The expected number of local gradient computations_
+_in each communication round of_ GradSkip _is_ [1] _/_ (1 _−q_ _i_ (1 _−p_ )) _for all clients i ∈_ [ _n_ ] _._
+
+
+Notice that, in the special case of _q_ _i_ = 1 for all _i_ _∈_ [ _n_ ], GradSkip recovers Scaffnew method of
+Mishchenko et al. (2022). However, as we will show, we can choose probabilities _q_ _i_ smaller, reducing
+computational complexity and obtaining the same convergence rate as Scaffnew .
+_Remark_ 3.3 (System Heterogeneity) _._ From this discussion, we conclude that GradSkip can also
+address system or device heterogeneity. In particular, probabilities _{q_ _i_ _}_ _[n]_ _i_ =1 [can be assigned to clients]
+
+in accordance with their local computational resources; slow clients with scarce compute power
+should get small _q_ _i_, while faster clients with rich resources should get bigger _q_ _i_ _≤_ 1.
+
+
+**3.3.** **Convergence theory.** Now that we explained the structure and computational benefits of the
+algorithm let us proceed to the theoretical guarantees. We consider the same strongly convex and
+smooth setup as considered by Mishchenko et al. (2022) for the distributed case.
+**Assumption 3.4.** All functions _f_ _i_ ( _x_ ) are strongly convex with parameter _µ >_ 0 and have Lipschitz
+continuous gradients with Lipschitz constants _L_ _i_ _>_ 0, i.e., for all _i ∈_ [ _n_ ] and any _x, y_ _∈_ R _[d]_ we have
+
+_µ_ _[≤]_ _[D]_ _[f]_ _[i]_ [(] _[x, y]_ [)] _[ ≤]_ _[L]_ _[i]_
+2 _[∥][x][ −]_ _[y][∥]_ [2] 2 _[∥][x][ −]_ _[y][∥]_ [2] [, where] _[ D]_ _[f]_ _[i]_ [(] _[x, y]_ [) :=] _[ f]_ _[i]_ [(] _[x]_ [)] _[ −]_ _[f]_ _[i]_ [(] _[y]_ [)] _[ −⟨∇][f]_ _[i]_ [(] _[y]_ [)] _[, x][ −]_ _[y][⟩]_ [is the]
+Bregman divergence associated with _f_ _i_ at points _x, y_ _∈_ R _[d]_ .
+
+
+We present a Lyapunov-type analysis to prove the convergence, which is a very common approach
+for iterative algorithms. Consider the Lyapunov function
+
+
+
+
+_[n]_ _i_ =1 _[∥][x]_ _[i,t]_ _[ −]_ _[x]_ _[⋆]_ _[∥]_ [2] [ +] _[γ]_ [2][2]
+
+
+
+Ψ _t_ := [�] _[n]_ _i_
+
+
+
+_p_ [2]
+
+
+
+� _ni_ =1 _[∥][h]_ _[i,t]_ _[ −]_ _[h]_ _[i,⋆]_ _[∥]_ [2] _[,]_ (6)
+
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+where _γ_ _>_ 0 is the stepsize, _x_ _⋆_ is the (necessary) unique minimizer of _f_ ( _x_ ) and _h_ _i,∗_ = _∇f_ _i_ ( _x_ _∗_ ) is
+the optimal gradient shift. As we show next, Ψ _t_ decreases at a linear rate.
+
+
+1 _p_ [2]
+
+**Theorem** **3.5.** _Let_ _Assumption_ _3.4_ _hold._ _If_ _the_ _stepsize_ _satisfies_ _γ_ _≤_ min _i_ � _L_ _i_ 1 _−q_ _i_ (1 _−p_ [2] ) � _and_
+
+_probabilities are chosen so that_ 0 _< p,_ _q_ _i_ _≤_ 1 _, then the iterates of_ GradSkip _(Algorithm 1) satisfy_
+
+
+
+**Theorem** **3.5.** _Let_ _Assumption_ _3.4_ _hold._ _If_ _the_ _stepsize_ _satisfies_ _γ_ _≤_ min _i_
+
+
+
+1
+� _L_ _i_
+
+
+
+_p_ [2]
+
+
+
+E [Ψ _t_ ] _≤_ (1 _−_ _ρ_ ) _[t]_ Ψ 0 _,_ _with ρ_ := min _{γµ,_ 1 _−_ _q_ _max_ (1 _−_ _p_ [2] ) _} >_ 0 _._ (7)
+
+
+The first and immediate observation from the above result is that, with a proper stepsize choice,
+GradSkip converges linearly for any choice of probabilities _p_ and _q_ _i_ from (0 _,_ 1] . Furthermore, by
+choosing all probabilities _q_ _i_ = 1 we get the same rate of Scaffnew with _ρ_ = min _{γµ, p_ [2] _}_ (see
+
+=
+Theorem 3.6 in (Mishchenko et al., 2022)). If we further choose the largest admissible stepsize _γ_
+1 _/_ _L_ max and the optimal synchronization probability _p_ = 1 _/_ ~~_[√]_~~ _κ_ max, we get _O_ ( _κ_ max log 1 _/_ _ϵ_ ) iteration
+complexity, _O_ ( _[√]_ _κ_ max log [1] _/_ _ϵ_ ) accelerated communication complexity with [1] _/_ _p_ = _[√]_ _κ_ max expected
+number of local steps in each communication round. Here, we used notation _κ_ max = max _i_ _κ_ _i_ where
+_κ_ _i_ = _[L]_ _[i]_ _/_ _µ_ is the condition number for client _i ∈_ [ _n_ ].
+
+
+Finally, exploiting smaller probabilities _q_ _i_, we can optimize computational complexity subject to
+the same communication complexity as Scaffnew . To do that, note that the largest possible stepsize
+that Theorem 3.5 allows is _γ_ = [1] _/_ _L_ max as min _i_ _{_ _L_ [1] _−_ _p_ [2] _−_ [2] _[} ≤]_ [min] _[i]_ _L_ 1 _[≤]_ _L_ 1 [.] [Hence, taking]
+
+
+
+_p_ [2]
+
+
+
+that Theorem 3.5 allows is _γ_ = [1] _/_ _L_ max as min _i_ _{_ _L_ [1] _i_ 1 _−q_ _i_ _p_ (1 _−p_ [2] ) _[} ≤]_ [min] _[i]_ _L_ 1 _i_ _[≤]_ _L_ max 1 [.] [Hence, taking]
+
+into account _ρ ≤_ _γµ_, the best iteration complexity from the rate (7) is _O_ ( _κ_ max log [1] _/_ _ϵ_ ), which can be
+obtained by choosing the probabilities appropriately as formalized in the following result.
+
+**Theorem** **3.6** (Optimal parameter choices) **.** _Let_ _Assumption_ _3.4_ _hold_ _and_ _choose_ _probabilities_
+_q_ _i_ = 1 _−_ 1 _−_ [1] _/_ [1] _κ_ _/_ max _κi_ _[≤]_ [1] _[and]_ _[p]_ [=] [1] _[/]_ ~~_[√]_~~ _[κ]_ [max] _[.]_ _[Then,]_ _[with]_ _[the]_ _[largest]_ _[admissible]_ _[stepsize]_ _[γ]_ [=] [1] _[/]_ _[L]_ [max] _[,]_
+GradSkip _enjoys the following properties:_
+
+
+
+_L_ _i_
+
+
+
+_(i)_ _O_ ( _κ_ max log [1] _/_ _ε_ ) _iteration complexity,_
+
+
+
+_(ii)_ _O_
+
+
+
+� _√κ_ max log 1 _/_ _ε_ � _communication complexity,_
+
+
+
+_(iii)_ _for each client_ _i ∈_ [ _n_ ] _, the expected number of local gradient computations per communica-_
+
+_tion round is_
+
+1 _−q_ _i_ 1(1 _−p_ ) [=] _[κ]_ _[i]_ _κ_ [(] _i_ [1+] + ~~_[√][√]_~~ _κ_ _[κ]_ max [max] [)] _≤_ min( _κ_ _i_ _,_ _[√]_ _κ_ max ) _._ (8)
+
+
+This result clearly quantifies the benefits of using smaller probabilities _q_ _i_ . In particular, if the
+condition number _κ_ _i_ of client _i_ is smaller than _[√]_ _κ_ max, then within each communication round, it
+does only _κ_ _i_ number of local gradient steps. However, for a client having the maximal condition
+number (namely, clients arg max _i_ _{κ_ _i_ _}_ ), the number of local gradient steps is _[√]_ _κ_ max, which is the
+same for Scaffnew . From this, we conclude that, in terms of computational complexity, GradSkip is
+always better and can be _O_ ( _n_ ) times better than Scaffnew (Mishchenko et al., 2022).
+
+
+4 G RAD S KIP +
+
+
+Here, we aim to present a deeper understanding of GradSkip by extending it in two directions and
+designing our generic GradSkip+ method.
+
+
+The first direction is the optimization problem’s formulation. As we discussed earlier, distributed
+optimization (1) with consensus constraints can be transformed into a regularized optimization
+problem (4) in the lifted space. Following Mishchenko et al. (2022), we consider the (lifted) problem [1]
+
+
+min (9)
+_x∈_ R _[d]_ _[ f]_ [(] _[x]_ [) +] _[ ψ]_ [(] _[x]_ [)] _[,]_
+
+
+where _f_ ( _x_ ) is strongly convex and smooth loss, while _ψ_ ( _x_ ) is closed, proper and convex regularizer
+(e.g., see (4)). The requirement we impose on the regularizer is that the proximal operator of _ψ_ is a
+single-valued function that can be computed.
+
+
+The second extension in GradSkip+ is the generalization of the randomization procedure of probabilistic alternations in GradSkip by allowing arbitrary unbiased compression operators with certain
+bounds on the variance. Let us formally define the class of compressors we will be working with.
+
+
+1 To be precise, the lifted problem is in R _nd_ as we stack all local variables _x_ 1 _, . . ., x_ _n_ _∈_ R _d_ into one.
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Algorithm 2** GradSkip+
+
+1: **Parameters:** stepsize _γ_ _>_ 0, compressors _C_ _ω_ _∈_ B _[d]_ ( _ω_ ) and _C_ **Ω** _∈_ B _[d]_ ( **Ω** ).
+2: **Input:** initial iterate _x_ 0 _∈_ R _[d]_, initial control variate _h_ 0 _∈_ R _[d]_, number of iterations _T_ _≥_ 1.
+3: **for** ˆ _t_ = 0 _,_ 1 _, . . ., T_ _−_ 1 **do**
+4: _h_ _t_ +1 = _∇f_ ( _x_ _t_ ) _−_ ( **I** + **Ω** ) _[−]_ [1] _C_ **Ω** ( _∇f_ ( _x_ _t_ ) _−_ _h_ _t_ ) _⋄_ Update the shift _h_ [ˆ] _t_
+via shifted compression
+
+ˆ ˆ
+5: _x_ _t_ +1 = _x_ _t_ _−_ _γ_ ( _∇f_ ( _x_ _t_ ) _−_ _h_ [ˆ] _t_ +1 ) _⋄_ Update the iterate _x_ _t_ via shifted gradient step
+
+
+
+� _x_ ˆ _t_ +1 _−_ _γ_ (1 + _ω_ ) _h_ [ˆ] _t_ +1
+
+
+
+_⋄_ Estimate the proximal
+��
+
+
+
+6: _g_ ˆ _t_ = _γ_ (1+1 _ω_ ) _[C]_ _[ω]_
+
+
+
+� _x_ ˆ _t_ +1 _−_ prox _γ_ (1+ _ω_ ) _ψ_
+
+
+
+gradient
+
+ˆ ˆ
+7: _x_ _t_ +1 = _x_ _t_ +1 _−_ _γg_ _t_ _⋄_ Update the main iterate _x_ _t_
+8: _h_ _t_ +1 = _h_ [ˆ] _t_ +1 + _γ_ (1+1 _ω_ ) [(] _[x]_ _[t]_ [+1] _[ −]_ _[x]_ [ˆ] _[t]_ [+1] [)] _⋄_ Update the main shift _h_ _t_
+9: **end for**
+
+
+**Definition 4.1** (Unbiased Compressors) **.** For any positive semidefinite matrix **Ω** _⪰_ 0, denote by
+B _[d]_ ( **Ω** ) the class of (possibly randomized) unbiased compression operators _C_ : R _[d]_ _→_ R _[d]_ such that
+for all _x ∈_ R _[d]_ we have
+
+
+
+E [ _C_ ( _x_ )] = _x,_ E � _∥_ ( **I** + **Ω** ) _[−]_ [1] _C_ ( _x_ ) _∥_ [2] [�]
+
+
+
+_≤∥x∥_ [2] ( **I** + **Ω** ) _[−]_ [1] _[.]_
+
+
+
+The class B _[d]_ ( **Ω** ) is a generalization of commonly used class B _[d]_ ( _ω_ ) of unbiased compressors with
+variance bound E _∥C_ ( _x_ ) _∥_ [2] [�] _≤_ (1 + _ω_ ) _∥x∥_ [2] for some scalar _ω_ _≥_ 0 . Indeed, when the matrix
+
+�
+
+**Ω** = _ω_ **I**, then B _[d]_ ( _ω_ **I** ) coincides with B _[d]_ ( _ω_ ). Furthermore, the following inclusion holds:
+
+**Lemma 4.2.** B _[d]_ ( **Ω** ) _⊆_ B _[d]_ ( [(1+] _[λ]_ [max] [(] **[Ω]** [))] [2] _/_ (1+ _λ_ min ( **Ω** )) _−_ 1) _._
+
+
+The purpose of this new variance bound with matrix parameter **Ω** is to introduce non-uniformity
+on the compression level across different directions. For example, in the reformulation (4), each
+client controls [1] _/_ _n_ portion of the directions and the level of compression. For example, consider
+compression operator _C_ : R _[d]_ _→_ R _[d]_ defined as
+
+
+
+� _∥C_ ( _x_ ) _∥_ [2] [�]
+
+
+
+_≤_ (1 + _ω_ ) _∥x∥_ [2] for some scalar _ω_ _≥_ 0 . Indeed, when the matrix
+
+
+
+_C_ ( _x_ ) _j_ =
+
+
+
+� 0 _xj_ _,/_ _pj_ _,_ with probabilitywith probability 1 _p−_ _j_ _,p_ _j_ _,_ (10)
+
+
+
+for all coordinates _j_ _∈_ [ _d_ ] and for any _x ∈_ R _[d]_, where _p_ _j_ _∈_ (0 _,_ 1] are given probabilities. Then, it is
+easy to check that _C_ _∈_ B _[d]_ ( **Ω** ) with diagonal matrix **Ω** = **Diag** ( [1] _/_ _p_ _j_ _−_ 1) having diagonal entries
+1 _/_ _p_ _j_ _−_ 1 _≥_ 0.
+
+
+With finer control over the compression operator, we can make use of the granular smoothness
+information of the loss function _f_ via so-called smoothness matrices (Qu and Richt´arik, 2016b;a).
+
+**Definition 4.3** (Matrix Smoothness) **.** A differentiable function _f_ : R _[d]_ _→_ R is called **L** -smooth with
+some symmetric and positive definite matrix **L** _≻_ 0 if
+
+
+_D_ _f_ ( _x, y_ ) _≤_ [1] 2 _[∥][x][ −]_ _[y][∥]_ **L** [2] _[,]_ _∀x, y_ _∈_ R _[d]_ _._ (11)
+
+
+The standard _L_ -smoothness condition with scalar _L_ _>_ 0 is obtained as a special case of (11) for
+matrices of the form **L** = _L_ **I**, where **I** is the identity matrix. The notion of matrix smoothness
+provides more information about the function than mere scalar smoothness. In particular, if _f_ is
+**L** -smooth, then it is also _λ_ max ( **L** ) -smooth due to the relation **L** _⪯_ _λ_ max ( **L** ) **I** . Smoothness matrices
+have been used in the literature of randomized coordinate descent (Richtarik and Tak ´ a ´ c, 2016; Hanzely ˇ
+and Richt´arik, 2019b;a) and distributed optimization (Safaryan et al., 2021; Wang et al., 2022).
+
+
+**4.1.** **Algorithm description.** Similar to GradSkip, we maintain two variables _x_ _t_ _,_ _x_ ˆ _t_ for the model,
+and two variables _h_ _t_ _,_ _h_ [ˆ] _t_ for the gradient shifts in GradSkip+ . Initial values _x_ 0 _∈_ R _[d]_ and _h_ 0 _∈_ R _[d]_
+
+can be chosen arbitrarily. In each iteration, GradSkip+ first updates the auxiliary shift _h_ [ˆ] _t_ +1 using the
+previous shift _h_ _t_ and gradient _∇f_ ( _x_ _t_ ) (line 4). This shift _h_ [ˆ] _t_ +1 is then used to update the auxiliary
+iterate _x_ _t_ via shifted gradient step (line 5). Then we estimate the proximal gradient _g_ ˆ _t_ (line 6) in
+order to update the main iterate _x_ _t_ +1 (line 7). Lastly, we complete the iteration by updating the main
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+|Col1|Col2|n = 20,|∙max = 102|2|Col6|
+|---|---|---|---|---|---|
+|||,|max||k=1|
+|||,|max|||
+
+
+|Pro<br>Pro<br>Gr|ax dS Sk ki ip (<br>x S k p (<br>ip (|practica<br>theoreti<br>practic|l)<br>cal)<br>al)|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|<br>~~Gr~~|<br>~~adSkip (~~|<br>~~ theoret~~|<br>~~ ical)~~|<br>~~ ical)~~||||
+|||||||||
+|||||||||
+
+
+|Gra<br>AG|dSkip<br>D|Col3|
+|---|---|---|
+||||
+||||
+||||
+|0<br>75<br>100<br>125<br>150<br>175<br>200<br>Communication rounds|0<br>75<br>100<br>125<br>150<br>175<br>200<br>Communication rounds|0<br>75<br>100<br>125<br>150<br>175<br>200<br>Communication rounds|
+
+
+|Col1|Col2|n = 20,|∙max = 104|4|Col6|
+|---|---|---|---|---|---|
+|||,|max||k=1|
+|||,|max|||
+
+
+|Pro<br>Pro|x xS Sk ki ip (<br>p (|practica<br>theoreti|l)<br>cal)|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|<br>Gr<br>~~Gr~~|<br>adSkip (<br>~~adSkip~~|<br> practic<br>~~ theoret~~|<br> al)<br>~~ ical)~~|||||
+|||||||||
+|||||||||
+|||||||||
+|||||||||
+
+
+|Col1|Col2|
+|---|---|
+|||
+|||
+|||
+||ProxSkip<br>GradSkip|
+
+
+|Grad<br>AGD|p<br>Skip|
+|---|---|
+|||
+|||
+|||
+|||
+|1000<br>1500<br>2000<br>2500<br>30<br>Communication rounds|1000<br>1500<br>2000<br>2500<br>30<br>Communication rounds|
+
+
+|Col1|Col2|n = 20,|∙max = 106|6|Col6|
+|---|---|---|---|---|---|
+|||,|max||k=1|
+|||,|max|||
+
+
+|Grad<br>AGD|Skip|
+|---|---|
+|||
+|||
+|||
+
+
+|Pr<br>Pr|o ox xS Sk ki ip (<br>p (|practica<br>theoreti|l)<br>cal)|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|Gr<br>~~Gr~~|adSkip (<br>~~adSkip~~|practic<br>~~ theoret~~|al)<br>~~ ical)~~|||||
+|||||||||
+|||||||||
+|||||||||
+|||||||||
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+||||
+|||ProxSkip<br>GradSkip|
+
+
+
+10 [0] 10 [1] 10 [2] 10 [3] 10 [4] 10 [5] 10 [6]
+
+∙ i
+
+
+
+10 [0] ~~p~~ ∙ max 10 [2] 10 [3] 10 [4] 10 [5] 10 [6]
+k i
+
+
+
+10 [-2]
+
+
+10 [-5]
+
+
+10 [-8]
+
+
+10 [-11]
+
+
+10 [-14]
+
+
+
+~~ProxSkip~~
+
+
+
+10 [-3]
+
+
+10 [-5]
+
+
+10 [-7]
+
+
+10 [-9]
+
+
+10 [-11]
+
+
+10 [-13]
+
+
+10 [-15]
+
+
+
+ProxSkip
+
+
+
+
+
+Ratio = 2.576
+
+
+0 500 1000 1500 2000 2500 3000
+Communication rounds
+
+
+Ratio = 10.23
+
+
+0 500 1000 1500 2000 2500 3000
+Communication rounds
+
+
+Ratio = 18.17
+
+
+0 500 1000 1500 2000 2500 3000
+Communication rounds
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+1000
+
+
+800
+
+
+600
+
+
+400
+
+
+200
+
+
+0
+
+
+
+
+
+10 [1] 10 [2]
+
+∙ i
+
+
+
+10 [0] 10 [1] ~~p~~ ∙ max 10 [3] 10 [4] 10 [5] 10 [6]
+k i
+
+
+
+10 [-2]
+
+
+10 [-4]
+
+
+10 [-6]
+
+
+10 [-8]
+
+
+
+
+
+6 £ 10 [5]
+
+
+5 £ 10 [5]
+
+
+4 £ 10 [5]
+
+
+3 £ 10 [5]
+
+
+2 £ 10 [5]
+
+
+1 £ 10 [5]
+
+
+0
+
+
+6 £ 10 [6]
+
+
+5 £ 10 [6]
+
+
+4 £ 10 [6]
+
+
+3 £ 10 [6]
+
+
+2 £ 10 [6]
+
+
+1 £ 10 [6]
+
+
+0
+
+
+6 £ 10 [7]
+
+
+5 £ 10 [7]
+
+
+4 £ 10 [7]
+
+
+3 £ 10 [7]
+
+
+2 £ 10 [7]
+
+
+1 £ 10 [7]
+
+
+0
+
+
+
+10 [0] 10 [1] 10 [2] 10 [3] 10 [4]
+
+∙ i
+
+
+
+
+
+
+
+10 [0] 10 [1] 10 [2] ~~p~~ ∙ max 10 [4] 10 [5] 10 [6]
+k i
+
+
+
+0 1000 2000 3000 4000 5000 6000 7000 8000
+Communication rounds
+
+
+
+Figure 1: The first column displays the condition numbers for devices. The second column presents
+convergence per communication round. The third column contrasts theoretical and practical gradient
+computation counts. The final column reveals the average gradient computations for devices with
+condition number _κ_ _i_ . Notably, in GradSkip, the device with _κ_ _i_ = _κ_ _max_ performs gradient computations at a rate comparable to all devices in ProxSkip .
+
+
+shift _h_ _t_ (line 8). See Algorithm 2 for the formal steps. In the Appendix D.3, we show that GradSkip+
+recovers ProxGD, ProxSkip and RandProx-FB (Condat and Richt´arik, 2022) as a special case.
+
+
+**4.2.** **Convergence theory.** We now present the convergence theory for GradSkip+, for which we
+replace the scalar smoothness Assumption 3.4 by matrix smoothness.
+
+
+**Assumption** **4.4** (Convexity and smoothness) **.** We assume that the loss function _f_ is _µ_ -strongly
+convex with positive _µ >_ 0 and **L** -smooth with positive definite matrix **L** _≻_ 0.
+
+
+
+Similar to (6), we analyze GradSkip+ using the Lyapunov function Ψ _t_ := _∥x_ _t_ _−_ _x_ _⋆_ _∥_ [2] + _γ_ [2] (1 +
+_ω_ ) [2] _∥h_ _t_ _−_ _h_ _⋆_ _∥_ [2], where _h_ _∗_ = _∇f_ ( _x_ _∗_ ) . The next theorem shows the general linear convergence result.
+
+**Theorem 4.5.** _Let Assumption 4.4 hold,_ _C_ _ω_ _∈_ B _[d]_ ( _ω_ ) _and_ _C_ **Ω** _∈_ B _[d]_ ( **Ω** ) _be the compression operators,_
+_and_ **Ω** [�] := **I** + _ω_ ( _ω_ + 2) **Ω** ( **I** + **Ω** ) _[−]_ [1] _._ _Then, if the stepsize_ _γ_ _≤_ _λ_ _[−]_ max [1] [(] **[L][Ω]** [�] [)] _[, the iterates of]_ [ GradSkip+]
+
+_(Algorithm 2) satisfy_
+
+E [Ψ _t_ ] _≤_ (1 _−_ min _{γµ, δ}_ ) _[t]_ Ψ 0 _,_ (12)
+
+
+
+_where δ_ = 1 _−_ 1 1 _−_ 1
+1+ _λ_ min ( **Ω** ) � (1+ _ω_ ) [2]
+
+
+
+_∈_ [0 _,_ 1] _._
+�
+
+
+
+First, if we choose _C_ **Ω** to be the identity compression (i.e., **Ω** = **0** ), then GradSkip+ reduces to
+RandProx-FB and we recover asymptotically the same rate with linear factor (1 _−_ min _{γµ,_ [1] _/_ (1+ _ω_ ) [2] _}_ )
+(see Theorem 3 of Condat and Richtarik ´ (2022)). If we further choose _C_ _ω_ to be the Bernoulli
+compression with parameter _p ∈_ (0 _,_ 1], then _ω_ = [1] _/_ _p_ _−_ 1 and we get the rate of ProxSkip .
+
+
+In order to recover the rate (7) of GradSkip, consider the lifted space R _[nd]_ with reformulation (4)
+and objective function _f_ ( _x_ ) = [1] � _ni_ =1 _[f]_ _[i]_ [(] _[x]_ _[i]_ [)] _[,]_ [ where] _[ x]_ _[i]_ _[∈]_ [R] _[d]_ [ and] _[ x]_ [ = (] _[x]_ [1] _[, . . ., x]_ _[n]_ [)] _[ ∈]_ [R] _[nd]_ [.] [From]
+
+
+
+and objective function _f_ ( _x_ ) = _n_ [1] � _ni_ =1 _[f]_ _[i]_ [(] _[x]_ _[i]_ [)] _[,]_ [ where] _[ x]_ _[i]_ _[∈]_ [R] _[d]_ [ and] _[ x]_ [ = (] _[x]_ [1] _[, . . ., x]_ _[n]_ [)] _[ ∈]_ [R] _[nd]_ [.] [From]
+
+_µ_ -strong convexity of each loss function _f_ _i_, we conclude that _f_ is also _µ_ -strongly convex. Regarding
+the smoothness condition, we have _L_ _i_ **I** _∈_ R _[d][×][d]_ smoothness matrices (e.g., scalar _L_ _i_ -smoothness)
+for each _f_ _i_, which implies that the overall loss function _f_ has **L** = **Diag** ( _L_ 1 **I** _, . . ., L_ _n_ **I** ) _∈_ R _[nd][×][nd]_
+as a smoothness matrix. Furthermore, choosing Bernoulli compression operators _C_ _ω_ = _C_ _p_ _[nd]_ and
+
+_C_ **Ω** = _C_ _q_ _[d]_ 1 _[×· · ·×C]_ _q_ _[d]_ _n_ [in the lifted space] [ R] _[nd]_ [, we get] _[ ω]_ [=] [1] _[/]_ _[p]_ _[−]_ [1] [ and] **[ Ω]** [=] **[ Diag]** [(] [1] _[/]_ _[q]_ _[i]_ _[−]_ [1)] [. It remains to]
+
+plug all these expressions into Theorem 4.5 and recover Theorem 3.6. Indeed, _λ_ min ( **Ω** ) = [1] _/_ _q_ max _−_ 1
+and, hence, _δ_ = 1 _−_ _q_ max �1 _−_ _p_ [2] [�] _._ Lastly, Theorem 4.5 recovers the same stepsize bound as
+
+
+
+_n_
+
+
+
+
+_[d]_
+
+_q_ 1 _[×· · ·×C]_ _q_ _[d]_
+
+
+
+�1 _−_ _p_ [2] [�] _._ Lastly, Theorem 4.5 recovers the same stepsize bound as
+
+
+
+_p_ [2]
+
+1 _−q_ _i_ (1 _−p_ [2] ) �.
+
+
+
+_λ_ _[−]_ max [1] [(] **[L][Ω]** [�] [) = min] _[i]_ [(] _[L]_ _[i]_ [(1 + (1] _[ −]_ _[q]_ _[i]_ [) (] [1] _[/]_ _[p]_ [2] _[ −]_ [1)))] _[−]_ [1] [= min] _[i]_
+
+
+8
+
+
+
+1
+� _L_ _i_
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+ProxSkip
+
+|Col1|Col2|Col3|Grad<br>AGD|Skip|
+|---|---|---|---|---|
+||||||
+||||||
+
+
+
+0 1000 2000 3000 4000 5000 6000 7000 8000
+Communication rounds
+
+
+ProxSkip
+
+|Col1|Col2|Col3|Grad<br>AGD|Skip|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+
+
+
+0 1000 2000 3000 4000 5000 6000 7000 8000
+Communication rounds
+
+
+~~ProxSkip~~
+
+|Col1|Col2|Col3|Grad<br>AGD|Skip|
+|---|---|---|---|---|
+||||||
+||||||
+
+
+
+0 1000 2000 3000 4000 5000 6000 7000 8000
+Communication rounds
+
+
+
+4 £ 10 [7]
+
+
+3 £ 10 [7]
+
+
+2 £ 10 [7]
+
+
+1 £ 10 [7]
+
+
+0
+
+
+8 £ 10 [7]
+
+
+6 £ 10 [7]
+
+
+4 £ 10 [7]
+
+
+2 £ 10 [7]
+
+
+0
+
+
+1:2 £ 10 [8]
+
+
+1 £ 10 [8]
+
+
+7:5 £ 10 [7]
+
+
+5 £ 10 [7]
+
+
+2:5 £ 10 [7]
+
+
+0
+
+
+
+n = 15, ∙ max = 10 [6]
+
+
+
+
+
+Ratio = 14.17
+
+
+ProxSkip (practical)
+
+|Pro<br>Gr<br>Gr|kip<br>ax dS Sk p ( (t<br>a d S k i ip (<br>p|p<br>heoreti<br>practica<br>theoreti|cal)<br>l)<br>cal)|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||||||
+||||||||
+||||||||
+
+
+
+0 500 1000 1500 2000 2500 3000
+Communication rounds
+
+
+Ratio = 25.91
+
+|Pro<br>Pro<br>Gr<br>Gr|ax dS kip (<br>x S Sk p ( (t<br>a d S k i ip (|practca<br>heoreti<br>practica<br>theoreti|)<br>cal)<br>l)<br>cal)|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||~~p~~||||||
+||||||||
+||||||||
+
+
+
+0 500 1000 1500 2000 2500 3000
+Communication rounds
+
+
+Ratio = 37.00
+
+|P<br>G<br>G|r ro ax kip<br>r o x dS Sk p<br>ip<br>radSkip|pracc<br>(theore<br>( (p thr ea oct ri<br>e|a<br>tical)<br>cal)<br>tical)|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||||||
+||||||||
+
+
+
+0 500 1000 1500 2000 2500 3000
+Communication rounds
+
+
+
+1000
+
+
+800
+
+
+600
+
+
+400
+
+
+200
+
+
+0
+
+
+1000
+
+
+800
+
+
+600
+
+
+400
+
+
+200
+
+
+0
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+|||||ProxSkip<br>GradSkip|
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+|||||ProxSkip<br>GradSkip|
+
+
+
+1000
+
+
+800
+
+
+600
+
+
+400
+
+
+200
+
+
+0
+
+
+
+10 [0] 10 [1] ~~p~~ ∙ max 10 [6]
+k i
+
+
+n = 30, ∙ max = 10 [6]
+
+
+
+
+
+10 [0] 10 [1] 10 [2] 10 [3] 10 [4] 10 [5] 10 [6]
+
+∙ i
+
+
+
+10 [0] 10 [1] ~~p~~ ∙ max 10 [6]
+k i
+
+
+n = 45, ∙ max = 10 [6]
+
+
+
+10 [0] 10 [1] 10 [2] 10 [3] 10 [4] 10 [5] 10 [6]
+
+∙ i
+
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+|||||ProxSkip<br>GradSkip|
+
+
+10 [0] 10 [1] 10 [2] 10 [3] 10 [4] 10 [5] 10 [6]
+
+∙ i
+
+
+
+
+
+10 [-1]
+
+
+10 [-3]
+
+
+10 [-5]
+
+
+10 [-7]
+
+
+10 [-3]
+
+
+10 [-5]
+
+
+10 [-7]
+
+
+10 [-9]
+
+
+10 [-2]
+
+
+10 [-4]
+
+
+10 [-6]
+
+
+10 [-8]
+
+
+
+10 [0] 10 [1] ~~p~~ ∙ max 10 [6]
+k i
+
+
+
+Figure 2: The columns in this figure represent the same as those in Figure 1.
+
+
+5 E XPERIMENTS
+
+
+To test the performance of GradSkip and illustrate theoretical results, we use the classical logistic
+regression problem. The loss function for this model has the following form:
+
+
+
+_f_ ( _x_ ) = _n_ [1]
+
+
+
+_n_
+�
+
+_i_ =1
+
+
+
+1
+
+_m_ _i_
+
+
+
+_m_ _i_
+�
+
+_j_ =1
+
+
+
+�� + _[λ]_ 2
+
+
+
+log
+
+
+
+�1 + exp � _−b_ _ij_ _a_ _[⊤]_ _ij_
+
+
+
+_ij_ _[x]_
+
+
+
+
+_[λ]_
+
+2 _[∥][x][∥]_ [2] _[,]_
+
+
+
+where _n_ is the number of clients, _m_ _i_ is the number of data points per worker, _a_ _ij_ _∈_ R _[d]_ and
+_b_ _ij_ _∈−_ 1 _,_ +1 are the data samples, and _λ_ is the regularization parameter.
+
+
+We conducted experiments on artificially generated data and on the _“australian”_ dataset from
+LibSVM library (Chang and Lin, 2011) (see Appendix E). All algorithms are implemented in Python
+using RAY (Moritz et al., 2018) for parallelization. We run all algorithms using their theoretically
+optimal hyper-parameters (stepsize, probabilities). We compare GradSkip with ProxSkip and AGD,
+as both have SOTA accelerated communication complexity. However, since AGD doesn’t outperform
+GradSkip in communication complexity, and given the importance of communication complexity in
+the FL setup, we don’t delve into their computational complexities. While ProxSkip-VR has a better
+computational complexity, the difference in computational complexity between VR-GradSkip+ and
+ProxSkip-VR is similar to that between GradSkip and ProxSkip, so we also skip comparing them.
+
+
+The expected number of local gradient computations per communication round for GradSkip is at
+most [�] _[n]_ _i_ =1 [min(] _[κ]_ _[i]_ _[,][ √][κ]_ [max] [)] [ (see (8)).] [In contrast, for] [ ProxSkip] [, we have] _[ n][√][κ]_ [max] [.] [Therefore, the]
+
+gradient computation ratio of ProxSkip over GradSkip depends on the number of devices having
+_κ_ _i_ _≥_ _[√]_ _κ_ max condition number. If there are _k_ _≤_ _n_ such devices, then the gradient computation ratio
+of ProxSkip over GradSkip converges to _[n]_ _/_ _k_ _≥_ 1 when _κ_ max _→∞_ .
+
+
+In our experiments, only one device has an ill-conditioned local problem ( _k_ = 1 ). To showcase
+this convergence, we generate data to control the smoothness constants and set the regularization
+parameter _λ_ = 10 _[−]_ [1] = _µ_ . We run GradSkip and ProxSkip algorithms for 3000 communication
+rounds. Figure 1 features _n_ = 20 devices. One device is given a large _L_ _i_ = _L_ _max_, while the others
+have _L_ _i_ _∼_ Uniform(0 _._ 1 _,_ 1) . The second column illustrates comparable convergence for GradSkip and
+ProxSkip . As we increment _L_ max row by row, the ratio appears to converge to _n_ = 20 . Conversely,
+AGD’s convergence declines with increasing data heterogeneity, and it only beats GradSkip in the first
+case by a negligible amount of communication rounds. Figure 2 demonstrates that by increasing the
+client count ( _n_ ), this ratio can grow significantly. One device is assigned a large _L_ _i_ = _L_ _max_ = 10 [5],
+with the remaining devices set to _L_ _i_ _∼_ Uniform(0 _._ 1 _,_ 1). As we progress row by row, _n_ increases.
+
+
+9
+
+

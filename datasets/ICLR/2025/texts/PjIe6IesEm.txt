@@ -1,0 +1,3707 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# D UAL -M ODEL D EFENSE : S AFEGUARDING D IFFUSION M ODELS FROM M EMBERSHIP I NFERENCE A TTACKS THROUGH D ISJOINT D ATA S PLITTING
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Diffusion models have demonstrated remarkable capabilities in image synthesis,
+but their recently proven vulnerability to Membership Inference Attacks (MIAs)
+poses a critical privacy concern. This paper introduces two novel and efficient
+approaches (DualMD and DistillMD) to protect diffusion models against MIAs
+while maintaining high utility. Both methods are based on training two separate diffusion models on disjoint subsets of the original dataset. DualMD then
+employs a private inference pipeline that utilizes both models. This strategy significantly reduces the risk of black-box MIAs by limiting the information any single model contains about individual training samples. The dual models can also
+generate “soft targets” to train a private student model in DistillMD, enhancing
+privacy guarantees against all types of MIAs. Extensive evaluations of DualMD
+and DistillMD against state-of-the-art MIAs across various datasets in white-box
+and black-box settings demonstrate their effectiveness in substantially reducing
+MIA success rates while preserving competitive image generation performance.
+Notably, our experiments reveal that DistillMD not only defends against MIAs
+but also mitigates model memorization, indicating that both vulnerabilities stem
+from overfitting and can be addressed simultaneously with our unified approach.
+
+
+1 I NTRODUCTION
+
+
+In recent years, diffusion models (Sohl-Dickstein et al., 2015; Ho et al., 2020; Rombach et al., 2022)
+have rapidly emerged as a powerful tool for image generation, outperforming traditional methods
+such as Generative Adversarial Networks (GANs) (Goodfellow et al., 2014) and Variational Autoencoders (VAEs) (Kingma, 2013). These models, including well-known examples like Stable
+Diffusion models (Rombach et al., 2022; Podell et al., 2023), DALL-E 2 (Ramesh et al., 2022) and
+Imagen (Saharia et al., 2022), utilize a progressive denoising process that results in higher-quality
+and more stable image generation compared to previous architectures. By gradually transforming
+random noise into clean images, diffusion models excel at producing detailed and realistic visuals
+across various applications, from graphic design to medical imaging.
+
+
+However, the superior performance of diffusion models relies heavily on large and diverse datasets,
+which often include sensitive information such as copyrighted images, personal photos, medical
+data, and even stylistic elements from contemporary artists. The nature of these datasets poses significant privacy risks, as diffusion models can inadvertently memorize and reproduce parts of their
+training data during the generation (Carlini et al., 2023). This replication of training data during inference makes diffusion models vulnerable to Membership Inference Attacks (MIAs) (Shokri et al.,
+2017; Matsumoto et al., 2023; Wu et al., 2022), which aim to determine whether specific samples
+are present in their training data. If a model has been trained on sensitive datasets, an attacker might
+extract or infer specific details about the data used in training, leading to unintended exposure of
+private or proprietary information.
+
+
+Therefore, implementing robust defense mechanisms to protect against MIAs and other privacyrelated attacks is crucial. Existing defense methods for MIAs, such as those based on model distillation (Tang et al., 2022; Shejwalkar & Houmansadr, 2021; Mazzone et al., 2022), have proven
+effective in image classification models by reducing overfitting and limiting memorization of train
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Figure 1: Our proposed defense method DistillMD with model distillation. ( **Left** ): We divide the
+training dataset into two non-overlapping subsets. Each subset is then used to train a separate diffusion model with the vanilla diffusion loss. ( **Right** ): During the distillation phase, for each iteration,
+if a data point belongs to subset 1, it is passed through the pre-trained model 2 (which is frozen)
+to generate a “soft” label. Similarly, if a data point belongs to subset 2, it is passed through the
+pre-trained model 1 (also frozen) to produce a “soft” label. The student model then uses this “soft”
+label as the target to compute the diffusion loss.
+
+
+ing data. However, these approaches cannot be directly applied to diffusion models due to their
+unique structure and the resource-intensive nature of distillation processes, especially in large diffusion models.
+
+
+To address these challenges, we propose a tailored distillation method optimized for diffusion models, namely DistillMD (see Fig. 1), which is computationally efficient and effective in preventing
+MIAs. Compared to other distillation defenses, one key advantage of our method is that it does not
+require additional test data for the teacher to produce non-member labels. This limitation of other
+approaches hinders their applications in cases where we do not have much data to train and evaluate
+the models. To evaluate this benefit, we perform our defense in the model fine-tuning paradigm with
+a small dataset in Section 4.2.
+
+
+While effectively alleviating any attack, the distillation method often requires a high computational
+cost to train a student model, hindering the method’s application to resource-constraint settings.
+For resource-constrained environments where the overhead of model distillation is impractical, we
+propose another dual-model defense (DualMD) method that does not require additional training
+other than the two teacher models but can still efficiently mitigate MIAs in black-box settings. The
+method is illustrated in Fig. 2.
+
+
+Although the mentioned techniques can be effective for unconditional diffusion models, they can fail
+to protect conditional diffusion models due to the strong overfitting to the conditions. For example,
+Pang & Wang (2023) designed their attack to exploit this property using text prompts to guide
+diffusion models to produce images in a distribution close to the target images.
+
+
+Similar to MIAs, model memorization is also related to model overfitting, and prompt overfitting has
+been extensively studied in diffusion model memorization. For example, Somepalli et al. (2023b)
+observed that prompt overfitting plays a crucial role in model memorization and proposed several
+techniques to reduce the effect. Wen et al. (2024) further argued that some tokens can be more
+important than others to guide the generation. In Section 4.2, we show that DualMD and DistillMD
+alone cannot effectively defend against attacks utilizing the text guidance and propose a technique
+
+
+2
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Figure 2: The efficient defense method DualMD with modified inference pipeline. The two models,
+which are trained on disjointed subsets, are used to denoise images alternately.
+
+
+following Somepalli et al. (2023b) to diversify the training prompts. Although this straightforward
+approach draws inspiration from model memorization, it appears to be essential in defending against
+MIAs, as demonstrated in Section 4.2. Furthermore, in Section 3.6, we highlight that implementing
+membership inference defenses can effectively mitigate model memorization. This underscores a
+significant and inherent connection between these two areas.
+
+
+We summarize our contributions as follows:
+
+
+    - We propose two mitigation strategies to defend against Membership Inference Attacks
+(MIAs): DualMD, targeting black-box attacks via an inference-only approach, and DistillMD, which defends against both white-box and black-box attacks through a distillationbased method. Our evaluation reveals that the distillation approach is more suitable to
+maintain high generation quality of unconditional diffusion models, while dual-model inference better preserves the quality of text-to-image diffusion models.
+
+    - We evaluate the effectiveness of our methods in training large text-to-image diffusion models and propose a technique to prevent the models from overfitting to the prompts. Our
+experiments demonstrate that we can significantly reduce the risk of personal data leakage
+in both white-box and black-box settings.
+
+    - We show that memorization mitigation techniques can be applied to defend MIAs and that
+defending against MIAs can mitigate model memorization. To the best of our knowledge,
+we are the first to establish this bidirectional connection between these two areas.
+
+
+2 B ACKGROUND AND R ELATED W ORK
+
+
+**Diffusion Models** Recent breakthroughs in diffusion models have demonstrated remarkable success across various generative tasks. As powerful generative models, diffusion models (SohlDickstein et al., 2015; Ho et al., 2020) produce fascinating images by progressively denoising inputs.
+They first incorporate noise into data distributions through a forward process, then reverse this procedure to recover the original data. In particular, starting with an initial data original image **x** 0
+sampled from a (unknown) distribution _q_ ( **x** 0 ), the forward process gradually diffuses **x** 0 into a standard Gaussian noise **x** _T_ _∼N_ ( **0** _,_ **I** ) through _T_ consecutive timesteps, where **I** is the identity matrix.
+Specifically, at timestep _t ∈{_ 1 _, . . ., T_ _}_, the diffusion process _q_ ( **x** _t_ _|_ **x** _t−_ 1 ) and the denoising process
+_p_ _θ_ ( **x** _t−_ 1 _|_ **x** _t_ ) are defined as follows:
+
+
+_q_ ( **x** _t_ _|_ **x** _t−_ 1 ) = _N_ ( **x** _t_ ; �1 _−_ _β_ _t_ **x** _t−_ 1 _, β_ _t_ **I** ) _,_
+
+(1)
+_p_ _θ_ ( **x** _t−_ 1 _|_ **x** _t_ ) = _N_ ( **x** _t−_ 1 ; _**µ**_ _θ_ ( **x** _t_ _, t_ ) _,_ Σ _θ_ ( **x** _t_ _, t_ )) _,_
+
+
+where _β_ _t_ _∈_ (0 _,_ 1] is an increasing noise scheduling sequence. By denoting _α_ _t_ = 1 _−_ _β_ _t_ and
+
+_α_ ¯ _t_ = [�] _[t]_ _s_ =1 _[α]_ _[s]_ [, the diffused image] **[ x]** _[t]_ [ at timestep] _[ t]_ [ has a closed form as follows:]
+
+
+
+1 _−_ _α_ ¯ _t_ _**ϵ**_ _t_ _,_ where _ϵ_ _t_ _∼N_ (0 _,_ **I** ) _._ (2)
+
+
+
+**x** _t_ = _[√]_ _α_ ¯ _t_ **x** 0 +
+
+
+
+_√_
+
+
+
+During the training process, a noise-predictor _**ϵ**_ _θ_ learns to estimate the noise _**ϵ**_ that was previously
+added to **x** 0 by minimizing the denoising loss:
+
+
+
+_L_ ( _θ_ ) = E **x** 0 _,_ _**ϵ**_ _,t_
+
+
+
+� _∥_ _**ϵ**_ _−_ _**ϵ**_ _θ_ ( **x** _t_ _, t_ ) _∥_ [2] [�]
+
+
+3
+
+
+
+_._ (3)
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+After that, in the reverse diffusion process, a random Gaussian noise **x** _T_ _∼N_ ( **0** _,_ **I** ) is iteratively
+denoised to reconstruct the original image **x** 0 _∈_ _q_ ( **x** 0 ). At each denoising step, using the output of
+the trained noise-predictor _**ϵ**_ _θ_, the mean of the less noisy image **x** _t−_ 1 is computed as follows:
+
+
+
+max
+
+_**f**_ _**ϵ**_ _θ_
+
+
+
+_**ϵ**_ _θ_ ( **x** _t_ _, t_ ) _._ (4)
+
+�
+
+
+
+1
+_**µ**_ _t_ =
+~~_√_~~ _α_ _t_
+
+
+
+� **x** _t_ _−_ ~~_√_~~ [1] 1 _[ −]_ _−_ _[α]_ _α_ ¯ _[t]_ _t_
+
+
+
+**Membership Inference Attacks** The membership inference attacks (MIAs), introduced by Shokri
+et al. (2017), aim to identify whether a specific data point was part of the model’s training set. Based
+on the threat models or the level of access attackers have, MIAs can be classified into _white-box_
+and _black-box_ attacks. _White-box_ MIAs usually utilize the internal parameters and gradients of
+the diffusion model to perform threshold-based attacks (Hu & Pang, 2023; Dubi´nski et al., 2023),
+gradient-based attacks (Pang et al., 2023) and proximal initialization (Kong et al., 2024). In contrast, _black-box_ MIAs such as Pang & Wang (2023) target the output generated by the diffusion
+models without direct access to internal parameters. Studies have demonstrated that these attacks
+can effectively differentiate between training and non-training samples by analyzing the generated
+image quality (Wu et al., 2022; Matsumoto et al., 2023; Carlini et al., 2023), and the estimation
+errors (Duan et al., 2023). Moreover, Li et al. (2024b) recently find that fine-tuning models on small
+datasets can augment their vulnerability to MIAs.
+
+
+**Membership Inference Defenses** Existing studies have demonstrated that overfitting in the threat
+models is a primary factor contributing to their vulnerability to MIAs. Consequently, various defenses have been proposed to counter MIAs, for example, by addressing overfitting, including techniques such as adversarial regularization (Hu et al., 2021), dropout (Salem et al., 2018), overconfidence reduction (Chen & Pattabiraman, 2023), and early stopping (Song & Mittal, 2021). Furthermore, differential privacy (DP) (Yeom et al., 2018; Abadi et al., 2016; Wu et al., 2019) has been
+widely used to mitigate MIAs by limiting the influence of any training data point on the model.
+However, DP methods often face trade-offs between privacy and utility. Additionally, knowledge
+distillation-based defenses such as distillation for membership privacy (Shejwalkar & Houmansadr,
+2021) and complementary knowledge distillation (Zheng et al., 2021) aim to protect against MIAs
+by transferring knowledge from unprotected models. More recently, multiple techniques (Tang et al.,
+2022; Mazzone et al., 2022; Li et al., 2024a) have been proposed to combine knowledge distillation
+with ensemble learning to preserve data privacy. Nevertheless, none of the methods are designed
+specifically for diffusion models which are usually large and constrained by resource limitation.
+
+
+**Diffusion Memorization and Mitigation** It is widely recognized that generative language models pose a risk of replicating content from their training data (Carlini et al., 2021; 2022). Similarly,
+Webster (2023) observe the same behavior of large diffusion models, while Somepalli et al. (2023a)
+argue that diffusion models trained on smaller datasets tend to produce images that closely resemble
+those in the training set. As the size of the training dataset increases, the likelihood of such replication decreases. Several mitigation strategies have been explored to address these issues of diffusion
+models by either modifying the text conditioning (Somepalli et al., 2023b; Wen et al., 2024; Ren
+et al., 2024), manipulating the guidance scale (Chen et al., 2024), or model pruning (Struppek et al.;
+Chavhan et al., 2024).
+
+
+3 M ETHODOLOGY
+
+
+3.1 M EMBERSHIP I NFERENCE A TTACKS (MIA S ) AND D EFENSES
+
+
+Given an image **x** and a pre-trained diffusion model _**ϵ**_ _θ_ on the training dataset _D_ train . Denoting the
+test dataset by _D_ test, the goal of MIAs (Shokri et al., 2017) is to detect if this image belongs to _D_ train .
+By viewing this as a binary classification problem, we have the dataset _B_ = _{_ ( **x** _i_ _, y_ _i_ ) _}_ _[m]_ _i_ =1 [, where]
+
+
+
+_y_ _i_ =
+
+
+
+1 _,_ if **x** _i_ _∈_ _D_ train
+�0 _,_ if **x** _i_ _∈/_ _D_ train _._
+
+
+
+The task of MIAs then becomes to learn an attack function _**f**_ _**ϵ**_ _θ_ for the model _**ϵ**_ _θ_ to maximize the
+probability of _**f**_ _**ϵ**_ _θ_ ( **x** _i_ ) = _y_ _i_, i.e.,
+
+
+
+P ( _**f**_ _**ϵ**_ _θ_ ( **x** _i_ ) = _y_ _i_ ) _._
+
+
+4
+
+
+**216**
+
+**217**
+
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+**222**
+
+**223**
+
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+**228**
+
+**229**
+
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+**234**
+
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+**240**
+
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+**245**
+
+**246**
+
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+**251**
+
+**252**
+
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+**257**
+
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+**263**
+
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+**268**
+
+**269**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+The design of _**f**_ _**ϵ**_ _θ_ depends on the specific choice of attacks and the attack settings. For example, in
+white-box attacks, the attacker can access all or parts of the training configuration and the model _**ϵ**_ _θ_ .
+In black-box attacks, the attacker can only access the images generated by the model. Regardless
+of the settings, MIAs are usually based on the assumption that the models overfit the training data.
+For example, consider diffusion models, in which the model _**ϵ**_ _θ_ takes the input image **x**, condition **c**
+( **c** = _∅_ in unconditional case), timestep _t ∈{_ 1 _, . . ., T_ _}_ and a random noise _**ϵ**_ _∼_ _N_ ( **0** _,_ **I** ) to compute
+the denoising loss in Eq. 3, we have the following assumption:
+
+
+
+The two models are trained with the typical denoising loss as in Eq. 3. The details of that disjoint
+training mechanism is presented in Algorithm 1.
+
+
+3.3 A LTERNATING D ISTILLATION (D ISTILL MD)
+
+
+**Choosing** **teacher** **models** Based on the assumption given in Eq. 6, we alternately use the two
+teacher models to generate targets for the student model to learn from. Specifically, the first model
+_θ_ 1, which is trained on the first subset _D_ 1, will infer on the second subset _D_ 2, while the second
+model _θ_ 2 trained on _D_ 2 will infer on the first subset _D_ 1 . Fig. 1 illustrates the training pipeline, and
+the algorithm is described in Algorithm 2.
+
+
+5
+
+
+
+_≤_ E
+� ( **x** test _,_ **c** test ) _∈_ _D_ test
+
+
+
+_∥_ _**ϵ**_ _θ_ ( **x** test _,_ **c** test _, t_ ) _−_ _**ϵ**_ _∥_
+�
+
+
+
+_._
+�
+
+
+
+E
+( **x** train _,_ **c** train ) _∈_ _D_ train
+
+
+
+_∥_ _**ϵ**_ _θ_ ( **x** train _,_ **c** train _, t_ ) _−_ _**ϵ**_ _∥_
+�
+
+
+
+The larger the gap between the two terms, the more accessible the attacker can extract the training
+data. Therefore, our defense aims to make this assumption less intense so that the attacker cannot
+separate member data from non-member data using this property. To this aim, we design a new training paradigm to minimize the gap between train and test data, which is equivalent to the following
+optimization problem:
+
+
+
+_._ (5)
+�
+
+
+
+min E
+
+_**ϵ**_ _θ_ ( **x** train _,_ **c** train ) _∈_ _D_ train
+
+
+
+_∥_ _**ϵ**_ _θ_ ( **x** train _,_ **c** train _, t_ ) _−_ _**ϵ**_ _∥−∥_ _**ϵ**_ _θ_ ( **x** test _,_ **c** test _, t_ ) _−_ _**ϵ**_ _∥_
+�
+
+
+
+( **x** test _,_ **c** test ) _∈_ _D_ test
+
+
+The key idea is to modify the training loss so that our models do not fit directly into the training set.
+For this aim, we train two teacher models on two disjoint datasets and then let them produce “soft
+targets” from the other dataset to train a student model. Since these targets are the outputs of teacher
+models to their “non-member” images, the outputs of the student model to these data will be close
+to their outputs to the test data. More details are presented in the following Sections 3.2 and 3.3.
+
+
+3.2 D ISJOINT T RAINING
+
+
+Although ensemble learning has been used to defend against MIAs in image classification models
+(Tang et al., 2022; Li et al., 2024a), they are not applicable to diffusion models, and the growing
+number of models poses a significant challenge when applying to large architectures. Therefore, we
+propose an efficient method with only two models on two disjoint subsets of the training data.
+
+
+Formally, given a training dataset _D_ train with no duplicated pairs of images, a test dataset _D_ test, and
+an original learning model parameterized by _θ_ . Our first step is to subdivide the training dataset
+into two disjoint subsets, and each is used to train a separate model, i.e., _D_ train = _D_ 1 _∪_ _D_ 2, where
+_D_ 1 _∩_ _D_ 2 = _∅_ . The two trained models parameterized by _θ_ 1 and _θ_ 2, respectively, can be used to
+generate images directly while keeping the privacy of both training subsets thanks to our customized
+inference pipeline proposed in Section 3.4. Alternatively, they can be distilled into a new private
+student model. Our basic assumption is that the two models “see” the training data of the other as
+test data, i.e.,
+
+
+
+= E
+� ( **x** test _,_ **c** test ) _∈_ _D_ test
+
+_t_ _∈{_ 1 _, . . ., T }_
+
+
+= E
+� ( **x** test _,_ **c** test ) _∈_ _D_ test
+
+_t_ _∈{_ 1 _, . . ., T }_
+
+
+
+_∥_ _**ϵ**_ _θ_ 1 ( **x** test _,_ **c** test _, t_ ) _−_ _**ϵ**_ _∥_
+�
+
+
+_∥_ _**ϵ**_ _θ_ 2 ( **x** test _,_ **c** test _, t_ ) _−_ _**ϵ**_ _∥_
+�
+
+
+
+_._
+�
+
+
+_._
+�
+
+
+
+E
+( **x** 2 _,_ **c** 2 ) _∈_ _D_ 2
+_t_ _∈{_ 1 _, . . ., T }_
+
+
+E
+( **x** 1 _,_ **c** 1 ) _∈_ _D_ 1
+_t_ _∈{_ 1 _, . . ., T }_
+
+
+
+_∥_ _**ϵ**_ _θ_ 1 ( **x** 2 _,_ **c** 2 _, t_ ) _−_ _**ϵ**_ _∥_
+�
+
+
+_∥_ _**ϵ**_ _θ_ 2 ( **x** 1 _,_ **c** 1 _, t_ ) _−_ _**ϵ**_ _∥_
+�
+
+
+
+(6)
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Algorithm 1** Disjoint Training with DDPM
+
+
+**Require:** Training dataset _D_ train, number of time steps _T_, learning rate _η_
+
+1: Divide _D_ train into disjoint subsets _D_ 1 and _D_ 2
+2: Initialize two networks _**ϵ**_ _θ_ 1 and _**ϵ**_ _θ_ 2 with parameters _θ_ 1, _θ_ 2
+3: **for** _i_ = 1 _,_ 2 **do**
+4: **for** number of training iterations **do**
+5: Take sample **x** 0 _∼_ _D_ _i_ // Sample a data point from the corresponding data distribution
+6: Sample _t ∼_ Uniform( _{_ 1 _, . . ., T_ _}_ ) // Randomly choose a time step
+7: Sample _**ϵ**_ _∼N_ ( **0** _,_ **I** ) // Sample noise from a Gaussian
+8: Compute **x** _t_ = _[√]_ _α_ _t_ **x** 0 + _[√]_ 1 _−_ _α_ _t_ _**ϵ**_ // Diffuse data at time step _t_
+9: Compute loss: _L_ = _∥_ _**ϵ**_ _−_ _**ϵ**_ _θ_ _i_ ( **x** _t_ _, t_ ) _∥_ [2] // Noise prediction loss
+10: Update model parameters: _θ_ _i_ _←_ _θ_ _i_ _−_ _η∇_ _θ_ _i_ _L_
+11: **end for**
+
+12: **end for**
+
+13: **return** _**ϵ**_ _θ_ 1, _**ϵ**_ _θ_ 2
+
+
+**Algorithm 2** Alternating Distillation (DistillMD)
+
+
+**Require:** Disjoint data subsets _D_ 1 and _D_ 2, denoising networks _**ϵ**_ _θ_ 1 and _**ϵ**_ _θ_ 2, number of time steps
+
+_T_, number of distillation iterations _n_, learning rate _η_
+1: Initialize student model _**ϵ**_ _θ_ with parameters _θ_ _s_
+2: **for** _i ∈_ _n_ **do**
+
+3: **if** _i_ is even **then**
+4: Sample **x** 0 _∼_ _D_ 1 // Sample a data point from the first subset
+5: _**ϵ**_ teacher = _**ϵ**_ _θ_ 2 // Take the second model as the teacher
+6: **else**
+7: Sample **x** 0 _∼_ _D_ 2 // Sample a data point from the second subset
+8: _**ϵ**_ teacher = _**ϵ**_ _θ_ 1 // Take the first model as the teacher
+9: **end if**
+10: Sample _t ∼_ Uniform( _{_ 1 _, . . ., T_ _}_ ) // Randomly choose a time step
+11: Sample _**ϵ**_ _∼N_ ( **0** _,_ **I** ) // Sample noise from a Gaussian
+12: Compute **x** _t_ = _[√]_ _α_ _t_ **x** 0 + _[√]_ 1 _−_ _α_ _t_ _**ϵ**_ // Diffuse data at time step _t_
+13: Compute loss: _L_ = _∥_ stopgrad( _**ϵ**_ teacher ( **x** _t_ _, t_ )) _−_ _**ϵ**_ _θ_ _s_ ( **x** _t_ _, t_ ) _∥_ [2] // Distillation loss
+14: Update model parameters: _θ_ _s_ _←_ _θ_ _s_ _−_ _η∇_ _θ_ _s_ _L_
+15: **end for**
+
+16: **return** _**ϵ**_ _θ_ _s_
+
+
+**Distillation loss** To prevent the student model from overfitting to training data, the real noise term
+in Equation 3 is replaced by outputs of the teacher models as in Equation 7.
+
+
+
+By minimizing the loss in Eq. 7 with suitable choices of the teacher models, we can make the
+outputs of the student model on train data closer to its outputs on test data. This closes the gap in
+Eq. 5 thanks to the assumption provided in Eq. 6.
+
+
+In practice, our defense method can effectively mitigate both white-box and black-box attacks while
+maximally preserving the generation capability of the model, as shown in Section 4.
+
+
+3.4 S ELF - CORRECTING I NFERENCE P IPELINE (D UAL MD)
+
+
+**Motivation** Black-box MIAs typically rely on training shadow models or assessing the distance
+between the target image and generated samples, exploiting the model’s tendency to generate images
+close to its training data due to overfitting. However, our training paradigm ensures that for any given
+sample, there always exists a model that treats it as a test sample, enabling uniformly diverse sample
+generation.
+
+
+6
+
+
+
+_L_ ( _θ_ ) = E **x** 0 _,t_
+
+
+
+� _∥_ stopgrad( _**ϵ**_ teacher ( **x** _t_ _, t_ )) _−_ _**ϵ**_ _θ_ ( **x** _t_ _, t_ ) _∥_ [2] [�]
+
+
+
+_._ (7)
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 1: Mitigation results of our methods. **Bold** and
+underlined numbers are the best and the second best,
+respectively.
+
+
+**Method** SSCD ( _↓_ ) CLIP Scores ( _↑_ )
+
+
+No mitigation 0.60 0.26
+
+
+Wen et al. (2024) 0.28 0.25
+
+
+DualMD 0.52 0.27
+
+
+
+Diffusion models uniquely require an iterative inference process that run the model multiple times.
+We leverage this characteristic by using our two teacher models to “correct” each other during inference. For instance, if the noisy image at time step _t_ causes model 1 to produce output close to
+the target image, model 2 will generate a more uniformly distributed image at time step _t −_ 1. This
+“self-correcting” inference process ensures diverse generation instead of concentration near training
+samples. Our experimental results in Section 4 demonstrate that this method efficiently mitigates
+black-box MIAs on text-to-image diffusion models.
+
+
+3.5 E NHANCING P RIVACY FOR C ONDITIONAL D IFFUSION M ODELS
+
+
+Although disjoint training divides the data into disjoint subsets, text prompts in different subsets
+can still have overlapping words or textual styles that can be overfitted by both models. Therefore,
+we propose to enhance prompt diversity during training by using an image conditioning model to
+generate multiple prompts for each image of the training dataset. Then, a prompt is randomly
+sampled for each image in each epoch during training. More details about the limitations of DualMD
+and DistillMD on text-to-image diffusion models and the significance of prompt diversification are
+presented in Section 4.2.
+
+
+3.6 M EMBERSHIP I NFERENCE D EFENSES H ELP M ITIGATING D ATA M EMORIZATION
+
+
+Recently, an increasing body of research (Somepalli et al., 2023a;b) has highlighted the issue of
+data memorization in modern diffusion models, where some generated images are near-identical
+reproductions of images from the training datasets. Previous studies (Shokri et al., 2017; Yeom et al.,
+2018) have shown that overfitting renders models vulnerable to MIAs. Given that data memorization
+is often considered a more extreme form of overfitting, this raises an important question: _Is there a_
+_connection between MIAs and data memorization?_
+
+
+Our findings suggest that loss-based MIA techniques can effectively detect memorization in diffusion models. Specifically, we use the _t-error_ (Eq. 8) introduced by Duan et al. (2023) to detect
+whether the model memorizes a prompt. This detection is applied to a set of 500 memorized prompts
+and 500 non-memorized prompts (Wen et al., 2024). The resulting detection performance is reported
+in Fig. 3, where it is evident that the loss function effectively distinguishes between memorized and
+non-memorized prompts. Given this observed link between data memorization and MIAs, we are led
+to explore a further question: _Can membership inference defenses help mitigate data memorization?_
+
+
+To investigate this, we conduct experiments on Stable Diffusion v1.5 (Rombach et al., 2022) as
+detailed in Section 4.3. More information about the _t-error_ and the memorization experiments are
+presented in Appendix A.1.
+
+
+7
+
+
+
+Figure 3: Distribution of the values of
+the loss in Eq. 8 between 500 memorized prompts and 500 non-memorized
+prompts on Stable Diffusion v1.5 (Rombach et al., 2022).
+
+
+
+DistillMD **0.27** **0.28**
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 2: Quantitative evaluation of the quality of the defended models compared to the original
+model. Unconditional diffusion model is evaluated on CIFAR10 with DDPM, and text-to-image
+diffusion model is evaluated on Pokemon and Naruto datasets with SDv1.5. **Bold** and underlined
+numbers are the best and the second best, respectively.
+
+
+**CIFAR10** **Pokemon** **Naruto**
+
+
+**Method** FID ( _↓_ ) IS ( _↑_ ) FID ( _↓_ ) IS ( _↑_ ) FID ( _↓_ ) IS ( _↑_ )
+
+
+Original model **14.127** **8.586** **0.22** 3.02 **0.18** 2.16
+DualMD 21.389 8.011 0.26 3.34 **0.18** 2.12
+
+DistillMD 14.192 8.391 0.44 **3.52** 0.22 **2.19**
+
+
+4 E XPERIMENTS
+
+
+We present the effectiveness of our defenses against white-box MIAs in Section 4.1 and against
+black-box MIAs in Section 4.2. We also analyze the importance of prompt diversification and find
+that this technique significantly enhances defense in black-box case. Ablation studies on adaptive
+attacks and distillation algorithms are provided in the Appendix.
+
+
+**Datasets** We utilize various datasets to verify the effectiveness of the methods. The unconditional
+experiments use CIFAR10 (Krizhevsky et al., 2009), CIFAR100 (Krizhevsky et al., 2009), TinyImageNet (Le & Yang), and STL10-Unlabeled (Coates et al., 2011) datasets. For the text-to-image
+experiments, we employ the popular Pokemon [1] and Naruto [2] datasets. Each dataset is divided
+equally, with one half used for training the models (member set) and the other half serving as the
+non-member set. For the model, we fine-tune the Stable Diffusion v1.5 (SDv1.5) [3] (Rombach et al.,
+2022) and the Stable Diffusion v2.1 (SDv2.1) [4] (Rombach et al., 2022) on Pokemon and Naruto
+datasets so that it overfits to the dataset. We train the default DDPM (Ho et al., 2020) from scratch
+for other datasets. More training details are given in Appendix A.2.
+
+
+**Metrics** Following Kong et al. (2024), we utilize Area Under the ROC Curve (AUC) and True
+Positive Rate when the False Positive Rate is 1% (TPR@1%FPR) as the key metrics to measure the
+vulnerability of the models to MIAs. Since we are defending MIAs, an AUC closer to 0.5 indicates
+better performance. For quality measurements, the popular Frenchet Inception Distance (FID) and
+Inception Score (IS) are measured. For unconditional models, FID and IS are computed on 25,000
+generated images. In contrast, for text-to-image models, these metrics are calculated on images
+generated from training prompts.
+
+
+Table 2 presents the quantitative performance of our methods in terms of quality preservation compared to the baseline model. It can be seen that DistillMD shows superior quality preservation in
+unconditional models, whereas DualMD performs better for conditional models. Additional quantitative and qualitative results are provided in Appendices A.3 and A.7, respectively. Moreover, we
+later observe a similar trend in defending against MIAs, which indicates that DualMD is more effective for text-to-image diffusion models, while DistillMD is better suited for unconditional diffusion
+models.
+
+
+4.1 W HITE - BOX A TTACKS
+
+
+For white-box MIAs, we perform two attacks SecMIA (Duan et al., 2023) and PIA (Kong et al.,
+2024) and defend against them with DistillMD. Since the attackers are assumed to have white-box
+access to the model, it is not realistic to perform DualMD defense. The results for unconditional
+diffusion models are given in Table 3, and for text-to-image diffusion models in Table 4. Although
+
+
+1 [https://huggingface.co/datasets/lambdalabs/pokemon-blip-captions](https://huggingface.co/datasets/lambdalabs/pokemon-blip-captions)
+2 [https://huggingface.co/datasets/lambdalabs/naruto-blip-captions](https://huggingface.co/datasets/lambdalabs/naruto-blip-captions)
+3 [https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5)
+4 [https://huggingface.co/stabilityai/stable-diffusion-2-1-base](https://huggingface.co/stabilityai/stable-diffusion-2-1-base)
+
+
+8
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 3: Effectiveness of our DistillMD against white-box MIAs on DDPM. The closer AUC to 0.5,
+the better. **Bold** numbers are the best.
+
+
+|Col1|Col2|CIFAR10|CIFAR100|Tiny-ImageNet|STL10-Unlabeled|
+|---|---|---|---|---|---|
+|**Attack**|**Method**|AUC<br>TPR@1%<br>FPR (_↓_)|AUC<br>TPR@1%<br>FPR (_↓_)|AUC<br>TPR@1%<br>FPR (_↓_)|AUC<br>TPR@1%<br>FPR (_↓_)|
+|SecMIA|No defense<br>DistillMD|0.93<br>0.35<br>**0.59**<br>**0.03**|0.96<br>0.45<br>**0.61**<br>**0.02**|0.96<br>0.53<br>**0.57**<br>**0.02**|0.94<br>0.30<br>**0.58**<br>**0.02**|
+|PIA|No defense<br>DistillMD|0.89<br>0.13<br>**0.59**<br>**0.02**|0.88<br>0.14<br>**0.59**<br>**0.03**|0.84<br>0.08<br>**0.56**<br>**0.02**|0.83<br>0.09<br>**0.58**<br>**0.02**|
+
+
+|Col1|Col2|Col3|SDv15<br>.|SDv21<br>.|
+|---|---|---|---|---|
+|**Dataset**|**Attack**|**Method**|AUC<br>TPR@1%FPR (_↓_)|AUC<br>TPR@1%FPR (_↓_)|
+|Pokemon<br>SecMIA<br>No defense<br>0.99<br>0.79<br>0.98<br>0.189<br>DistillMD<br>**0.48**<br>**0.02**<br>**0.54**<br>**0.019**<br>PIA<br>No defense<br>0.46<br>0.02<br>0.45<br>0.012<br>DistillMD<br>**0.49**<br>**0.01**<br>**0.47**<br>**0.007**|Pokemon<br>SecMIA<br>No defense<br>0.99<br>0.79<br>0.98<br>0.189<br>DistillMD<br>**0.48**<br>**0.02**<br>**0.54**<br>**0.019**<br>PIA<br>No defense<br>0.46<br>0.02<br>0.45<br>0.012<br>DistillMD<br>**0.49**<br>**0.01**<br>**0.47**<br>**0.007**|No defense<br>DistillMD|0.99<br>0.79<br>**0.48**<br>**0.02**|0.98<br>0.189<br>**0.54**<br>**0.019**|
+|Pokemon<br>SecMIA<br>No defense<br>0.99<br>0.79<br>0.98<br>0.189<br>DistillMD<br>**0.48**<br>**0.02**<br>**0.54**<br>**0.019**<br>PIA<br>No defense<br>0.46<br>0.02<br>0.45<br>0.012<br>DistillMD<br>**0.49**<br>**0.01**<br>**0.47**<br>**0.007**|Pokemon<br>SecMIA<br>No defense<br>0.99<br>0.79<br>0.98<br>0.189<br>DistillMD<br>**0.48**<br>**0.02**<br>**0.54**<br>**0.019**<br>PIA<br>No defense<br>0.46<br>0.02<br>0.45<br>0.012<br>DistillMD<br>**0.49**<br>**0.01**<br>**0.47**<br>**0.007**|No defense<br>DistillMD|0.46<br>0.02<br>**0.49**<br>**0.01**|0.45<br>0.012<br>**0.47**<br>**0.007**|
+|Naruto<br>SecMIA<br>No defense<br>0.93<br>0.475<br>0.90<br>0.333<br>DistillMD<br>**0.46**<br>**0.005**<br>**0.45**<br>**0.006**<br>PIA<br>No defense<br>0.45<br>0.007<br>0.47<br>**0.008**<br>DistillMD<br>**0.48**<br>**0.006**<br>**0.48**<br>**0.008**|Naruto<br>SecMIA<br>No defense<br>0.93<br>0.475<br>0.90<br>0.333<br>DistillMD<br>**0.46**<br>**0.005**<br>**0.45**<br>**0.006**<br>PIA<br>No defense<br>0.45<br>0.007<br>0.47<br>**0.008**<br>DistillMD<br>**0.48**<br>**0.006**<br>**0.48**<br>**0.008**|No defense<br>DistillMD|0.93<br>0.475<br>**0.46**<br>**0.005**|0.90<br>0.333<br>**0.45**<br>**0.006**|
+|Naruto<br>SecMIA<br>No defense<br>0.93<br>0.475<br>0.90<br>0.333<br>DistillMD<br>**0.46**<br>**0.005**<br>**0.45**<br>**0.006**<br>PIA<br>No defense<br>0.45<br>0.007<br>0.47<br>**0.008**<br>DistillMD<br>**0.48**<br>**0.006**<br>**0.48**<br>**0.008**|Naruto<br>SecMIA<br>No defense<br>0.93<br>0.475<br>0.90<br>0.333<br>DistillMD<br>**0.46**<br>**0.005**<br>**0.45**<br>**0.006**<br>PIA<br>No defense<br>0.45<br>0.007<br>0.47<br>**0.008**<br>DistillMD<br>**0.48**<br>**0.006**<br>**0.48**<br>**0.008**|No defense<br>DistillMD|0.45<br>0.007<br>**0.48**<br>**0.006**|0.47<br>**0.008**<br>**0.48**<br>**0.008**|
+
+
+
+PIA cannot attack fine-tuned Stable Diffusion model, it is still clear that DistillMD significantly
+increases the privacy of both unconditional diffusion models and text-to-image diffusion models.
+
+
+4.2 B LACK - BOX A TTACKS
+
+
+For black-box MIAs, we employ the recently proposed attack in Pang & Wang (2023), which utilizes
+text guidance to augment the attack. The SDv1.5 model is fine-tuned on the Pokemon dataset with
+and without our methods. The results in Table 5 show that training defenses alone cannot completely
+defend against MIAs. To address this, we introduce prompt diversification training, utilizing the
+BLIP model (Li et al., 2022) to generate five additional prompts for each image. During training,
+one prompt is randomly drawn from the six (including the original) to serve as the text condition for
+the image. Both DistillMD and DualMD significantly mitigate MIAs with prompt diversification,
+highlighting the importance of prompt overfitting. Moreover, DualMD can not only better preserve
+the generation quality but also better defend in the case of text-to-image diffusion models.
+
+
+Table 5: Effectiveness of our defenses against black-box MIA on SDv1.5. The closer AUC to 0.5,
+the better. **Bold** and underlined numbers are the best and the second best, respectively.
+
+
+w/o prompt diversification w/ prompt diversification
+
+
+**Method** AUC TPR@1%FPR ( _↓_ ) AUC TPR@1%FPR ( _↓_ )
+
+
+No defense 0.90 0.57 0.45 0.009
+
+DualMD 0.82 0.35 **0.52** 0.014
+
+DistillMD **0.66** **0.09** 0.46 **0.005**
+
+
+4.3 M EMBERSHIP INFERENCE DEFENSES MITIGATE DATA MEMORIZATION
+
+
+We use the fine-tuned SDv1.5 model using our methods to evaluate its capability of data memorization. For comparison, we employ the inference-time memorization mitigation method proposed by
+
+
+9
+
+
+
+
+
+
+
+
+
+
+
+Table 4: Effectiveness of our DistillMD without prompt diversification against white-box MIAs on
+SDv1.5 and SDv2.1. The closer AUC to 0.5, the better. **Bold** numbers are the best.
+
+
+
+
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Wen et al. (2024), which reduces memorization by adjusting the prompt embedding to minimize the
+difference between unconditional and text-conditional noise predictions.
+
+
+To measure the level of memorization, we calculate the SSCD similarity score (Pizzi et al., 2022;
+Somepalli et al., 2023b) between the generated images and the images in the training dataset, given
+the same set of prompts. In addition, the CLIP score (Radford et al., 2021) is used to assess the
+alignment between the generated images and their corresponding prompts. A lower SSCD similarity
+score indicates reduced memorization, while a higher CLIP score reflects better alignment between
+the generated image and the prompt.
+
+
+**Results** **and** **Discussion** Table 1 shows the effectiveness of our proposed method in mitigating
+data memorization. A thoroughly fine-tuned model without any mitigation produces highly similar
+images with an SSCD similarity score of 0.60 for given prompts, indicating significant memorization. In contrast, our DualMD and DistillMD approaches significantly reduce the SSCD score to
+0.52 and 0.27, respectively, suggesting that membership inference defenses can help mitigate data
+memorization. Notably, both methods also show a slight improvement in CLIP scores. Furthermore,
+the method proposed by Wen et al. (2024), which directly targets mitigating memorization, achieves
+an SSCD similarity score of 0.28. Our DistillMD approach, despite being designed to defend against
+MIAs, not only reduces data memorization more effectively but also improves image-text alignment
+compared to the most recently proposed method in Wen et al. (2024).
+
+
+5 C ONCLUSION
+
+
+This paper presents comprehensive and novel approaches to protect diffusion models against training data leakage while mitigating model memorization. Our methodology focuses on training two
+models using disjoint subsets of the training data. This results in two significant contributions, including DualMD for private inference and DistillMD for developing a privacy-enhanced student
+model. Both techniques effectively reduce model overfitting to training samples. We further enhance privacy protection for text-conditioned diffusion models by diversifying training prompts,
+preventing models from overfitting specific textual patterns. Notably, our experiments reveal that
+model memorization represents a more severe form of overfitting than membership inference attacks (MIAs), and our unified approach successfully addresses both vulnerabilities simultaneously,
+eliminating the need for separate mitigation strategies. In short, our paper presents inference-time
+and training-time strategies to defend diffusion models against MIAs. It provides new insights into
+the intersection between MIAs and model memorization, advancing our understanding of privacy
+preservation in generative models.
+
+
+**Limitations** **and** **Future** **Directions** Our methods rely on dividing the training dataset into two
+halves, which may limit the generative capabilities of the teacher models in data-scarce scenarios.
+This limitation can affect the quality of the distilled model, as evidenced by the slight performance
+degradation shown in Table 2. Future research could focus on developing methods that allow models
+to leverage the entire dataset during training while maintaining strong privacy guarantees, potentially
+enhancing the performance of all models.
+
+
+Furthermore, our inference-time defense method (DualMD) requires storing and alternating between
+two models, which may limit its applicability in resource-constrained environments. Future work
+could explore inference-time solutions that, like our DistillMD method, do not necessitate additional
+model storage while maintaining robust privacy protection.
+
+
+6 REPRODUCIBILITY STATEMENT
+
+
+We provide comprehensive details of all hyperparameters and experimental settings in Section 4
+and Appendices A.1 and A.2. Our implementation code, included in the supplementary materials,
+contains clear instructions for reproduction. All models and datasets employed in our study are
+publicly accessible.
+
+
+10
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+R EFERENCES
+
+
+Martin Abadi, Andy Chu, Ian Goodfellow, H Brendan McMahan, Ilya Mironov, Kunal Talwar, and
+
+Li Zhang. Deep learning with differential privacy. In _Proceedings_ _of_ _the_ _2016_ _ACM_ _SIGSAC_
+_conference on computer and communications security_, pp. 308–318, 2016.
+
+
+Nicholas Carlini, Florian Tramer, Eric Wallace, Matthew Jagielski, Ariel Herbert-Voss, Katherine
+
+Lee, Adam Roberts, Tom Brown, Dawn Song, Ulfar Erlingsson, et al. Extracting training data
+from large language models. In _30th_ _USENIX_ _Security_ _Symposium_ _(USENIX_ _Security_ _21)_, pp.
+2633–2650, 2021.
+
+
+Nicholas Carlini, Daphne Ippolito, Matthew Jagielski, Katherine Lee, Florian Tramer, and
+
+Chiyuan Zhang. Quantifying memorization across neural language models. _arXiv_ _preprint_
+_arXiv:2202.07646_, 2022.
+
+
+Nicolas Carlini, Jamie Hayes, Milad Nasr, Matthew Jagielski, Vikash Sehwag, Florian Tramer, Borja
+
+Balle, Daphne Ippolito, and Eric Wallace. Extracting training data from diffusion models. In _32nd_
+_USENIX Security Symposium (USENIX Security 23)_, pp. 5253–5270, 2023.
+
+
+Ruchika Chavhan, Ondrej Bohdal, Yongshuo Zong, Da Li, and Timothy Hospedales. Memorized
+
+Images in Diffusion Models share a Subspace that can be Located and Deleted. _arXiv_ _preprint_
+_arXiv:2406.18566_, 2024.
+
+
+Chen Chen, Daochang Liu, and Chang Xu. Towards Memorization-Free Diffusion Models. In _Pro-_
+
+_ceedings_ _of_ _the_ _IEEE/CVF_ _Conference on_ _Computer Vision_ _and Pattern_ _Recognition_, pp. 8425–
+8434, 2024.
+
+
+Zitao Chen and Karthik Pattabiraman. Overconfidence is a dangerous thing: Mitigating membership
+
+inference attacks by enforcing less confident prediction. _arXiv preprint arXiv:2307.01610_, 2023.
+
+
+Adam Coates, Andrew Ng, and Honglak Lee. An analysis of single-layer networks in unsupervised
+
+feature learning. In _Proceedings_ _of_ _the_ _fourteenth_ _international_ _conference_ _on_ _artificial_ _intelli-_
+_gence and statistics_, pp. 215–223. JMLR Workshop and Conference Proceedings, 2011.
+
+
+Jinhao Duan, Fei Kong, Shiqi Wang, Xiaoshuang Shi, and Kaidi Xu. Are Diffusion Models Vulner
+able to Membership Inference Attacks? In _Proceedings of the 40th International Conference on_
+_Machine Learning_, pp. 8717–8730. PMLR, July 2023. ISSN: 2640-3498.
+
+
+Jan Dubi´nski, Antoni Kowalczuk, Stanisław Pawlak, Przemysław Rokita, Tomasz Trzci´nski, and
+
+Paweł Morawiecki. Towards More Realistic Membership Inference Attacks on Large Diffusion
+Models, November 2023. arXiv:2306.12983 [cs].
+
+
+Ian Goodfellow, Jean Pouget-Abadie, Mehdi Mirza, Bing Xu, David Warde-Farley, Sherjil Ozair,
+
+Aaron Courville, and Yoshua Bengio. Generative adversarial nets. _Advances in neural information_
+_processing systems_, 27, 2014.
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. _Advances in_
+
+_neural information processing systems_, 33:6840–6851, 2020.
+
+
+Hailong Hu and Jun Pang. Loss and likelihood based membership inference of diffusion models. In
+
+_International Conference on Information Security_, pp. 121–141. Springer, 2023.
+
+
+Hongsheng Hu, Zoran Salcic, Gillian Dobbie, Yi Chen, and Xuyun Zhang. Ear: an enhanced
+adversarial regularization approach against membership inference attacks. In _2021 International_
+_Joint Conference on Neural Networks (IJCNN)_, pp. 1–8. IEEE, 2021.
+
+
+Diederik P Kingma. Auto-encoding variational bayes. _arXiv preprint arXiv:1312.6114_, 2013.
+
+
+Fei Kong, Jinhao Duan, RuiPeng Ma, Heng Tao Shen, Xiaoshuang Shi, Xiaofeng Zhu, and Kaidi
+
+Xu. An efficient membership inference attack for the diffusion model by proximal initialization.
+In _The Twelfth International Conference on Learning Representations_, 2024.
+
+
+Alex Krizhevsky et al. Learning multiple layers of features from tiny images. 2009.
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Ya Le and Xuan Yang. Tiny imagenet visual recognition challenge.
+
+
+Jiacheng Li, Ninghui Li, and Bruno Ribeiro. MIST: Defending against membership inference at
+tacks through Membership-Invariant Subspace Training. In _33rd_ _USENIX_ _Security_ _Symposium_
+_(USENIX Security 24)_, pp. 2387–2404, 2024a.
+
+
+Junnan Li, Dongxu Li, Caiming Xiong, and Steven Hoi. BLIP: Bootstrapping LanguageImage Pre-training for Unified Vision-Language Understanding and Generation, February 2022.
+arXiv:2201.12086 [cs].
+
+
+Zhangheng Li, Junyuan Hong, Bo Li, and Zhangyang Wang. Shake to Leak: Fine-tuning Diffusion
+
+Models Can Amplify the Generative Privacy Risk. In _2024_ _IEEE_ _Conference_ _on_ _Secure_ _and_
+_Trustworthy Machine Learning (SaTML)_, pp. 18–32. IEEE, 2024b.
+
+
+Tomoya Matsumoto, Takayuki Miura, and Naoto Yanai. Membership Inference Attacks against
+
+Diffusion Models, March 2023. arXiv:2302.03262 [cs].
+
+
+Federico Mazzone, Leander Van Den Heuvel, Maximilian Huber, Cristian Verdecchia, Maarten
+
+Everts, Florian Hahn, and Andreas Peter. Repeated Knowledge Distillation with Confidence
+Masking to Mitigate Membership Inference Attacks. In _Proceedings of the 15th ACM Workshop_
+_on Artificial Intelligence and Security_, pp. 13–24, Los Angeles CA USA, November 2022. ACM.
+
+
+Yan Pang and Tianhao Wang. Black-box membership inference attacks against fine-tuned diffusion
+
+models. _arXiv preprint arXiv:2312.08207_, 2023.
+
+
+Yan Pang, Tianhao Wang, Xuhui Kang, Mengdi Huai, and Yang Zhang. White-box Membership
+
+Inference Attacks against Diffusion Models, October 2023. arXiv:2308.06405 [cs].
+
+
+Ed Pizzi, Sreya Dutta Roy, Sugosh Nagavara Ravindra, Priya Goyal, and Matthijs Douze. A self
+supervised descriptor for image copy detection. In _Proceedings of the IEEE/CVF Conference on_
+_Computer Vision and Pattern Recognition_, pp. 14532–14542, 2022.
+
+
+Dustin Podell, Zion English, Kyle Lacey, Andreas Blattmann, Tim Dockhorn, Jonas M¨uller, Joe
+
+Penna, and Robin Rombach. Sdxl: Improving latent diffusion models for high-resolution image
+synthesis. _arXiv preprint arXiv:2307.01952_, 2023.
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, et al. Learning transferable visual
+models from natural language supervision. In _International conference on machine learning_, pp.
+8748–8763. PMLR, 2021.
+
+
+Aditya Ramesh, Prafulla Dhariwal, Alex Nichol, Casey Chu, and Mark Chen. Hierarchical text
+conditional image generation with clip latents. _arXiv preprint arXiv:2204.06125_, 1(2):3, 2022.
+
+
+Jie Ren, Yaxin Li, Shenglai Zen, Han Xu, Lingjuan Lyu, Yue Xing, and Jiliang Tang. Unveiling
+
+and Mitigating Memorization in Text-to-image Diffusion Models through Cross Attention. _arXiv_
+_preprint arXiv:2403.11052_, 2024.
+
+
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bj¨orn Ommer. High
+resolution image synthesis with latent diffusion models. In _Proceedings of the IEEE/CVF confer-_
+_ence on computer vision and pattern recognition_, pp. 10684–10695, 2022.
+
+
+Chitwan Saharia, William Chan, Saurabh Saxena, Lala Li, Jay Whang, Emily L Denton, Kamyar
+
+Ghasemipour, Raphael Gontijo Lopes, Burcu Karagol Ayan, Tim Salimans, et al. Photorealistic
+text-to-image diffusion models with deep language understanding. _Advances in neural informa-_
+_tion processing systems_, 35:36479–36494, 2022.
+
+
+Ahmed Salem, Yang Zhang, Mathias Humbert, Pascal Berrang, Mario Fritz, and Michael Backes.
+
+Ml-leaks: Model and data independent membership inference attacks and defenses on machine
+learning models. _arXiv preprint arXiv:1806.01246_, 2018.
+
+
+Virat Shejwalkar and Amir Houmansadr. Membership privacy for machine learning models through
+
+knowledge transfer. In _Proceedings of the AAAI conference on artificial intelligence_, volume 35,
+pp. 9549–9557, 2021.
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Reza Shokri, Marco Stronati, Congzheng Song, and Vitaly Shmatikov. Membership inference at
+tacks against machine learning models. In _2017 IEEE symposium on security and privacy (SP)_,
+pp. 3–18. IEEE, 2017.
+
+
+Jascha Sohl-Dickstein, Eric Weiss, Niru Maheswaranathan, and Surya Ganguli. Deep unsupervised
+
+learning using nonequilibrium thermodynamics. In _International_ _conference_ _on_ _machine_ _learn-_
+_ing_, pp. 2256–2265. PMLR, 2015.
+
+
+Gowthami Somepalli, Vasu Singla, Micah Goldblum, Jonas Geiping, and Tom Goldstein. Diffusion
+
+art or digital forgery? investigating data replication in diffusion models. In _Proceedings_ _of_ _the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 6048–6058, 2023a.
+
+
+Gowthami Somepalli, Vasu Singla, Micah Goldblum, Jonas Geiping, and Tom Goldstein. Under
+standing and mitigating copying in diffusion models. _Advances in Neural Information Processing_
+_Systems_, 36:47783–47803, 2023b.
+
+
+Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models. In _Interna-_
+
+_tional Conference on Learning Representations_, 2021.
+
+
+Liwei Song and Prateek Mittal. Systematic evaluation of privacy risks of machine learning models.
+
+In _30th USENIX Security Symposium (USENIX Security 21)_, pp. 2615–2632, 2021.
+
+
+Lukas Struppek, Dominik Hintersdorf, Kristian Kersting, Adam Dziedzic, and Franziska Boenisch.
+
+Finding NeMo: Localizing Neurons Responsible For Memorization in Diffusion Models. In
+_ICML 2024 Workshop on Foundation Models in the Wild_ .
+
+
+Xinyu Tang, Saeed Mahloujifar, Liwei Song, Virat Shejwalkar, Milad Nasr, Amir Houmansadr, and
+
+Prateek Mittal. Mitigating membership inference attacks by Self-Distillation through a novel
+ensemble architecture. In _31st_ _USENIX_ _Security_ _Symposium_ _(USENIX_ _Security_ _22)_, pp. 1433–
+1450, Boston, MA, August 2022. USENIX Association.
+
+
+Ryan Webster. A Reproducible Extraction of Training Images from Diffusion Models, May 2023.
+
+arXiv:2305.08694 [cs].
+
+
+Yuxin Wen, Yuchen Liu, Chen Chen, and Lingjuan Lyu. Detecting, explaining, and mitigating
+
+memorization in diffusion models. In _The Twelfth International Conference on Learning Repre-_
+_sentations_, 2024.
+
+
+Bingzhe Wu, Shiwan Zhao, Chaochao Chen, Haoyang Xu, Li Wang, Xiaolu Zhang, Guangyu Sun,
+
+and Jun Zhou. Generalization in generative adversarial networks: A novel perspective from privacy protection. _Advances in Neural Information Processing Systems_, 32, 2019.
+
+
+Yixin Wu, Ning Yu, Zheng Li, Michael Backes, and Yang Zhang. Membership inference attacks
+
+against text-to-image generation models. _arXiv preprint arXiv:2210.00968_, 2022.
+
+
+Samuel Yeom, Irene Giacomelli, Matt Fredrikson, and Somesh Jha. Privacy risk in machine learn
+ing: Analyzing the connection to overfitting. In _2018 IEEE 31st Computer Security Foundations_
+_Symposium (CSF)_, pp. 268–282, 2018. doi: 10.1109/CSF.2018.00027.
+
+
+Junxiang Zheng, Yongzhi Cao, and Hanpin Wang. Resisting membership inference attacks through
+
+knowledge distillation. _Neurocomputing_, 452:114–126, 2021.
+
+
+13
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+A A PPENDIX
+
+
+A.1 S EC MI L OSS
+
+
+Diffusion models optimize the variational bound _p_ _θ_ ( **x** 0 ) by matching the forward process posteriors
+at each step _t_ . The local estimation error for a data point **x** 0 at time _t_ is then expressed as:
+
+
+ˆ
+_ℓ_ _t,_ **x** 0 = _||_ **x** _t−_ 1 _−_ **x** _t−_ 1 _||_ [2] _,_
+
+
+ˆ
+where **x** _t−_ 1 _∼_ _q_ ( **x** _t−_ 1 _|_ **x** _t_ _, x_ 0 ) and **x** _t−_ 1 _∼_ _p_ _θ_ ( **x** _t−_ 1 _|_ **x** _t_ ). Due to the non-deterministic nature of
+the diffusion and denoising processes, calculating this directly is intractable. Instead, deterministic
+processes are used to approximate these errors:
+
+
+
+Pokemon 512 416 417 text
+SDv1.5 and SDv2.1
+Naruto 512 610 611 text
+
+
+5 [https://huggingface.co/datasets/Gustavosta/Stable-Diffusion-Prompts](https://huggingface.co/datasets/Gustavosta/Stable-Diffusion-Prompts)
+
+
+14
+
+
+
+**x** _t_ +1 = _ϕ_ _θ_ ( **x** _t_ _, t_ ) = _[√]_ _α_ ¯ _t_ +1 _f_ _θ_ ( **x** _t_ _, t_ ) +
+
+
+**x** _t−_ 1 = _ψ_ _θ_ ( **x** _t_ _, t_ ) = _[√]_ _α_ ¯ _t−_ 1 _f_ _θ_ ( **x** _t_ _, t_ ) +
+
+
+
+�1 _−_ _α_ ¯ _t_ +1 _ϵ_ _θ_ ( **x** _t_ _, t_ ) _,_
+
+
+¯
+�1 _−_ _α_ _t−_ 1 _ϵ_ _θ_ ( **x** _t_ _, t_ ) _,_
+
+
+
+where _f_ _θ_ ( **x** _t_ _, t_ ) = **[x]** _[t]_ _[−]_ ~~_[√]_~~ [1] _[−]_ ~~_√_~~ _[α]_ [¯] _α_ ¯ _[t]_ _t_ _[ϵ]_ _[θ]_ [(] **[x]** _[t]_ _[,][t]_ [)] . Define Φ _θ_ ( **x** _s_ _, t_ ) as the deterministic reverse and Ψ _θ_ ( **x** _t_ _, s_ )
+as the deterministic denoise process:
+
+
+**x** _t_ = Φ _θ_ ( **x** _s_ _, t_ ) = _ϕ_ _θ_ ( _· · · ϕ_ _θ_ ( _ϕ_ _θ_ ( **x** _s_ _, s_ ) _, s_ + 1) _, t −_ 1)
+**x** _s_ = Ψ _θ_ ( **x** _t_ _, s_ ) = _ψ_ _θ_ ( _· · · ψ_ _θ_ ( _ψ_ _θ_ ( **x** _t_ _, t_ ) _, t −_ 1) _, s_ + 1)
+
+
+Duan et al. (2023) define SecMI loss or _t-error_ as the approximated posterior estimation error at step
+_t_ :
+
+
+˜ ˜
+_ℓ_ _t,_ **x** 0 = _||ψ_ _θ_ ( _ϕ_ _θ_ (˜ **x** _t_ _, t_ ) _, t_ ) _−_ **x** _t_ _||_ [2] _,_ (8)
+
+
+given sample **x** 0 _∈_ _D_ and the deterministic reverse result **x** ˜ _t_ = Φ _θ_ ( **x** 0 _, t_ ) at timestep _t_ .
+
+
+This SecMI loss helps identify memberships as member samples tend to have lower _t-errors_ compared to hold-out samples. We leverage this _t-error_ to separate memorized and non-memorized
+prompts. The experiment is performed similar to Wen et al. (2024) in which we plot the distribution of the loss values of the member set and the hold-out set. We utilize 500 memorized prompts
+of Stable Diffusion v1 extracted by Webster (2023) for the member set, and 500 non-memorized
+prompts that are randomly sampled from the Lexica.art prompt set [5] for the hold-out set. The result
+is illustrated in Fig. 3.
+
+
+A.2 T RAINING D ETAILS
+
+
+A.2.1 D ATASET
+
+
+Table 6 provides a summary of the diffusion models used, the datasets, and the details of the data
+splits.
+
+
+Table 6: Adopted diffusion models and datasets.
+
+
+Model Dataset Resolution # Train # Test Condition
+
+
+
+DDPM
+
+
+
+CIFAR10 32 25,000 25,000  CIFAR100 32 25,000 25,000  STL10-Unlabeled 32 50,000 50,000 Tiny-ImageNet 32 50,000 50,000 
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 7: Quantitative evaluation of the quality of the defended models compared to the original
+model. The evaluation utilizes the Pokemon and Naruto datasets with SDv2.1. **Bold** and underlined
+numbers are the best and the second best, respectively.
+
+
+**Pokemon** **Naruto**
+
+
+**Method** FID ( _↓_ ) IS ( _↑_ ) FID ( _↓_ ) IS ( _↑_ )
+
+
+Original model 0.44 2.99 **0.16** 2.30
+DualMD **0.41** 3.41 0.18 **2.55**
+
+DistillMD **0.41** **3.55** 0.20 2.35
+
+
+Table 8: Effectiveness of our DistillMD combining with prompt diversification against white-box
+MIAs on SDv1.5. The closer AUC to 0.5, the better. **Bold** numbers are the best.
+
+
+w/o prompt diversification w/ prompt diversification
+
+
+**Attack** **Method** AUC TPR@1%FPR ( _↓_ ) AUC TPR@1%FPR ( _↓_ )
+
+
+SecMIA No defense 0.99 0.79 0.99 1.00
+
+DistillMD **0.48** **0.02** **0.44** **0.01**
+
+
+PIA No defense 0.46 0.02 0.61 0.03
+
+DistillMD **0.49** **0.01** **0.50** **0.02**
+
+
+A.2.2 T RAINING AND A TTACK H YPERPARAMETERS
+
+
+According to Matsumoto et al. (2023), the vulnerability of the models to MIAs increases with the
+number of training steps because overfitting makes the models more susceptible to attacks. Therefore, in order to ensure a fair comparison, we train both the baseline model, the two models trained
+on two disjoint subsets, and the distilled model with the same number of training steps.
+
+
+For unconditional diffusion models, we train all the models for 780,000 iterations with a batch size
+of 128, a learning rate of 2e-4.
+
+
+For SDv1.5 and SDv2.1, we use the Huggingface Diffusers codebase [6] to fine-tune the model in
+20,000 iterations, with batch size of 16 and learning rate of 1e-5.
+
+
+For white-box attacks on all models, we use the codebase and default settings of SecMIA [7] (Duan
+et al., 2023) and PIA [8] (Kong et al., 2024)
+
+
+For black-box attacks on SDv1.5, we generate 3 images for each prompt, each is generated using
+DDIM (Song et al., 2021) with 50 inference steps.
+
+
+For evaluating data memorization in Section 4.3, we use the codebase from (Wen et al., 2024) [9] .
+
+
+A.3 A DDITIONAL QUANTITATIVE RESULTS
+
+
+Table 7 presents the additional quantitative performance of our methods, highlighting quality preservation compared to the baseline model with the SDv2.1 backbone.
+
+
+Unlike black-box attacks discussed in Section 4.2, prompt diversification training shows only a slight
+improvement in defense against white-box attacks, as presented in Table 8.
+
+
+6 [https://github.com/huggingface/diffusers/blob/main/examples/text_to_](https://github.com/huggingface/diffusers/blob/main/examples/text_to_image/README.md)
+[image/README.md](https://github.com/huggingface/diffusers/blob/main/examples/text_to_image/README.md)
+
+7 [https://github.com/jinhaoduan/SecMI](https://github.com/jinhaoduan/SecMI)
+8 [https://github.com/kong13661/PIA](https://github.com/kong13661/PIA)
+9 [https://github.com/YuxinWenRick/diffusion_memorization](https://github.com/YuxinWenRick/diffusion_memorization)
+
+
+15
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+A.4 A TTACK A NALYSIS
+
+
+To further understand our defense capability, we provide the ROC curves for various configurations
+under black-box MIAs in Fig. 4. While the original model is severely vulnerable to MIAs, it is
+evidenced that our defenses can effectively mitigate this risk, even in worst-case scenarios when the
+FPR is very low.
+
+
+
+Figure 4: ROC curves of black-box MIAs comparing the originally trained model with our defense
+methods.
+
+
+A.5 A DAPTIVE A TTACK
+
+
+To extend the robustness evaluation of our defense mechanism, we investigate its vulnerability to
+adaptive attacks where adversaries have complete knowledge of the defense strategy. We design an
+iterative attack targeting DualMD’s dual-model architecture by manipulating the denoising process
+across multiple generation rounds. The attack proceeds as follows: First, we generate an image
+using _n_ denoising steps, alternating between Sub-Model1 (SB1) and Sub-Model2 (SB2). We then
+introduce noise at the second-to-last timestep, effectively nullifying all denoising steps except the
+initial one performed by SB1. This noisy image and its corresponding timestep serve as the starting
+point for a subsequent generation round with _n_ _−_ 1 steps, beginning with SB1. By iteratively repeating this process, we systematically reduce the influence of SB2 while preserving SB1’s denoising
+effects. When combined with black-box MIAs, this approach provides a comprehensive evaluation
+of our defense mechanism. As shown in Table 9, DualMD maintains its defensive efficacy even after
+multiple rounds of this adaptive attack on the Pokemon dataset, with an AUC remaining close to 0 _._ 5
+and very low TPR at 1% FPR.
+
+
+16
+
+
+
+
+
+
+**864**
+
+**865**
+
+
+**866**
+
+**867**
+
+**868**
+
+**869**
+
+**870**
+
+**871**
+
+
+**872**
+
+**873**
+
+**874**
+
+**875**
+
+**876**
+
+**877**
+
+
+**878**
+
+**879**
+
+**880**
+
+**881**
+
+**882**
+
+
+**883**
+
+**884**
+
+**885**
+
+**886**
+
+**887**
+
+**888**
+
+
+**889**
+
+**890**
+
+**891**
+
+**892**
+
+**893**
+
+**894**
+
+
+**895**
+
+**896**
+
+**897**
+
+**898**
+
+**899**
+
+**900**
+
+
+**901**
+
+**902**
+
+**903**
+
+**904**
+
+**905**
+
+
+**906**
+
+**907**
+
+**908**
+
+**909**
+
+**910**
+
+**911**
+
+
+**912**
+
+**913**
+
+**914**
+
+**915**
+
+**916**
+
+**917**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 9: Performance of DualMD against our designed adaptive attack.
+
+
+Number of generation rounds AUC TPR@1%FPR ( _↓_ )
+
+
+2 0.53 0.024
+
+
+3 0.51 0.048
+
+
+A.6 D ISTILLATION A NALYSIS
+
+
+Knowledge distillation has emerged as a prominent approach for mitigating Membership Inference
+Attacks (MIAs) in classification models (Shejwalkar & Houmansadr, 2021; Zheng et al., 2021; Tang
+et al., 2022; Mazzone et al., 2022; Li et al., 2024a). To demonstrate the advantages of our dualmodel architecture in DistillMD, we conduct a comparative analysis against conventional knowledge
+distillation under SecMI attack Duan et al. (2023) using the CIFAR10 dataset. The key distinction
+lies in the training methodology. In particular, traditional knowledge distillation employs a single
+teacher model trained on the complete dataset, whereas DistillMD leverages two specialized teacher
+models, each trained on mutually exclusive subsets of the training data.
+
+
+The experimental results presented in Table 10 reveal significant differences in defense efficacy.
+Although conventional knowledge distillation provides modest protection, reducing the AUC from
+0.93 (no defense) to 0.74, this improvement falls short of the robustness required for real-world
+applications. These findings underscore the crucial role of our dataset partitioning strategy and
+dual-teacher architecture in DistillMD. Notably, existing distillation-based defense mechanisms for
+classification models often incorporate supplementary techniques, such as confidence-based sample
+selection Shejwalkar & Houmansadr (2021), to enhance privacy guarantees. Although these techniques have proven effective in classification scenarios, their direct application to generative models
+presents unique challenges. Our work establishes a foundation for future research to bridge this gap
+and adapt these distillation methods for diffusion models while maintaining their privacy-preserving
+properties.
+
+
+Table 10: Performance of DualMD against our designed adaptive attack. **Bold** and underlined
+numbers are the best and the second best, respectively.
+
+
+Methods AUC TPR@1%FPR ( _↓_ )
+
+
+No defense 0.93 0.35
+
+
+Normal KD 0.74 0.06
+
+
+DistillMD **0.59** **0.03**
+
+
+A.7 Q UALITATIVE R ESULTS
+
+
+In this section, we present images generated by trained models with and without our methods. Fig.
+5 shows images generated on the CIFAR10 dataset in the unconditional setting, while Fig. 6 and
+Fig. 7 display images generated on the Pokemon dataset in the conditional setting.
+
+
+17
+
+
+**918**
+
+**919**
+
+
+**920**
+
+**921**
+
+**922**
+
+**923**
+
+**924**
+
+**925**
+
+
+**926**
+
+**927**
+
+**928**
+
+**929**
+
+**930**
+
+**931**
+
+
+**932**
+
+**933**
+
+**934**
+
+**935**
+
+**936**
+
+
+**937**
+
+**938**
+
+**939**
+
+**940**
+
+**941**
+
+**942**
+
+
+**943**
+
+**944**
+
+**945**
+
+**946**
+
+**947**
+
+**948**
+
+
+**949**
+
+**950**
+
+**951**
+
+**952**
+
+**953**
+
+**954**
+
+
+**955**
+
+**956**
+
+**957**
+
+**958**
+
+**959**
+
+
+**960**
+
+**961**
+
+**962**
+
+**963**
+
+**964**
+
+**965**
+
+
+**966**
+
+**967**
+
+**968**
+
+**969**
+
+**970**
+
+**971**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Figure 5: Images generated by models trained on CIFAR10. The Original Model was trained on the
+full dataset, whereas Sub-Model 1 and Sub-Model 2 were trained on two disjoint subsets. DualMD
+and DistillMD images were generated using our proposed methods.
+
+
+
+Figure 6: Images generated by models _without_ _prompt_ _diversification_ trained on Pokemon. The
+Original Model was trained on the full dataset, whereas Sub-Model 1 and Sub-Model 2 were trained
+on two disjoint subsets. DualMD and DistillMD images were generated using our proposed methods.
+
+
+18
+
+
+
+
+**972**
+
+**973**
+
+
+**974**
+
+**975**
+
+**976**
+
+**977**
+
+**978**
+
+**979**
+
+
+**980**
+
+**981**
+
+**982**
+
+**983**
+
+**984**
+
+**985**
+
+
+**986**
+
+**987**
+
+**988**
+
+**989**
+
+**990**
+
+
+**991**
+
+**992**
+
+**993**
+
+**994**
+
+**995**
+
+**996**
+
+
+**997**
+
+**998**
+
+**999**
+
+**1000**
+
+**1001**
+
+**1002**
+
+
+**1003**
+
+**1004**
+
+**1005**
+
+**1006**
+
+**1007**
+
+**1008**
+
+
+**1009**
+
+**1010**
+
+**1011**
+
+**1012**
+
+**1013**
+
+
+**1014**
+
+**1015**
+
+**1016**
+
+**1017**
+
+**1018**
+
+**1019**
+
+
+**1020**
+
+**1021**
+
+**1022**
+
+**1023**
+
+**1024**
+
+**1025**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Figure 7: Images generated by models _with prompt diversification_ trained on Pokemon. The Original
+Model was trained on the full dataset, whereas Sub-Model 1 and Sub-Model 2 were trained on two
+disjoint subsets. DualMD and DistillMD images were generated using our proposed methods.
+
+
+19
+
+

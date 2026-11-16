@@ -1,0 +1,958 @@
+Under review as a conference paper at ICLR 2024
+
+# A MULTIOBJECTIVE CONTINUATION METHOD TO
+
+## COMPUTE THE REGULARIZATION PATH OF DEEP NEURAL NETWORKS
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Sparsity is a highly desired feature in deep neural networks (DNNs) since it ensures numerical efficiency, improves the interpretability of models (due to the
+smaller number of relevant features), and robustness. For linear models, it is well
+known that there exists a _regularization_ _path_ connecting the sparsest solution in
+terms of the _ℓ_ [1] norm (i.e., zero weights) and the non-regularized solution. Very
+recently, there was a first attempt to extend the concept of regularization paths
+to DNNs by means of treating the empirical loss and sparsity ( _ℓ_ [1] norm) as two
+conflicting criteria and solving the resulting multiobjective optimization problem.
+However, due to the non-smoothness of the _ℓ_ [1] norm and the high number of parameters, this approach is not very efficient from a computational perspective. To
+overcome this limitation, we present an algorithm that allows for the approximation of the entire Pareto front for the above-mentioned objectives in a very efficient
+manner. We present numerical examples using both deterministic and stochastic
+gradients. We furthermore demonstrate that knowledge of the regularization path
+allows for a well-generalizing network parametrization. To the best of our knowledge, this is the first algorithm to compute the regularization path for non-convex
+problems with millions of degrees of freedom.
+
+
+1 I NTRODUCTION
+
+
+Machine Learning (ML) and in particular deep neural networks (DNNs) are nowadays an integral
+part of numerous applications such as data classification, image recognition, time series prediction, and language processing. Their importance continues to grow at great speed across numerous
+disciplines and applications, and the increase in available computational capacity allows for the
+construction of larger models. However, these advances also increase the challenges regarding the
+construction and training of DNNs, e.g., the required training data, the training efficiency, and the
+adaptability to changing external factors. This leads to the task of simultaneously fulfilling numerous, sometimes contradictory goals in the best possible way.
+
+
+Multiobjective optimization addresses the problem of optimizing several conflicting objectives. The
+issue of having to trade between multiple, conflicting criteria is a universal problem, such as the
+need to have an optimal tradeoff between cost and quality in a production process. In a similar
+manner, conflicting criteria occur in various ways in ML. The main task is thus to identify the
+set of optimal trade-off solutions (the _Pareto set_ ) between these conflicting criteria. This concerns
+multitask problems (Sener & Koltun, 2018), but also the training itself, where we want to minimize
+the training loss, obtain sparse models and improve generalization.
+
+
+Interestingly, we found that many papers on multicriteria machine learning do not address the true
+nature of multiobjective optimization. The reason for this, is that when choosing very large neural
+network architectures or even considering task-specific layers (Sener and Koltun, 2018), the different
+tasks are no longer conflicting. The network is simply too powerful such that both tasks can be
+optimally handled simultaneously and there is no tradeoff. From an optimization point of view,
+the Pareto front collapses into a single point. However, considering the strongly growing carbon
+footprint of AI Gibney (2022), there is a growing interest in smaller models that are better tailored
+to specific tasks. This is why we propose the use of models that are smaller and adapted to a
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+certain task. While this will reduce the general applicability, multicriteria optimization can help
+us to determine a set of compromising network architectures, such that we can adapt networks to
+specific situations online (multicriteria decision making).
+
+
+The joint consideration of loss and _ℓ_ [1] regularization is well-studied for linear systems. However, it
+is much less understood for the nonlinear problems that we face in deep learning. In DNN training, the regularization path is usually not of interest. Instead, methods aim to find a single, suitable
+trade-off between loss and _ℓ_ [1] norm (Chen et al., 2021; Bungert et al., 2022; Fu et al., 2020; 2022;
+Lemhadri et al., 2021). When interpreting the _ℓ_ [1] regularization problem as a multiobjective optimization problem (MOP), a popular approach to obtain the entire solution set (the _Pareto set_ ) is via
+_continuation methods_ Hillermeier (2001); Sch¨utze et al. (2005). They usually consist of a predictor
+step (along the tangent direction of the Pareto set) and a corrector step that converges to a new point
+on the Pareto set close by. However, as the _ℓ_ [1] norm is non-smooth, classical manifold continuation
+techniques fail. Due to this fact, a first extension of regularization paths from linear to nonlinear
+models was recently presented in (Bieker et al., 2022), where continuation methods were extended
+to non-smooth objective functions. Although this extension provides a rigorous treatment of the
+problem, it results in a computationally expensive algorithm, which renders it impractical for DNNs
+of realistic dimensions.
+
+
+As research on regularization paths for nonlinear loss functions has focused on small-scale learning
+problems until now, this work is concerned with large-scale machine learning problems. The main
+contributions of this paper include:
+
+
+    - The extension of regularization paths from linear models to high dimensional nonlinear
+deep learning problems. In fact, our algorithm is the first to provide the entire Pareto front
+for a problem with millions of degrees of freedom.
+
+    - The demonstration of the usefulness of multiobjective continuation methods for the generalization properties of DNNs, as we can find sweet spots on the Pareto front very easily.
+
+    - A step towards more resource-efficient ML by beginning with very sparse networks and
+slowly increasing the number of weights. This is in complete contrast to the standard
+pruning approaches, where we start very large and then reduce the number of weights.
+
+
+A comparison of our approach is further made with the standard approach of weighting the individual losses using an additional hyperparameter. The remainder of the paper is organized as follows.
+First, we discuss related works, before introducing our continuation method. We then present a
+detailed discussion of our extensive numerical experiments.
+
+
+2 R ELATED WORKS
+
+
+2.1 M ULTIOBJECTIVE OPTIMIZATION
+
+
+In the last decades, many approaches have been introduced for solving nonlinear (Miettinen, 1998),
+non-smooth (Poirion et al., 2017), non-convex (Miettinen, 1998), or stochastic (Mitrevski et al.,
+2021) multiobjective optimization problems, to name just a few special problem classes. In recent
+years, researchers have further begun to consider multiobjective optimization in machine learning
+(Qu et al., 2021; Jin & Sendhoff, 2008; Deb, 2011; Zhang & Li, 2007) and deep learning (Sener &
+Koltun, 2018; Ruchte & Grabocka, 2021). We provide an overview of the work that is most pertinent
+to our own and direct readers to the works done by (Sener & Koltun, 2018) and (Bieker et al., 2022).
+Different methods have been proposed to obtain Pareto optimal solutions such as _evolutionary_ _al-_
+_gorithms_ which use the evolutionary principles inspired by nature by evolving an entire population
+of solutions (Deb, 2001). _Gradient-based_ _techniques_ extend the well-known gradient techniques
+from single-objective optimization to multiple criteria problems (Peitz & Dellnitz, 2018). _Set Ori-_
+_ented_ _Methods_ provide an approximation of the Pareto set through box coverings and often suffer
+from the curse of dimensionality which makes applications in ML very expensive (Dellnitz et al.,
+2005). Another deterministic approach are _scalarization methods_ which involve the transformation
+of MOP into (a series of) single objective optimization problems (Eichfelder, 2008). These can then
+be solved using standard optimization techniques. Examples include the weighted sum method,
+epsilon constraint, Chebyshev scalarization, goal programming, min-max and augmented epsilon
+constraint method (Ehrgott 2008, Kim & Weck 2006). Some drawbacks exist for the latter methods,
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+most notably the incapability of some to handle non-convex problems, as well as the challenge to
+obtain equidistant coverings. Notably, these drawbacks are most severe in the weighted sum method,
+which is by far the most widely applied approach in ML when considering multiple criteria at the
+same time (such as regularization terms). Moreover, the weighting has to be made a priori, which
+makes selecting useful trade-offs much harder (Ehrgott, 2008; Sener & Koltun, 2018).
+
+
+_Continuation_ _methods_ are another approach for the computation of the solutions of MOPs. These
+methods were initially developed to solve complex problems starting from simple ones, using homotopy approaches [1] . Also, they were used in predictor-corrector form to track manifolds (Allgower
+& Georg, 1990; Chow et al., 1991). In the multiobjective setting, one can show that the Pareto
+set is a manifold as well [2], if the objectives are sufficiently regular (Hillermeier, 2001). Hence, the
+continuation method then becomes a technique to follow along the Pareto set in two steps; **a)** predictor step along the tangent space of the Pareto set which forms in the smooth setting a manifold
+of dimension _m_ _-_ _1_ (where _m_ is the number of objective functions) (Hillermeier, 2001) and **b)** a
+corrector step that obtains the next point on the Pareto set which is often achieved using multiobjective gradient descent. Sch¨utze et al. (2005) used the predictor-corrector approach to find points
+that satisfy the Karush-Kuhn-Tucker (KKT) condition and to further identify other KKT points in
+the neighbourhood.
+
+
+The continuation method has further been extended to regularization paths in machine learning (ML)
+for linear models (Park & Hastie, 2007; Guha et al., 2023). The regularization paths for nonlinear
+models as a multiobjective optimization problem have been introduced recently although limited to
+small dimensions since dealing with non-smoothness is difficult (Bieker et al., 2022).
+
+
+2.2 M ULTICRITERIA MACHINE LEARNING
+
+
+In the context of multicriteria machine learning, several approaches have been used such as _evolu-_
+_tionary_ _algorithms_ (Deb et al., 2002; Bernad´o i Mansilla & Garrell i Guiu, 2001; Jin & Sendhoff,
+2008) or _gradient-based methods_ (Sener & Koltun, 2018; Mitrevski et al., 2021). However, only a
+few of these methods address high-dimensional deep learning problems or attempts to compute the
+entire Pareto front. Furthermore, as discussed in the introduction, many researchers have introduced
+architectures that are so powerful that even with the inclusion of the task-specific parts, the Pareto
+front collapses into a single point (e.g., Sener & Koltun (2018)). In the same way, the regularization path is usually not of much interest in DNN training. Instead, most algorithms yield a single
+trade-off solution for loss and _ℓ_ [1] norm that is usually influenced by a weighting parameter (Chen
+et al., 2021; Bungert et al., 2022; Fu et al., 2022; Lemhadri et al., 2021). However, we here want to
+pursue a more sustainable path with well-distributed solutions here, and we are interested in truly
+conflicting criteria. The entire regularization path for DNNs (i.e., a MOP with training loss versus _ℓ_ [1]
+norm) was computed in (Bieker et al., 2022). However, even though the algorithm provably yields
+the Pareto front, the computation becomes intractable in very high dimensions. Hence, the need to
+develop an efficient method to find the entire regularization path and Pareto front for DNNs.
+
+
+For high-dimensional problems, gradient-based methods have proven to be the most efficient. Examples are the steepest descent method (Fliege & Svaiter, 2000), projected gradient method (Drummond & Iusem, 2004), proximal gradient method (Tanabe et al., 2019; Chen et al., 2021) and recently
+accelerated proximal gradient (Tanabe et al., 2023). Previous approaches for MOPs often assume
+differentiability of the objective functions but the _ℓ_ [1] norm is not differentiable, so we use the multiobjective proximal gradient (MPG) to ensure convergence. MPG has been described by Tanabe et al.
+(2019) as a descent method for unconstrained MOPs where each objective function can be written
+as the sum of a convex and smooth function, and a proper, convex, and lower semicontinuous but
+not necessarily differentiable one. Simply put, MPG combines the proximal point and the steepest
+descent method and is a generalization of the iterative shrinkage-thresholding algorithms (ISTA)
+(Combettes & Wajs, 2005; Beck & Teboulle, 2009) to multiobjective optimization problems.
+
+
+1 These are approaches that involve starting at a simple-to-calculate solution and then continuously vary
+some parameter to increase the problem difficulty step by step, until finally arriving at the solution of the
+original problem, which is often very hard to compute directly (Forster, 1995).
+
+2 To be more precise, the set of points satisfying the Karush-Kuhn-Tucker (KKT) necessary conditions for
+optimality along with the corresponding KKT multipliers form a manifold of dimension _m −_ 1.
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+3 C ONTINUATION M ETHOD
+
+
+3.1 S OME BASICS ON MULTIOBJECTIVE OPTIMIZATION
+
+
+A multiobjective optimization problem can be mathematically formalized as
+
+
+
+
+
+_,_ (MOP)
+
+
+
+
+min
+_θ∈_ R _[n]_
+
+
+
+
+
+
+
+
+
+_F_ 1 ( _θ_ )
+
+
+...
+_F_ _m_ ( _θ_ )
+
+
+
+where _F_ _i_ : R _[n]_ _→_ R _∀_ _i_ = 1 _, . . ., m_ are the generally conflicting objective functions and _θ_ the
+parameters we are optimizing over. In general, there does not exist a single point that minimizes all
+criteria simultaneously, the solution to (MOP) is the _Pareto set_ of optimal compromises.
+
+
+**Definition 1 (Miettinen (1998))** _A point θ_ _[∗]_ _∈_ R _[n]_ _is_ Pareto optimal _if there does not exist another_
+_point_ _θ_ _∈_ R _[n]_ _such_ _that_ _f_ _i_ ( _θ_ ) _≤_ _f_ _i_ ( _θ_ _[∗]_ ) _for_ _all_ _i_ = 1 _, . . ., m,_ _and_ _f_ _j_ ( _θ_ ) _<_ _f_ _j_ ( _θ_ _[∗]_ ) _for_ _at_ _least_
+_one_ _index_ _j._ _The_ _set_ _of_ _all_ _Pareto_ _optimal_ _points_ _is_ _the_ Pareto set _,_ _which_ _we_ _denote_ _by_ _P_ _._ _The_ _set_
+_F_ ( _P_ ) _⊂_ R _[m]_ _in the image space is called the_ Pareto front _._
+
+
+The above definition is not very helpful for gradient-based algorithms. In this case, we need to rely
+on first order optimality conditions (also known as Karush-Kuhn-Tucker (KKT) conditions).
+
+
+**Definition 2 (Hillermeier (2001))** _A point θ_ _[∗]_ _∈_ R _[n]_ _is called_ Pareto critical _if there exist an α ∈_ R _[m]_
+_with α_ _i_ _≥_ 0 _for all i_ = 1 _, . . ., m and_ [�] _[m]_ _i_ =1 _[α]_ _[i]_ [= 1] _[, satisfying]_
+
+
+
+_m_
+�
+
+
+_i_ =1
+
+
+
+_α_ _i_ _∇F_ _i_ ( _θ_ _[∗]_ ) = 0 _._ (1)
+
+
+
+In this work, we consider two objective functions, namely the empirical loss and the _ℓ_ [1] norm of the
+neural network weights. The Pareto set connecting the individual minima (at least locally), is also
+known as the regularization path. In terms of an MOP, we are looking for the Pareto set of
+
+
+
+_,_ (MoDNN)
+�
+
+
+
+min
+_θ∈_ R _[n]_
+
+
+
+E ( _x,y_ ) _∼D_ [ _L_ ( _f_ ( _θ, x_ ) _, y_ )]
+1
+� _n_ _[∥][θ][∥]_ [1]
+
+
+
+where ( _x, y_ ) _∈X_ _× Y_ is labeled data following a distribution _D_, the function _f_ : R _[n]_ _× X_ _→Y_
+is a parameterized model and _L_ ( _·, ·_ ) denotes a loss function. The second objective is the weighted
+_ℓ_ [1] norm _n_ [1] _[∥][θ][∥]_ [1] [to] [ensure] [sparsity.] [Our] [goal] [is] [to] [solve] [MoDNN] [to] [obtain] [the] [regularization] [path.]
+
+However, this problem is challenging, as the _ℓ_ [1] norm is not differentiable.
+
+
+**Remark 3** _A_ _common_ _approach_ _to_ _solve_ _the_ _problem_ _MOP_ _(including_ _all_ _sorts_ _of_ _regularization_
+_problems) is the use of the_ weighted sum method _using an additional hyperparameter λ:_
+
+
+
+min
+_θ∈_ R _[n]_ _[ F]_ [(] _[θ]_ [) =]
+
+
+
+_m_
+�
+
+
+_i_ =1
+
+
+
+_λ_ _i_ _F_ _i_ ( _θ_ ) _with_ _λ_ _i_ _≥_ 0 _∀i ∈{_ 1 _, . . ., m}_ _and_
+
+
+
+_m_
+�
+
+
+_i_ =1
+
+
+
+_λ_ _i_ = 1 _._ (2)
+
+
+
+3.2 P ROXIMAL GRADIENT METHOD
+
+
+Given functions of the form _F_ _i_ = _f_ _i_ + _g_ _i_, such that _f_ _i_ : R _[n]_ _→_ R is convex and smooth, and _g_ _i_ is
+convex and non-smooth with computable proximal operator prox _g_,
+
+
+**Definition 4 (Proximal operator)** _Given a convex function g_ : R _[n]_ _→_ R _, the proximal operator is_
+
+
+
+_._
+�
+
+
+
+prox _g_ ( _θ_ ) = arg min
+
+_ϕ∈_ R _[n]_
+
+
+
+_g_ ( _ϕ_ ) + [1] 2
+� 2 _[∥][ϕ][ −]_ _[θ][∥]_ [2]
+
+
+
+In the problem MoDNN we have _F_ 1 ( _θ_ ) = _f_ 1 ( _θ_ ) = E ( _x,y_ ) _∼D_ [ _L_ ( _f_ ( _θ, x_ ) _, y_ )] and _F_ 2 ( _θ_ ) = _g_ 2 ( _θ_ ) =
+
+1 [The proximal operator prox] [1] [This allows for an efficient]
+_n_ _[∥][θ][∥]_ [1] [.] _n_ _[∥·∥]_ [1] [(] _[θ]_ [)][ has a simple closed form.]
+
+implementation of Algorithm 1, which yields a single Pareto critical point for MOPs with objectives
+of such type. Tanabe, Fukuda, and Yamashita (2019) have proved that this algorithm converges to
+Pareto critical points.
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Algorithm 1** Multiobjective Proximal Gradient (Tanabe et al. (2019) )
+**Input** Initialize _k_ = 0.
+**Parameter** _θ_ [0] _∈_ R _[n]_, step size _h >_ 0.
+**Output** : _θ_ _[k]_
+
+1: **Compute** the descent direction _d_ _[k]_ by solving
+
+
+
+_,_ where _ψ_ _θ_ ( _d_ ) = max
+� _i_ =1 _,...,m_
+
+
+
+_d_ _[k]_ = arg min
+
+_d∈_ R _[n]_
+
+
+
+_ψ_ _θ_ _k_ ( _d_ ) + [1] 2
+� 2 _h_ _[∥][d][∥]_ [2]
+
+
+
+� _∇f_ _i_ ( _θ_ ) _[T]_ _d_ + _g_ _i_ ( _θ_ + _d_ ) _−_ _g_ _i_ ( _θ_ )�
+
+
+
+2: **if** _d_ _[k]_ = 0, **STOP**
+3: **Update** _θ_ _[k]_ [+1] = _θ_ _[k]_ + _d_ _[k]_
+
+4: **Set** _k_ = _k_ + 1 and go to step 1
+
+
+**Remark 5** _Proximal gradient iterations are “forward-backward” iterations, ”forward” referring to_
+_the gradient step and ”backward” referring to the proximal step._ _The proximal gradient method is_
+_designed for problems where the objective functions include a smooth and a nonsmooth component,_
+_which is suitable for optimization with a sparsity-promoting regularization term._
+
+
+3.3 A PREDICTOR - CORRECTOR METHOD
+
+
+This section describes our continuation approach to compute the entire Pareto front of problem
+MoDNN. Fig. 1 shows an exemplary illustration of the Pareto front approximated by a finite set of
+points that are computed by consecutive predictor and corrector steps. After finding an initial point
+_θ_ [0] on the Pareto front, we proceed along the front. This is done by first performing a predictor step
+in a suitable direction. As this will take us away from the front (Hillermeier, 2001; Bieker et al.,
+2022), we need to perform a consecutive corrector step that takes us back to the front.
+
+
+**Predictor** **step:** Depending on the direction we want to proceed in, we perform a predictor step
+simply by performing a gradient step or proximal point operator step:
+
+
+_θ_ _[k]_ [+1] = _θ_ _[k]_ _−_ _η∇_ _θ_ E ( _x,y_ ) _∼D_ [ _L_ ( _f_ ( _θ_ _[k]_ _, x_ ) _, y_ )] _,_ (3)
+
+or _θ_ _[k]_ [+1] = prox _η∥·∥_ 1 ( _θ_ _[k]_ ) _._ (4)
+
+
+Eq. 3 is the gradient step for the loss objective function (i.e., “move left” in Fig. 1) and 4 represents
+the shrinkage performed on the _ℓ_ [1] norm (i.e., “move down” in Fig. 1). Note that this is a deviation
+from the classical concept of continuation methods as described previously, where we compute the
+tangent space of a manifold. However, due to the non-smoothness, the Pareto set of our problem
+does not possess such a manifold structure, which means that we cannot rely on the tangent space.
+Nevertheless, this is not necessarily an issue, as the standard approach would require Hessian information, which is too expensive in high-dimensional problems anyway. The approach presented here
+is significantly more efficient, even though it may come at the cost that the predictor step is sub
+
+Figure 1: Sketch of the continuation method; The predictor steps are shown in black and blue for Eqs. 3 and 4
+respectively. The corrector step is shown in red.
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+optimal. Despite this fact, we found in our numerical experiments that our predictor nevertheless
+leads to points close enough for the corrector to converge in a small number of iterations.
+
+
+**Corrector step:** For the corrector step, we simply perform multiobjective gradient descent using
+the multiobjective proximal gradient method (MPG). As our goal is to converge to a point on the
+Pareto front, this step is identical for both predictor directions.
+
+
+The method is summarized in Algorithm 2 for both directions, which only differ in terms of line 4.
+
+
+**Algorithm 2** Predictor-Corrector Method
+**Input** : Number of predictor-corrector runs _N_ _cont_, _P_ _←{}_
+**Parameter** : Initial parameter _θ_ [0] _∈_ R _[n]_, learning rate _η_
+**Output** : _P_ approximate Pareto set
+
+
+
+1: **Compute** update to _θ_ [0] using _Algorithm 1_ with initial value _θ_ [0] and step size _h_ = _η_ .
+2: **Update** _P_ = _P_ _∪{θ_ [0] _}_
+3: **for** _n_ = 1 : ( _N_ _cont_ _−_ 1) **do**
+4: **Compute** predictor _θ_ _[n]_ [by performing a predictor step from] _[ θ]_ _[n][−]_ [1] [ with Eq. 3 or 4]
+
+
+
+4: **Compute** predictor _θ_ _p_ _[n]_ [by performing a predictor step from] _[ θ]_ _[n][−]_ [1] [ with Eq. 3 or 4]
+
+5: **Compute** corrector _θ_ _[n]_ by applying _Algorithm 1_ with initial value _θ_ _[n]_ [and step size]
+
+
+
+5: **Compute** corrector _θ_ _[n]_ by applying _Algorithm 1_ with initial value _θ_ _p_ _[n]_ [and step size] _[ h]_ [ =] _[ η]_ [.]
+
+6: **Update** _P_ = _P_ _∪{θ_ _[n]_ _}_
+7: **end for**
+
+
+
+4 N UMERICAL EXPERIMENTS
+
+
+In this section, we present numerical experiments for our algorithm and the resulting improvements
+in comparison to the much more widely used weighted sum approach (Eq. 2).
+
+
+In real-world problems, uncertainties and unknowns exist. Our previous approach of using the full
+gradient on every optimization step oftentimes makes it computationally expensive, as well as unable
+to handle uncertainties (Mitrevski et al., 2021). A stochastic approach is included in our algorithm to
+take care of these limitations. The stochasticity is applied by computing the gradient on mini-batches
+of the data.
+
+
+4.1 E XPERIMENTAL SETTINGS
+
+
+To evaluate our algorithm, we first perform experiments on the Iris dataset (Fisher, 1988). Although
+this dataset is by now quite outdated, it allows us to study the deterministic case in detail. We then
+extend our experiments to the well-known MNIST dataset (Deng, 2012) and the CIFAR10 dataset
+(Krizhevsky et al., 2014) using the stochastic gradient approach. The Iris dataset contains 150
+instances, each of which has 4 features and belongs to one of 3 classes. The MNIST dataset contains
+70000 images, each having 784 features and belonging to one of 10 classes. The CIFAR10 dataset
+contains 60000 images of size 32x32 pixels with 3 color channels and contains images belonging to
+one of 10 classes. We split the datasets into training and testing sets in a 80–20 ratio.
+
+
+We use a dense linear neural network architecture with two hidden layers for both the Iris and
+MNIST datasets (4 neurons and 20 neurons per hidden layer, respectively), with ReLU activation
+functions for both layers. For the CIFAR10 dataset, two fully connected linear layers after two
+convolutional layers are used. Cross-Entropy is used as the loss function.
+
+
+We compare the results from our algorithm against the weighted sum algorithm in Eq. 2, where _λ_ is
+the weighting parameter. We choose 44 different values for _λ_ for the Iris and MNIST dataset, and
+20 different _λ_ values for CIFAR10, chosen equidistantly on the interval [0 _,_ 1] and solve the resulting
+problems using the ADAM optimizer (Kingma & Ba, 2017).
+
+
+The experiments for the Iris and MNIST datasets are carried out on a machine with 2.10 GHz 12th
+Gen Intel(R) Core(TM) i7-1260P CPU and 32 GB memory, using Python 3.8.8 while the CIFAR10
+experiment is carried out on a compute cluster with an NVIDIA A100 GPU, 64 GB Ram and an
+32-Core AMD CPU with 2.7GHz using Python 3.11.5. The source code is included as a zip file in
+the supplementary material (and will be made available via github after the review phase).
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 2: Pareto front approximation for the Iris dataset using _Algorithm 2_ (red symbols) versus the reference
+Pareto front in “blue” (computed using the same algorithm with very small step sizes and many different initial
+conditions) with unscaled _ℓ_ [1] norm.
+
+
+To illustrate the behavior of our algorithm, we first study the Iris dataset in a deterministic setting.
+To obtain a baseline, we have executed Algorithm 2 using very small step sizes. Interestingly, the
+Pareto set and front consist of multiple components, which we were only able to find by repeated
+application of the continuation method with random initial conditions (multi-start). The resulting
+solution is shown in blue in Fig. 2, where three connected components of the Pareto critical points
+are clearly visible. As this approach is much too expensive for a realistic learning setting (the
+calculations took close to a day for this simple problem), we compare this to a more realistic setting
+in terms of step sizes. The result is shown via the red symbols. Motivated by our initial statement
+on more sustainable network architectures, we have initialized our network with all weights being
+very close to zero (the black “ _•_ ” in Fig. 2) and then proceed along the front towards a less sparse but
+more accurate architecture. [3]
+
+
+As we do not need to compute every neural network parametrization from scratch, but use our
+predictor-corrector scheme, the calculation of each individual point on the front is much less timeconsuming than classical DNN training. Moreover, computing the slope of the front from consecutive points allows for the online detection of relevant regions. Very small or very large values for
+the slope indicate that small changes in one objective lead to a large improvement in the other one,
+which is usually not of great interest in applications. Moreover, this can be used as an early stopping
+indicator to avoid overfitting, as we will see in the next example.
+
+
+4.2 R ESULTS
+
+
+Motivated by these promising results, we now study the MNIST data set in a stochastic setting
+(i.e., using mini batches for the loss function). To obtain the initial point on the Pareto front using
+
+
+3 Due to symmetries, an initialization with all zeros poses problems in terms of which weights to activate,
+etc., see Bieker et al. (2022) for details.
+
+
+(a) (b)
+
+
+Figure 3: (a) The Pareto front for the MNIST data set (in black), where the initial point is shown in blue. The
+red curve shows the performance on the validation set. Non-sparse networks clearly tend to overfit. (b) The
+prediction accuracy versus _ℓ_ [1] norm, where the overfitting regime becomes apparent once more.
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) (b)
+
+
+Figure 4: Comparison between the predictor-corrector (CM) approach and weighted sum (WS) approach the
+MNIST dataset. The figures show the same plots as Fig. 3 but include the WS solutions. A clustering around
+the sparse and non-regularized solutions is evident, even though we have used equidistantly distributed weights
+_λ_ .
+
+
+(a) (b)
+
+
+Figure 5: (a) The Pareto front for the CIFAR10 data set (in black), where the initial point is shown in blue. The
+red curve shows the performance on the test set. Non-sparse networks clearly tend to overfit. (b) The same
+plots as (a) but including the WS solutions. A clustering around the sparse and non-regularized solutions is
+evident in the WS method plot, even though we have used equidistantly distributed weights _λ_ .
+
+
+Algorithm 1, we perform 500 iterations. For the subsequent steps, 7 iterations are used for a predictor
+step and 20 for a corrector step repeated 43 times i.e., _N_ _cont_ = 44. Figs. 3 (a) and (b) show the
+Pareto front and accuracy versus _ℓ_ [1] norm, respectively. In this setting, we have started with a point in
+the middle of the front in blue and then apply the continuation method twice (once in each direction).
+As indicated above, we observe overfitting for non-sparse architectures, which indicates that we do
+not necessarily have to pursue the regularization path until the end, but we can stop once the slope
+of the Pareto front becomes too steep. This provides an alternative training procedure for DNNs
+where in contrast to pruning we start sparse and then get less sparse only as long as we don’t run
+into overfitting.
+
+
+Fig. 4 shows the comparison of our results to the weighted sum (WS) approach in Eq. 2. For the WS
+approach, we compute 200 epochs per point on the front repeated 44 times i.e., _N_ _λ_ = 44 equidistantly distributed weights _λ_, where _λ_ _∈_ [0 _,_ 1]. In total the WS approach needs 5 times as many
+epochs as the continuation method ( _Algorithm 2_ ) and therefore 5 times as many forward and backward passes. We see also, that the WS approach results in clustering around the unregularized and
+very sparse solutions, respectively. In contrast, we obtain a similar performance with a much sparser
+architecture using continuation. This shows the superiority of the continuation method and also
+highlights the randomness associated with simple regularization approaches when not performing
+appropriate hyperparameter tuning.
+
+
+To further test the performance of our algorithm on a higher-dimensional DNN, we extend our
+experiment to a much more complex neural network architecture with two convolutional layers and
+two linear layers having a total of 4 _,_ 742 _,_ 546 parameters as shown in table _1_ . We observe that our
+method provides well-spread points for the Pareto front. Fig. 5a shows the initial point obtained
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Data (parameters) Method Num
+iterations
+
+
+
+Computation
+
+time (secs)
+
+
+
+Testing
+Accuracy
+
+
+
+Accuracy
+Training
+Accuracy
+
+
+
+MNIST (16 _,_ 330)
+
+
+CIFAR10 (4 _,_ 742 _,_ 546)
+
+
+
+WS 49 _._ 28 _e_ 6 1140 **98.83** % 94 _._ 94%
+
+
+CM 9 _._ 3 _e_ 6 329 97 _._ 92% **95.66** %
+
+
+WS 1 _._ 77 _e_ 6 575 **68.81** % 38 _._ 08%
+
+
+CM 1 _._ 95 _e_ 6 1193 52 _._ 64% **50.93** %
+
+
+
+Table 1: Settings and Results on MNIST and CIFAR10 dataset. For each metric, the best performance per
+architecture is in bold.
+
+
+after 2000 iterations and the subsequent points obtained using the predictor step (7 iterations) and
+corrector step (25 iterations) for a total of 20 points on the front.
+
+
+Fig. 5b shows the comparison of the CM with the WS for the CIFAR10 dataset and it can be observed
+once again—as for MNIST—that the WS yields clusters at the minima of the individual objectives
+and tends to overfit. For the WS method, an epoch size of 118 for each 20 points on the front is
+used with _λ_ _∈_ [0 _,_ 1]. The CM provides a good trade-off between sparsity and loss in DNNs, not
+just a very sparse DNN. Hence, we obtain a well-structured regularization path for nonlinear high
+dimensional DNNs.
+
+
+Finally, we note that once an initial point on the Pareto front for the predictor-corrector method
+(CM) is identified, which is comparable to the complexity of the scalarized problem, the follow-up
+computations require fewer iterations and are much cheaper, when compared with the WS method.
+
+
+5 C ONCLUSION
+
+
+We have presented an extension of regularization paths from linear models to high-dimensional
+nonlinear deep learning models. This was achieved by extending well-known continuation methods from multiobjective optimization to non-smooth problems and by introducing more efficient
+predictor and corrector steps. The resulting algorithm shows a performance that is suitable for highdimensional learning problems.
+
+
+Moreover, we have demonstrated that starting with sparse models can help to avoid overfitting and
+significantly reduce the size of neural network models. Due to the small training effort of consecutive points on the Pareto front, this presents an alternative, structured way to deep neural network
+training, which pursues the opposite direction than pruning methods do. Starting sparse, we increase
+the number of weights only as long as we do not obtain a too-steep Pareto front, as this suggests
+overfitting.
+
+
+For future work, we will consider more objectives. Our approach works very well on extremely
+high-dimensional problems (e.g., CIFAR-10) with two objectives, where the Pareto front is a line.
+Extending our work to cases with more than two objective functions will require significant extensions to the concept of adaptive Pareto exploration (e.g., (Sch¨utze et al., 2019). Since the Pareto set
+becomes a higher-dimensional object, it will no longer be useful to compute the entire set but steer
+along desired directions in order to meet a decision maker’s desired trade-off.
+
+
+R EFERENCES
+
+
+Eugene L. Allgower and Kurt Georg. _Numerical Continuation Methods_ . Springer Berlin Heidelberg,
+
+1990.
+
+
+Amir Beck and Marc Teboulle. A fast iterative shrinkage-thresholding algorithm for linear inverse
+
+problems. _SIAM Journal on Imaging Sciences_, 2:183–202, 2009.
+
+
+Ester Bernad´o i Mansilla and Josep M. Garrell i Guiu. MOLeCS: Using multiobjective evolutionary
+
+algorithms for learning. In _Lecture Notes in Computer Science_ . Springer Berlin Heidelberg, 2001.
+
+
+Katharina Bieker, Bennet Gebken, and Sebastian Peitz. On the treatment of optimization problems
+
+with l1 penalty terms via multiobjective continuation. _IEEE Transactions on Pattern Analysis and_
+_Machine Intelligence_, 44:7797–7808, 2022.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Leon Bungert, Tim Roith, Daniel Tenbrinck, and Martin Burger. A bregman learning framework for
+
+sparse neural networks. _The Journal of Machine Learning Research_, 23:8673–8715, 2022.
+
+
+Tianyi Chen, Tianyu Ding, Bo Ji, Guanyi Wang, Yixin Shi, Jing Tian, Sheng Yi, Xiao Tu, and
+
+Zhihui Zhu. Orthant based proximal stochastic gradient method for _l_ 1 -regularized optimization.
+In _Machine_ _Learning_ _and_ _Knowledge_ _Discovery_ _in_ _Databases:_ _European_ _Conference,_ _ECML_
+_PKDD_ _2020,_ _Ghent,_ _Belgium,_ _September_ _14–18,_ _2020,_ _Proceedings,_ _Part_ _III_, volume 12459.
+Springer, 2021.
+
+
+J. Chow, L. Udpa, and S. Udpa. Neural network training using homotopy continuation methods. In
+
+_[Proceedings] 1991 IEEE International Joint Conference on Neural Networks_ . IEEE, 1991.
+
+
+Patrick L. Combettes and Val´erie R. Wajs. Signal recovery by proximal forward-backward splitting.
+
+_Multiscale Modeling & Simulation_, 4:1168–1200, 2005.
+
+
+K. Deb, A. Pratap, S. Agarwal, and T. Meyarivan. A fast and elitist multiobjective genetic algorithm:
+
+NSGA-II. _IEEE Transactions on Evolutionary Computation_, 6:182–197, 2002.
+
+
+Kalyanmoy Deb. _Multi-Objective Optimization Using Evolutionary Algorithms_ . John Wiley & amp;
+
+Sons, Inc., 2001.
+
+
+Kalyanmoy Deb. Multi-objective optimisation using evolutionary algorithms: An introduction.
+In _Multi-objective_ _Evolutionary_ _Optimisation_ _for_ _Product_ _Design_ _and_ _Manufacturing_ . Springer,
+2011.
+
+
+M. Dellnitz, O. Sch¨utze, and T. Hestermeyer. Covering pareto sets by multilevel subdivision tech
+niques. _Journal of Optimization Theory and Applications_, 124:113–136, 2005.
+
+
+Li Deng. The mnist database of handwritten digit images for machine learning research. _IEEE_
+
+_Signal Processing Magazine_, 29:141–142, 2012.
+
+
+L.M. Gra˜na Drummond and A.N. Iusem. A projected gradient method for vector optimization
+problems. _Computational Optimization and Applications_, 28:5–29, 2004.
+
+
+Matthias Ehrgott. Multiobjective optimization. _AI Magazine_, 29:47, 2008.
+
+
+Gabriele Eichfelder. _Adaptive_ _Scalarization_ _Methods_ _in_ _Multiobjective_ _Optimization_ . Springer
+Berlin Heidelberg, 2008.
+
+
+R. A. Fisher. Iris. _UCI Machine Learning Repository_, 1988.
+
+
+J¨org Fliege and Benar Fux Svaiter. Steepest descent methods for multicriteria optimization. _Mathe-_
+
+_matical Methods of Operations Research (ZOR)_, 51:479–494, 2000.
+
+
+W. Forster. Homotopy methods. In _Handbook of Global Optimization_ . Springer US, 1995.
+
+
+Yanwei Fu, Chen Liu, Donghao Li, Xinwei Sun, Jinshan Zeng, and Yuan Yao. Dessilbi: Exploring
+
+structural sparsity of deep networks via differential inclusion paths. In _International Conference_
+_on Machine Learning_, volume 119. PMLR, 2020.
+
+
+Yanwei Fu, Chen Liu, Donghao Li, Zuyuan Zhong, Xinwei Sun, Jinshan Zeng, and Yuan Yao.
+
+Exploring structural sparsity of deep networks via inverse scale spaces. _IEEE_ _Transactions_ _on_
+_Pattern Analysis and Machine Intelligence_, 45:1749–1765, 2022.
+
+
+Elizabeth Gibney. How to shrink AI’s ballooning carbon footprint. _Nature_, 607:648–648, 2022.
+
+
+Etash Kumar Guha, Eugene Ndiaye, and Xiaoming Huo. Conformalization of sparse generalized
+
+linear models. In _Proceedings of the 40th International Conference on Machine Learning_, volume
+202. PMLR, 2023.
+
+
+Claus Hillermeier. _Nonlinear Multiobjective Optimization_ . Birkh¨auser Basel, 2001.
+
+
+Yaochu Jin and Berhard Sendhoff. Pareto-based multiobjective machine learning: An overview
+
+and case studies. _IEEE Transactions on Systems, Man and Cybernetics Part C: Applications and_
+_Reviews_, 38:397–415, 2008.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+I. Y. Kim and O. L. De Weck. Adaptive weighted sum method for multiobjective optimization:
+
+A new method for pareto front generation. _Structural_ _and_ _Multidisciplinary_ _Optimization_, 31:
+105–116, 2006.
+
+
+Diederik P. Kingma and Jimmy Ba. Adam: A method for stochastic optimization. _arXiv_ _preprint_
+
+_arXiv:1412.6980v9_, 2017.
+
+
+Alex Krizhevsky, Vinod Nair, and Geoffrey Hinton. The cifar-10 dataset. _URL_ _https://www._ _cs._
+
+_toronto. edu/˜ kriz/cifar. html_, 2014.
+
+
+Ismael Lemhadri, Feng Ruan, and Rob Tibshirani. Lassonet: Neural networks with feature sparsity.
+
+In _International conference on artificial intelligence and statistics_, volume 130. PMLR, 2021.
+
+
+Kaisa Miettinen. _Nonlinear Multiobjective Optimization_, volume 12. Springer US, 1998.
+
+
+Blagoj Mitrevski, Milena Filipovic, Diego Antognini, Emma Lejal Glaude, Boi Faltings, and
+
+Claudiu Musat. Momentum-based gradient methods in multi-objective recommendation. _arXiv_
+_preprint arXiv:2009.04695v3_, 2021.
+
+
+Mee Young Park and Trevor Hastie. L1-Regularization Path Algorithm for Generalized Linear
+Models. _Journal of the Royal Statistical Society Series B: Statistical Methodology_, 69:659–677,
+2007.
+
+
+Sebastian Peitz and Michael Dellnitz. Gradient-based multiobjective optimization with uncertain
+ties. In _NEO_ _2016:_ _Results_ _of_ _the_ _Numerical_ _and_ _Evolutionary_ _Optimization_ _Workshop_ _NEO_
+_2016 and the NEO Cities 2016 Workshop held on September 20-24, 2016 in Tlalnepantla, Mex-_
+_ico_ . Springer International Publishing, 2018.
+
+
+Fabrice Poirion, Quentin Mercier, and Jean Antoine D´esid´eri. Descent algorithm for nonsmooth
+
+stochastic multiobjective optimization. _Computational_ _Optimization_ _and_ _Applications_, 68:317–
+331, 2017.
+
+
+Qu Qu, Zheng Ma, Anders Clausen, and Bo Norregaard Jorgensen. A comprehensive review of
+
+machine learning in multi-objective optimization. In _2021 IEEE 4th International Conference on_
+_Big Data and Artificial Intelligence (BDAI)_ . IEEE, 2021.
+
+
+Michael Ruchte and Josif Grabocka. Scalable pareto front approximation for deep multi-objective
+
+learning. _arXiv preprint arXiv:2103.13392v1_, 2021.
+
+
+Oliver Sch¨utze, Alessandro Dell’Aere, and Michael Dellnitz. On continuation methods for the
+numerical treatment of multi-objective optimization problems. In _Practical Approaches to Multi-_
+_Objective Optimization_, 2005.
+
+
+Oliver Sch¨utze, Oliver Cuate, Adanay Mart´ın, Sebastian Peitz, and Michael Dellnitz. Pareto ex
+plorer: a global/local exploration tool for many-objective optimization problems. _Engineering_
+_Optimization_, 52:832–855, 2019.
+
+
+Ozan. Sener and Vladlen Koltun. Multi-task learning as multi-objective optimization. In _Advances_
+
+_in Neural Information Processing Systems_, volume 31, 2018.
+
+
+Hiroki Tanabe, Ellen H. Fukuda, and Nobuo Yamashita. Proximal gradient methods for multiob
+jective optimization and their applications. _Computational_ _Optimization_ _and_ _Applications_, 72:
+339–361, 2019.
+
+
+Hiroki Tanabe, Ellen H. Fukuda, and Nobuo Yamashita. An accelerated proximal gradient method
+
+for multiobjective optimization. _arXiv preprint arXiv:2202.10994v4_, 2023.
+
+
+Qingfu Zhang and Hui Li. Moea/d: A multiobjective evolutionary algorithm based on decomposi
+tion. _IEEE Transactions on Evolutionary Computation_, 11:712–731, 2007.
+
+
+11
+
+

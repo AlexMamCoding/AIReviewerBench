@@ -1,0 +1,2509 @@
+Published as a conference paper at ICLR 2025
+
+# D IFFUSION S TATE -G UIDED P ROJECTED G RADIENT FOR I NVERSE P ROBLEMS
+
+
+**Rayhan Zirvi** _[∗]_ **, Bahareh Tolooshams** _[∗]_ **, & Anima Anandkumar**
+Computing and Mathematical Sciences
+California Institute of Technology
+{rayhanzirvi,btoloosh,anima}@caltech.edu
+_∗_ Equal contribution
+
+
+A BSTRACT
+
+
+Recent advancements in diffusion models have been effective in learning data
+priors for solving inverse problems. They leverage diffusion sampling steps for
+inducing a data prior while using a measurement guidance gradient at each step to
+impose data consistency. For general inverse problems, approximations are needed
+when an unconditionally trained diffusion model is used since the measurement
+likelihood is intractable, leading to inaccurate posterior sampling. In other words,
+due to their approximations, these methods fail to preserve the generation process
+on the data manifold defined by the diffusion prior, leading to artifacts in applications such as image restoration. To enhance the performance and robustness of
+diffusion models in solving inverse problems, we propose _Diffusion State-Guided_
+_Projected_ _Gradient_ (DiffStateGrad), which projects the measurement gradient
+onto a subspace that is a low-rank approximation of an intermediate state of the
+diffusion process. DiffStateGrad, as a module, can be added to a wide range of
+diffusion-based inverse solvers to improve the preservation of the diffusion process
+on the prior manifold and filter out artifact-inducing components. We highlight that
+DiffStateGrad improves the robustness of diffusion models in terms of the choice
+of measurement guidance step size and noise while improving the worst-case
+performance. Finally, we demonstrate that DiffStateGrad improves upon the stateof-the-art on linear and nonlinear image restoration inverse problems. Our code is
+[available at https://github.com/Anima-Lab/DiffStateGrad.](https://github.com/Anima-Lab/DiffStateGrad)
+
+
+1 I NTRODUCTION
+
+
+Inverse problems are ubiquitous in science and engineering, playing a crucial role in simulation-based
+scientific discovery and real-world applications (Groetsch & Groetsch, 1993). They arise in fields
+such as medical imaging, remote sensing, astrophysics, computational neuroscience, molecular
+dynamics simulations, systems biology, and generally solving partial differential equations (PDEs).
+Inverse problems aim to recover an unknown signal _**x**_ _[⋆]_ _∈_ R _[n]_ from noisy observations
+
+
+_**y**_ = _A_ ( _**x**_ _[⋆]_ ) + _**n**_ _∈_ R _[m]_ _,_ (1)
+
+
+where _A_ denotes the measurement operator, and _**n**_ is the noise. Inverse problems are ill-posed, i.e., in
+the absence of a structure governing the underlying desired signal _**x**_, many solutions can explain the
+measurements _**y**_ . In the Bayesian framework, this structure is translated into a _prior_ _p_ ( _**x**_ ), which can
+be combined with the _likelihood term_ _p_ ( _**y**_ _|_ _**x**_ ) to define a _posterior distribution_ _p_ ( _**x**_ _|_ _**y**_ ) _∝_ _p_ ( _**y**_ _|_ _**x**_ ) _p_ ( _**x**_ ) .
+Hence, solving the inverse problem translates into performing a Maximum a Posteriori (MAP)
+estimation or drawing high-probability samples from the posterior (Stuart, 2010). Given the forward
+model _p_ ( _**y**_ _|_ _**x**_ ), the critical step is to choose the prior _p_ ( _**x**_ ), which is often challenging; one needs
+domain knowledge to define a prior or a large amount of data to learn it.
+
+
+Prior works consider sparse priors and provide a theoretical analysis of conditions for the unique
+recovery of data, a problem known as compressed sensing (Donoho, 2006; Candès et al., 2006).
+Sparse priors have shown usefulness in medical imaging (Lustig et al., 2007), computational neuroscience (Olshausen & Field, 1997), and engineering applications. This approach is categorized into
+model-based priors where a structure is assumed on the signal instead of being learned.
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 1: **High-level interpretation of Diffusion State-Guided Projected Gradient (DiffState-**
+**Grad).** DiffStateGrad projects the measurement gradient onto a subspace defined to capture statistics
+of the diffusion state at time _t_ on which the gradient guidance is applied. This helps the process
+stay closer to the data manifold during the diffusion process, resulting in better posterior sampling.
+Without such projection, the measurement gradient pushes the process off the data manifold. For
+when the measurement gradient guidance is applied to _**z**_ 0 _|t_, the projection is defined to capture
+the structure of the tangent space of the clean data manifold. The dotted straight line conceptually
+visualizes the subspace to which the measurement gradient is projected.
+
+
+
+Recent literature goes beyond such model-based priors and leverages information from data. The latest works employ generative diffusion models (Song
+& Ermon, 2019; Kadkhodaie & Simoncelli, 2021),
+which implicitly learn the data prior _p_ ( _**x**_ ) by learning
+a process that transforms noise into samples from
+a complex data distribution. For inverse problems,
+this reverse generation process is guided by the likelihood _p_ ( _**y**_ _|_ _**x**_ ), forming a denoiser posterior, to generate data-consistent samples. While diffusion models
+are state-of-the-arts, they still face challenges in solving inverse problems.
+
+
+The main challenge arises from the fact that the
+denoiser posterior, specifically the likelihood component _p_ ( _**y**_ _|_ _**x**_ ), is intractable since the diffusion is
+trained unconditionally (Song et al., 2021). Prior
+work addresses this challenge by proposing various
+approximations or projections to the gradient related
+to the measurement likelihood _p_ ( _**y**_ _|_ _**x**_ ) to achieve
+likely solutions (Kawar et al., 2022); when these approximations are not valid, it results in inaccurate
+posterior sampling and the introduction of “artifacts”
+in the reconstructed data (Chung et al., 2023). _Latent_
+diffusion models (LDMs) (Rombach et al., 2022),
+due to the nonlinearity of the latent-to-pixel deco
+der, further exacerbate this challenge. Besides this
+approximation, the lack of robustness of diffusion
+models to the measurement gradient step size (Peng
+et al., 2024) and the measurement noise, and the lack
+of guarantees for worst-case performance limits their
+practical applications for inverse problems.
+
+
+
+(a) Image visualizations.
+
+
+(b) PSLD diffusion dynamics.
+
+
+
+(c) DiffStateGrad-PSLD diffusion dynamics.
+
+
+Figure 2: **Visualization of DiffStateGrad in**
+**removing artifacts.** The large MG step size
+pushes the process away from the manifold
+in PSLD, while DiffStateGrad-PSLD is unaffected. The title refers to the diffusion steps.
+
+
+
+**Our contributions:** We propose a _Diffusion State-Guided Projected Gradient_ (DiffStateGrad) to
+address the challenge of staying on the data manifold in solving inverse problems. We focus on
+gradient-based measurement guidance approaches that use the measurement as guidance to move
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+the intermediate diffusion state _**x**_ _t_ toward high-probability regions of the posterior. DiffStateGrad
+projects the measurement guidance gradient onto a low-rank subspace, capturing the data statistics
+of the learned prior (Figure 1). We visualize how the diffusion process is pushed off the manifold
+when the measurement step size is relatively large in a diffusion model and how the incorporation
+of DiffStateGrad alleviates this challenge (Figure 2). We define a projection step to preserve the
+measurement gradient on the tangent space of the state manifold. We achieve this projection by
+performing singular value decomposition (SVD) on the diffusion state of an image to which guidance
+is applied and use the _r_ highest contributing singular vectors as a choice of our projection matrix; by
+projecting the measurement gradient onto our proposed subspace, we aim to remove the directions
+orthogonal to the local manifold structure.
+
+
+ - We show that the crucial factor is the choice of the subspace, not the low-rank nature of the
+subspace projection. We find that our DiffStateGrad enhances performance. Our projection
+defines the subspace based on the structure of the state to which the measurement guidance is
+applied. This is in contrast to random subspace projections or low-rank approximations (Table 1).
+
+ - We theoretically prove how DiffStateGrad helps the samples remain on or close to the manifold,
+hence improving reconstruction quality (Proposition 1).
+
+ - We demonstrate that DiffStateGrad increases the robustness of diffusion models to the measurement guidance gradient step size (Figure 5, Table 5) and the measurement noise (Figure 6). For
+example, for a large step size, DiffStateGrad drastically improves the LPIPS of PSLD (Rout et al.,
+2023) from 0 _._ 463 to 0 _._ 165 on random inpainting. For large measurement noise, DiffStateGrad
+improves the SSIM of DAPS (Zhang et al., 2024) from 0 _._ 436 to 0 _._ 705 on box inpainting.
+
+ - We empirically show that DiffStateGrad improves the worst-case performance of the diffusion
+model, e.g., significantly reducing the failure rate (PSNR _<_ 20 ) from 26% to 4% on the phase
+retrieval task, increasing their reliability (Figure 3). DiffStateGrad consistently shows lower
+standard deviation across the test datasets than state-of-the-art methods.
+
+ - We demonstrate that DiffStateGrad significantly improves the performance of state-of-the-art
+(SOTA) methods, especially in challenging tasks such as phase retrieval and high dynamic range
+reconstruction. For example, DiffStateGrad improves the PSNR of ReSample (Song et al., 2023a)
+from 27 _._ 61(8 _._ 07) to 31 _._ 19(4 _._ 33) for phase retrieval, reporting mean (std). Our experiments cover
+a wide range of linear inverse problems of box inpainting, random inpainting, Gaussian deblur,
+motion deblur, and super-resolution (Tables 3 and 4) and nonlinear inverse problems of phase
+retrieval, nonlinear deblur, and high dynamic range (HDR) (Table 3) for image restoration tasks.
+
+
+2 B ACKGROUND & R ELATED W ORKS
+
+
+
+**Learning-based priors.** These methods leverage data Projection Subspace LPIPS _↓_ SSIM _↑_
+structures captured by a pre-trained denoiser (Romano
+
+No Projection 0.246 0.809
+
+et al., 2017) as plug-and-play priors (Venkatakrishnan
+et al., 2013), or deep generative models such as variational Random matrix 0.299 0.753
+autoencoders (VAEs) (Kingma, 2013) and generative ad- Measurement gradient 0.242 0.808
+
+DiffStateGrad (ours) **0.165** **0.898**
+
+versarial networks (GANs) (Goodfellow et al., 2014) to
+solve inverse problems (Bora et al., 2017; Ulyanov et al., Table 1: **Advantage of diffusion state-**
+2018). The state-of-the-art is based on generative diffu- **guided projection.** Results are from ransion models, which have shown promising performance in dom inpainting on FFHQ 256 _×_ 256
+generating high-quality samples in computer vision (Song
+et al., 2023b), solving PDEs (Shu et al., 2023), and high-energy physics (Shmakov et al., 2024).
+
+
+
+Projection Subspace LPIPS _↓_ SSIM _↑_ PSNR _↑_
+
+
+No Projection 0.246 0.809 29.05
+
+
+Random matrix 0.299 0.753 27.30
+
+Measurement gradient 0.242 0.808 29.21
+DiffStateGrad (ours) **0.165** **0.898** **31.68**
+
+
+
+Table 1: **Advantage of diffusion state-**
+**guided projection.** Results are from random inpainting on FFHQ 256 _×_ 256.
+
+
+
+**Diffusion models.** Diffusion models conceptualize the generation of data as the reverse of a noising
+process, where a data sample _**x**_ _t_ at time _t_ within the interval [0 _, T_ ] follows a specified stochastic
+differential equation (SDE). This SDE (Song et al., 2021) for the data noising process is described by
+
+
+
+_d_ _**x**_ = _−_ ( _[β]_ _[t]_ _/_ 2 ) _**x**_ _dt_ +
+
+
+
+� _β_ _t_ _d_ _**w**_ _,_ (2)
+
+
+
+where _β_ _t_ _∈_ (0 _,_ 1) is a positive, monotonically increasing function of time _t_, and _**w**_ represents
+a standard Wiener process. The process begins with an initial data distribution _**x**_ 0 _∼_ _p_ data and
+transitions to an approximately Gaussian distribution _**x**_ _T_ _∼N_ ( **0** _,_ _**I**_ ) by time _T_ . The objective of
+regenerating the original data distribution from this Gaussian distribution involves reversing the
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+noising process through a reverse SDE of the form
+
+
+_d_ _**x**_ = [ _−_ ( _[β]_ _[t]_ _/_ 2 ) _**x**_ _−_ _β_ _t_ _∇_ _**x**_ _t_ log _p_ _t_ ( _**x**_ _t_ )] _dt_ +
+
+
+
+� _β_ _t_ _d_ _**w**_ ¯ _,_ (3)
+
+
+
+where _dt_ indicates time moving backward and _**w**_ ¯ is the reversed Wiener process. To approximate
+_∇_ _**x**_ _t_ log _p_ _t_ ( _**x**_ _t_ ), a neural network _s_ _θ_ trained via denoising score matching (Vincent, 2011) is used.
+
+
+**Solving inverse problems with diffusion models.** Diffusion-based approaches to inverse problems
+seek to reconstruct the data _**x**_ 0 from the measurement _**y**_ = _A_ ( _**x**_ 0 ) + _**n**_ via the following reverse SDE
+
+
+
+_d_ _**x**_ = [ _−_ ( _[β]_ _[t]_ _/_ 2 ) _**x**_ _−_ _β_ _t_ ( _∇_ _**x**_ _t_ log _p_ _t_ ( _**x**_ _t_ ) + _∇_ _**x**_ _t_ log _p_ _t_ ( _**y**_ _|_ _**x**_ _t_ ))] _dt_ +
+
+
+
+� _β_ _t_ _d_ _**w**_ ¯ _._ (4)
+
+
+
+Conceptually, the learned score function _∇_ _**x**_ _t_ log _p_ _t_ ( _**x**_ _t_ ) guides the reverse diffusion process from
+noise to the data distribution, and the likelihood-related term _∇_ _**x**_ _t_ log _p_ _t_ ( _**y**_ _|_ _**x**_ _t_ ) ensures measurement
+consistency. When the model is trained unconditionally, the main challenge is the intractable
+denoiser posterior due to the lack of an explicit analytical expression for _∇_ _**x**_ _t_ log _p_ _t_ ( _**y**_ _|_ _**x**_ _t_ ) ; the exact
+relationship between _**y**_ and intermediate states _**x**_ _t_ is not well-defined, except at the initial state _**x**_ 0 .
+
+
+**Solving** **inverse** **problems** **with** **latent** **diffusion**
+**models.** For complex scenarios where direct application of pixel-based models is computationally
+expensive or ineffective, latent diffusion models
+(LDMs) offer a promising alternative (Rombach et al.,
+2022). Given data _**x**_ _∈_ R _[n]_, the LDM framework
+utilizes an encoder _E_ : R _[n]_ _→_ R _[k]_ and a decoder
+_D_ : R _[k]_ _→_ R _[n]_, with _k_ _≪_ _n_, to work in a compressed
+latent space. _**x**_ _T_ is encoded into a latent representation _**z**_ _T_ = _E_ ( _**x**_ _T_ ) and serves as the starting point for
+the reverse diffusion process. Then, _**z**_ 0 is decoded to
+_**x**_ 0 = _D_ ( _**z**_ 0 ), the final image reconstruction. Using a
+_latent_ diffusion model introduces an additional com- Figure 3: **DiffStateGrad** **improves** **the**
+plexity to solving inverse problems. The challenge **worst-case** **performance** . The PSNR hisarises from the nonlinear nature and non-uniqueness togram for phase retrieval shows that DiffSmapping of the encoder/decoder Rout et al. (2023); tateGrad significantly lowers the failure rate.
+PSLD proposed to improve performance by enforcing fixed-point properties on representations.
+
+
+**Diffusion-based inverse problems addressing challenges of intractable denoiser posterior.** To
+address the intractability of the gradient for the reverse diffusion, Diffusion Posterior Sampling
+(DPS) (Chung et al., 2023), approximates the probability _p_ ( _**y**_ _|_ _**x**_ _t_ ) _≈_ _p_ ( _**y**_ _|_ _**x**_ ˆ 0 := E[ _**x**_ 0 _|_ _**x**_ _t_ ]) using
+the conditional expectation of the data. _p_ the image estimate ( _**y**_ _|_ _**x**_ ˆ 0 := _D_ (E[ _**z**_ 0 _|_ _**x**_ ˆ _**z**_ 0 _t_ is reconstructed using an expectation, which results in inaccurate estimations ])) (Song et al., 2023aExtending to the latent case,). Two intuitive drawbacks of this approach are that a) _Latent-DPS_ uses _p_ ( _**y**_ _|_ _**z**_ _t_ ) _≈_
+for multi-modal complex distributions, and b) the measurement gradient directly updates the noisy
+state _**x**_ _t_, which may push away the state from the desired noise level at _t_ .
+
+
+Prior works aim to address the first challenge by going beyond first-order statistics (Rout et al., 2024)
+or incorporating posterior covariance into the maximum likelihood estimation step (Peng et al., 2024).
+Other lines of work address the second issue by decoupling the measurement guidance from the
+sampling process; they update the data estimate _**x**_ ˆ 0 at time _t_ using the measurement gradient guidance
+before resampling it to the noisy manifold at time _t −_ 1 (Song et al., 2023a; Zhang et al., 2024). The
+above-discussed approaches are still highly sensitive to the measurement gradient step size (Peng
+et al., 2024). Indeed, balancing the measurement gradient with the unconditional score function
+remains a significant challenge to solving inverse problems using measurement-guided generation.
+Wu et al. (2024) avoids the discussed approximations and samples from the posterior directly to
+resolve the need to find a balance between measurement guidance and the prior process.
+
+
+**Projections in diffusion models.** Manifold and subspace projections are used in various contexts
+in diffusion models. MPGD (He et al., 2024) uses a manifold-preserving approach to improve the
+efficiency of diffusion generation and solving inverse problems. While this method follows a similar
+sentiment as our proposed framework, it is only applicable when the measurement gradient is applied
+to _**x**_ ˆ 0 _|t_ . Moreover, it requires the existence of an autoencoder for achieving manifold projection, and
+its performance is heavily dependent on the expressive power of the autoencoder. Unlike MPGD,
+DiffStateGrad is applicable to methods that apply the guidance to _**x**_ ˆ 0 _|t_ / _**z**_ ˆ 0 _|t_ (i.e., ReSample and
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+DAPS) and methods that apply the guidance to _**x**_ ˆ _t_ / _**z**_ ˆ _t_ (i.e., PSLD and DPS). Chung et al. (2022a)
+proposes a manifold constraint to project the measurement gradient into the data manifold _**x**_ 0 while
+the guidance updates _**x**_ _t_ ; our proposal is more effective since we project the measurement gradient
+on the noisy diffusion state related to _**x**_ _t_ or _**z**_ _t_, preserving the _t_ state on _M_ _t_ rather than _M_ 0 .
+
+
+**Gradient** **guidance** **incorporation.**
+Prior works differ from one another Method Gradient computation Gradient incorporation Projection
+in two key aspects: (a) how the loss _**x**_ 0 _|t_ / _**z**_ 0 _|t_ _**x**_ _t_ / _**z**_ _t_ _**x**_ 0 _|t_ / _**z**_ 0 _|t_ _**x**_ _t_ / _**z**_ _t_ _**x**_ 0 _|t_ / _**z**_ 0 _|t_
+for the gradient is computed and (b) DPS ✓ ✓ ✗ ✗ ✗
+how the gradient is used to update the PSLDReSample ✓✓ ✓✗ ✓✗ ✗✗ ✗✗
+diffusion state. Table 2 categorizes DAPS ✓ ✗ ✓ ✗ ✗
+prior works based on these character- MCG ✓ ✓ ✗ ✗ ✓
+istics. While a few approaches, such MPGDDiffStateGrad (ours) ✓✓ ✓✗ ✓✓ ✓✗ ✓✓
+as diffusion-based MRI (Chung & Ye,
+2022), compute the gradient using _**x**_ _t_, Table 2: **Gradient guidance computation, incorporation,**
+most recent literature has shifted to- **and projection for diffusion-based inverse problems.**
+ward using _**x**_ 0 _|t_ for gradient computation. Regarding gradient incorporation, the literature is further
+subdivided. For instance, methods like DPS and PSLD use the measurement gradient to update the
+state at time _t_, whereas ReSample, DAPS, and MPGD apply the guidance to the conditional state
+at 0 _|t_ before resampling. Additionally, while the projections in MCG (Chung et al., 2022a) and
+MPGD (He et al., 2024) are restricted to _**x**_ 0 _|t_, DiffStateGrad applies to both types of methods.
+
+
+**Conditional diffusion models for inverse problems.** We focus on unconditional diffusion models
+as learned priors to solve general inverse problems. This approach leverages _already trained_ diffusion
+models, which is useful for domains with abundant data. Another approach is to train conditional
+diffusion models where _∇_ _**x**_ _t_ log _p_ _t_ ( _**y**_ _|_ _**x**_ _t_ ) is directly captured by the score function, or where
+the diffusion directly transforms the measurement into the underlying data (e.g., image-to-image
+diffusion) (Saharia et al., 2022; Liu et al., 2023; Chung et al., 2024). This latter approach is problemspecific; hence, it is not generalizable across inverse tasks. Finally, we note that while this work
+focuses on gradient-based guidance, prior work such as RePaint (Lugmayr et al., 2022) introduces a
+gradient-free masking strategy to solve inverse problems. Although RePaint is appealing, it is limited
+to inpainting tasks and scenarios where measurement noise is negligible.
+
+
+3 D IFFUSION S TATE -G UIDED P ROJECTED G RADIENT (D IFF S TATE G RAD )
+
+
+We propose a _Diffusion State-Guided Projected Gradient_ (DiffStateGrad) to solve inverse problems.
+DiffStateGrad can be incorporated into a wide range of diffusion models to improve guidance-based
+diffusion models. Without loss of generality, we explain DiffStateGrad in the context of LatentDPS (Chung et al., 2023) hich applies the measurement guidance to _**z**_ _t_ . We note that DiffStateGrad
+applies to a wide range of pixel and latent diffusion-based inverse solvers (see Section 4).
+
+
+Given _**z**_ _t_ +1, we sample _**z**_ _t_ from the unconditional reverse process, and then compute the estimate
+
+_**z**_ ˆ 0 ( _**z**_ _t_ ) := _D_ (E[ _**z**_ 0 _|_ _**z**_ _t_ ]). Then, the data-consistency guidance term can be incorporated as follows.
+
+
+_**z**_ _t_ _←_ _**z**_ _t_ _−_ _η_ _t_ _P_ _S_ _t_ ( _**g**_ _t_ ) _,_ (5)
+
+
+ˆ
+where _**g**_ _t_ = _∇_ _**z**_ _t_ +1 log _p_ ( _**y**_ _|_ _**z**_ 0 ( _**z**_ _t_ )) is the measurement gradient (MG), _η_ _t_ is the step size, and
+_P_ _S_ _t_ is a projection step onto the low-rank subspace _S_ _t_ . The main contribution of this paper is a) to
+highlight that the measurement gradient should be projected onto a subspace imposed by the state
+being updated by the gradient (see gradient incorporation column in Table 2) and b) to define this
+subspace so it results in better posterior sampling; in other words, to define a subspace such that
+when the measurement gradient is projected onto, the diffusion process is not disturbed and pushed
+away from the data manifold. In Table 1, we show for PSLD that indeed the subspace _S_ _t_, defined by
+the intermediate diffusion state, results in an improved posterior sampling, unlike a subspace that is
+constructed based on a random matrix or the low-rank structure of the measurement gradient. Hence,
+we choose the diffusion state _**z**_ _t_ to define _S_ _t_ . Finally, for methods where the measurement gradient
+guidance is being applied to _**z**_ 0 _|t_, we define the low-rank subspace based on _**z**_ 0 _|t_ (see Table 2).
+
+
+We focus on images as our data modality and implement the projection _P_ _S_ _t_ by computing the SVD
+of _**z**_ _t_ in its image matrix form, denoted by _**Z**_ _t_ (i.e., _**U**_ _,_ _**S**_ _,_ _**V**_ _←_ SVD( _**Z**_ _t_ ) ). Then, we compute an
+adaptive rank _r_ _←_ arg min _{_ � _kj_ =1 _[s]_ [2] _j_ _/_ [�] _[s]_ [2] _j_ _[≥]_ _[τ]_ _[}]_ [ leveraging a fixed variance retention threshold] _[ τ]_ [.]
+
+
+
+Method Gradient computation Gradient incorporation Projection
+
+
+
+_**x**_ 0 _|t_ / _**z**_ 0 _|t_ _**x**_ _t_ / _**z**_ _t_ _**x**_ 0 _|t_ / _**z**_ 0 _|t_ _**x**_ _t_ / _**z**_ _t_ _**x**_ 0 _|t_ / _**z**_ 0 _|t_
+
+
+
+DPS ✓ ✓ ✗ ✗ ✗
+
+PSLD ✓ ✓ ✗ ✗ ✗
+ReSample ✓ ✗ ✓ ✗ ✗
+DAPS ✓ ✗ ✓ ✗ ✗
+
+MCG ✓ ✓ ✗ ✗ ✓
+
+MPGD ✓ ✗ ✓ ✗ ✓
+
+DiffStateGrad (ours) ✓ ✓ ✓ ✓ ✓
+
+
+
+Table 2: **Gradient guidance computation, incorporation,**
+**and projection for diffusion-based inverse problems.**
+
+
+
+� _kj_ =1 _[s]_ [2] _j_
+
+
+
+_{_
+
+
+
+_j_ _/_ [�]
+
+
+
+_j_ _[s]_ [2] _j_
+
+
+
+
+[2] _j_ _[≥]_ _[τ]_ _[}]_ [ leveraging a fixed variance retention threshold] _[ τ]_ [.]
+
+
+
+_k_
+
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Algorithm 1** Diffusion State-Guided Projected Gradient (DiffStateGrad) for Latent Diffusion-based
+Inverse Problems (Image Restoration Tasks)
+
+
+**Require:** Normal input + variance retention threshold _τ_
+
+1: Let _T_ = number of total iterations of sampling algorithm and assume we calculate latent image representation
+_**Z**_ _t_ for each iteration. Note that _**Z**_ _t_ is a matrix.
+2: **for** _t_ = _T_ _−_ 1 **to** 0 **do**
+3: Compute measurement gradient _**G**_ _t_ according to sampling algorithm
+4: _**U**_ _,_ _**S**_ _,_ _**V**_ _←_ SVD( _**Z**_ _t_ ) _▷_ Perform SVD on current diffusion state
+5: _λ_ _j_ _←_ _s_ [2] _j_ [(where] _[ s]_ _[j]_ [are the singular values of] _**[ S]**_ [)] _▷_ Calculate eigenvalues
+
+
+
+6: _c_ _k_ _←_
+
+
+
+�� _kj_ =1 _j_ _[λ][λ]_ _[j]_ _[j]_ _▷_ Cumulative sum of eigenvalues
+
+
+
+7: _r_ _←_ arg min _{c_ _k_ _≥_ _τ_ _}_ _▷_ Determine rank _r_ based on threshold _τ_
+
+_k_
+
+
+
+8: _**A**_ _t_ _←_ _**U**_ _r_ _▷_ Get first _r_ left singular vectors
+9: _**B**_ _t_ _←_ _**V**_ _r_ _▷_ Get first _r_ right singular vectors
+10: _**R**_ _t_ _←_ _**A**_ _[T]_ _t_ _**[G]**_ _t_ _**[B]**_ _t_ _[T]_ _▷_ Project gradient
+
+11: _**G**_ _[′]_ _t_ _[←]_ _**[A]**_ _t_ _**[R]**_ _t_ _**[B]**_ _t_ _▷_ Reconstruct approximated gradient
+
+12: Use updated gradient _**G**_ _[′]_ _t_ [in sampling algorithm]
+
+
+
+
+_[T]_ _t_ _**[G]**_ _t_ _**[B]**_ _t_ _[T]_
+
+
+
+12: Use updated gradient _**G**_ _t_ [in sampling algorithm]
+
+13: **end for**
+14: **return** _D_ (ˆ _**z**_ 0 )
+
+
+
+The gradient _**g**_ _t_, which takes a matrix form for images, is projected onto a subspace defined by the
+highest _r_ singular values of _**Z**_ _t_ as follows:
+
+
+
+_r_ [T] _**[G]**_ _[t]_ _**[V]**_ _r_ [T]
+
+
+
+_**G**_ _t_ _←_ _**U**_ _r_ _**U**_ [T]
+
+
+
+_r_ _**[V]**_ _[r]_ _[,]_ (6)
+
+
+
+where _**G**_ _t_ is the measurement gradient in image matrix form, and _**U**_ _r_ and _**V**_ _r_ contain the first _r_
+left and right singular vectors, respectively (Section 3). While we use the _full_ SVD projection (i.e.,
+combining both left and right projection), in practice, one may choose to do either left or right
+projection. Next, we provide mathematical intuitions (Proposition 1) on the effectiveness of subspace
+projections in preserving _**z**_ _t_, particularly for high-dimensional data with low-rank structure, after the
+MG update on the manifold _M_ _t_ . Finally, we note that while DiffStateGrad can significantly improve
+the runtime and computational efficiency of diffusion frameworks that use Adam optimizers for data
+consistency (Song et al., 2023a; Zhao et al., 2024), the current implementation and this paper does
+not explore this aspect and, instead, focuses on the property of the proposed subspace.
+
+
+**Proposition 1.** _Let_ _M_ _be a smooth_ _m_ _-dimensional submanifold of a_ _d_ _-dimensional Euclidean space_
+R _[d]_ _, where_ _m < d_ _._ _Assume that for each state_ _**z**_ _t_ _∈M_ _, the tangent space_ _T_ _**z**_ _t_ _M_ _is well-defined, and_
+_the projection operator_ _P_ _S_ _**z**_ _t_ _onto an approximate subspace_ _S_ _**z**_ _t_ _closely approximates the projection_
+_onto T_ _**z**_ _t_ _M._ _For the state_ _**z**_ _t_ _∈M and measurement gradient_ _**g**_ _t_ _∈_ R _[d]_ _, consider two update rules:_
+
+
+
+_**z**_ _t−_ 1 = _**z**_ _t_ _−_ _η_ _**g**_ _t_ _(standard update),_
+
+
+
+(7)
+_t_ _[′]_ _−_ 1 [=] _**[ z]**_ _[t]_ _[−]_ _[η][P]_ _[S]_ _**z**_ _t_ [(] _**[g]**_ _[t]_ [)] _(projected update),_
+
+
+
+_**z**_ _[′]_
+
+
+
+_where_ _η_ _>_ 0 _is a small step size._ _Then, for sufficiently small_ _η_ _, the projected update_ _**z**_ _t_ _[′]_ _−_ 1 _[stays closer]_
+
+_to the manifold M than the standard update_ _**z**_ _t−_ 1 _._ _That is,_
+
+
+
+_dist_ ( _**z**_ _t_ _[′]_ _−_ 1 _[,][ M]_ [)] _[ <][ dist]_ [(] _**[z]**_ _[t][−]_ [1] _[,][ M]_ [)] _[.]_ (8)
+
+
+
+The remainder of this section provides intuition on how DiffStateGrad improves solving inverse problems in the presence of a suitable learned prior. Let the initial latent state _**z**_ _t_ be on the manifold _M_ _t_
+(e.g., being artifact-free). The term “artifact-free” refers to the generation process of an unconditional
+diffusion model that is trained on clean data samples and provides an artifact-free trajectory from _M_ _T_
+to _M_ 0 . We observe that pushing away from the manifold process (e.g., introducing artifacts) can only
+be introduced via the guidance by the data-consistency gradient step, as this is the sole mechanism
+by which information from the measurement process enters the latent space. Consider the manifold
+_M_ of artifact-free latent representations. Each _**z**_ _t_ lies on this manifold, and the tangent space _T_ _**z**_ _t_ _M_
+represents the directions of “allowable” updates that maintain the artifact-free property staying on the
+current manifold. Finally, we note that this motivates to project the gradient onto the tangent space
+of the data manifold where the guidance is applied. Alternatively, when the measurement gradient
+guidance is applied to _**z**_ 0 _|t_, we define the projection step based on _S_ 0 (see also (He et al., 2024)).
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+Our DiffStateGrad method, through the projection operator _P_ _S_ _t_, approximates this tangent space.
+The effectiveness of DiffStateGrad depends on how well _P_ _S_ _t_ approximates the projection onto _T_ _**z**_ _t_ _M_ .
+Hence, we discuss a rationale on how the approximated projection is sufficient for performance;
+we, accordingly, support this by experimental results in Section 4. First, the SVD captures the
+principal directions of variation in _**z**_ _t_, which are likely to align with the local structure of the manifold
+when the data is high-dimensional. Second, by adaptively choosing the rank based on a variance
+retention threshold, we ensure that the projection preserves the most significant state-related structural
+information while filtering out potential noise or artifact-inducing components from the measurement
+gradient. Finally, the low-rank nature of our approximation aligns with the assumption that the
+manifold of representations has a lower intrinsic dimensionality than the ambient space.
+
+
+Hence, by projecting the measurement gradient onto this subspace defined by the current latent
+state _**z**_ _t_, we effectively filter the directions orthogonal to the local manifold structure, and hence,
+remove artifacts-inducing components. This projection ensures that updates to _**z**_ _t_ remain closer to the
+manifold _M_ than unprojected updates would, as stated in Proposition 1. Consequently, DiffStateGrad
+relies on the reliability of the learned prior and helps to provide high-probability posterior samples.
+This creates an inductive process: if _**z**_ _t_ is artifact-free, and we only allow updates that align with its
+structure (i.e., updates that stay close to the manifold _M_ ), subsequent latent representation _**z**_ _t_ will
+likely be samples from the high-probability regions of the posterior.
+
+
+Figure 2 demonstrates the effectiveness of DiffStateGrad in removing artifacts when the MG step
+size is large; artifacts are introduced onto the measurement gradient and stay within the latent
+representation in PSLD (Rout et al., 2023). On the other hand, the reverse process via DiffStateGradPSLD (our method applied to PSLD) stays artifact-free, consistent with the mathematical analysis
+in Proposition 1 and the practical efficacy of the proposed SVD-based subspace projection. Finally,
+we note that the most significant improvements appear in challenging tasks such as phase retrieval,
+HDR, and inpainting. We attribute the effectiveness of DiffStateGrad, particularly in challenging
+tasks, to a reduced rate of failure cases (Figure 3). By constraining solutions closer to the data
+manifold, DiffStateGrad minimizes extreme failures, enhances consistency in reconstruction quality.
+
+
+**Efficiency.** DiffStateGrad introduces
+minimal computational overhead. We
+perform SVD _at_ _most_ once per iteration,
+and for latent diffusion solvers, this occurs
+in the latent space on 64 _×_ 64 matrices. By
+selecting a low rank based on a variance
+threshold, subsequent projection and
+reconstruction operations are performed
+on reduced matrices, further decreasing
+computational complexity. Figure 4
+illustrates the runtime of PSLD (Rout et al.,
+2023), ReSample (Song et al., 2023a),
+and DAPS (Zhang et al., 2024) with and Figure 4: **Runtime complexity of DiffStateGrad.** The
+without DiffStateGrad. The figure shows increase of runtime with DiffStateGrad is minimal.
+that the additional computational cost of incorporating DiffStateGrad is marginal, typically adding
+only a few seconds to the total runtime (see C.2 for further details). We note that our method is not
+intended to _improve_ efficiency, but rather to enhance performance and robustness.
+
+
+4 R ESULTS
+
+
+This section provides extensive experimental results on the effectiveness of DiffStateGrad for imagebased inverse problems. We show that DiffStateGrad significantly improves (1) the robustness of
+diffusion-based methods to the choice of measurement gradient step size and measurement noise,
+and (2) the overall posterior sampling performance of diffusion.
+
+
+**Experimental setup.** We evaluate the performance of DiffStateGrad applied to four SOTA diffusion
+methods of PSLD (Rout et al., 2023), ReSample (Song et al., 2023a), DPS (Chung et al., 2023),
+and DAPS (Zhang et al., 2024). These methods span both latent solvers (PSLD and ReSample)
+and pixel-based solvers (DPS and DAPS). We also directly compare against other methods including DDNM (Wang et al., 2023), DDRM (Kawar et al., 2022), MCG (Chung et al., 2022a), and
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+(a) Box Inpainting (NMSE). (b) Box Inpainting (PSNR).
+
+
+(c) Random Inpainting (LPIPS). (d) Motion Deblur (LPIPS). (e) Super-Resolution (LPIPS).
+
+
+Figure 5: **Robustness of DiffStateGrad to MG step size** . (a-b) Performance on box inpainting
+across various MG step sizes. (c-e) Performance on different tasks with default and large step sizes.
+We evaluate the performance of PSLD and DiffStateGrad-PSLD using FFHQ 256 _×_ 256.
+
+
+(a) Inpainting (Box). (b) Motion Deblur.
+Figure 6: **Robustness of DiffStateGrad to measurement noise.** We evaluate the performance of
+DiffStateGrad-PSLD and DiffStateGrad-DAPS with their respective counterparts on different tasks
+across a range of measurement noise levels (std of 0 to 0.2) using FFHQ 256 _×_ 256.
+
+
+MPGD-AE (He et al., 2024). We evaluate performance based on key quantitative metrics, including
+LPIPS (Learned Perceptual Image Patch Similarity), PSNR (Peak Signal-to-Noise Ratio), and SSIM
+(Structural Similarity Index) (Wang et al., 2004). We demonstrate the effectiveness of DiffStateGrad
+on two datasets: a) the FFHQ 256 _×_ 256 validation dataset (Karras et al., 2021), and b) the ImageNet
+256 _×_ 256 validation dataset (Deng et al., 2009). For pixel-based experiments, we use (i) the pretrained diffusion model from (Chung et al., 2023) for the FFHQ dataset, and (ii) the pre-trained model
+from (Dhariwal & Nichol, 2021) for the ImageNet dataset. For latent diffusion experiments, we
+use (i) the unconditional LDM-VQ-4 model trained on FFHQ (Rombach et al., 2022) for the FFHQ
+dataset, and (ii) the Stable Diffusion v1.5 (Rombach et al., 2022) model for the ImageNet dataset.
+
+
+We consider both linear and nonlinear inverse problems for natural images. For evaluation, we sample
+a fixed set of 100 images from the FFHQ and ImageNet validation sets. Images are normalized to
+the range [0 _,_ 1] . We use the default settings for all experiments (see Appendix C for more details).
+For linear inverse problems, we consider (1) box inpainting, (2) random inpainting, (3) Gaussian
+deblur, (4) motion deblur, and (5) super-resolution. In the box inpainting task, a random 128 _×_ 128
+box is used, while the random inpainting task employs a 70% random mask. Gaussian and motion
+deblurring tasks utilize kernels of size 61 _×_ 61, with standard deviations of 3 _._ 0 and 0 _._ 5, respectively.
+For super-resolution, images are downscaled by a factor of 4 using a bicubic resizer. For nonlinear
+inverse problems, we consider (1) phase retrieval, (2) nonlinear deblur, and (3) high dynamic range
+(HDR). For phase retrieval, we use an oversampling rate of 2.0, and due to the instability and nonuniqueness of reconstruction, we adopt the strategy from DPS (Chung et al., 2023) and DAPS (Zhang
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 3: **Performance comparison for linear and nonlinear tasks on FFHQ 256** _×_ **256.**
+
+
+Method Inpaint (Box) Inpaint (Random) Gaussian deblur Motion deblur SR (x4)
+
+
+LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_
+
+
+_Pixel-based_
+
+DAPS 0.136 24.57 0.130 30.79 0.216 27.92 0.154 30.13 0.197 28.64
+
+DiffStateGrad-DAPS (ours) **0.113** **24.78** **0.099** **32.04** 0.180 **29.02** 0.119 **31.74** 0.181 **29.35**
+
+DPS 0.127 23.91 0.130 28.67 0.145 25.48 0.132 26.75 0.191 24.38
+
+DiffStateGrad-DPS (ours) 0.114 24.10 0.107 30.15 **0.128** 26.29 **0.118** 27.61 0.186 24.65
+
+DDNM 0.235 24.47 0.121 29.91 0.216 28.20 - - 0.197 28.03
+
+DDRM 0.159 22.37 0.218 25.75 0.236 23.36 - - 0.210 27.65
+
+MCG 0.309 19.97 0.286 21.57 0.340 6.72 0.702 6.72 0.520 20.05
+
+MPGD-AE 0.138 21.59 0.172 25.22 0.150 24.42 0.120 25.72 **0.168** 24.01
+
+
+_Latent_
+
+PSLD 0.158 24.22 0.246 29.05 0.357 22.87 0.322 24.25 0.313 24.51
+
+DiffStateGrad-PSLD (ours) **0.092** **24.32** 0.165 31.68 0.355 22.95 0.319 24.31 0.320 24.56
+ReSample 0.198 19.91 0.115 31.27 0.253 27.78 0.160 30.55 0.204 28.02
+DiffStateGrad-ReSample (ours) 0.156 23.59 **0.106** **31.91** **0.245** **28.04** **0.153** **30.82** **0.200** **28.27**
+
+
+(a) Linear inverse problems.
+
+
+Method Phase retrieval Nonlinear deblur High dynamic range
+
+
+LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_
+
+
+_Pixel-based_
+
+DAPS 0.139 (0.026) 30.52 (2.61) 0.184 (0.032) 27.80 (1.97) 0.170 (0.075) 26.91 (3.94)
+DiffStateGrad-DAPS (ours) **0.105** (0.023) **32.25** (1.34) **0.145** (0.027) **29.51** (2.16) **0.143** (0.070) **27.76** (3.18)
+
+
+_Latent_
+
+ReSample 0.237 (0.189) 27.61 (8.07) 0.188 (0.037) 29.54 (1.89) 0.190 (0.067) 24.88 (3.46)
+DiffStateGrad-ReSample (ours) **0.154** (0.104) **31.19** (4.33) **0.185** (0.035) **29.91** (1.60) **0.164** (0.041) **25.50** (3.07)
+
+
+(b) Nonlinear inverse problems.
+
+
+(a) Box inpainting. (b) Random inpainting.
+Figure 7: **Qualitative comparison of DiffStateGrad-PSLD and PSLD for their best-performing**
+**MG step size** . DiffStateGrad-PSLD can remove artifacts and reduce failure cases, producing more
+reliable reconstructions. Images are chosen at random for visualization.
+
+
+et al., 2024), generating four separate reconstructions and reporting the best result. Like DAPS
+(Zhang et al., 2024), we normalize the data to lie in the range [0, 1] before applying the discrete
+Fourier transform. For nonlinear deblur, we use the default setting from (Tran et al., 2021). For HDR,
+we use a scale factor of 2. We note that PSLD is not designed to handle nonlinear inverse problems.
+We also conduct an additional experiment for Magnetic Resonance Imaging (MRI) (see Appendix E).
+
+
+**Robustness.** Figure 5 exhibits the sensitivity of PSLD to the choice of MG step size; the performance of PSLD significantly deteriorates when a relatively large MG step size is used, leading to
+poor results across all tasks. In contrast, DiffStateGrad-PSLD shows superior robustness, maintaining high performance over a wide range of MG step sizes. Figure 6 demonstrates the robustness
+of DiffStateGrad methods compared to their non-DiffStateGrad counterparts when faced with increasing measurement noise. For both inpainting and Gaussian deblur tasks, the performance of
+DAPS and PSLD deteriorates significantly as noise levels rise. In contrast, DiffStateGrad-DAPS and
+DiffStateGrad-PSLD exhibit superior resilience across the range of noise levels tested.
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 4: **Performance comparison for linear tasks on ImageNet 256** _×_ **256.**
+
+
+Method Inpaint (Box) Inpaint (Random)
+
+
+LPIPS _↓_ SSIM _↑_ PSNR _↑_ LPIPS _↓_ SSIM _↑_ PSNR _↑_
+
+
+_Pixel-based_
+
+DAPS 0.217 (0.043) 0.762 (0.041) 20.90 (3.69) 0.158 (0.039) 0.794 (0.067) 28.34 (3.65)
+DiffStateGrad-DAPS (ours) **0.191** (0.044) **0.801** (0.056) **21.07** (3.77) **0.107** (0.037) **0.856** (0.067) **29.78** (4.17)
+DPS 0.257 (0.086) 0.718 (0.097) 19.85 (3.54) 0.256 (0.133) 0.728 (0.143) 26.25 (4.15)
+DiffStateGrad-DPS (ours) 0.243 (0.093) 0.731 (0.100) 19.87 (3.61) 0.233 (0.138) 0.754 (0.150) 27.28 (4.88)
+MPGD-AE 0.295 (0.057) 0.621 (0.053) 16.12 (2.26) 0.554 (0.148) 0.388 (0.112) 17.91 (3.25)
+
+
+_Latent_
+
+PSLD 0.182 (0.033) 0.780 (0.044) 16.28 (3.49) 0.217 (0.073) 0.846 (0.070) 26.56 (2.98)
+DiffStateGrad-PSLD (ours) **0.176** (0.030) **0.803** (0.045) **18.90** (3.82) **0.169** (0.050) **0.878** (0.051) **28.48** (4.04)
+
+
+(a) Inpainting inverse problems.
+
+
+Method Gaussian deblur Motion deblur SR (x4)
+
+
+LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_
+
+
+_Pixel-based_
+
+DAPS 0.266 (0.087) 25.27 (3.56) 0.166 (0.058) 28.85 (3.64) 0.259 (0.073) 25.67 (3.40)
+DiffStateGrad-DAPS (ours) **0.243** (0.075) **25.87** (3.56) **0.143** (0.050) **29.71** (3.54) **0.229** (0.057) **26.40** (3.44)
+MCG 0.550 (-) 16.32 (-) 0.758 (-) 5.89 (-) 0.637 (-) 13.39 (-)
+
+
+_Latent_
+
+PSLD 0.466 (0.085) 20.70 (3.01) 0.435 (0.102) 21.26 (3.44) 0.416 (0.063) 22.29 (3.08)
+DiffStateGrad-PSLD (ours) **0.446** (0.076) **22.34** (3.19) **0.399** (0.060) **23.80** (3.27) **0.370** (0.081) **23.53** (3.52)
+
+
+(b) Deblurring and super-resolution inverse problems.
+
+
+**Performance.** We provide quantitative results in Tables 3 to 4, and qualitative results in Figure 7.
+These results demonstrate the substantial improvement in the performance of the methods with
+DiffStateGrad against their respective SOTA counterparts across a wide variety of linear and nonlinear
+tasks on both FFHQ and ImageNet. For example, DiffStateGrad significantly improves performance
+and increases reconstruction consistency in both pixel-based and latent solvers for phase retrieval
+(Table 3). Our results also highlight the superiority of our choice of subspace compared to prior
+works. For example, DiffStateGrad-DPS is superior to MCG, which is the special case of DPS for
+manifold constrained diffusion. Furthermore, the outperformance of DiffStateGrad-DAPS against
+DAPS and MPGD-AE emphasizes the effectiveness of the proposed SVD-based subspace projection.
+We additionally show that DiffStateGrad does not impact the diversity of the posterior sampling
+(Figure 16). Finally, we note that DiffStateGrad is robust to the choice of subspace rank (Figures 8
+and 9). We refer the reader to Appendix B for the extensive qualitative performance of DiffStateGrad.
+
+
+5 C ONCLUSION
+
+
+We introduce a _Diffusion State-Guided Projected Gradient_ (DiffStateGrad) to enhance the performance and robustness of diffusion models in solving inverse problems. DiffStateGrad addresses the
+introduction of artifacts and deviations from the data manifold by constraining gradient updates to a
+subspace approximating the manifold. DiffStateGrad is versatile, applicable across various diffusion
+models and sampling algorithms, and includes an adaptive rank that dynamically adjusts to the gradient’s complexity. Overall, DiffStateGrad reduces the need for excessive tuning of hyperparameters
+and significantly boosts performance for more challenging inverse problems. We note that DiffStateGrad assumes that the learned prior is a relatively good prior for the task at hand. Since DiffStateGrad
+encourages the process to stay close to the manifold structure captured by the generative prior, it
+may introduce the prior’s biases into image restoration tasks. Hence, DiffStateGrad may not be
+recommended for certain inverse problems such as black hole imaging (Feng et al., 2024). We finally
+note that DiffStateGrad can be combined with prior works that adopt initialization strategies for the
+diffusion process to further accelerate and improve performance (Fabian et al., 2024; Chung et al.,
+2022b). We leave this for future work.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+6 R EPRODUCIBILITY S TATEMENT
+
+
+To ensure the reproducibility of our results, we thoroughly detail the hyperparameters used in our
+experiments in C.1. We also provide specific implementation and configuration details of all the
+baselines used in C.3, C.4, C.5, and C.6. Moreover, we use easily accessible pre-trained diffusion models throughout our experiments. PSLD ( [https://github.com/LituRout/PSLD](https://github.com/LituRout/PSLD) ), ReSample ( [https://github.com/soominkwon/resample](https://github.com/soominkwon/resample) ), DPS ( [https://github.com/](https://github.com/DPS2022/diffusion-posterior-sampling)
+[DPS2022/diffusion-posterior-sampling](https://github.com/DPS2022/diffusion-posterior-sampling) ), and DAPS ( [https://github.com/](https://github.com/zhangbingliang2019/DAPS)
+[zhangbingliang2019/DAPS](https://github.com/zhangbingliang2019/DAPS) ) all have publicly available code. We also make our code available
+[at https://github.com/Anima-Lab/DiffStateGrad.](https://github.com/Anima-Lab/DiffStateGrad)
+
+
+7 A CKNOWLEDGMENTS
+
+
+R.Z. did the project under the Summer Undergraduate Research Fellowships (SURF) program at
+Caltech. R.Z. thanks the SURF program for funding this project. B.T. was supported by the Swartz
+Foundation Fellowship for Postdoctoral Research in Theoretical Neuroscience at Caltech. A.A. was
+supported by Bren Chair Professor and AI2050 Senior Fellow.
+
+
+B.T. proposed and designed the project. R.Z. implemented the method and executed all the experiments, excluding the MRI experiment. B.T. ran the MRI experiment. R.Z and B.T. wrote the paper.
+A.A. supervised the project, provided valuable feedback, and offered editorial comments. R.Z. and
+B.T. prepared the rebuttal together. B.T. led the discussion during the review process.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+R EFERENCES
+
+
+Ashish Bora, Ajil Jalal, Eric Price, and Alexandros G Dimakis. Compressed Sensing using Generative
+
+Models. In _International conference on machine learning_, pp. 537–546. PMLR, 2017.
+
+
+Emmanuel J Candès, Justin Romberg, and Terence Tao. Robust Uncertainty Principles: Exact Signal
+
+Reconstruction from Highly Incomplete Frequency Information. _IEEE Transactions on information_
+_theory_, 52(2):489–509, 2006.
+
+
+Hyungjin Chung and Jong Chul Ye. Score-Based Diffusion Models for Accelerated MRI. _Medical_
+
+_Image Analysis_, pp. 102479, 2022.
+
+
+Hyungjin Chung, Byeongsu Sim, Dohoon Ryu, and Jong Chul Ye. Improving Diffusion Models
+
+for Inverse Problems using Manifold Constraints. _Advances in Neural Information Processing_
+_Systems_, 35:25683–25696, 2022a.
+
+
+Hyungjin Chung, Byeongsu Sim, and Jong Chul Ye. Come-closer-diffuse-faster: Accelerating
+
+Conditional Diffusion models for Inverse Problems through Stochastic Contraction. In _Proceedings_
+_of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 12413–12422,
+2022b.
+
+
+Hyungjin Chung, Jeongsol Kim, Michael Thompson Mccann, Marc Louis Klasky, and Jong Chul Ye.
+
+Diffusion Posterior Sampling for General Noisy Inverse Problems. In _The Eleventh International_
+_Conference on Learning Representations_, 2023. URL [https://openreview.net/forum?](https://openreview.net/forum?id=OnD9zGAGT0k)
+[id=OnD9zGAGT0k.](https://openreview.net/forum?id=OnD9zGAGT0k)
+
+
+Hyungjin Chung, Jeongsol Kim, and Jong Chul Ye. Direct diffusion bridge using data consistency
+
+for inverse problems. _Advances in Neural Information Processing Systems_, 36, 2024.
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. ImageNet: A Large
+Scale Hierarchical Image Database. In _2009 IEEE Conference on Computer Vision and Pattern_
+_Recognition_, pp. 248–255. IEEE, 2009.
+
+
+Prafulla Dhariwal and Alexander Quinn Nichol. Diffusion Models Beat GANs on Image Synthesis.
+
+In A. Beygelzimer, Y. Dauphin, P. Liang, and J. Wortman Vaughan (eds.), _Advances in Neural_
+_Information Processing Systems_ . Curran Associates, Inc., 2021.
+
+
+David L Donoho. Compressed Sensing. _IEEE Transactions on information theory_, 52(4):1289–1306,
+
+2006.
+
+
+Zalan Fabian, Berk Tinaz, and Mahdi Soltanolkotabi. Adapt and diffuse: Sample-adaptive recon
+struction via latent diffusion models. _Proceedings_ _of_ _machine_ _learning_ _research_, 235:12723,
+2024.
+
+
+Berthy T Feng, Katherine L Bouman, and William T Freeman. Event-horizon-scale imaging of m87*
+
+under different assumptions via deep generative image priors. _arXiv preprint arXiv:2406.02785_,
+2024.
+
+
+Ian Goodfellow, Jean Pouget-Abadie, Mehdi Mirza, Bing Xu, David Warde-Farley, Sherjil Ozair,
+
+Aaron Courville, and Yoshua Bengio. Generative Adversarial Nets. _Advances in neural information_
+_processing systems_, 27, 2014.
+
+
+Charles W Groetsch and CW Groetsch. _Inverse problems in the mathematical sciences_, volume 52.
+
+Springer, 1993.
+
+
+Yutong He, Naoki Murata, Chieh-Hsin Lai, Yuhta Takida, Toshimitsu Uesaka, Dongjun Kim, Wei
+Hsiang Liao, Yuki Mitsufuji, J Zico Kolter, Ruslan Salakhutdinov, et al. Manifold preserving
+guided diffusion. In _The Twelfth International Conference on Learning Representations_, 2024.
+
+
+Ajil Jalal, Marius Arvinte, Giannis Daras, Eric Price, Alexandros G Dimakis, and Jon Tamir. Robust
+
+Compressed Sensing MRI with Deep Generative Priors. In _Advances_ _in_ _Neural_ _Information_
+_Processing Systems_, volume 34, pp. 14938–14954. Curran Associates, Inc., 2021.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Zahra Kadkhodaie and Eero Simoncelli. Stochastic solutions for linear inverse problems using the
+
+prior implicit in a denoiser. _Advances in Neural Information Processing Systems_, 34:13242–13254,
+2021.
+
+
+Tero Karras, Samuli Laine, and Timo Aila. A Style-Based Generator Architecture for Generative
+
+Adversarial Networks. _IEEE Transactions on Pattern Analysis & Machine Intelligence_, 43(12):
+4217–4228, Dec 2021.
+
+
+Bahjat Kawar, Michael Elad, Stefano Ermon, and Jiaming Song. Denoising diffusion restoration
+
+models. _Advances in Neural Information Processing Systems_, 35:23593–23606, 2022.
+
+
+Diederik P Kingma. Auto-encoding Variational Bayes. _arXiv preprint arXiv:1312.6114_, 2013.
+
+
+Florian Knoll, Jure Zbontar, Anuroop Sriram, Matthew J Muckley, Mary Bruno, Aaron Defazio,
+
+Marc Parente, Krzysztof J Geras, Joe Katsnelson, Hersh Chandarana, et al. fastmri: A publicly
+available raw k-space and dicom dataset of knee images for accelerated mr image reconstruction
+using machine learning. _Radiology:_ _Artificial Intelligence_, 2(1):e190007, 2020.
+
+
+Guan-Horng Liu, Arash Vahdat, De-An Huang, Evangelos Theodorou, Weili Nie, and Anima
+
+Anandkumar. I2sb: Image-to-image schrödinger bridge. In _International Conference on Machine_
+_Learning_, pp. 22042–22062. PMLR, 2023.
+
+
+Andreas Lugmayr, Martin Danelljan, Andres Romero, Fisher Yu, Radu Timofte, and Luc Van Gool.
+
+Repaint: Inpainting using denoising diffusion probabilistic models. In _Proceedings_ _of_ _the_
+_IEEE/CVF conference on computer vision and pattern recognition_, pp. 11461–11471, 2022.
+
+
+Michael Lustig, David Donoho, and John M Pauly. Sparse mri: The application of compressed
+
+sensing for rapid mr imaging. _Magnetic_ _Resonance_ _in_ _Medicine:_ _An_ _Official_ _Journal_ _of_ _the_
+_International Society for Magnetic Resonance in Medicine_, 58(6):1182–1195, 2007.
+
+
+Bruno A Olshausen and David J Field. Sparse coding with an overcomplete basis set: A strategy
+
+employed by v1? _Vision research_, 37(23):3311–3325, 1997.
+
+
+Xinyu Peng, Ziyang Zheng, Wenrui Dai, Nuoqian Xiao, Chenglin Li, Junni Zou, and Hongkai Xiong.
+
+Improving diffusion models for inverse problems using optimal posterior covariance. In _Forty-first_
+_International Conference on Machine Learning_, 2024.
+
+
+Yaniv Romano, Michael Elad, and Peyman Milanfar. The little engine that could: Regularization by
+
+denoising (red). _SIAM Journal on Imaging Sciences_, 10(4):1804–1844, 2017.
+
+
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Björn Ommer. High
+resolution Image Synthesis with Latent Diffusion Models. In _Proceedings_ _of_ _the_ _IEEE/CVF_
+_conference on computer vision and pattern recognition_, pp. 10684–10695, 2022.
+
+
+Litu Rout, Negin Raoof, Giannis Daras, Constantine Caramanis, Alex Dimakis, and Sanjay Shakkottai.
+
+Solving Linear Inverse Problems Provably via Posterior Sampling with Latent Diffusion Models.
+In _Thirty-seventh Conference on Neural Information Processing Systems_, 2023. URL [https:](https://openreview.net/forum?id=XKBFdYwfRo)
+[//openreview.net/forum?id=XKBFdYwfRo.](https://openreview.net/forum?id=XKBFdYwfRo)
+
+
+Litu Rout, Yujia Chen, Abhishek Kumar, Constantine Caramanis, Sanjay Shakkottai, and Wen-Sheng
+
+Chu. Beyond first-order tweedie: Solving inverse problems using latent diffusion. In _Proceedings_
+_of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 9472–9481, 2024.
+
+
+Chitwan Saharia, William Chan, Huiwen Chang, Chris Lee, Jonathan Ho, Tim Salimans, David Fleet,
+
+and Mohammad Norouzi. Palette: Image-to-image diffusion models. In _ACM SIGGRAPH 2022_
+_conference proceedings_, pp. 1–10, 2022.
+
+
+Alexander Shmakov, Kevin Greif, Michael Fenton, Aishik Ghosh, Pierre Baldi, and Daniel White
+son. End-to-end latent variational diffusion models for inverse problems in high energy physics.
+_Advances in Neural Information Processing Systems_, 36, 2024.
+
+
+Dule Shu, Zijie Li, and Amir Barati Farimani. A Physics-informed Diffusion Model for High-fidelity
+
+Flow Field Reconstruction. _Journal of Computational Physics_, 478:111972, 2023.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Bowen Song, Soo Min Kwon, Zecheng Zhang, Xinyu Hu, Qing Qu, and Liyue Shen. Solving Inverse
+
+Problems with Latent Diffusion Models via Hard Data Consistency. In _Conference on Parsimony_
+_and Learning (Recent Spotlight Track)_, 2023a. URL [https://openreview.net/forum?](https://openreview.net/forum?id=iHcarDCZLn)
+[id=iHcarDCZLn.](https://openreview.net/forum?id=iHcarDCZLn)
+
+
+Jiaming Song, Arash Vahdat, Morteza Mardani, and Jan Kautz. Pseudoinverse-Guided Diffusion
+
+Models for Inverse Problems. In _International Conference on Learning Representations_, 2023b.
+[URL https://openreview.net/forum?id=9_gsMA8MRKQ.](https://openreview.net/forum?id=9_gsMA8MRKQ)
+
+
+Yang Song and Stefano Ermon. Generative Modeling by Estimating Gradients of the Data Distribution.
+
+In _Advances in Neural Information Processing Systems_, volume 32, 2019.
+
+
+Yang Song and Stefano Ermon. Improved Techniques for Training Score-Based Generative Models.
+
+In _Advances in Neural Information Processing Systems_, volume 33, pp. 12438–12448, 2020.
+
+
+Yang Song, Jascha Sohl-Dickstein, Diederik Kingma, Abhishek Kumar, Stefano Ermon, and Ben
+
+Poole. Score-based Generative Modeling through Stochastic Differential Equations. In _The_
+_International Conference on Learning Representations_, 2021. URL [https://openreview.](https://openreview.net/pdf/ef0eadbe07115b0853e964f17aa09d811cd490f1.pdf)
+[net/pdf/ef0eadbe07115b0853e964f17aa09d811cd490f1.pdf.](https://openreview.net/pdf/ef0eadbe07115b0853e964f17aa09d811cd490f1.pdf)
+
+
+Andrew M Stuart. Inverse problems: a bayesian perspective. _Acta numerica_, 19:451–559, 2010.
+
+
+Phong Tran, Anh Tran, Quynh Phung, and Minh Hoai. Explore Image Deblurring via Encoded
+
+Blur Kernel Space. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition (CVPR)_ . IEEE, 2021.
+
+
+Dmitry Ulyanov, Andrea Vedaldi, and Victor Lempitsky. Deep Image Prior. In _Proceedings of the_
+
+_IEEE conference on computer vision and pattern recognition_, pp. 9446–9454, 2018.
+
+
+Singanallur V Venkatakrishnan, Charles A Bouman, and Brendt Wohlberg. Plug-and-play priors for
+
+model based reconstruction. In _2013 IEEE global conference on signal and information processing_,
+pp. 945–948. IEEE, 2013.
+
+
+Pascal Vincent. A Connection Between Score Matching and Denoising Autoencoders. _Neural_
+
+_Computation_, 23(7):1661–1674, 2011. doi: 10.1162/NECO_a_00142.
+
+
+Yinhuai Wang, Jiwen Yu, and Jian Zhang. Zero-shot image restoration using denoising diffusion
+
+null-space model. In _The Eleventh International Conference on Learning Representations_, 2023.
+
+
+Zhou Wang, Alan C Bovik, Hamid R Sheikh, and Eero P Simoncelli. Image quality assessment: from
+
+error visibility to structural similarity. _IEEE transactions on image processing_, 13(4):600–612,
+2004.
+
+
+Zihui Wu, Yu Sun, Yifan Chen, Bingliang Zhang, Yisong Yue, and Katherine L Bouman. Prin
+cipled probabilistic imaging using diffusion models as plug-and-play priors. _arXiv_ _preprint_
+_arXiv:2405.18782_, 2024.
+
+
+Jure Zbontar, Florian Knoll, Anuroop Sriram, Tullie Murrell, Zhengnan Huang, Matthew J. Muckley,
+
+Aaron Defazio, Ruben Stern, Patricia Johnson, Mary Bruno, Marc Parente, Krzysztof J. Geras,
+Joe Katsnelson, Hersh Chandarana, Zizhao Zhang, Michal Drozdzal, Adriana Romero, Michael
+Rabbat, Pascal Vincent, Nafissa Yakubova, James Pinkerton, Duo Wang, Erich Owens, C. Lawrence
+Zitnick, Michael P. Recht, Daniel K. Sodickson, and Yvonne W. Lui. fastMRI: An open dataset
+and benchmarks for accelerated MRI. 2018.
+
+
+Bingliang Zhang, Wenda Chu, Julius Berner, Chenlin Meng, Anima Anandkumar, and Yang Song.
+
+Improving Diffusion Inverse Problem Solving with Decoupled Noise Annealing. _arXiv preprint_
+_arXiv:2407.01521_, 2024.
+
+
+Jiawei Zhao, Zhenyu Zhang, Beidi Chen, Zhangyang Wang, Anima Anandkumar, and Yuandong Tian.
+
+Galore: Memory-efficient llm training by gradient low-rank projection. In _Forty-first International_
+_Conference on Machine Learning_, 2024.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+A A DDITIONAL R ESULTS
+
+
+Table 5: **Robustness** **comparison** **of** **PSLD** **and** **DiffStateGrad-PSLD** **on** **linear** **tasks** **under**
+**different MG step sizes on FFHQ 256** _×_ **256** .
+
+
+Method Inpaint (Box) Inpaint (Random) Gaussian deblur Motion deblur SR (×4)
+
+
+LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_ LPIPS _↓_ PSNR _↑_
+
+
+_Default MG step size_
+PSLD 0.158 24.22 0.246 29.05 0.357 22.87 0.322 24.25 **0.313** 24.51
+
+DiffStateGrad-PSLD (ours) 0.095 23.76 0.265 28.14 0.366 22.24 0.335 23.34 0.392 22.12
+
+
+_Large MG step size_
+PSLD 0.252 11.99 0.463 20.62 0.549 17.47 0.514 18.81 0.697 7.700
+
+DiffStateGrad-PSLD (ours) **0.092** **24.32** **0.165** **31.68** **0.355** **22.95** **0.319** **24.31** 0.320 **24.56**
+
+
+(a) NMSE (b) NMSE (zoomed) (c) PSNR
+
+
+Figure 8: **Robustness** **comparison** **of** **PSLD** **and** **DiffStateGrad-PSLD** **for** **different** **variance**
+**retention thresholds** _τ_ . We evaluate images from FFHQ 256 _×_ 256 on box inpainting.
+
+
+(a) PSNR (b) SSIM (c) LPIPS
+
+
+Figure 9: **Performance of DiffStateGrad-DAPS for different variance retention thresholds** _τ_ .
+DiffStateGrad is robust to the choice of _τ_, as values _≥_ 0 _._ 6 show similar performance in this figure.
+In our main experiments, we use _τ_ = 0 _._ 99 (see C.1 for further details). We evaluate images from
+FFHQ 256 _×_ 256 on box inpainting.
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+(a) PSNR (b) SSIM (c) LPIPS
+
+
+Figure 10: **Performance of DiffStateGrad-DAPS for different projection periods** _P_ . As period of
+projection increases, DiffStateGrad still outperforms DAPS without projection, which is the SOTA.
+See C.1 for details of _P_ values used in our experiments. We evaluate images from FFHQ 256 _×_ 256
+on random inpainting.
+
+
+Table 6: **SSIM comparison on FFHQ 256** _×_ **256.**
+
+
+(a) Linear tasks.
+
+
+Method Inpaint (Box) Inpaint (Random) Gaussian deblur Motion deblur SR (x4)
+
+
+SSIM _↑_ SSIM _↑_ SSIM _↑_ SSIM _↑_ SSIM _↑_
+
+
+_Pixel-based_
+
+DAPS 0.806 (0.028) 0.829 (0.022) 0.786 (0.051) 0.837 (0.040) 0.797 (0.044)
+DiffStateGrad-DAPS (ours) **0.849** (0.029) **0.887** (0.023) **0.803** (0.044) **0.853** (0.028) **0.801** (0.039)
+DPS 0.810 (0.039) 0.815 (0.045) 0.709 (0.062) 0.754 (0.056) 0.675 (0.071)
+DiffStateGrad-DPS (ours) 0.831 (0.039) 0.852 (0.046) 0.739 (0.062) 0.782 (0.056) 0.683 (0.073)
+MPGD-AE 0.753 (0.029) 0.731 (0.050) 0.664 (0.071) 0.723 (0.061) 0.670 (0.070)
+
+
+_Latent_
+
+PSLD 0.819 (0.031) 0.809 (0.049) 0.537 (0.094) 0.615 (0.075) 0.650 (0.140)
+DiffStateGrad-PSLD (ours) **0.880** (0.028) 0.898 (0.024) 0.542 (0.077) 0.620 (0.065) 0.640 (0.123)
+ReSample 0.807 (0.036) 0.892 (0.030) 0.757 (0.049) 0.854 (0.034) 0.790 (0.048)
+DiffStateGrad-ReSample (ours) 0.841 (0.032) **0.913** (0.023) **0.767** (0.041) **0.860** (0.031) **0.795** (0.044)
+
+
+(b) Nonlinear tasks.
+
+
+Method Phase retrieval Nonlinear deblur High dynamic range
+
+
+SSIM _↑_ SSIM _↑_ SSIM _↑_
+
+
+_Pixel-based_
+
+DAPS 0.823 (0.033) 0.723 (0.034) 0.817 (0.109)
+DiffStateGrad-DAPS (ours) **0.868** (0.026) **0.818** (0.035) **0.852** (0.098)
+
+
+_Latent_
+
+ReSample 0.750 (0.246) 0.842 (0.038) 0.819 (0.109)
+DiffStateGrad-ReSample (ours) **0.855** (0.130) **0.847** (0.035) **0.857** (0.059)
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+B V ISUALIZATIONS
+
+
+(a) Box inpainting. (b) Random inpainting.
+
+
+(c) Gaussian deblur. (d) Super-resolution ( _×_ 4).
+
+
+Figure 11: **Qualitative comparison of DiffStateGrad-PSLD and PSLD for a large MG step size** .
+Images are chosen at random for visualization.
+
+
+(a) Box inpainting. (b) Random inpainting.
+
+
+(c) Gaussian deblur. (d) Super-resolution ( _×_ 4).
+
+
+Figure 12: **Qualitative comparison of DiffStateGrad-PSLD and PSLD for their best-performing**
+**MG step size** . Images are chosen at random for visualization.
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 13: **Qualitative comparison of DiffStateGrad-ReSample and ReSample for phase re-**
+**trieval** . Whereas the performance of ReSample is inconsistent, DiffStateGrad-ReSample consistently
+produces accurate reconstructions. Images are chosen at random for visualization.
+
+
+Figure 14: **Qualitative comparison of DiffStateGrad-ReSample and ReSample for high dynamic**
+**range (HDR)** . Images are chosen at random for visualization.
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+(a) Gaussian deblur. (b) Super-resolution ( _×_ 4).
+
+
+Figure 15: **Qualitative comparison of DiffStateGrad-PSLD and PSLD for their best-performing**
+**MG step size** . DiffStateGrad-PSLD can remove artifacts and reduce failure cases, producing more
+reliable reconstructions. Images are chosen at random for visualization.
+
+
+(a) Box inpainting (192 _×_ 192 box). (b) Gaussian deblur (81 _×_ 81 kernel, SD of 7).
+
+
+Figure 16: **Reconstruction diversity of DiffStateGrad.** DiffStateGrad-PSLD with a large MG step
+size can produce a diverse range of images from multimodal posteriors. Generated images have
+distinctive facial features.
+
+
+C I MPLEMENTATION D ETAILS
+
+
+C.1 H YPERPARAMETERS
+
+
+For all main experiments across all four methods, we use the variance retention threshold _τ_ = 0 _._ 99 .
+For all experiments involving PSLD, DPS, and DAPS, we perform the DiffStateGrad projection step
+every iteration ( _P_ = 1 ). For all experiments involving ReSample, we perform the step every five
+iterations ( _P_ = 5 ). See the sections dedicated to each method for further implementation details. We
+reiterate that various values of _τ_ and _P_ are reasonable options for optimal performance (see Figures 8
+to 10).
+
+
+C.2 E FFICIENCY E XPERIMENT
+
+
+We evaluate the computational overhead introduced by DiffStateGrad across three diffusion-based
+methods: PSLD, ReSample, and DAPS. We conduct these experiments on the box inpainting task
+using an NVIDIA GeForce RTX 4090 GPU with 24GB of VRAM. Each method is run with its
+default settings on a set of 100 images from FFHQ 256 _×_ 256, and we measure the average runtime
+in seconds per image.
+
+
+C.3 PSLD
+
+
+Our DiffStateGrad-PSLD algorithm integrates the state-guided projected gradient directly into the
+PSLD update process. For each iteration (i.e., period _P_ = 1 ) of the main loop, after computing
+the standard PSLD update _**z**_ _t_ _[′]_ _−_ 1 [,] [we introduce our DiffStateGrad method.] [First,] [we calculate the]
+
+full gradient _**G**_ _t_ according to PSLD, combining both the measurement consistency term and the
+fixed-point constraint. We then perform SVD on the current latent representation (or diffusion state)
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+_**Z**_ _t_ ( _**z**_ _t_ in image matrix form). Using the variance retention threshold _τ_, we determine the appropriate
+rank for our projection. We construct projection matrices from the truncated singular vectors and use
+these to approximate the gradient. This approximated gradient _**G**_ _[′]_ _t_ [is then used for the final update]
+
+step, replacing the separate gradient updates in standard PSLD. This process is repeated at every
+iteration, allowing for adaptive, low-rank updates throughout the entire diffusion process.
+
+
+For experiments, we use the official implementation of PSLD (Rout et al., 2023) with default
+configurations (i.e., noise, step size, etc.) for reproducing baselines.
+
+
+**Algorithm 2** DiffStateGrad-PSLD for Image Restoration Tasks
+
+
+
+**Require:** _T,_ _**y**_ _, {η_ _t_ _}_ _t_ _[T]_
+
+
+
+_t_ _[T]_ =1 _[,][ {][γ]_ _t_ _[}]_ _[T]_ _t_
+
+
+
+_t_ _[T]_ =1 _[,][ {][σ]_ [˜] _t_ _[}]_ _[T]_ _t_
+
+
+
+_,_ _t_ _t_ =1 _[,]_ _t_ _t_ =1 _[,]_ _t_ _t_ =1
+
+**Require:** _E, D, A_ _**x**_ _[∗]_ 0 _[,][ A][,]_ _**[ s]**_ _θ_ _[,]_
+
+
+
+**Require:** _E, D, A_ _**x**_ _[∗]_ 0 _[,][ A][,]_ _**[ s]**_ _θ_ _[,]_ [variance retention threshold] _[ τ]_
+
+1: _**z**_ _T_ _∼N_ ( **0** _,_ _**I**_ )
+2: **for** _t_ = _T_ _−_ 1 **to** 0 **do**
+3: _**s**_ ˆˆ _←_ _**s**_ _θ_ ( 1 _**z**_ _t_ _, t_ )
+4: _**z**_ 0 _←_ ~~_√_~~ _α_ ¯ _t_ [(] _**[z]**_ _[t]_ [ + (1] _[ −]_ _[α]_ [¯] _[t]_ [)ˆ] _**[s]**_ [)]
+5: _**ϵ**_ _∼N_ ( **0** _,_ _**I**_ )
+
+
+
+6: _**z**_ _t_ _[′]_ _−_ 1 _[←]_ ~~_√_~~ _α_ _t_ (11 _−−α_ ¯ _α_ ¯ _tt−_ 1 ) _**z**_ _t_ + ~~_√_~~ 1 _α_ ¯ _−_ _t−_ _α_ ¯ 1 _t_ _β_ _t_ _**z**_ ˆ 0 + ˜ _σ_ _t_ _**ϵ**_
+
+7: _**g**_ _t_ _←_ _η_ _t_ _∇_ _**z**_ _t_ _∥_ _**y**_ _−A_ ( _D_ (ˆ _**z**_ 0 )) _∥_ 2 [2] [+] _[ γ]_ _t_ _[∇]_ _**z**_ _t_ _[∥]_ _**[z]**_ [ˆ] 0
+
+
+
+6: _**z**_ _[′]_
+
+
+
+~~_√_~~
+
+
+
+_t−_ 1 _[←]_
+
+
+
+~~_√_~~ _α_ _t_ (1 _−α_ ¯ _t−_ 1 )
+
+
+
+_−_
+
+1 _−α_ ¯ _t_ _**z**_ _t_ +
+
+
+
+7: _**g**_ _t_ _←_ _η_ _t_ _∇_ _**z**_ _t_ _∥_ _**y**_ _−A_ ( _D_ (ˆ _**z**_ 0 )) _∥_ 2 [2] [+] _[ γ]_ _t_ _[∇]_ _**z**_ _t_ _[∥]_ _**[z]**_ [ˆ] 0 _[−E]_ [(] _[A]_ _[T]_ _[ A]_ _**[x]**_ _[∗]_ 0 [+ (] _**[I]**_ _[−A]_ _[T]_ _[ A]_ [)] _[D]_ [(ˆ] _**[z]**_ 0 [))] _[∥]_ [2] 2
+
+8: _**U**_ _,_ _**S**_ _,_ _**V**_ _←_ SVD( _**Z**_ _t_ )
+9: _λ_ _j_ _←_ _s_ [2] _j_ [(] _[s]_ _[j]_ [are the singular values of] _**[ S]**_ [)]
+
+
+
+_j_ [(] _[s]_ _[j]_ [are the singular values of] _**[ S]**_ [)]
+
+
+
+10: _c_ _k_ _←_ �� _kj_ =1 _j_ _[λ][λ]_ _[j]_ _[j]_
+
+11: _r_ _←_ arg min
+
+
+
+10: _c_ _k_ _←_
+
+
+
+_{c_ _k_ _≥_ _τ_ _}_
+
+
+
+_k_
+
+
+
+12: _**A**_ _t_ _←_ _**U**_ _r_
+13: _**B**_ _t_ _←_ _**V**_ _r_
+14: _**R**_ _t_ _←_ _**A**_ _[T]_ _t_
+
+
+
+
+_[T]_ _t_ _**[G]**_ _t_ _**[B]**_ _t_ _[T]_
+
+
+
+_t_ _t_ _t_ _t_
+
+15: _**G**_ _[′]_ _[←]_ _**[A]**_ _**[R]**_ _**[B]**_
+
+
+
+15: _**G**_ _t_ _[←]_ _**[A]**_ _t_ _**[R]**_ _t_ _**[B]**_ _t_
+
+16: _**z**_ _t−_ 1 _←_ _**z**_ _t_ _[′]_ _−_ 1 _[−]_
+
+
+
+_t_ _[′]_ _−_ 1 _[−]_ _**[g]**_ _t_ _[′]_
+
+
+
+_t−_ _t−_ 1 _t_
+
+17: **end for**
+18: **return** _D_ (ˆ _**z**_ 0 )
+
+
+
+C.4 R E S AMPLE
+
+
+Our DiffStateGrad-ReSample algorithm integrates the state-guided projected gradient into the optimization process of ReSample (Song et al., 2023a). We introduce two new hyperparameters: the
+variance retention threshold _τ_ and a period _P_ for applying our DiffStateGrad step. During each
+ReSample step, we first perform SVD on the current latent representation (or diffusion state) _**Z**_ _t_ _[′]_
+
+( _**z**_ _t_ _[′]_ [in] [image] [matrix] [form).] [Note] [that] [we] [do] [not] [perform] [SVD] [within] [the] [gradient] [descent] [loop]
+
+itself, meaning that we only perform SVD at most once per iteration of the sampling algorithm. We
+then determine the appropriate rank based on _τ_ and construct projection matrices. Then, within the
+gradient descent loop for solving _**z**_ ˆ 0 ( _**y**_ ), we approximate the gradient in the diffusion state subspace
+using our projection matrices every _P_ = 5 steps. On steps where DiffStateGrad is not applied, we
+use the standard gradient. This adaptive, periodic application of DiffStateGrad allows for a balance
+between the benefits of low-rank approximation and the potential need for full gradient information.
+The rest of the ReSample algorithm, including the stochastic resampling step, remains unchanged.
+
+
+We note that the ReSample algorithm employs a two-stage approach for its hard data consistency
+step. Initially, it performs pixel-space optimization. This step is computationally efficient and
+produces smoother, albeit potentially blurrier, results with high-level semantic information. As the
+diffusion process approaches _t_ = 0, ReSample transitions to latent-space optimization to refine
+the image with finer details. Our DiffStateGrad method is specifically integrated into this latter,
+latent-space optimization stage. By applying DiffStateGrad to the latent optimization, we aim to
+mitigate the potential introduction of artifacts and off-manifold deviations that can occur due to the
+direct manipulation of latent variables. This application of DiffStateGrad allows us to benefit from
+the computational efficiency of initial pixel-space optimization while enhancing the robustness and
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+quality of the final latent-space refinement. Importantly, DiffStateGrad is not applied during the
+pixel-space optimization phase, as this stage already tends to produce smoother results and is less
+prone to artifact introduction.
+
+
+For experiments, we use the official implementation of ReSample (Song et al., 2023a) with default
+configurations (i.e., noise, step size, etc.) for reproducing baselines.
+
+
+**Algorithm 3** DiffStateGrad-ReSample for Image Restoration Tasks
+
+
+**Require:** Measurements _**y**_, _A_ ( _·_ ), Encoder _E_ ( _·_ ), Decoder _D_ ( _·_ ), Score function _**s**_ _θ_ ( _·, t_ ), Pretrained LDM
+
+
+
+Parameters _β_ _t_, _α_ ¯ _t_, _η_, _δ_, Hyperparameter _γ_ to control _σ_ _t_ [2]
+
+
+
+Parameters _β_ _t_, _α_ ¯ _t_, _η_, _δ_, Hyperparameter _γ_ to control _σ_ _t_ [,] [Time steps to perform resample] _[C]_ [,] [Variance]
+
+retention threshold _τ_, Period _P_
+1: _**z**_ _T_ _∼N_ ( **0** _,_ _**I**_ ) _▷_ Initial noise vector
+2: **for** _t_ = _T_ _−_ 1 _, . . .,_ 0 **do**
+4:3: _**ϵϵ**_ ˆˆ _t_ 1+1 _∼N_ = _**s**_ ( **0** _θ_ ( _,_ _**Iz**_ _t_ ) +11 _, t_ + 1) ˆ _▷_ Compute the score
+5: _**z**_ 0 ( _**z**_ _t_ +1 ) = ~~_√_~~ _α_ ¯ _t_ +1 [(] _**[z]**_ _[t]_ [+1] _[ −]_ ~~_[√]_~~ [1] _[ −]_ _[α]_ [¯] _[t]_ [+1] _**[ϵ]**_ [ˆ] _[t]_ [+1] [)] _▷_ Predict _**z**_ 0 using Tweedie’s formula
+
+6: _**z**_ _t_ _[′]_ [=] ~~_[√]_~~ _[α]_ [¯] _t_ _**[z]**_ [ˆ] 0 [(] _**[z]**_ _t_ +1 [) +] ~~�~~ 1 _−_ _α_ ¯ _t_ _−_ _ηδ_ [2] _**ϵ**_ ˆ _t_ +1 + _ηδ_ _**ϵ**_ 1 _▷_ Unconditional DDIM step
+
+7: **if** _t ∈_ _C_ **then** _▷_ ReSample time step
+8: Initialize _**z**_ ˆ 0 ( _**y**_ ) with _**z**_ ˆ 0 ( _**z**_ _t_ +1 )
+9: _**U**_ _,_ _**S**_ _,_ _**V**_ _←_ SVD( _**Z**_ _t_ _[′]_ [)] _▷_ Perform SVD on current diffusion state
+
+
+
+1 ˆ
+
+_α_ ¯ _t_ +1 [(] _**[z]**_ _[t]_ [+1] _[ −]_ ~~_[√]_~~ [1] _[ −]_ _[α]_ [¯] _[t]_ [+1] _**[ϵ]**_ [ˆ] _[t]_ [+1] [)] _▷_ Predict _**z**_ 0 using Tweedie’s formula
+
+
+
+6: _**z**_ _[′]_
+
+
+
+_t_ _[′]_ [=] ~~_[√]_~~ _[α]_ [¯] _t_ _**[z]**_ [ˆ] 0 [(] _**[z]**_ _t_ +1 [) +]
+
+
+
+9: _**U**_ _,_ _**S**_ _,_ _**V**_ _←_ SVD( _**Z**_ _t_ _[′]_ [)] _▷_ Perform SVD on current diffusion state
+
+10: _λ_ _j_ _←_ _s_ [2] _j_ [(where] _[ s]_ _[j]_ [are the singular values of] _**[ S]**_ [)] _▷_ Calculate eigenvalues
+
+
+
+_j_ [(where] _[ s]_ _[j]_ [are the singular values of] _**[ S]**_ [)] _▷_ Calculate eigenvalues
+
+
+
+11: _c_ _k_ _←_
+
+
+
+�� _kj_ =1 _j_ _[λ][λ]_ _[j]_ _[j]_ _▷_ Cumulative sum of eigenvalues
+
+
+
+12: _r_ _←_ arg min _{c_ _k_ _≥_ _τ_ _}_ _▷_ Determine rank _r_ based on threshold _τ_
+
+_k_
+
+13: _**A**_ _←_ _**U**_ _r_ _▷_ Get first _r_ left singular vectors
+14: _**B**_ _←_ _**V**_ _r_ _▷_ Get first _r_ right singular vectors
+15: **for** each step in gradient descent **do**
+16: **if** step number mod _P_ = 0 **then**
+17: _**g**_ _←∇_ _**z**_ ˆ 0 ( _**y**_ ) 12 _[∥]_ _**[y]**_ _[ −A]_ [(] _[D]_ [(ˆ] _**[z]**_ [0] [(] _**[y]**_ [)))] _[∥]_ 2 [2] _▷_ Compute gradient
+
+
+
+17: _**g**_ _←∇_ _**z**_ ˆ 0 ( _**y**_ ) 12 _[∥]_ _**[y]**_ _[ −A]_ [(] _[D]_ [(ˆ] _**[z]**_ [0] [(] _**[y]**_ [)))] _[∥]_ 2 [2] _▷_ Compute gradient
+
+18: _**R**_ _←_ _**A**_ _[T]_ _**GB**_ _[T]_ _▷_ Project gradient
+19: _**G**_ _[′]_ _←_ _**ARB**_ _▷_ Reconstruct approximated gradient
+20: **else**
+21: _**g**_ _[′]_ _←∇_ _**z**_ ˆ 0 ( _**y**_ ) 12 _[∥]_ _**[y]**_ _[ −A]_ [(] _[D]_ [(ˆ] _**[z]**_ [0] [(] _**[y]**_ [)))] _[∥]_ 2 [2] _▷_ Compute gradient without modification
+
+
+
+21: _**g**_ _[′]_ _←∇_ _**z**_ ˆ 0 ( _**y**_ ) 12 _[∥]_ _**[y]**_ _[ −A]_ [(] _[D]_ [(ˆ] _**[z]**_ [0] [(] _**[y]**_ [)))] _[∥]_ 2 [2] _▷_ Compute gradient without modification
+
+22: **end if**
+23: Update _**z**_ ˆ 0 ( _**y**_ ) using gradient _**g**_ _[′]_
+
+
+
+24: **end for**
+25: _**z**_ _t_ = StochasticResample(ˆ _**z**_ 0 ( _**y**_ ) _,_ _**z**_ _t_ _[′]_ _[, γ]_ [)] _▷_ Map back to _t_
+
+26: **else**
+27: _**z**_ _t_ = _**z**_ _t_ _[′]_ _▷_ Unconditional sampling if not resampling
+
+28: **end if**
+
+29: **end for**
+30: _**x**_ 0 = _D_ ( _**z**_ 0 ) _▷_ Output reconstructed image
+31: **return** _**x**_ 0
+
+
+C.5 DPS
+
+
+Like DiffStateGrad-PSLD, our DiffStateGrad-DPS algorithm integrates the state-guided projected
+gradient into each iteration of the DPS process. The key difference lies in operating directly on
+pixel-based diffusion states rather than latent representations. After computing the standard DPS
+update _**x**_ _[′]_ _t−_ 1 [, we follow the same projection strategy:] [performing SVD on the current diffusion state]
+
+_**X**_ _t_, determining projection rank using threshold _τ_, and constructing an approximated gradient _**G**_ _[′]_ _t_
+
+that replaces the standard DPS gradient update.
+
+
+For experiments, we use the official implementation of DPS (Chung et al., 2023) with default
+configurations (i.e., noise, step size, etc.) for reproducing baselines.
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Algorithm 4** DiffStateGrad-DPS for Image Restoration Tasks
+
+
+
+**Require:** _T,_ _**y**_ _, {ζ_ _t_ _}_ _t_ _[T]_
+
+
+
+_t_ _[T]_ =1 _[,][ {][σ]_ [˜] _t_ _[}]_ _[T]_ _t_
+
+
+
+**Require:** _T,_ _**y**_ _, {ζ_ _t_ _}_ _t_ =1 _[,][ {][σ]_ [˜] _t_ _[}]_ _t_ =1 _[,]_ _**[ s]**_ _θ_ _[,]_ [variance retention threshold] _[ τ]_
+
+1: _**x**_ _T_ _∼N_ ( **0** _,_ _**I**_ )
+2: **for** _t_ = _T_ _−_ 1 **to** 0 **do**
+3: _**s**_ ˆˆ _←_ _**s**_ _θ_ ( 1 _**x**_ _t_ _, t_ )
+4: _**x**_ 0 _←_ ~~_√_~~ _α_ ¯ _t_ [(] _**[x]**_ _[t]_ [ + (1] _[ −]_ _[α]_ [¯] _[t]_ [)ˆ] _**[s]**_ [)]
+5: _**z**_ _∼N_ ( **0** _,_ _**I**_ )
+
+
+
+6: _**x**_ _[′]_ _t−_ 1 _[←]_ _√α_ _t_ (11 _−−α_ ¯ _α_ ¯ _tt−_ 1 ) _**x**_ _t_ + ~~_√_~~ 1 _α_ ¯ _−_ _t−_ _α_ ¯ 1 _t_ _β_ _t_ _**x**_ ˆ 0 + ˜ _σ_ _t_ _**z**_
+
+7: _**g**_ _t_ _←_ _ζ_ _t_ _∇_ _**x**_ _t_ _∥_ _**y**_ _−A_ (ˆ _**x**_ 0 ) _∥_ 2 [2]
+
+
+
+6: _**x**_ _[′]_
+
+
+
+~~_√_~~
+
+
+
+_t−_ 1 _[←]_
+
+
+
+_√α_ _t_ (1 _−α_ ¯ _t−_ 1 )
+
+
+
+_−_
+
+1 _−α_ ¯ _t_ _**x**_ _t_ +
+
+
+
+_t_ _t_ _**x**_ _t_ 0 2
+
+8: _**U**_ _,_ _**S**_ _,_ _**V**_ _←_ SVD( _**X**_ _t_ )
+9: _λ_ _j_ _←_ _s_ [2] _j_ [(] _[s]_ _[j]_
+
+
+
+_j_ [(] _[s]_ _[j]_ [are the singular values of] _**[ S]**_ [)]
+
+
+
+10: _c_ _k_ _←_ �� _kj_ =1 _j_ _[λ][λ]_ _[j]_ _[j]_
+
+11: _r_ _←_ arg min
+
+
+
+10: _c_ _k_ _←_
+
+
+
+_{c_ _k_ _≥_ _τ_ _}_
+
+
+
+_k_
+
+
+
+12: _**A**_ _t_ _←_ _**U**_ _r_
+13: _**B**_ _t_ _←_ _**V**_ _r_
+14: _**R**_ _t_ _←_ _**A**_ _[T]_ _t_
+
+
+
+
+_[T]_ _t_ _**[G]**_ _t_ _**[B]**_ _t_ _[T]_
+
+
+
+_t_ _t_ _t_ _t_
+
+15: _**G**_ _[′]_ _[←]_ _**[A]**_ _**[R]**_ _**[B]**_
+
+
+
+15: _**G**_ _t_ _[←]_ _**[A]**_ _t_ _**[R]**_ _t_ _**[B]**_ _t_
+
+16: _**x**_ _t−_ 1 _←_ _**x**_ _[′]_ _t−_ 1
+
+
+
+
+_[′]_ _t−_ 1 _[−]_ _**[g]**_ _t_ _[′]_
+
+
+
+_t−_ _t−_ 1 _t_
+
+17: **end for**
+18: **return** _**x**_ ˆ 0
+
+
+
+C.6 DAPS
+
+
+We improve upon DAPS by incorporating a state-guided projected gradient. We introduce a variance
+retention threshold _τ_ to determine the projection rank. For each noise level in the annealing loop,
+DAPS computes the initial estimate _**x**_ ˆ [(0)] 0 by solving the probability flow ODE using the score model
+
+_**s**_ _θ_ . This estimate represents a guess of the clean image given the current noisy sample _**x**_ _t_ _i_ . We
+then perform SVD on this estimate in image matrix form _**X**_ [ˆ] 0 [(0)] (using it as our diffusion state),
+
+determine the appropriate rank based on _τ_, and construct projection matrices. Within the Langevin
+dynamics loop, we calculate the full gradient, combining both the prior term log _p_ (ˆ _**x**_ [(] 0 _[j]_ [)] _[|]_ _**[x]**_ _[t]_ _i_ [)] [ and the]
+
+likelihood term log _p_ ( _**y**_ _|_ _**x**_ ˆ [(] 0 _[j]_ [)] [)] [.] [For each step (i.e., period] _[ P]_ [= 1] [), we project this gradient using our]
+
+pre-computed matrices and use this projected gradient for the update step. This process is repeated
+for each noise level, progressively refining our estimate of the clean image.
+
+
+For experiments, we use the official implementation of DAPS (Zhang et al., 2024) with default
+configurations (i.e., noise, step size, etc.) for reproducing baselines.
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Algorithm 5** DiffStateGrad-DAPS for Image Restoration Tasks
+
+
+**Require:** Score model _**s**_ _θ_, measurement _**y**_, noise schedule _σ_ _t_, _{t_ _i_ _}_ _i∈{_ 0 _,...,N_ _A_ _}_, variance retention threshold _τ_
+
+
+
+1: Sample _**x**_ _T_ _∼N_ ( **0** _, σ_ _T_ [2] _**[I]**_ [)]
+2: **for** _i_ = _N_ _A_ _, N_ _A_ _−_ 1 _, . . .,_ 1 **do**
+3: Compute _**x**_ ˆ [(0)] 0 = _**x**_ ˆ 0 ( _**x**_ _t_ _i_ )
+
+
+
+3: Compute _**x**_ ˆ 0 = _**x**_ ˆ 0 ( _**x**_ _t_ _i_ ) by solving the probability flow ODE in Eq. (39) with _**s**_ _θ_
+
+4: _**U**_ _,_ _**S**_ _,_ _**V**_ _←_ SVD( _**X**_ [ˆ] 0 [(0)] [)] _▷_
+
+
+
+4: _**U**_ _,_ _**S**_ _,_ _**V**_ _←_ SVD( _**X**_ 0 [)] _▷_ Perform SVD on initial estimate
+
+5: _λ_ _j_ _←_ _s_ [2] _j_ [(where] _[ s]_ _[j]_ [are the singular values of] _**[ S]**_ [)] _▷_ Calculate eigenvalues
+
+
+
+_j_ [(where] _[ s]_ _[j]_ [are the singular values of] _**[ S]**_ [)] _▷_ Calculate eigenvalues
+
+
+
+6: _c_ _k_ _←_
+
+
+
+�� _kj_ =1 _j_ _[λ][λ]_ _[j]_ _[j]_ _▷_ Cumulative sum of eigenvalues
+
+
+
+7: _r_ _←_ arg min _{c_ _k_ _≥_ _τ_ _}_ _▷_ Determine rank _r_ based on threshold _τ_
+
+_k_
+
+
+
+8: _**A**_ _←_ _**U**_ _r_ _▷_ Get first _r_ left singular vectors
+9: _**B**_ _←_ _**V**_ _r_ _▷_ Get first _r_ right singular vectors
+10: **for** _j_ = 0 _, . . ., N_ _−_ 1 **do**
+11: _**g**_ _←∇_ _**x**_ ˆ 0 log _p_ (ˆ _**x**_ [(] 0 _[j]_ [)] _[|]_ _**[x]**_ _[t]_ _i_ [) +] _[ ∇]_ _**[x]**_ [ˆ] 0 [log] _[ p]_ [(] _**[y]**_ _[|]_ _**[x]**_ [ˆ] 0 [(] _[j]_ [)] [)] _▷_ Compute gradient
+
+
+
+11: _**g**_ _←∇_ _**x**_ ˆ 0 log _p_ (ˆ _**x**_ [(] 0 _[j]_ [)] _[|]_ _**[x]**_ _[t]_ _i_ [) +] _[ ∇]_ _**[x]**_ [ˆ] 0 [log] _[ p]_ [(] _**[y]**_ _[|]_ _**[x]**_ [ˆ] 0 [(] _[j]_ [)] [)] _▷_ Compute gradient
+
+12: _**R**_ _←_ _**A**_ _[T]_ _**GB**_ _[T]_ _▷_ Project gradient
+13: _**G**_ _[′]_ _←_ _**ARB**_ _▷_ Reconstruct approximated gradient
+14: _**x**_ ˆ [(] _[j]_ [+1)] _←_ _**x**_ ˆ [(] _[j]_ [)] + _[′]_ + 2 _**ϵ**_ _**ϵ**_ _∼N_ **0** _**I**_
+
+
+
+
+[(] 0 _[j]_ [+1)] _←_ _**x**_ ˆ [(] 0 _[j]_ [)]
+
+
+
+14: _**x**_ ˆ 0 _←_ _**x**_ ˆ 0 + _η_ _t_ _**g**_ _[′]_ + ~~_[√]_~~ 2 _η_ _t_ _**ϵ**_ _j_, _**ϵ**_ _j_ _∼N_ ( **0** _,_ _**I**_ )
+
+15: **end for**
+16: Sample _**x**_ _t_ _i−_ 1 _∼N_ (ˆ _**x**_ [(] 0 _[N]_ [)] _, σ_ _t_ [2] _i−_ 1 _**[I]**_ [)]
+
+
+
+0 _, σ_ _t_ [2]
+
+
+
+16: Sample _**x**_ _t_ _i−_ 1 _∼N_ (ˆ _**x**_ 0 _, σ_ _t_ _i−_ 1 _**[I]**_ [)]
+
+17: **end for**
+
+18: **return** _**x**_ 0
+
+
+
+C.7 DDNM
+
+
+We report numbers from DAPS (Zhang et al., 2024), which conducts experiments under identical
+settings to ours.
+
+
+C.8 DDRM
+
+
+We report numbers from DAPS (Zhang et al., 2024), which conducts experiments under identical
+settings to ours.
+
+
+C.9 MCG
+
+
+We report numbers from DPS (Chung et al., 2023), which conducts experiments under identical
+settings to ours.
+
+
+C.10 MPGD-AE
+
+
+For experiments, we use the official implementation of MPGD-AE (He et al., 2024). For accurate
+comparison, we use 1000 DDIM steps and the guidance weight parameter of 0.5 (which we find
+through fine-tuning).
+
+
+D P ROOFS
+
+
+**Proposition 1.** _Let_ _M_ _be a smooth_ _m_ _-dimensional submanifold of a_ _d_ _-dimensional Euclidean space_
+R _[d]_ _, where_ _m < d_ _._ _Assume that for each state_ _**z**_ _t_ _∈M_ _, the tangent space_ _T_ _**z**_ _t_ _M_ _is well-defined, and_
+_the projection operator_ _P_ _S_ _**z**_ _t_ _onto an approximate subspace_ _S_ _**z**_ _t_ _closely approximates the projection_
+_onto T_ _**z**_ _t_ _M._ _For the state_ _**z**_ _t_ _∈M and measurement gradient_ _**g**_ _t_ _∈_ R _[d]_ _, consider two update rules:_
+
+
+
+_**z**_ _t−_ 1 = _**z**_ _t_ _−_ _η_ _**g**_ _t_ _(standard update),_
+
+
+
+(7)
+_t_ _[′]_ _−_ 1 [=] _**[ z]**_ _[t]_ _[−]_ _[η][P]_ _[S]_ _**z**_ _t_ [(] _**[g]**_ _[t]_ [)] _(projected update),_
+
+
+
+_**z**_ _[′]_
+
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+_where_ _η_ _>_ 0 _is a small step size._ _Then, for sufficiently small_ _η_ _, the projected update_ _**z**_ _t_ _[′]_ _−_ 1 _[stays closer]_
+
+_to the manifold M than the standard update_ _**z**_ _t−_ 1 _._ _That is,_
+
+
+_dist_ ( _**z**_ _t_ _[′]_ _−_ 1 _[,][ M]_ [)] _[ <][ dist]_ [(] _**[z]**_ _[t][−]_ [1] _[,][ M]_ [)] _[.]_ (8)
+
+
+_Proof._ Let _**z**_ _t_ _∈M_ and _**g**_ _t_ _∈_ R _[d]_ . Decompose the gradient _**g**_ _t_ into components tangent and normal
+to _M_ at _**z**_ _t_ :
+
+
+
+_**g**_ _t_ = _**g**_ _t_ _[∥]_
+
+
+
+_t_ _[,]_
+
+
+
+_t_ [+] _**[ g]**_ _t_ _[⊥]_
+
+
+
+where _**g**_ _t_ _[∥]_
+
+
+
+_t_ _[∈]_ _[N]_ _**[z]**_ _t_ _[M]_ [, the normal space at] _**[ z]**_ _[t]_ [.]
+
+
+
+_t_ _[∈]_ _[T]_ _**[z]**_ _t_ _[M]_ [ and] _**[ g]**_ _t_ _[⊥]_
+
+
+
+We have two projection operators:
+
+
+    - _P_ _T_ _**z**_ _t_ _M_ : the exact orthogonal projection onto the tangent space _T_ _**z**_ _t_ _M_ .
+
+
+    - _P_ _S_ _**z**_ _t_ : an approximate projection operator onto a subspace _S_ _**z**_ _t_ that closely approximates
+_T_ _**z**_ _t_ _M_ .
+
+
+Assuming that _P_ _S_ _**z**_ _t_ approximates _P_ _T_ _**z**_ _t_ _M_, we have:
+
+
+_P_ _S_ _**z**_ _t_ ( _**g**_ _t_ ) = _**g**_ _t_ _[∥]_ [+] _**[ ϵ]**_ _[,]_
+
+
+
+where _**ϵ**_ = _P_ _S_ _**z**_ _t_ ( _**g**_ _t_ ) _−_ _**g**_ _t_ _[∥]_ [is the approximation error, which is small.]
+
+
+
+The standard update is:
+
+
+The projected update is:
+
+
+
+_**z**_ _t−_ 1 = _**z**_ _t_ _−_ _η_ _**g**_ _t_ = _**z**_ _t_ _−_ _η_ ( _**g**_ _t_ _[∥]_
+
+
+
+_t_ [)] _[.]_
+
+
+
+_t_ [+] _**[ g]**_ _t_ _[⊥]_
+
+
+
+_t_ _[′]_ _−_ 1 [=] _**[ z]**_ _[t]_ _[−]_ _[η][P]_ _[S]_ _**z**_ _t_ [(] _**[g]**_ _[t]_ [) =] _**[ z]**_ _[t]_ _[−]_ _[η]_ [(] _**[g]**_ _t_ _[∥]_
+
+
+
+_**z**_ _[′]_
+
+
+
+_t_ [+] _**[ ϵ]**_ [)] _[.]_
+
+
+
+Let _π_ ( _**z**_ ) denote the orthogonal projection of _**z**_ onto _M_ . For points close to _**z**_ _t_, we can approximate
+_π_ ( _**z**_ ) using the tangent space projection, which comes from the first-order Taylor expansion of _M_ at
+
+_**z**_ _t_ :
+
+
+_π_ ( _**z**_ ) _≈_ _**z**_ _t_ + _P_ _T_ _**z**_ _t_ _M_ ( _**z**_ _−_ _**z**_ _t_ ) _._
+
+
+
+Here, the higher-order terms for _π_ ( _**z**_ _t−_ 1 ) are of order _O_ ( _∥_ _**z**_ _t−_ 1 _−_ _**z**_ _t_ _∥_ [2] ) = _O_ (( _η∥_ _**g**_ _t_ _∥_ ) [2] ) = _O_ ( _η_ [2] ) .
+Similarly, the higher-order terms for _π_ ( _**z**_ _t_ _[′]_ _−_ 1 [)] [ are of order] _[ O]_ [(] _[∥]_ _**[z]**_ _t_ _[′]_ _−_ 1 _[−]_ _**[z]**_ _[t]_ _[∥]_ [2] [) =] _[ O]_ [((] _[η][∥P]_ _[S]_ _**z**_ [(] _**[g]**_ _[t]_ [)] _[∥]_ [)] [2] [) =]
+
+
+
+Similarly, the higher-order terms for _π_ ( _**z**_ _t_ _[′]_ _−_ 1 [)] [ are of order] _[ O]_ [(] _[∥]_ _**[z]**_ _t_ _[′]_ _−_ 1 _[−]_ _**[z]**_ _[t]_ _[∥]_ [2] [) =] _[ O]_ [((] _[η][∥P]_ _[S]_ _**z**_ _t_ [(] _**[g]**_ _[t]_ [)] _[∥]_ [)] [2] [) =]
+
+_O_ ( _η_ [2] ). We will address these terms at the end of the proof.
+
+
+
+_t_ _[′]_ _−_ 1 [)] [ are of order] _[ O]_ [(] _[∥]_ _**[z]**_ _t_ _[′]_
+
+
+
+First, compute the distance from _**z**_ _t−_ 1 to _M_ :
+
+
+dist( _**z**_ _t−_ 1 _, M_ ) = _∥_ _**z**_ _t−_ 1 _−_ _π_ ( _**z**_ _t−_ 1 ) _∥_
+
+
+
+����
+
+
+
+_≈_
+
+
+=
+
+
+=
+
+
+
+_∥_
+_**z**_ _t_ _−_ _η_ ( _**g**_ _t_ [+] _**[ g]**_ _t_ _[⊥]_ [)] _[ −]_
+���
+
+
+
+�� _−η_ _**g**_ _t⊥_ [+] _[ η][P]_ _[T]_ _**z**_ _t_ _[M]_ [(] _**[g]**_ _t_ _[⊥]_
+
+
+
+� _**z**_ _t_ + _P_ _T_ _**z**_ _t_ _M_ ( _−η_ ( _**g**_ _t_ _[∥]_
+
+
+
+_t_ [)]
+
+
+
+��
+
+
+
+_t_ [+] _**[ g]**_ _t_ _[⊥]_
+
+
+
+_t_ [))]
+
+
+
+_−η_ ( _**g**_ _t∥_ [+] _**[ g]**_ _t_ _[⊥]_
+���
+
+
+
+_t_ _[⊥]_ [) +] _[ η][P]_ _[T]_ _**z**_ _t_ _[M]_ [(] _**[g]**_ _t_ _[∥]_
+
+
+
+_t_ [+] _**[ g]**_ _t_ _[⊥]_
+
+
+
+���
+
+
+
+_t_ [)]
+
+
+
+= _η_
+
+
+
+_⊥_
+�� _**g**_ _t_ _[−P]_ _[T]_ _**z**_ _t_ _[M]_ [(] _**[g]**_ _t_ _[⊥]_
+
+
+
+_t_ [)]
+
+
+
+_._
+��
+
+
+
+Since _**g**_ _t_ _[⊥]_
+
+
+
+_t_ [) =] **[ 0]** [, we have:]
+
+
+
+_t_ _[⊥]_ _[∈]_ _[N]_ _**[z]**_ _t_ _[M]_ [ and] _[ P]_ _[T]_ _**z**_ _t_ _[M]_ [(] _**[g]**_ _t_ _[⊥]_
+
+
+
+dist( _**z**_ _t−_ 1 _, M_ ) = _η_
+
+
+24
+
+
+
+_⊥_
+�� _**g**_ _t_ �� _._ (9)
+
+
+Published as a conference paper at ICLR 2025
+
+
+Now, compute the distance from _**z**_ _t_ _[′]_ _−_ 1 [to] _[ M]_ [:]
+
+
+
+��
+
+
+
+dist( _**z**_ _t_ _[′]_ _−_ 1 _[,][ M]_ [) =]
+
+
+_≈_
+
+
+=
+
+
+=
+
+
+
+_′_
+�� _**z**_ _t−_ 1 _[−]_ _[π]_ [(] _**[z]**_ _t_ _[′]_
+
+
+
+�� _−η_ _**ϵ**_ + _ηP_ _T_ _**z**_ _t_ _M_ ( _**ϵ**_ )��
+
+
+
+_t_ _[′]_ _−_ 1 [)]
+
+
+
+_∥_
+_**z**_ _t_ _−_ _η_ ( _**g**_ _t_ [+] _**[ ϵ]**_ [)] _[ −]_
+���
+
+
+
+� _**z**_ _t_ + _P_ _T_ _**z**_ _t_ _M_ ( _−η_ ( _**g**_ _t_ _[∥]_
+
+
+
+����
+
+
+
+_t_ [+] _**[ ϵ]**_ [))]
+
+
+
+��� _−η_ ( _**g**_ _t∥_ [+] _**[ ϵ]**_ [) +] _[ η][P]_ _[T]_ _**z**_ _t_ _[M]_ [(] _**[g]**_ _t_ _[∥]_
+
+
+
+���
+
+
+
+_t_ [+] _**[ ϵ]**_ [)]
+
+
+
+= _η_ �� _**ϵ**_ _−P_ _T_ _**z**_ _t_ _M_ ( _**ϵ**_ )��
+
+= _η_ ��( _I_ _−P_ _T_ _**z**_ _t_ _M_ ) _**ϵ**_ �� _._
+
+
+
+_⊥_
+�� _**ϵ**_ �� _._ (10)
+
+
+
+Since
+
+
+
+�� _**ϵ**_ _⊥_ �� = ��( _I_ _−P_ _T_ _**z**_ _t_ _M_ ) _**ϵ**_ ��, we have:
+
+
+dist( _**z**_ _t_ _[′]_ _−_ 1 _[,][ M]_ [) =] _[ η]_
+
+
+
+for some small constant _c_ _′_ _>_ 0.
+��
+
+
+
+Because _**ϵ**_ is small, we can bound
+
+
+Therefore,
+
+
+
+_⊥_ _′_ _⊥_
+�� _**ϵ**_ �� _≤_ _c_ �� _**g**_ _t_
+
+
+
+dist( _**z**_ _t_ _[′]_ _−_ 1 _[,][ M]_ [)] _[ ≤]_ _[c]_ _[′]_ _[η]_
+
+
+
+_⊥_
+�� _**g**_ _t_ �� _._
+
+
+
+Comparing the distances, we have:
+
+
+dist( _**z**_ _t−_ 1 _, M_ ) _−_ dist( _**z**_ _t_ _[′]_ _−_ 1 _[,][ M]_ [)] _[ ≥]_ _[η]_
+
+
+
+_⊥_
+�� _**g**_ _t_
+
+
+
+��
+
+
+
+�� _−_ _c_ _′_ _η_ �� _**g**_ _t⊥_
+
+
+
+_⊥_
+
+= (1 _−_ _c_ _[′]_ ) _η_ �� _**g**_ _t_
+
+
+
+��
+
+
+
+_⊥_
+�� _**g**_ _t_
+
+
+
+= _cη_
+
+
+
+�� _,_
+
+
+
+where _c_ = 1 _−_ _c_ _[′]_ _>_ 0.
+
+
+Including higher-order terms, we can write:
+
+
+
+_⊥_
+�� _**g**_ _t_
+
+
+
+dist( _**z**_ _t_ _[′]_ _−_ 1 _[,][ M]_ [)] _[ ≤]_ [dist][(] _**[z]**_ _[t][−]_ [1] _[,][ M]_ [)] _[ −]_ _[cη]_
+
+
+
+2
+�� + _O_ ( _η_ ) _._ (11)
+
+
+
+Therefore, for sufficiently small _η_, the linear term dominates the higher-order terms, meaning that the
+projected update _**z**_ _t_ _[′]_ _−_ 1 [stays closer to the manifold] _[ M]_ [ than the standard update] _**[ z]**_ _[t][−]_ [1] [:]
+
+
+
+dist( _**z**_ _t_ _[′]_ _−_ 1 _[,][ M]_ [)] _[ <]_ [ dist][(] _**[z]**_ _[t][−]_ [1] _[,][ M]_ [)] _[.]_
+
+
+
+
+                         
+
+E MRI E XPERIMENTS
+
+
+To demonstrate the applicability of DiffStateGrad beyond natural images and the discussed diffusionbased inverse problems, we conduct an additional experiment on Magnetic Resonance Imaging (MRI);
+this represents an inverse problem where undersampled measurements are observed in the frequency
+domain, and the task is to reconstruct high-quality MRI in the image space. We utilize the Compressed
+Sensing Generative Model (Jalal et al., 2021), which employs Langevin dynamics for MRI reconstruction (available at [https://github.com/utcsilab/csgm-mri-langevin](https://github.com/utcsilab/csgm-mri-langevin) ). This method,
+which we refer to as CSGM-Langevin, is built upon prior works (Song & Ermon, 2020; 2019).
+
+
+We incorporate our proposed DiffStateGrad into the measurement gradient guidance. Specifically,
+given the complex nature of MRI data, we apply DiffStateGrad to the magnitude of the complexvalued data while preserving the phase information. This framework uses _**x**_ _t_ for both measurement
+gradient computation and incorporation. The unconditional diffusion model was trained on T2weighted brain datasets from the NYU fastMRI dataset (Zbontar et al., 2018; Knoll et al., 2020), and
+the reported results were averaged over 30 test examples (reporting avg (std)). The measurement
+operators give samples vertically equispaced in _k_ -space at an undersampling rate of _R_ = 4.
+
+
+While the default optimized measurement gradient step size from (Jalal et al., 2021) is 5 _._ 0, the results
+confirm that DiffStateGrad enhances the robustness of CSGM-Langevin when the step size deviates
+
+
+25
+
+
+Published as a conference paper at ICLR 2025
+
+
+(a) PSNR. (b) SSIM. (c) LPIPS.
+
+
+Figure 17: **Robustness** **of** **DiffStateGrad** **to** **MG** **step** **size** **in** **MRI** . Comparing CSGMLangevin (Jalal et al., 2021) with DiffStateGrad-CSGM-Langevin on 30 examples from the test set
+of the T2-weighted brain fastMRI dataset (Zbontar et al., 2018; Knoll et al., 2020). The measurement
+operator gives vertically and equispaced samples in the _k_ -space with the undersampling rate of
+_R_ = 4.
+
+
+from this optimal value. For example, CSGM-Langevin’s performance is significantly reduced when
+the measurement gradient step size increases to 7 _._ 5 or 10, while DiffStateGrad’s performance decline
+is less. This suggests that DiffStateGrad can be a practical tool to reduce the risk of drastic failure
+in real-world applications. Finally, given the small sample size and the preliminary nature of this
+analysis, we leave extensive analysis for future work.
+
+
+E.1 NYU FAST MRI DATASET
+
+
+The data used in the above experiment was obtained from the NYU fastMRI Initiative database
+( fastmri.med.nyu.edu ) (Zbontar et al., 2018; Knoll et al., 2020). We note that NYU fastMRI
+investigators provided data but did not participate in the analysis or writing of this report. See their
+website for more information on the primary goal of fastMRI to advance machine learning research
+for the reconstruction of medical images.
+
+
+26
+
+

@@ -1,0 +1,2712 @@
+Under review as a conference paper at ICLR 2024
+
+# - M ISS D IFF : T RAINING D IFFUSION M ODELS ON T ABU LAR D ATA WITH M ISSING V ALUES
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+The diffusion model has shown remarkable performance in modeling data distributions and synthesizing data. However, the vanilla diffusion model requires
+complete or fully observed training data. Incomplete data is a common issue in
+various real-world applications, including healthcare and finance, particularly when
+dealing with tabular datasets. This work considers learning from data with missing
+values and generating synthetic complete data, beyond missing value imputations.
+The main challenge for this setting is that two-stage inference frameworks, the
+“impute-then-generate” pipeline or the “generate-then-impute” pipeline, are either
+
+biased or computationally expensive. To address this challenge, we present a
+unified and principled diffusion-based framework. Our method models the score of
+complete data distribution by denoising score matching on data with missing values.
+We prove that the proposed method can recover the score of the complete data
+distribution, and the proposed training objective serves as an upper bound for the
+negative likelihood of observed data. In the presence of incomplete training data,
+the proposed method can be used for synthetic data generation, as well as missing
+value imputations based on the learned generative model. Extensive experiments
+on imputation tasks together with generation tasks demonstrate that our proposed
+framework outperforms existing state-of-the-art approaches on multiple tabular
+datasets.
+
+
+1 I NTRODUCTION
+
+
+Diffusion models have emerged as an effective tool for modeling the data distribution and synthesize
+various types of data, such as images (Ho et al., 2020; Song et al., 2021b; Dhariwal & Nichol, 2021;
+Rombach et al., 2021), videos (Ho et al., 2022), point clouds (Luo & Hu, 2021), and tabular data (Kim
+et al., 2023; Kotelnikov et al., 2022). These machine learning models typically rely on high-quality
+training data, which are usually expected to be free of missing values. In reality, it is often challenging
+to obtain complete data, particularly in healthcare, finance, recommendation systems, and social
+networks, due to privacy concerns, high cost or sampling difficulties, and the skewed distribution of
+user-generated content. For example, the respiratory rate of a patient may not have been measured,
+either because it was deemed unnecessary or was accidentally not recorded (Yoon et al., 2017; Alaa
+et al., 2016; Yoon et al., 2018a). Additionally, some information may be difficult or even dangerous
+to acquire, such as information obtained through a biopsy, which may not have been gathered for
+those reasons (Yoon et al., 2018b).
+
+
+Moreover, deep generative models, particularly diffusion models, can be used to augment training
+data and enhance the performance of image classification tasks (Azizi et al., 2023; You et al., 2023)
+and adversarial robustness (Gowal et al., 2021; Sehwag et al., 2022; Ouyang et al., 2022). Following
+this idea, we can achieve better performance for downstream tasks by utilizing generative model
+learning on incomplete data for synthetic data generation. Therefore, in this work, we focus on
+learning a generative model from training data containing missing values and synthesize _new complete_
+_data_, not just imputing the missing value.
+
+
+Numerous studies have been proposed to deal with missing values in the training data. Some of
+them can be used to generate new complete samples. We divide these works into two branches. The
+first line of work follows the “impute-then-generate” framework, i.e., they first complete the data
+and then learn a generative model on imputed data. Some approaches involve deleting instances or
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+features with missing data or replacing missing values with the mean of observed values for that
+feature. Other methods employ machine learning approaches (van Buuren & Groothuis-Oudshoorn,
+2011; Bertsimas et al., 2017) or deep generative models for imputation tasks (Yoon et al., 2018a;
+Biessmann et al., 2019; Wang et al., 2020; Ipsen et al., 2022; Muzellec et al., 2020). It has been shown
+that imputation may reduce the diversity of the training data and may lead to biased performance in
+downstream tasks (Bertsimas et al., 2021; Ipsen et al., 2022).
+
+
+Another line of work follows the “generate-then-impute” framework, i.e., they first learn the generative
+model directly on the data with missing values and generate synthetic samples that also have missing
+values, and then impute them. Some approaches use the variational lower bound on observed data to
+train a VAE-based model (Ipsen et al., 2021; Nazabal et al., 2018; Ma et al., 2020; Mattei & Frellsen, ´
+2019; Valera et al., 2017). Other methods use adversarial training by optimizing a min-max objective
+to train a GAN-based model (Yoon et al., 2018a; Li et al., 2019; Li & Marlin, 2020). All of these
+works except Ipsen et al. (2021) require further assumptions on missing mechanisms.
+
+
+Most importantly, all of the works except Li et al. (2019); Li & Marlin (2020) need two-stage inference
+for synthesizing new complete samples, while Li et al. (2019); Li & Marlin (2020) require training
+additional networks and thereby increase the computational costs [1] . In this work, we propose a unified
+framework, which we call _MissDiff_, for both imputation and synthetic complete data generation.
+Specifically, _MissDiff_ can perform imputation tasks together with generation tasks without two-stage
+inference or training additional neural networks. _MissDiff_ models the score (gradient log density) of
+complete data distribution by denoising score matching on data with missing values. We present the
+theoretical justification of _MissDiff_ on recovering the oracle score function of the complete data and
+also upper bounding the negative likelihood of the observed data under mild assumptions.
+
+
+We primarily utilize _tabular_ data for the numerical experiments, as tabular data is a commonly
+encountered data type and frequently contains missing values in various applications Yoon et al.
+(2017); Alaa et al. (2016). Moreover, by considering tabular data as an example, we simultaneously
+study the missing value scenarios in categorical and continuous variables, which are both contained
+in tabular type data.
+
+
+To verify the effectiveness of _MissDiff_, we conduct a suite of numerical experiments under various
+missing mechanisms. For both imputation tasks and generation tasks, _MissDiff_ outperforms existing
+state-of-the-art methods in most settings by a considerable margin.
+
+
+Our contributions can be summarized as follows.
+
+
+   - We propose a unified framework, which we call _MissDiff_, for imputation and synthetic
+complete samples generation by learning from data with missing values.
+
+
+   - We provide the theoretical justifications of _MissDiff_ on recovering the oracle score function of
+the complete data and upper bounding the negative likelihood of the observed data under mild
+assumptions.
+
+
+   - _MissDiff_ outperforms existing state-of-the-art methods in most settings on both imputation
+tasks and generation tasks on multiple real tabular datasets under different missing mechanisms.
+
+
+The rest of the paper is organized as follows. Section 2 reviews the setup of the missing data
+mechanism and the score-based generative model. Section 3 introduces the proposed method and
+theoretically characterizes the effectiveness of the proposed method. Numerical results are given in
+Section 4. We conclude the paper in Section 5. All proofs and additional numerical experiments are
+deferred to the appendix.
+
+
+1.1 R ELATED W ORK
+
+
+**Learning** **from** **data** **with** **missing** **value:** Numerous studies have been proposed to deal with
+missing values in the training data. Variational Autoencoder (VAE) based models (Ipsen et al., 2021;
+Nazabal et al., 2018; Ma et al., 2020; Mattei & Frellsen, 2019; Valera et al., 2017; Ipsen et al., 2022) ´
+maximize the evidence low bound of the observed data, while Generative Adversarial Network (GAN)
+based models (Yoon et al., 2018a; Li et al., 2019; Li & Marlin, 2020) employ adversarial training
+
+
+1 More details can be found in Section 1.1.
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+for both the generative and discriminative models. Recently, Tashiro et al. (2021) proposes the
+conditional score-based generative model for time series imputation and Zheng & Charoenphakdee
+(2022) adopts the conditional score-based diffusion model proposed in Tashiro et al. (2021) for
+imputing tabular data. However, all of the above works mainly focus on imputation tasks. They
+either need two-stage inference, such as learning a generative model on imputed data or imputing
+the generated data containing missing values, or require training additional networks [2] . For example,
+Li et al. (2019) trains two generator-discriminator pairs for the masks and data respectively, which
+increases the computational cost, and Li & Marlin (2020) adopts Partial Bidirectional GAN, which
+requires an encoding and decoding network for the generator. Moreover, Nazabal ´ et al. (2018);
+Ma et al. (2020) require training a different VAE independently to each data dimension. _MissDiff_
+is a unified framework for imputation and generation tasks without two-stage inference or training
+additional networks.
+
+
+**Generative** **model** **for** **tabular** **data:** Tabular data, as mixed-type data that typically contains
+both categorical and continuous variables, has attracted significant attention in the field of machine
+learning. The presence of mixed variable types and class imbalance for discrete variables make it a
+challenging task to model tabular data. Recently, several deep learning models have been proposed
+for tabular data generation (Xu et al., 2019; Choi et al., 2017; Srivastava et al., 2017; Park et al., 2018;
+Kim et al., 2021; Finlay et al., 2020; Kim et al., 2023; Kotelnikov et al., 2022). Among these methods,
+(Kotelnikov et al., 2022) employs Gaussian transitions for continuous variables and multinomial
+transitions for discrete variables, while (Kim et al., 2023) proposes a self-paced learning technique
+and a fine-tuning strategy for score-based models and achieves state-of-the-art performance in tabular
+data generation. Moreover, the discrete Score Matching methods proposed in Meng et al. (2022) and
+Sun et al. (2023) can also be employed to handle discrete variables in tabular data. However, all of
+the methods mentioned above did not take missing values in the training data into consideration.
+
+
+2 P ROBLEM S ETUP AND P RELIMINARIES
+
+
+2.1 T RAINING WITH M ISSING D ATA
+
+
+We aim to learn a diffusion-based generative model from training data that may contain a certain
+proportion of missing values. Following the settings in Little & Rubin (1988); Li et al. (2019); Ipsen
+et al. (2022), we denote the underlying complete _d_ -dimensional data as **x** = ( _x_ 1 _, . . ., x_ _d_ ) _∈X_ and
+assume it is sampled from the unknown true data-generating distribution _p_ 0 ( **x** ) . Here, each variable
+_x_ _i_, _i_ = 1 _, . . ., d_, can be either categorical or continuous. For each data point **x**, suppose there is a
+binary mask **m** = ( _m_ 1 _, . . ., m_ _d_ ) _∈{_ 0 _,_ 1 _}_ _[d]_ which indicates the missing entry for the current sample,
+i.e.,
+
+
+
+_m_ _i_ =
+
+
+
+1 if _x_ _i_ is observed,
+�0 if _x_ _i_ is missing.
+
+
+
+Then, the observed (incomplete) data **x** [obs] = **x** _⊙_ **m** + na _⊙_ ( **1** _−_ **m** ), where na indicates the missing
+value, _⊙_ denotes element-wise multiplication, and **1** is the all-one vector.
+
+
+_iid_
+
+Suppose we have _n_ complete (unobservable) data points **x** 1 _, . . .,_ **x** _n_ _∼_ _p_ 0 ( **x** ) and simultaneously _n_
+
+corresponding masks **m** 1 _, . . .,_ **m** _n_ generated from a specific missing data mechanism detailed later.
+Then, the observed data samples are denoted as _S_ [obs] = _{_ **x** [obs] _i_ _[}]_ _i_ _[n]_ =1 [.] [The missing mechanisms can be]
+
+
+
+Suppose we have _n_ complete (unobservable) data points **x** 1 _, . . .,_ **x** _n_
+
+
+
+
+[obs] _i_ _[}]_ _i_ _[n]_
+
+
+
+Then, the observed data samples are denoted as _S_ = _{_ **x** _i_ _[}]_ _i_ _[n]_ =1 [.] [The missing mechanisms can be]
+
+categorized based on the relationships between the mask **m** and the complete data **x** (Little & Rubin,
+1988) as follows,
+
+
+
+
+   - Missing Completely At Random (MCAR): mask **m** is independent from complete data **x** .
+
+   - Missing At Random (MAR): mask **m** only depends on the observed value **x** [obs] .
+
+   - Not Missing At Random (NMAR): **m** depends on the observed value **x** [obs] and missing value.
+
+
+Compared with previous work which typically develops their algorithms and theoretical foundations
+under the M(C)AR assumption Li et al. (2019); Ipsen et al. (2022); Yoon et al. (2018a); Li & Marlin
+
+
+2 Additional network means the extra network needed compares with the same model dealing with complete
+data.
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(2020); Mattei & Frellsen (2019), our method and theoretical guarantees aim to provide a general
+framework for learning on incomplete data and generate complete data. By modeling the score of
+the complete data distribution from the observed data, we only require mild assumptions of missing
+mechanisms for recovering the oracle score (we refer to Theorem 3.2). In the following, we provide a
+brief introduction to the score-based generative model.
+
+
+2.2 S CORE -B ASED G ENERATIVE M ODEL
+
+
+In this work, we adopt the diffusion model [3] as the prototype for developing our proposed method.
+We propose to train the model with missing values directly without the need for prior imputation. We
+first briefly review the key components of score-based generative models (Ho et al., 2020; Song et al.,
+2021b).
+
+
+Score-based generative models are a class of generative models that learn the score function, which is
+the gradient of the log density of the data distribution. These models have gained attention due to
+their flexibility and effectiveness in capturing complex data distributions. Following the notation in
+Song et al. (2021b), the score-based generative models are based on a forward stochastic differential
+equation (SDE), **x** ( _t_ ) with _t ∈_ [0 _, T_ ], defined as (which corresponds to Eq (5) in Song et al. (2021b))
+
+
+d **x** ( _t_ ) = **f** ( **x** ( _t_ ) _, t_ )d _t_ + _g_ ( _t_ )d **w** _,_ (1)
+
+where **w** is the standard Wiener process (Brownian motion), **f** ( _·, t_ ) : R _[d]_ _→_ R _[d]_ is a vector-valued
+function called the drift coefficient of **x** ( _t_ ), and _g_ ( _·_ ) : R _→_ R is a scalar function known as the
+diffusion coefficient of **x** ( _t_ ).
+
+
+The solution of a stochastic differential equation is a continuous trajectory of random variables
+_{_ **x** ( _t_ ) _}_ _t∈_ [0 _,T_ ] . Let _p_ ( **x** ) denote the path measure for the trajectory **x** on [0 _, T_ ], _p_ _t_ ( **x** ) denote the
+marginal probability density function of **x** ( _t_ ), and _p_ ( **x** ( _t_ ) _|_ **x** ( _s_ )) denote the conditional probability
+density of **x** ( _t_ ) conditioned on **x** ( _s_ ), where _s_ _<_ _t_ is a previous time point. When constructing the
+SDE, we let _p_ 0 ( **x** ) be the true data distribution, and after perturbing the data according to the SDE,
+the data distribution becomes _p_ _T_ ( **x** ) which is close to a tractable noise distribution, usually set as the
+standard Gaussian distribution.
+
+
+The data generation process is performed via the reverse SDE, i.e., first sampling data **x** _T_ from
+_p_ _T_ ( **x** ) and then generate **x** 0 through the reverse of (1) . For any SDE in (1), the corresponding
+backward/reverse process is as follows (we refer Anderson (1982) for detailed explanation):
+
+
+
+d **x** ( _t_ ) =
+
+
+
+� **f** ( **x** ( _t_ ) _, t_ ) _−_ _g_ ( _t_ ) [2] _∇_ **x** log _p_ _t_ ( **x** )� d _t_ + _g_ ( _t_ )d **w** _,_ (2)
+
+
+
+where **w** is a standard Wiener process when time flows backwards from _T_ to 0, and d _t_ is an
+infinitesimal negative time step.
+
+
+We can generate new data by running backward the reverse-time SDE (2) when the score of each
+marginal distribution, _∇_ **x** log _p_ _t_ ( **x** ) is known. Score Matching (Hyvarinen, 2005; Vincent, 2011; ¨
+Song et al., 2019) can be used for training a score-based model **s** _**θ**_ ( **x** ( _t_ ) _, t_ ) to estimate the score:
+
+
+
+2
+��� **s** _**θ**_ ( **x** ( _t_ ) _, t_ ) _−∇_ **x** ( _t_ ) log _p_ ( **x** ( _t_ ) _|_ **x** (0))�� 2
+
+
+
+_,_ (3)
+��
+
+
+
+_**θ**_ _[∗]_ = arg minE _t_
+
+_**θ**_
+
+
+
+� _λ_ ( _t_ )E _p_ ( **x** (0)) E **x** ( _t_ ) _|_ **x** (0)
+
+
+
+where _λ_ : [0 _, T_ ] _→_ R _>_ 0 is a positive weighting function, _t_ is uniformly sampled over [0 _, T_ ],
+**x** (0) _∼_ _p_ 0 ( **x** ) and **x** ( _t_ ) _∼_ _p_ ( **x** ( _t_ ) _|_ **x** (0)) . The local consistency of score matching is shown in
+(Hyvarinen, 2005), i.e., ¨ E _p_ ( **x** (0)) [ _∥_ **s** _**θ**_ ( **x** ) _−∇_ **x** log _p_ ( **x** ) _∥_ [2] 2 [] = 0] _[ ⇔]_ _**[θ]**_ [=] _**[ θ]**_ _[∗]_ [under the assumption that]
+
+there exists an unique _**θ**_ _[∗]_ such that the true score function _∇_ **x** log _p_ ( **x** ) can be represented by _s_ _**θ**_ _[∗]_ .
+Vincent (2011) builds the connection between Denoising Score Matching and Score Matching, and
+Song et al. (2019) further proves Sliced Score Matching can learn the consistent estimator of the
+oracle score and the asymptotic normality for the Sliced Score Matching.
+
+
+3 M ETHOD
+
+
+In this section, we first discuss the room for improvement in two existing frameworks for synthesizing
+new complete data in section 3.1. Then, we propose a unified framework, _MissDiff_, for learning a
+
+
+3 We use diffusion model and score-based generative model interchangeably as the equivalence is built by
+Song et al. (2021b).
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+generative model from incomplete data in section 3.1. The theoretical guarantees of _MissDiff_ are
+provided in section 3.3.
+
+
+3.1 T HE LIMITATION OF TWO EXISTING FRAMEWORKS
+
+
+In general, there are two paradigms to learn a generative model from incomplete data. The first
+paradigm is “impute-then-generate” framework, i.e., constructing a complete training dataset first
+and then learning a generative model on the complete data. We can either delete instances (rows) or
+features (columns) with missing data or adopt traditional imputation methods or training machine
+learning imputation models (van Buuren & Groothuis-Oudshoorn, 2011; Bertsimas et al., 2017) or
+deep generative models for imputation tasks (Vincent et al., 2008; Yoon et al., 2018a; Biessmann
+et al., 2019; Wang et al., 2020; Ipsen et al., 2022; Muzellec et al., 2020). However, this pipeline may
+bring bias to the training objective. We clarify this claim in remark 3.1.
+_Remark_ 3.1 (“Impute-then-generate” framework is biased) _._ Inspired by the analysis pipeline of
+“impute-then-regress” (Bertsimas et al., 2021; Ipsen et al., 2022) for the prediction task, we can
+
+study a corresponding framework for the generation task. The generative model _p_ _ϕ_ represents
+the probability distribution of the synthetic data **x** . Under the maximum likelihood framework,
+_ϕ_ _[∗]_ := arg max _ϕ_ E **x** _∼p_ 0 ( **x** ) [log _p_ _ϕ_ ( **x** )] . When data has missing values, the general approach, known
+as “impute-then-generate”, may be used in practice. In this approach, the observed data **x** [obs]
+is first imputed using an imputation model _f_ _φ_, where _f_ _φ_ ( **x** [obs] ) is trained by the regression loss
+E ( **x** obs _,_ **x** miss ) _∼p_ 0 ( **x** ) _∥f_ _φ_ ( **x** [obs] ) _−_ **x** [miss] _∥_ [2] with **x** [miss] as the ground truth value [4] . The optimal _f_ _φ_ _[∗]_ [(] **[x]** [obs] [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+E ( **x** obs _,_ **x** miss ) _∼p_ 0 ( **x** ) _∥f_ _φ_ ( **x** [obs] ) _−_ **x** [miss] _∥_ [2] with **x** [miss] as the ground truth value [4] . The optimal _f_ _φ_ _[∗]_ [(] **[x]** [obs] [)]
+
+satisfies _f_ _φ_ _[∗]_ [(] **[x]** [obs] [)] [=] [E] _p_ 0 ( **x** [miss] _|_ **x** [obs] ) � **x** [miss] [�] ) . Then, the generative model is trained by maxi
+mizing the likelihood of imputed data, i.e., max _ϕ_ log _p_ _ϕ_ ( **x** [obs] _,_ **x** [miss] := _f_ _φ_ ( **x** [obs] )) . In general,
+E _p_ 0 ( **x** miss _|_ **x** obs ) [ _p_ _ϕ_ ( **x** [obs] _,_ **x** [miss] )] = _̸_ _p_ _ϕ_ ( **x** [obs] _,_ E _p_ 0 ( **x** miss _|_ **x** obs ) [ **x** [miss] ]) . Therefore, this pipeline is biased
+because the optimal single imputation can no longer capture the data variability.
+
+
+The “Generate-then-impute” framework could also have some drawbacks, e.g., they need MCAR
+or MAR condition for the missing mechanism or require training additional networks [5] . Moreover,
+both frameworks require two-stage inference for generating new complete data, which highlights the
+need for alternative unbiased and unified approaches that can handle missing data directly and more
+effectively.
+
+
+In this work, we show that modeling the score of the complete data distribution can help to form
+a unified way for both imputation and generation tasks. However, the diffusion model mentioned
+in Section 2.2 is unable to directly deal with data with missing values. Therefore, we propose a
+diffusion-based framework designed for training diffusion models on tabular data with missing values,
+which improves the above limitations.
+
+
+3.2 _MissDiff_ : D ENOISING S CORE M ATCHING ON MISSING DATA
+
+
+We propose the following Denoising Score Matching method for data with missing values. Instead of
+using Eq (3) for learning the score-based model **s** _**θ**_ ( **x** ( _t_ ) _, t_ ), we propose _MissDiff_ as solution to
+
+
+_̸_
+
+
+
+_φ_ _[∗]_ [(] **[x]** [obs] [)] [=] [E] _p_ 0 ( **x** [miss] _|_ **x** [obs] )
+
+
+_̸_
+
+
+_̸_
+
+
+
+� **x** [miss] [�]
+
+
+_̸_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_J_ _DSM_ ( _**θ**_ ) := _[T]_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_**θ**_ _[∗]_ = arg min
+
+
+_̸_
+
+
+
+_̸_
+
+
+2 [E] _[t]_ � _λ_ ( _t_ )E **x** obs (0) E **x** obs ( _t_ ) _|_ **x** obs (0)
+���� **s** _**θ**_ ( **x** [obs] ( _t_ ) _, t_ ) _−∇_ **x** obs ( _t_ ) log _p_ ( **x** [obs] ( _t_ ) _|_ **x** [obs] (0))
+
+
+_̸_
+
+
+
+_̸_
+
+
+_**θ**_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_,_ (4)
+��
+
+
+_̸_
+
+
+
+_̸_
+
+
+� _⊙_ **m**
+
+
+_̸_
+
+
+
+_̸_
+
+
+�� 22
+
+
+_̸_
+
+
+
+_̸_
+
+
+where _λ_ ( _t_ ) is a positive weighting function, **m** = 1 _{_ **x** [obs] (0) = na _̸_ _}_ indicated the observed entries
+in **x** [obs] and _p_ ( **x** [obs] ( _t_ ) _|_ **x** [obs] (0)) = _N_ ( **x** [obs] ( _t_ ); **x** [obs] (0) _, β_ _t_ I) is the Gaussian transition kernel. More
+implementation details can be found in Appendix B.4.
+
+
+More specifically, we mainly adopt the Variance Preserving (VP) SDE in this paper although Variance
+Exploding (VE) SDE (Song et al., 2021b) is also applicable. The forward diffusion process of the
+Variance Preserving SDE is defined as (which corresponds to Eq (11) in (Song et al., 2021b)):
+
+d **x** = _−_ [1] ~~�~~ _β_ ( _t_ )d **w** _,_
+
+2 _[β]_ [(] _[t]_ [)] **[x]** [d] _[t]_ [ +]
+
+
+4 obs miss
+Here the notation ( **x** _,_ **x** ) means the complete data **x** .
+5 More details can be found in Section 1.1.
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+where _{β_ _t_ _∈_ (0 _,_ 1) _}_ _t∈_ (0 _,T_ ) is the increasing sequence denoting the variance schedule. Algorithm 1
+demonstrates the Denoising Score Matching objective on missing data [6] . As long as the score function
+of complete data distribution is learned, we can adopt Algorithm 2 for imputation and Algorithm 3
+for generating complete samples, which are provided in the Appendix B.3.
+
+
+**Algorithm 1** _MissDiff_ : Denoising Score Matching on Data with Missing Values
+
+
+
+**Require:** Diffusion process hyperparameter _β_ _t_ _, σ_ _t_, denote _α_ _t_ = 1 _−_ _β_ _t_ and _α_ ¯ _t_ = [�] _[t]_
+
+
+
+_t_ _, σ_ _t_ _α_ _t_ _−_ _t_ _α_ _t_ = _s_ =1 _[α]_ _[s]_ [.]
+
+1: **repeat**
+2: Sample **x** [obs] 0 according to the data distribution and missing mechanism;
+
+
+
+2: Sample **x** 0 according to the data distribution and missing mechanism;
+
+3: Infer mask **m** = 1 [ **x** [obs] 0 = na];
+
+
+
+3: Infer mask **m** = 1 [ **x** 0 = na];
+
+4: _t ∼_ Uniform( _{_ 1 _, . . ., T_ _}_ );
+5: _ϵ_ _t_ _∼N_ ( **0** _,_ **I** );
+6: Take gradient descent step on
+
+
+
+~~_√_~~ 1 _−_ _α_ ¯ _t_ _ϵ_ _t_ _, t_ )) _⊙_ **m** 2 _._
+
+���
+
+
+
+_∇_ _θ_
+
+
+
+¯ obs
+( _ϵ_ _t_ _−_ **s** _**θ**_ ( ~~_√_~~ _α_ _t_ **x** 0 +
+���
+
+
+
+7: **until** converged.
+
+
+3.3 T HEORETICAL GUARANTEES OF _MissDiff_
+
+
+In this section, we examine the effectiveness of _MissDiff_ by theoretically characterizing the Score
+Matching objective under mild conditions on the missing mechanisms and build a further connection
+between Score Matching and maximizing likelihood objective for training the diffusion model.
+
+
+In the following theorem, we present our first theoretical result that verifies that Denoising Score
+Matching on missing data can learn the oracle score, i.e, the score on complete data. Theorem 3.2
+states that the global optimal solution of Denoising Score Matching on missing data obtained by
+_MissDiff_ is the same as the oracle score, as long as we do not have a variable that is completely
+missing in the training data. The proof can be found in Appendix A.1.
+**Theorem 3.2.** _Denote_ _ρ_ _i_ _,_ _i_ _∈{_ 1 _,_ 2 _, ..., d}_ _as the percentage of missing samples for the_ _i_ _-th entry_
+_in the training data._ _Suppose_ _ρ_ _max_ := max _i_ =1 _,...,d_ _ρ_ _i_ _<_ 1 _._ _Let_ _**θ**_ _[∗]_ _be the solution to the training_
+_objective of MissDiff defined in Eq_ (4) _._ _Then we have_
+
+
+**s** _**θ**_ _[∗]_ ( **x** ( _t_ ) _, t_ ) = _∇_ **x** ( _t_ ) log _p_ _t_ ( **x** ( _t_ )) _._
+
+
+It is well known that with careful design of the weighting function _λ_ _t_, Denoising Score Matching
+can upper bound the negative log-likelihood of the diffusion model on the complete data (Song et al.,
+2021a). Therefore, it is straightforward to extend such a connection to incomplete data scenarios,
+which is detailed in the following theorem. These results provide insightful connections between
+the training objective of _MissDiff_ and the maximum likelihood objective of the generative model on
+observed data.
+
+**Theorem** **3.3.** _The_ _objective_ _function_ _of_ _Denoising_ _Score_ _Matching_ _on_ _missing_ _data_ _is_ _an_ _upper_
+_bound for the negative likelihood of the generative model on observed data_ **x** _[obs]_ _up to a constant, that_
+_is, for_ _λ_ _t_ = _β_ _t_ _and under the same condition of Theorem 3.2 and mild regularity conditions detailed_
+_in Appendix A.2, we have_
+
+
+1
+_−_ E _p_ ( **x** _obs_ ) [log _p_ _**θ**_ ( **x** )] _≤_ _J_ DSM ( _**θ**_ ) + _C_ 1 _,_
+1 _−_ _ρ_ _max_
+
+
+_where C_ 1 _is a constant independent of_ _**θ**_ _._
+
+
+The proof of Theorem 3.3 can be found in Appendix A.2. When there are missing values, Theorem
+3.3 shows that the Denoising score matching on incomplete data still upper bounds the likelihood of
+the incomplete data up to a constant coefficient 1 _/_ (1 _−_ _ρ_ max ) . When there is no data missing, _ρ_ is all
+zero vector, then we have 1 _/_ (1 _−_ _ρ_ max ) = 1 and Theorem 3.3 degenerates to the Corollary 1 in Song
+et al. (2021a), i.e.,
+
+_−_ E _p_ ( **x** ) [log _p_ _**θ**_ ( **x** )] _≤_ _J_ DSM ( _**θ**_ ; _g_ ( _·_ ) [2] ) + _C_ 1 _,_
+
+where the _J_ DSM ( _**θ**_ ; _g_ ( _·_ ) [2] ) is the Denoising Score Matching objective on complete data.
+
+
+6
+We write **x** ( _t_ ) as **x** _t_ in the algorithm box for simplicity.
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+4 E XPERIMENTS
+
+
+In this section, we demonstrate the effectiveness of the proposed _MissDiff_ against existing stateof-the-art models. Since most of the approaches dealing with missing data work on imputation
+tasks, we compare with them in Section 4.1. Then, we mainly focus on the complete synthetic data
+generation task, which was much less evaluated in the literature with missing data. We present a
+careful experimental setup, including datasets, baseline models, and evaluation criterion, in Section
+4.2. The detailed experimental results under different missing mechanisms are in Section 4.3.
+
+
+4.1 I MPUTATION TASKS
+
+
+**Datasets:** We follow the experimental setup as Zheng & Charoenphakdee (2022), that is evaluating
+_MissDiff_ on six UCI Machine Learning Repository (Kelly et al.). The details of the dataset and the
+missing mechanism can be found in Appendix B.1.
+
+
+**Baseline Methods:** We compare _MissDiff_ with (i) the simple imputation method that uses mean
+values for continuous values and mode values for discrete variables (Mean / Mode), (ii) Multiple
+Imputation by Chained Equations (MICE) with linear regression (MICE ~~l~~ inear) (White et al., 2011),
+(iii) MICE based on random forest (MissForest) (Stekhoven, 2015), (iv) GAIN (Yoon et al., 2018a),
+(v) MIWAE (Mattei & Frellsen, 2019), and (vi) CSDI ~~T~~ (Zheng & Charoenphakdee, 2022).
+
+
+**Results:** The performance comparison of _MissDiff_ with state-of-the-art imputation approaches is
+presented in Table 1. For most datasets, _MissDiff_ achieves the lowest Root Mean Squared Error
+(RMSE).
+
+
+Table 1: Evaluation on imputation tasks. The standard deviations of five independent trails are shown
+in the parenthesis. The _lower_ the RMSE, the _better_ the performance.
+
+|Method|Census|Breast|Wine|Concrete|Libras|diabetes|
+|---|---|---|---|---|---|---|
+|Mean /Mode<br>MICE(linear)<br>MissForest<br>GAIN<br>MIWAE<br>CSDI ~~T~~<br>_MissDiff_|0.120(0.003)<br>0.101(0.002)<br>0.112(0.004)<br>0.123(0.057)<br>0.113(0.042)<br>0.099(0.003)<br>**0.089(0.006)**|0.263(0.009)<br>0.154(0.011)<br>0.163(0.014)<br>0.165(0.006)<br>0.1874(0.079)<br>0.153(0.003)<br>**0.136(0.002)**|0_._076(0_._003)<br>0_._065(0_._003)<br>0_._060(0_._002)<br>0_._072(0_._004)<br>0.074 (0.005)<br>0_._065(0_._004)<br>**0.053(0.001)**|0_._217(0_._007)<br>0_._153(0_._006)<br>0_._173(0_._005)<br>0_._203(0_._007)<br>0.195(0.006)<br>**0**_._**131**(**0**_._**008**)<br>0.161(0.001)|0_._099(0_._001)<br>0_._034(0_._001)<br>0_._024(0_._001)<br>0_._089(0_._006)<br>0.083(0.003)<br>**0**_._**011**(**0**_._**001**)<br>0.0787(0.002)|0.222(0.003)<br>0.263(0.002)<br>0.216(0.003)<br>0.202(0.003)<br>0.194(0.081)<br>0.197(0.001)<br>**0.051(0.004)**|
+
+
+
+4.2 E XPERIMENTAL S ETUP FOR G ENERATION TASK
+
+
+**Datasets:** We present a suite of numerical evaluations of the proposed _MissDiff_ approach on a
+simulated Bayesian Network data, a real Census tabular dataset (Kohavi & Becker, 1996), and the
+MIMIC4ED tabular dataset (Xie et al., 2022), with various proportions of missing values. The details
+of the dataset and the missing mechanism can be found in Appendix B.2.
+
+
+**Baseline Methods:** Since few previous works provide the experimental results of the generative
+models learned on tabular data with missing values for generating new complete samples, we mainly
+compare with the following four baseline methods:
+
+
+1. _Diff-delete_ : Learn a vanilla diffusion model after deleting rows containing missing values.
+
+
+2. _Diff-mean_ : Learn a vanilla diffusion model after imputing missing values using the mean
+value in that column.
+
+
+3. STaSy (Kim et al., 2023) with the above two data completion methods. STaSy is the stateof-the-art diffusion model on tabular data, which outperforms MedGAN (Choi et al., 2017),
+VEEGAN (Srivastava et al., 2017), CTGAN (Xu et al., 2019), TVAE (Xu et al., 2019),
+TableGAN (Park et al., 2018), OCTGAN (Kim et al., 2021), RNODE (Finlay et al., 2020) by
+a large margin.
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+We use the variance-preserving SDE with the time duration _T_ = 100 for the Bayesian Network and
+Census dataset and _T_ = 150 for the MIMIC4ED dataset. We use the standard pre/post-processing
+of tabular data to deal with mixed-type data (Kim et al., 2023; Kotelnikov et al., 2022; Zheng &
+Charoenphakdee, 2022), i.e., we use the min-max normalization for the continuous variables and
+reverse its scaler when generation. We use one-hot embedding for the discrete variables and use the
+rounding function after the softmax function when generation. We train the diffusion model for 250
+epochs with batch size 64. For more details, please refer to Appendix B.4.
+
+
+**Evaluation Criterion:** Following Xu et al. (2019); Kim et al. (2023); Kotelnikov et al. (2022), we
+use two types of criteria, _fidelity_ and _utility_, to evaluate the quality of the synthetic data generated. To
+evaluate the _fidelity_ of synthetic data compared with real data, we adopt a model-agnostic library,
+SDMetrics (Dat, 2023). The result is a float number range from 0 to 100%. The larger the score, the
+better the overall quality of synthetic data is.
+
+
+To evaluate the _utility_ of synthetic data, we follow the same pipeline of Kim et al. (2023), i.e.,
+training various models, including Decision Tree, AdaBoost, Logistic/Linear Regression, MLP
+classifier/regressor, RandomForest, and XGBoost, on synthetic data, and validate the model on
+original training data, and test them with real test data. For classification tasks, we mainly use
+classification accuracy and also report AUROC, F1, and Weighted-F1 in Appendix B.5. For regression
+tasks, we mainly use RMSE and also report _R_ [2] in the Appendix B.5. All the experiments are obtained
+from 3 repetitions.
+
+
+4.3 E XPERIMENT R ESULTS FOR G ENERATION TASK
+
+
+4.3.1 S IMULATION S TUDY
+
+
+_Q1:_ _How_ _does_ _MissDiff_ _perform_ _on_ _different_ _missing_ _ratios_ _against_ _the_ _vanilla_ _diffusion_ _model_
+_learned on the data completed by two baseline methods mentioned in section 4.2?_
+
+
+Figure 1 summarizes the SDMetrics score on the simulated Bayesian Network dataset example.
+With the same diffusion model architecture and the same training hyperparameter, _MissDiff_ achieves
+consistently better results against the vanilla diffusion model deleting the incomplete row or using
+the mean value for imputation when the missing ratio varies from 0.1 to 0.9. Moreover, the advantage
+of _MissDiff_ becomes more obvious for large missing ratios. These experimental results verify the
+motivation of _MissDiff_ proposed in Remark 3.1 that the learning objective of impute-then-generate
+is biased. Directly learning on the missing data can significantly enhance the performance of the
+learned generative model.
+
+
+(a) Row missing (b) Column missing (c) Independent missing
+
+
+Figure 1: _Fidelity_ evaluation of _MissDiff_ on data generated by Bayesian Network under different
+missing ratios. We shade the area between mean _±_ std.
+
+
+4.3.2 R EAL T ABULAR D ATASETS
+
+
+_Q2:_ _How does MissDiff perform on more complicated real-world data and compared with state-of-_
+_the-art generative model on tabular data?_
+
+
+Table 2 demonstrates the effectiveness of _MissDiff_ on the Census dataset under MCAR. STaSy
+is a state-of-the-art generative model for tabular data, which means _MissDiff_ achieves quite good
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+performance on learning from incomplete data and generating complete data. More importantly,
+_MissDiff_ achieves better performance than _STaSy-delete_ and _STaSy-mean_ even without adopting the
+self-paced learning technique and the fine-tuning strategy used by STaSy. More experiments and
+discussions can be found in Appendix B.5.
+
+
+Table 2: _Utility_ (classification accuracy) evaluation of _MissDiff_ on Census dataset. “-” denotes the
+corresponding method cannot applied since no data **x** _i_ will be left after deleting the incomplete data.
+The _larger_ the accuracy, the _better_ the performance.
+
+|Col1|MissDiff|Diff -delete|Diff -mean|STaSy-delete|STaSy-mean|CSDI T|
+|---|---|---|---|---|---|---|
+|Row Missing<br>Column Missing<br>Independent Missing|**79.48**%<br>71.68%<br>**79.49**%|-<br>72.89%<br>75.39%|78.45%<br>79.60%<br>75.96%|-<br>68.96%<br>78.36%|70.79%<br>74.47%<br>77.34%|79.15%<br>**80.31%**<br>79.12%|
+
+
+
+_Q3:_ _How does MissDiff perform on real application of large-scale Electronic Health Records data?_
+
+
+Table 3 shows the performance of _MissDiff_ on the MIMIC4ED dataset under MCAR. On this
+large dataset with dozens of continuous and discrete variables, _MissDiff_ gives consistently better
+performance with the same training epochs (250 epochs).
+
+
+Table 3: _Utility_ (RMSE) evaluation of _MissDiff_ on MIMIC4ED dataset. _Diff-delete_ and _STaSy-delete_
+cannot be applied since no data **x** _i_ will be left after deleting the incomplete data. The _lower_ the
+RMSE, the _better_ the performance.
+
+
+_MissDiff_ _Diff-mean_ _STaSy-mean_
+
+
+Row Missing **1.826** 2.166 1.894
+Column Missing **1.834** 2.011 1.935
+Independent Missing **1.852** 2.483 1.972
+
+
+_Q4:_ _How does MissDiff perform on other missing mechanisms beyond MCAR, i.e., MAR and NMAR?_
+
+
+Table 4 demonstrates the effectiveness of _MissDiff_ on the Census dataset beyond MCAR. The results
+show the great potential of learning directly on the missing data when the missing mechanism is not
+MCAR, which cannot be easily dealt with by previous methods (Li et al., 2019; Ipsen et al., 2022;
+Yoon et al., 2018a; Li & Marlin, 2020).
+
+
+Table 4: _Utility_ (classification accuracy) evaluation of _MissDiff_ on Census dataset under MAR,
+NMAR. The _larger_ the accuracy, the _better_ the performance.
+
+
+_MissDiff_ Diff-delete Diff-mean _STaSy-delete_ _STaSy-mean_ CSDI ~~T~~
+
+
+MAR **79.95** % 69.48% 77.43% 71.28% 73.65% 79.42%
+
+NMAR **80.95** % 66.50% 80.03% 78.11% 73.92% 80.23%
+
+
+5 C ONCLUSION AND D ISCUSSION
+
+
+We propose a diffusion-based generative framework, called _MissDiff_, for synthetic data generation
+trained on data with missing values. Compared with the two-stage inference pipeline, “impute-thengenerate” framework or “generate-then-impute” framework, _MissDiff_ is a unified, unbiased, and
+computationally friendly framework. The theoretical justification for _MissDiff_ ’s effectiveness is
+provided. Moreover, extensive numerical experiments demonstrate strong empirical evidence for the
+effectiveness of _MissDiff_ .
+
+
+**Limitations and broader impact:** Overall, this research presents a promising direction for handling
+missing data in generative model training. A potential limitation of this work is that it has only
+been empirically validated on tabular data. For future directions, it would be interesting to see how
+_MissDiff_ performs empirically with more complicated data types such as video or language data.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Ahmed M. Alaa, Jinsung Yoon, Scott Hu, and Mihaela van der Schaar. Personalized risk scoring for
+
+critical care prognosis using mixtures of Gaussian processes. _IEEE Transactions on Biomedical_
+_Engineering_, 65:207–218, 2016.
+
+
+Brian. D. O. Anderson. Reverse-time diffusion equation models. _Stochastic Processes and their Ap-_
+
+_plications_, 12:313–326, 1982. URL [https://api.semanticscholar.org/CorpusID:](https://api.semanticscholar.org/CorpusID:3897405)
+[3897405.](https://api.semanticscholar.org/CorpusID:3897405)
+
+
+Shekoofeh Azizi, Simon Kornblith, Chitwan Saharia, Mohammad Norouzi, and David J. Fleet.
+
+Synthetic data from diffusion models improves ImageNet classification. _ArXiv_, abs/2304.08466,
+2023.
+
+
+Dimitris Bertsimas, Colin Pawlowski, and Ying Daisy Zhuo. From predictive methods to missing
+
+data imputation: An optimization approach. _J. Mach. Learn. Res._, 18:196:1–196:39, 2017.
+
+
+Dimitris Bertsimas, Arthur Delarue, and Jean Pauphilet. Prediction with missing data. _ArXiv_,
+
+abs/2104.03158, 2021.
+
+
+Felix Biessmann, Tammo Rukat, Phillipp Schmidt, Prathik Naidu, Sebastian Schelter, Andrey
+
+Taptunov, Dustin Lange, and David Salinas. DataWig: Missing value imputation for tables. _J._
+_Mach. Learn. Res._, 20:175:1–175:6, 2019.
+
+
+E. Choi, Siddharth Biswal, Bradley A. Malin, Jon D. Duke, Walter F. Stewart, and Jimeng Sun.
+
+Generating multi-label discrete electronic health records using generative adversarial networks.
+_ArXiv_, abs/1703.06490, 2017.
+
+
+Dias Daniel, Peres Sarajane, and Bscaro Helton. Libras Movement. UCI Machine Learning
+Repository, 2009. DOI: https://doi.org/10.24432/C5GC82.
+
+
+_Synthetic Data Metrics_ . DataCebo, Inc., 4 2023. URL [https://docs.sdv.dev/sdmetrics/](https://docs.sdv.dev/sdmetrics/) .
+
+Version 0.9.3.
+
+
+Prafulla Dhariwal and Alex Nichol. Diffusion models beat GANs on image synthesis. _ArXiv_,
+
+abs/2105.05233, 2021.
+
+
+Chris Finlay, Jorn-Henrik Jacobsen, Levon Nurbekyan, and Adam M. Oberman. ¨ How to train your
+
+neural ODE: the world of jacobian and kinetic regularization. In _International Conference on_
+_Machine Learning_, 2020.
+
+
+Sven Gowal, Sylvestre-Alvise Rebuffi, Olivia Wiles, Florian Stimberg, Dan Andrei Calian, and
+
+Timothy A Mann. Improving robustness using generated data. In _NeurIPS_, 2021.
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. In _NeurIPS_,
+
+2020.
+
+
+Jonathan Ho, Tim Salimans, Alexey Gritsenko, William Chan, Mohammad Norouzi, and David J.
+
+Fleet. Video diffusion models. _ArXiv_, abs/2204.03458, 2022.
+
+
+Aapo Hyvarinen. ¨ Estimation of non-normalized statistical models by score matching. _J. Mach. Learn._
+
+_Res._, 6:695–709, 2005.
+
+
+Yeh I-Cheng. Concrete Compressive Strength. UCI Machine Learning Repository, 2007. DOI:
+
+https://doi.org/10.24432/C5PK67.
+
+
+Niels Bruun Ipsen, Pierre-Alexandre Mattei, and Jes Frellsen. not-MIWAE: Deep generative mod
+elling with missing not at random data. _ICLR_, 2021.
+
+
+Niels Bruun Ipsen, Pierre-Alexandre Mattei, and Jes Frellsen. How to deal with missing data in
+
+supervised deep learning? In _International Conference on Learning Representations_, 2022.
+
+
+Markelle Kelly, Rachel Longjohn, and Kolby Nottingham. The uci machine learning repository.
+
+https://archive.ics.uci.edu.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Jayoung Kim, Jinsung Jeon, Jaehoon Lee, Jihyeon Hyeong, and Noseong Park. OCT-GAN: Neural
+
+ODE-based conditional tabular GANs. _Proceedings of the Web Conference 2021_, 2021.
+
+
+Jayoung Kim, Chae Eun Lee, and Noseong Park. Stasy: Score-based tabular data synthesis. 2023.
+
+
+Ronny Kohavi and Barry Becker. CDC. [https://www.kaggle.com/datasets/](https://www.kaggle.com/datasets/alexteboul/diabetes-health-indicators-dataset)
+[alexteboul/diabetes-health-indicators-dataset.](https://www.kaggle.com/datasets/alexteboul/diabetes-health-indicators-dataset)
+
+
+Ronny Kohavi and Barry Becker. Census income data set. [https://archive.ics.uci.edu/](https://archive.ics.uci.edu/ml/datasets/census+income)
+
+[ml/datasets/census+income, 1996.](https://archive.ics.uci.edu/ml/datasets/census+income)
+
+
+Akim Kotelnikov, Dmitry Baranchuk, Ivan Rubachev, and Artem Babenko. TabDDPM: Modelling
+
+tabular data with diffusion models. _ArXiv_, abs/2209.15421, 2022.
+
+
+Steven Cheng-Xian Li and Benjamin M Marlin. Learning from irregularly-sampled time series: A
+
+missing data perspective. In _International Conference on Machine Learning_, 2020.
+
+
+Steven Cheng-Xian Li, Bo Jiang, and Benjamin M Marlin. MisGAN: Learning from incomplete data
+
+with generative adversarial networks. _ArXiv_, abs/1902.09599, 2019.
+
+
+Roderick J. A. Little and Donald B. Rubin. Statistical analysis with missing data. 1988.
+
+
+Shitong Luo and Wei Hu. Diffusion probabilistic models for 3d point cloud generation. _2021_
+
+_IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_, pp. 2836–2844,
+2021.
+
+
+Chao Ma, Sebastian Tschiatschek, Jose Miguel Hern ´ andez-Lobato, Richard E. Turner, and Cheng ´
+
+Zhang. VAEM: a deep generative model for heterogeneous mixed type data. _ArXiv_, abs/2006.11941,
+2020.
+
+
+Pierre-Alexandre Mattei and Jes Frellsen. MIWAE: Deep generative modelling and imputation of
+
+incomplete data sets. In _International Conference on Machine Learning_, 2019.
+
+
+Chenlin Meng, Kristy Choi, Jiaming Song, and Stefano Ermon. Concrete score matching: Gen
+eralized score matching for discrete data. In Alice H. Oh, Alekh Agarwal, Danielle Belgrave,
+and Kyunghyun Cho (eds.), _Advances in Neural Information Processing Systems_, 2022. URL
+[https://openreview.net/forum?id=_RL7wtHkPJK.](https://openreview.net/forum?id=_RL7wtHkPJK)
+
+
+Boris Muzellec, Julie Josse, Claire Boyer, and Marco Cuturi. Missing data imputation using optimal
+
+transport. In _International Conference on Machine Learning_, 2020.
+
+
+Alfredo Nazabal, Pablo M. Olmos, Zoubin Ghahramani, and Isabel Valera. ´ Handling incomplete
+
+heterogeneous data using VAEs. _Pattern Recognit._, 107:107501, 2018.
+
+
+Bernt Øksendal. Stochastic differential equations : an introduction with applications. _Journal of the_
+
+_American Statistical Association_, 82:948, 1987.
+
+
+Yidong Ouyang, Liyan Xie, and Guang Cheng. Improving adversarial robustness by contrastive
+
+guided diffusion process. _ArXiv_, abs/2210.09643, 2022.
+
+
+Noseong Park, Mahmoud Mohammadi, Kshitij Gorde, Sushil Jajodia, Hongkyu Park, and Youngmin
+
+Kim. Data synthesis based on generative adversarial networks. _Proc. VLDB Endow._, 11:1071–1083,
+2018.
+
+
+Cortez Paulo, Cerdeira A., Almeida F., Matos T., and Reis J. Wine Quality. UCI Machine Learning
+
+Repository, 2009. DOI: https://doi.org/10.24432/C56S3T.
+
+
+Robin Rombach, A. Blattmann, Dominik Lorenz, Patrick Esser, and Bjorn Ommer. ¨ High-resolution
+
+image synthesis with latent diffusion models. _2022 IEEE/CVF Conference on Computer Vision_
+_and Pattern Recognition (CVPR)_, pp. 10674–10685, 2021.
+
+
+Vikash Sehwag, Saeed Mahloujifar, Tinashe Handina, Sihui Dai, Chong Xiang, Mung Chiang,
+
+and Prateek Mittal. Robust learning meets generative models: Can proxy distributions improve
+adversarial robustness? In _ICLR_, 2022.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Yang Song, Sahaj Garg, Jiaxin Shi, and Stefano Ermon. Sliced score matching: A scalable approach
+
+to density and score estimation. In _Conference on Uncertainty in Artificial Intelligence_, 2019.
+
+
+Yang Song, Conor Durkan, Iain Murray, and Stefano Ermon. Maximum likelihood training of
+
+score-based diffusion models. In _Neural Information Processing Systems_, 2021a.
+
+
+Yang Song, Jascha Narain Sohl-Dickstein, Diederik P. Kingma, Abhishek Kumar, Stefano Ermon,
+
+and Ben Poole. Score-based generative modeling through stochastic differential equations. _ArXiv_,
+abs/2011.13456, 2021b.
+
+
+Akash Srivastava, Lazar Valkov, Chris Russell, Michael U Gutmann, and Charles Sutton. VEEGAN:
+
+Reducing mode collapse in GANs using implicit variational learning. In _NIPS_, 2017.
+
+
+Daniel J. Stekhoven. missforest: Nonparametric missing value imputation using random forest. 2015.
+
+
+Haoran Sun, Lijun Yu, Bo Dai, Dale Schuurmans, and Hanjun Dai. Score-based continuous-time
+
+discrete diffusion models. In _The Eleventh International Conference on Learning Representations_,
+2023. [URL https://openreview.net/forum?id=BYWWwSY2G5s.](https://openreview.net/forum?id=BYWWwSY2G5s)
+
+
+Yusuke Tashiro, Jiaming Song, Yang Song, and Stefano Ermon. CSDI: Conditional score-based
+
+diffusion models for probabilistic time series imputation. _ArXiv_, abs/2107.03502, 2021.
+
+
+Isabel Valera, Melanie F. Pradier, Maria Lomeli, and Zoubin Ghahramani. General latent feature
+
+models for heterogeneous datasets. _J. Mach. Learn. Res._, 21:100:1–100:49, 2017.
+
+
+Stef van Buuren and Karin G. M. Groothuis-Oudshoorn. MICE: Multivariate imputation by chained
+
+equations in r. _Journal of Statistical Software_, 45:1–67, 2011.
+
+
+Pascal Vincent. A connection between score matching and denoising autoencoders. _Neural Computa-_
+
+_tion_, 23:1661–1674, 2011.
+
+
+Pascal Vincent, H. Larochelle, Yoshua Bengio, and Pierre-Antoine Manzagol. Extracting and
+
+composing robust features with denoising autoencoders. In _International Conference on Machine_
+_Learning_, 2008.
+
+
+Yufeng Wang, Dan Li, Xiang Li, and Min Yang. PC-GAIN: Pseudo-label conditional generative
+
+adversarial imputation networks for incomplete data. _Neural networks :_ _the official journal of the_
+_International Neural Network Society_, 141:395–403, 2020.
+
+
+Ian R. White, Patrick Royston, and Angela M. Wood. Multiple imputation using chained equa
+tions: Issues and guidance for practice. _Statistics_ _in_ _Medicine_, 30, 2011. URL [https:](https://api.semanticscholar.org/CorpusID:37379599)
+[//api.semanticscholar.org/CorpusID:37379599.](https://api.semanticscholar.org/CorpusID:37379599)
+
+
+Wolberg WIlliam. Breast Cancer Wisconsin (Original). UCI Machine Learning Repository, 1992.
+
+DOI: https://doi.org/10.24432/C5HP4Z.
+
+
+Feng Xie, Jun Zhou, Jin Wee Lee, Mingrui Tan, Siqi Li, Logasan SO Rajnthern, Marcel Lucas
+
+Chee, Bibhas Chakraborty, A.I. Wong, Alon Dagan, Marcus Eng Hock Ong, Fei Gao, and Nan
+Liu. Benchmarking emergency department prediction models with machine learning and public
+electronic health records. _Scientific Data_, 9, 2022.
+
+
+Lei Xu, Maria Skoularidou, Alfredo Cuesta-Infante, and Kalyan Veeramachaneni. Modeling tabular
+
+data using conditional gan. In _Neural Information Processing Systems_, 2019.
+
+
+Jinsung Yoon, Camelia Davtyan, and Mihaela van der Schaar. Discovery and clinical decision support
+
+for personalized healthcare. _IEEE Journal of Biomedical and Health Informatics_, 21:1133–1145,
+2017.
+
+
+Jinsung Yoon, James Jordon, and Mihaela van der Schaar. GAIN: Missing data imputation using
+
+generative adversarial nets. _ArXiv_, abs/1806.02920, 2018a.
+
+
+Jinsung Yoon, William R. Zame, Amitava Banerjee, Martin Cadeiras, Ahmed M. Alaa, and Mihaela
+
+van der Schaar. Personalized survival predictions via trees of predictors: An application to cardiac
+transplantation. _PLoS ONE_, 13, 2018b.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Zebin You, Yong Zhong, Fan Bao, Jiacheng Sun, Chongxuan Li, and Jun Zhu. Diffusion models and
+
+semi-supervised learners benefit mutually with few labels. _ArXiv_, abs/2302.10586, 2023.
+
+
+Shuhan Zheng and Nontawat Charoenphakdee. Diffusion models for missing value imputation in
+
+tabular data. _ArXiv_, abs/2210.17128, 2022.
+
+
+A P ROOFS FOR S ECTION 4
+
+
+A.1 P ROOF OF T HEOREM 3.2
+
+
+In order to show Theorem 3.2, we aim to show that the optimal solution _**θ**_ _[∗]_, which minimizes the
+objective function _J_ _DSM_ ( _**θ**_ ) satisfies **s** _**θ**_ _[∗]_ ( **x** ( _t_ ) _, t_ ) = _∇_ **x** ( _t_ ) log _p_ _t_ ( **x** ( _t_ )), i.e., the optimal solution to
+the population loss function can recover the oracle score function.
+
+
+For the Gaussian transition distribution that we used with the isotropic covariance matrix, the score
+on the incomplete data is equivalent to the score on the complete data when performing element-wise
+multiplication with mask, i.e., _∇_ **x** obs ( _t_ ) log _p_ ( **x** [obs] ( _t_ ) _|_ **x** [obs] (0)) _⊙_ **m** = _∇_ **x** ( _t_ ) log _p_ ( **x** ( _t_ ) _|_ **x** (0)) _⊙_ **m** [7],
+where **m** = 1 _{_ **x** [obs] (0) _̸_ = na _}_ indicated the missing entries in **x** [obs] (0) . Therefore, under certain
+conditions, we may first relate the Denosing Score Matching objective on missing data to the Denosing
+Score Matching objective on the complete data,
+
+
+E _p_ ( **x** obs (0) _,_ **m** ) E _p_ ( **x** obs ( _t_ ) _|_ **x** obs (0)) [ _∥_ ( **s** _**θ**_ ( **x** [obs] ( _t_ ) _, t_ ) _−∇_ **x** obs ( _t_ ) log _p_ ( **x** [obs] ( _t_ ) _|_ **x** [obs] (0))) _⊙_ **m** _∥_ 2 [2] []]
+
+= E _p_ ( **x** (0) _,_ **m** ) E _p_ ( **x** ( _t_ ) _|_ **x** (0)) [ _∥_ ( **s** _**θ**_ ( **x** ( _t_ ) _, t_ ) _−∇_ **x** ( _t_ ) log _p_ ( **x** ( _t_ ) _|_ **x** (0))) _⊙_ **m** _∥_ 2 [2] []] _[.]_
+
+
+Moreover, notice that we have
+
+
+E _p_ ( **x** (0) _,_ **m** ) E _p_ ( **x** ( _t_ ) _|_ **x** (0)) [ _∥_ ( **s** _**θ**_ ( **x** ( _t_ ) _, t_ ) _−∇_ **x** ( _t_ ) log _p_ ( **x** ( _t_ ) _|_ **x** (0))) _⊙_ **m** _∥_ 2 [2] []]
+
+
+
+_̸_
+
+
+= E _p_ ( **x** ( **0** ) _,_ **x** ( **t** )) _∥_ ( **s** _**θ**_ ( **x** ( _t_ ) _, t_ ) _−∇_ **x** ( _t_ ) log _p_ _t_ ( **x** ( _t_ ))) _⊙_
+
+
+
+_̸_
+
+
+~~�~~ E _p_ ( **m** _|_ **x** (0)) [ **m** ] _∥_ 2 [2] []] _[,]_
+
+
+
+_̸_
+
+
+where _[√]_ _**z**_ denotes the element-wise operation on vector _**z**_ . The last equation is because we take the
+conditional expectation of the binary mask **m** and since **m** _i_ _∈{_ 0 _,_ 1 _}_ we have E[ **m** [2] _i_ [] =][ E][[] **[m]** _[i]_ []] [ for]
+
+any distribution of **m** . Assuming that E _p_ ( **m** _|_ **x** (0)) [ **m** ] _≡_ **1** _−_ _**ρ**_ with _**ρ**_ = [ _ρ_ 1 _, . . ., ρ_ _d_ ] and _ρ_ _i_ _<_ 1,
+_i_ _∈{_ 1 _,_ 2 _, ..., d}_ being the population percentage of missing samples for the _i_ -th entry, we have
+E _p_ ( **m** _|_ **x** (0)) [ **m** ] _>_ 0 and thus we can show the global optimal of Denoising Score Matching on
+missing data is the same as the oracle score.
+
+
+A.2 P ROOF OF T HEOREM 3.3
+
+
+The notations are defined as follows. We let _π_ denote the pre-specified prior distribution (e.g.,
+the standard normal distribution), _C_ denote all continuous functions, and _C_ _[k]_ denote the family of
+functions with continuous _k_ -th order derivatives. Consider the MCAR missing mechanism. Denote
+_ρ_ _i_, _i ∈{_ 1 _,_ 2 _, ..., d}_ as the population percentage of missing samples for the _i_ -th entry in the training
+data. Suppose max _i_ =1 _,...,d_ _ρ_ _i_ _<_ 1 . In addition, we make the same mild regularity assumptions as
+Song et al. (2021a) in the following.
+**Assumption A.1.** (i) _p_ ( **x** ) _∈C_ [2] and E **x** _∼p_ 0 [ _∥_ **x** _∥_ 2 [2] []] _[ <][ ∞]_ [.]
+
+
+(ii) _π_ ( **x** ) _∈C_ [2] and E **x** _∼π_ [ _∥_ **x** _∥_ 2 [2] []] _[ <][ ∞]_ [.]
+
+
+(iii) _∀t ∈_ [0 _, T_ ] : _f_ ( _·, t_ ) _∈C_ [1] _, ∃C_ _>_ 0 _, ∀_ **x** _∈_ R _[d]_ _, t ∈_ [0 _, T_ ] : _∥f_ ( **x** _, t_ ) _∥_ 2 _≤_ _C_ (1 + _∥_ **x** _∥_ 2 ).
+
+
+(iv) _∃C_ _>_ 0 _, ∀_ **x** _,_ **y** _∈_ R _[d]_ : _∥f_ ( **x** _, t_ ) _−_ _f_ ( **y** _, t_ ) _∥_ 2 _≤_ _C∥_ **x** _−_ **y** _∥_ 2 .
+
+
+(v) _g_ _∈C_ and _∀t ∈_ [0 _, T_ ] _, |g_ ( _t_ ) _| >_ 0.
+
+
+
+_̸_
+
+
+_O_ _[∥][p]_ _[t]_ [(] **[x]** [)] _[∥]_ 2 [2] [+] _[ dg]_ [(] _[t]_ [)] [2] _[∥∇]_ **[x]** _[p]_ _[t]_ [(] **[x]** [)] _[∥]_ [2] 2 [d] **[x]** [d] _[t <][ ∞]_ [.]
+
+
+
+_̸_
+
+
+(vi) For any open bounded set _O,_
+
+
+
+_̸_
+
+
+� 0 _T_ �
+
+
+
+_̸_
+
+
+7 Assume _p_ ( **x** obs ( _t_ ) _|_ **x** obs (0)) = _N_ ( **x** obs ( _t_ ); _µ_ obs _,_ Σ) and _p_ ( **x** ( _t_ ) _|_ **x** (0)) = _N_ ( **x** ( _t_ ); _µ,_ Σ), with Σ = (1 _−α_ ¯ _t_ )I
+and _µ_ [obs] = _µ ⊙_ **m** . It is not hard to see _∇_ **x** obs ( _t_ ) log _p_ ( **x** [obs] ( _t_ ) _|_ **x** [obs] (0)) _⊙_ **m** = _−_ ( **x** [obs] ( _t_ ) _−_ _µ_ [obs] ) _⊙_ **m** =
+_−_ ( **x** ( _t_ ) _−_ _µ_ ) _⊙_ **m** = _∇_ **x** ( _t_ ) log _p_ ( **x** ( _t_ ) _|_ **x** (0)) _⊙_ **m** .
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(vii) _∃C_ _>_ 0 _∀_ **x** _∈_ R _[d]_ _, t ∈_ [0 _, T_ ] : _∥∇_ **x** log _p_ _t_ ( **x** ) _∥_ 2 _≤_ _C_ (1 + _∥_ **x** _∥_ 2 ).
+
+
+(viii) _∃C_ _>_ 0 _, ∀_ **x** _,_ **y** _∈_ R _[d]_ : _∥∇_ **x** log _p_ _t_ ( **x** ) _−∇_ **y** log _p_ _t_ ( **y** ) _∥_ 2 _≤_ _C∥_ **x** _−_ **y** _∥_ 2 .
+
+
+(ix) _∃C_ _>_ 0 _∀_ **x** _∈_ R _[d]_ _, t ∈_ [0 _, T_ ] : _∥_ **s** _**θ**_ ( **x** _, t_ ) _∥_ 2 _≤_ _C_ (1 + _∥_ **x** _∥_ 2 ).
+
+
+(x) _∃C_ _>_ 0 _, ∀_ **x** _,_ **y** _∈_ R _[d]_ : _∥_ **s** _**θ**_ ( **x** _, t_ ) _−_ **s** _**θ**_ ( **y** _, t_ ) _∥_ 2 _≤_ _C∥_ **x** _−_ **y** _∥_ 2 .
+
+
+_T_
+
+(xi) Novikov’s condition: E[exp( [1] 2 � 0 _[∥∇]_ **[x]** [ log] _[ p]_ _[t]_ [(] **[x]** [)] _[ −]_ **[s]** _**[θ]**_ [(] **[x]** _[, t]_ [)] _[∥]_ 2 [2] [d] _[t]_ [)]] _[ <][ ∞]_ [.]
+
+
+(xii) _∀t ∈_ [0 _, T_ ] _, ∃k_ _>_ 0 : _p_ _t_ ( **x** ) = _O_ ( _e_ _[−∥]_ **[x]** _[∥]_ 2 _[k]_ ) as _∥_ **x** _∥_ 2 _→∞_ .
+
+
+We mainly follow the proof strategy in Song et al. (2021a). Consider the predefined SDE on the
+observed data,
+
+d **x** [obs] = _f_ ( **x** [obs] _, t_ )d _t_ + _g_ ( _t_ )d **w** _,_ (5)
+and the SDE parametrized by _θ_,
+
+
+
+dˆ **x** [obs]
+
+
+
+
+[obs] _θ_ = **s** _**θ**_ (ˆ **x** [obs] _θ_
+
+
+
+_θ_ _[, t]_ [)d] _[t]_ [ +] _[ g]_ [(] _[t]_ [)d] **[w]** _[.]_ (6)
+
+
+
+Let _**µ**_ and _**ν**_ denote the path measure of _{_ **x** [obs] ( _t_ ) _}_ _t∈_ [0 _,T_ ] and _{_ **x** ˆ [obs] _θ_ [(] _[t]_ [)] _[}]_ _[t][∈]_ [[0] _[,T]_ [ ]] [, respectively.] [Therefore,]
+
+the distribution of _p_ 0 ( **x** ) and _p_ _θ_ ( **x** ) can be represented by the Markov kernel _K_ ( _{_ **z** ( _t_ ) _}_ _t∈_ [0 _,T_ ] _,_ **y** ) :=
+_δ_ ( **z** (0) = **y** ) as follow:
+
+
+
+_p_ 0 ( **x** ) =
+
+
+_p_ _θ_ ( **x** ) =
+
+
+
+_K_ ( _{_ **x** [obs] ( _t_ ) _}_ _t∈_ [0 _,T_ ] _,_ **x** )d _**µ**_ ( _{_ **x** [obs] ( _t_ ) _}_ _t∈_ [0 _,T_ ] ) _,_
+�
+
+
+
+_K_ ( _{_ **x** ˆ [obs] _θ_
+�
+
+
+
+
+[obs] _θ_ [(] _[t]_ [)] _[}]_ _t∈_ [0 _,T_ ] _[,]_ **[ x]** [)d] _**[ν]**_ [(] _[{]_ **[x]** [ˆ] _θ_ [obs]
+
+
+
+_θ_ [(] _[t]_ [)] _[}]_ _t∈_ [0 _,T_ ] [)] _[.]_
+
+
+
+According to the data processing inequality with this Markov kernel, the Kullback–Leibler (KL)
+divergence between the distribution of _p_ 0 ( **x** ) and _p_ _θ_ ( **x** ) can be upper bounded, i.e.,
+
+
+
+_≤_ _D_ KL ( _**µ**_ _∥_ _**ν**_ ) _._
+�
+
+(7)
+
+
+
+_D_ KL ( _p_ 0 _∥p_ _θ_ ) = _D_ KL
+
+
+
+� [�] _K_ ( _{_ **x** [obs] ( _t_ ) _}_ _t∈_ [0 _,T_ ] _,_ **x** )d _**µ**_
+
+
+
+�� _K_ ( _{_ **x** ˆ [obs] _θ_
+�
+
+
+
+_θ_ [(] _[t]_ [)] _[}]_ _t∈_ [0 _,T_ ] _[,]_ **[ x]** [)d] _**[ν]**_
+
+
+
+By the chain rule of KL divergences,
+
+_D_ KL ( _**µ**_ _∥_ _**ν**_ ) = _D_ KL ( _p_ _T_ _∥π_ ) + E **z** _∼p_ _T_ [ _D_ KL ( _**µ**_ ( _· |_ **x** [obs] ( _T_ ) = **z** ) _∥_ _**ν**_ ( _· |_ **x** ˆ [obs] _θ_ [(] _[T]_ [) =] **[ z]** [))]] _[.]_ (8)
+
+Under assumptions (i) (iii) (iv) (v) (vi) (vii) (viii), the SDE in Eq (5) has a corresponding reverse-time
+SDE given by
+
+d **x** [obs] = [ _f_ ( **x** [obs] _, t_ ) _−_ _g_ ( _t_ ) [2] _∇_ **x** obs log _p_ _t_ ( **x** [obs] )]d _t_ + _g_ ( _t_ )d **w** _._ (9)
+Since Eq (9) is the time reversal of Eq (5), it induces the same path measure _**µ**_ . As a result,
+_D_ KL ( _**µ**_ ( _· |_ **x** [obs] ( _T_ ) = **z** ) _∥_ _**ν**_ ( _· |_ **x** ˆ [obs] _θ_ [(] _[T]_ [) =] **[ z]** [))] [ can be viewed as the KL divergence between the path]
+
+measures induced by the following two (reverse-time) SDEs:
+
+d **x** [obs] = [ _f_ ( **x** [obs] _, t_ ) _−_ _g_ ( _t_ ) [2] _∇_ **x** obs log _p_ _t_ ( **x** [obs] )]d _t_ + _g_ ( _t_ )d **w** _,_ **x** [obs] ( _T_ ) = **x** [obs] _,_
+
+dˆ **x** [obs] = [ _f_ (ˆ **x** [obs] _, t_ ) _−_ _g_ ( _t_ ) [2] **s** _**θ**_ (ˆ **x** [obs] _, t_ )]d _t_ + _g_ ( _t_ )d **w** _,_ **x** ˆ [obs] _θ_ [(] _[T]_ [) =] **[ x]** [obs] _[.]_
+
+
+Under assumptions (vii) (viii) (ix) (x) (xi), we apply the Girsanov Theorem II [(Øksendal, 1987),
+Theorem 8.6.6], together with the martingale property of Itˆo integrals, which yields
+
+_D_ KL ( _**µ**_ ( _· |_ **x** [obs] ( _T_ ) = **z** ) _∥_ _**ν**_ ( _· |_ **x** ˆ [obs] _θ_ [(] _[T]_ [) =] **[ z]** [))]
+
+
+
+= E _**µ**_ [ [1] 2
+
+
+
+� 0 _T_
+
+
+
+_g_ ( _t_ ) [2] _∥∇_ **x** obs ( _t_ ) log _p_ _t_ ( **x** [obs] ( _t_ )) _−_ **s** _**θ**_ ( **x** [obs] ( _t_ ) _, t_ ) _∥_ 2 [2]
+0
+
+
+
+2 [d] _[t]_ []]
+
+
+
+1
+_≤_
+2(1 _−_ _ρ_ max )
+
+
+1
+
+=
+2(1 _−_ _ρ_ max )
+
+
+
+_T_
+
+E _p_ _t_ ( **x** obs ( _t_ )) [ _g_ ( _t_ ) [2] _∥∇_ **x** obs ( _t_ ) log _p_ _t_ ( **x** [obs] ( _t_ )) _−_ **s** _**θ**_ ( **x** [obs] ( _t_ ) _, t_ ) _⊙_
+
+� 0
+
+
+
+� 0 _T_
+
+� 0 _T_
+
+
+
+~~�~~ **1** _−_ _**ρ**_ _∥_ 2 [2] []d] _[t]_
+
+
+
+E _p_ _t_ ( **x** obs ( _t_ )) [ _g_ ( _t_ ) [2] _∥∇_ **x** obs ( _t_ ) log _p_ _t_ ( **x** [obs] ( _t_ )) _−_ **s** _**θ**_ ( **x** [obs] ( _t_ ) _, t_ ) _⊙_ **m** _∥_ 2 [2]
+0
+
+
+
+2 []d] _[t]_
+
+
+
+1
+= _J_ SM ( _θ_ ; _g_ ( _·_ ) [2] ) _,_
+1 _−_ _ρ_ max
+
+
+
+(10)
+
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+where _ρ_ max = max _i_ =1 _,...,d_ _ρ_ _i_ and 1 _−_ _ρ_ max _>_ 0 by assumption. Combining Eqs. (7), (8)
+and (10), we have _D_ KL ( _p_ 0 _∥p_ _**θ**_ ) _≤_ 1 _−_ 1 _ρ_ max _[J]_ [SM] [(] _**[θ]**_ [;] _[ g]_ [(] _[·]_ [)] [2] [)] [+] _[D]_ [KL] [(] _[p]_ _[T]_ _[ ∥][π]_ [)] [,] [which] [further] [yields]
+_−_ E _p_ ( **x** obs ) [log _p_ _θ_ ( **x** )] _≤_ 1 _−_ 1 _ρ_ max _[J]_ [DSM] [(] _**[θ]**_ [;] _[ g]_ [(] _[·]_ [)] [2] [)] [+] _[C]_ [1] [by] [Lemma] [A.2,] [where] _[C]_ [1] [is] [a] [constant] [in-]
+dependent of _θ_ .
+
+**Lemma A.2.** _Denosing Score Matching on missing data is equivalent to Score Matching on missing_
+_data, i.e.,_
+
+
+
+
+_[obs]_ _t_ _[, t]_ [)] _[ −∇]_ **x** _[obs]_ [ log] _[ p]_ _[t]_ [(] **[x]** _[obs]_ _t_
+
+
+
+E _p_ _t_ ( **x** _obs_ ) [ _∥_ ( **s** _**θ**_ ( **x** _[obs]_ _t_
+
+
+
+
+_[obs]_ _t_ [))] _[ ⊙]_ **[m]** _[∥]_ [2] 2
+
+
+
+2 []]
+
+
+
+(11)
+
+_[obs]_ 0 [))] _[ ⊙]_ **[m]** _[∥]_ [2] 2 [] +] _[ C,]_
+
+
+
+= E _p_ ( **x** _obs_ 0
+
+
+
+_obs_ 0 [)] [E] _[p]_ [(] **[x]** _t_ _[obs]_ _[|]_ **[x]** _[obs]_ 0
+
+
+
+
+_[obs]_ 0 [)] [[] _[∥]_ [(] **[s]** _**[θ]**_ [(] **[x]** _t_ _[obs]_ _[, t]_ [)] _[ −∇]_ **x** _[obs]_ _t_
+
+
+
+
+_[obs]_ _t_ [log] _[ p]_ [(] **[x]** _t_ _[obs]_
+
+
+
+
+_[obs]_ _t_ _|_ **x** _[obs]_ 0
+
+
+
+_where_ **m** = 1 _{_ **x** _[obs]_ 0
+
+
+
+_where_ **m** = 1 _{_ **x** _[obs]_ 0 = na _}_ _indicated the missing entries in_ **x** _[obs]_ _and_ _C_ _is a constant that does not_
+
+_depend on_ _**θ**_ _._ _We interchange_ **x** _[obs]_ ( _t_ ) _with_ **x** _[obs]_ _t_ _[.]_
+
+
+
+_t_ _[.]_
+
+
+
+_Proof._ We begin with the Score Matching on the left-hand side of (11)
+
+
+
+obs _t_ [)] [[] _[∥]_ [(] **[s]** _**[θ]**_ [(] **[x]** _t_ [obs]
+
+
+
+
+[obs] _t_ [log] _[ p]_ _[t]_ [(] **[x]** _t_ [obs]
+
+
+
+
+[obs] _t_ [))] _[ ⊙]_ **[m]** _[∥]_ [2] 2
+
+
+
+2 []]
+
+
+
+(12)
+
+
+
+LHS = E _p_ _t_ ( **x** obs _t_
+
+
+
+_t_ _[, t]_ [)] _[ −∇]_ **x** [obs]
+
+
+
+obs _t_ [)] [[] _[∥]_ **[s]** _**[θ]**_ [(] **[x]** _t_ [obs]
+
+
+
+= E _p_ _t_ ( **x** obs _t_
+
+
+
+
+[obs] _t_ _[, t]_ [)] _[ ⊙]_ **[m]** _[∥]_ [2] []] _[ −]_ _[S]_ [(] _[θ]_ [) +] _[ C]_ [2] _[,]_
+
+
+
+obs _t_ [)] [[] _[∥∇]_ **[x]** [obs] _t_
+
+
+
+
+[obs] _t_ [)] _[ ⊙]_ **[m]** _[∥]_ [2] []][ is a constant that does not depend on] _**[ θ]**_ [, and]
+
+
+
+where _C_ 2 = E _p_ _t_ ( **x** obs _t_
+
+
+
+
+[obs] _t_ [log] _[ p]_ _[t]_ [(] **[x]** _t_ [obs]
+
+
+
+obs _t_ [)] [[] _[⟨]_ **[s]** _**[θ]**_ [(] **[x]** _t_ [obs]
+
+
+
+_t_ [)] _[ ⊙]_ **[m]** _[⟩]_ []]
+
+
+
+_S_ ( _θ_ ) = 2E _p_ _t_ ( **x** obs _t_
+
+
+
+_t_ _[, t]_ [)] _[,][ ∇]_ **x** [obs]
+
+
+
+
+[obs] _t_ [log] _[ p]_ _[t]_ [(] **[x]** _t_ [obs]
+
+
+
+_t_
+
+
+
+
+[obs] _t_ [log] _[ p]_ _[t]_ [(] **[x]** _t_ [obs]
+
+
+
+_t_ _[, t]_ [)] _[,][ ∇]_ **x** [obs]
+
+
+
+_t_
+
+
+
+
+[obs] _t_ [)] _[ ⊙]_ **[m]** _[⟩]_ [d] **[x]** [obs] _t_
+
+
+
+= 2
+
+
+= 2
+
+
+= 2
+
+
+= 2
+
+
+
+�
+
+�
+
+�
+
+�
+
+
+
+_p_ _t_ ( **x** [obs] _t_
+
+
+
+
+[obs] _t_ [)] _[⟨]_ **[s]** _**[θ]**_ [(] **[x]** [obs] _t_
+
+
+
+
+[obs] 0 [)] _[p]_ [(] **[x]** [obs] _t_ _|_ **x** [obs] 0
+
+
+
+**x** [obs]
+
+
+
+_t_
+
+
+
+_⟨_ **s** _**θ**_ ( **x** [obs] _t_
+
+
+
+
+[obs] _t_ _[p]_ _[t]_ [(] **[x]** _t_ [obs]
+
+
+
+_t_
+
+
+
+_t_ _[, t]_ [)] _[,][ ∇]_ **x** [obs]
+
+
+
+
+[obs] _t_ [)] _[ ⊙]_ **[m]** _[⟩]_ [d] **[x]** [obs] _t_
+
+
+
+**x** [obs]
+
+
+
+_t_
+
+
+
+�
+
+
+
+**x** [obs]
+
+
+
+_p_ 0 ( **x** [obs] 0
+
+[obs] 0
+
+
+
+_⟨_ **s** _**θ**_ ( **x** [obs] _t_
+
+
+
+
+[obs] 0 [)] _[p]_ [(] **[x]** [obs] _t_ _|_ **x** [obs] 0
+
+
+
+
+[obs] 0 [)] _[ ⊙]_ **[m]** [ d] **[x]** [obs] 0 _[⟩]_ [d] **[x]** [obs] _t_
+
+
+
+**x** [obs]
+
+
+
+d
+
+[obs] _t_ _[, t]_ [)] _[,]_
+
+d **x** [obs]
+
+
+
+_t_
+
+
+
+_t_
+
+
+
+_⊙_ **m** _⟩_ d **x** [obs] 0 [d] **[x]** [obs] _t_
+
+
+
+_p_ 0 ( **x** [obs] 0
+
+[obs] 0
+
+
+
+
+[(] **[x]** [obs] _t_ _|_ **x** [obs] 0 [)]
+
+d **x** [obs]
+
+
+
+
+[obs] _t_ _|_ **x** [obs] 0
+
+
+
+
+[obs] 0 [)] _[⟨]_ **[s]** _**[θ]**_ [(] **[x]** [obs] _t_ _[, t]_ [)] _[,]_ [ d lo][g] _[p]_ [(] **[x]** [obs] _t_
+
+
+
+**x** [obs]
+
+
+
+**x** [obs]
+
+
+
+_t_
+
+
+
+�
+
+
+
+_⊙_ **m** _⟩_ ] _._
+
+
+
+= 2E _p_ ( **x** obs _t_
+
+
+
+
+_[p]_ [(] **[x]** [obs] _t_
+
+[obs] 0 [)] [[] _[⟨]_ **[s]** _**[θ]**_ [(] **[x]** _t_ [obs] _[, t]_ [)] _[,]_ [ d lo][g] [obs]
+
+
+
+
+[obs] _t_ _|_ **x** [obs] 0
+
+
+
+obs
+
+_t_ _[,]_ **[x]** [obs] 0
+
+
+
+
+[(] **[x]** [obs] _t_ _|_ **x** [obs] 0 [)]
+
+d **x** [obs]
+
+
+
+_t_
+
+
+
+Substituting this expression for _S_ ( _θ_ ) into Eq (12) yields
+
+
+
+obs _t_ [)] [[] _[∥]_ **[s]** _**[θ]**_ [(] **[x]** _t_ [obs]
+
+
+
+LHS = E _p_ _t_ ( **x** obs _t_
+
+
+
+
+[obs] _t_ _[, t]_ [)] _[ ⊙]_ **[m]** _[∥]_ [2] []]
+
+
+
+_⊙_ **m** _⟩_ ] + _C_ 2 _._
+
+
+
+(13)
+
+
+
+_−_ 2E _p_ ( **x** obs _t_ _[,]_
+
+
+
+
+_[p]_ [(] **[x]** [obs] _t_
+
+[obs] 0 [)] [[] _[⟨]_ **[s]** _**[θ]**_ [(] **[x]** _t_ [obs] _[, t]_ [)] _[,]_ [ d lo][g] [obs]
+
+
+
+
+[obs] _t_ _|_ **x** [obs] 0
+
+
+
+obs
+
+_t_ _[,]_ **[x]** [obs] 0
+
+
+
+
+[(] **[x]** [obs] _t_ _|_ **x** [obs] 0 [)]
+
+d **x** [obs]
+
+
+
+_t_
+
+
+
+On the other hand, we also have the Denoising Score Matching objective on the right-hand side of
+(11) is
+
+
+
+obs _t_ [)] [[] _[∥]_ **[s]** _**[θ]**_ [(] **[x]** _t_ [obs]
+
+
+
+RHS = E _p_ _t_ ( **x** obs _t_
+
+
+
+
+[obs] _t_ _[, t]_ [)] _[ ⊙]_ **[m]** _[∥]_ [2] []]
+
+
+
+_⟩⊙_ **m** ] + _C_ 3 _,_
+
+
+
+(14)
+
+
+
+_−_ 2E _p_ ( **x** obs _t_
+
+
+
+
+_[p]_ _[t]_ [(] **[x]** [obs] _t_
+
+[obs] 0 [)] [[] _[⟨]_ **[s]** _**[θ]**_ [(] **[x]** _t_ [obs] _[, t]_ [)] _[,]_ [ d lo][g] [obs]
+
+
+
+
+[obs] _t_ _|_ **x** [obs] 0
+
+
+
+obs
+
+_t_ _[,]_ **[x]** [obs] 0
+
+
+
+
+[(] **[x]** [obs] _t_ _|_ **x** [obs] 0 [)]
+
+d **x** [obs]
+
+
+
+_t_
+
+
+
+where _C_ 3 = E _p_ ( **x** obs _t_
+
+
+
+
+[obs] 0 [)] [[] _[∥]_ [d lo][g] _[p]_ d _[t]_ [(] **x** **[x]** [obs][obs] _t_ _[|]_ **[x]** [obs] 0
+
+
+
+obs
+
+_t_ _[,]_ **[x]** [obs] 0
+
+
+
+
+_[t]_ [(] **[x]** _t_ _[|]_ **[x]** 0 [)]
+
+d **x** [obs]
+
+
+
+
+**[x]** [obs] _tt_ **[x]** 0 _⊙_ **m** _∥_ [2] ] + _C_ is a constant that does not depend on _**θ**_ .
+
+
+
+Comparing equations (13) and (14), we thus show that the two optimization objectives are equivalent
+up to a constant.
+
+
+B M ORE D ETAILS ON E XPERIMENTS
+
+
+B.1 D ATASETS FOR I MPUTATION T ASK
+
+
+The detailed description of the dataset can be found in Table 5, which specifies the number of training
+data (#Train), the number of testing data (#Test), the number of categorical (discrete) variables in the
+tabular dataset (#Categorical), and the number of continuous variables (#Continuous).
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 5: Real-World Datasets Used in Imputation Tasks.
+
+Dataset #Train #Test #Categorical #Continuous
+
+
+Census Income Dataset (Census) (Kohavi & Becker, 1996) 16000 4000 9 6
+Breast Cancer Wisconsin (Breast) (WIlliam, 1992) 560 139 0 10
+Wine Quality (Wine) (Paulo et al., 2009) 3918 980 0 12
+Concrete Compressive Strength (Concrete) (I-Cheng, 2007) 824 206 0 9
+Libras Movement (Libras) (Daniel et al., 2009) 288 72 0 91
+Diabetes Dataset (Kohavi & Becker) 16000 4000 15 7
+
+
+**Missing mechanism** We adopt the same missing mechanism as Zheng & Charoenphakdee (2022),
+i.e., MCAR with missing ratio as 0.2. To be more precisely, the detailed implementation of MCAR is
+the “Row Missing” defined in paragraph B.2.
+
+
+B.2 D ATASETS FOR G ENERATION T ASK
+
+
+The detailed description of the dataset can be found in Table 6, which specifies the number of training
+data (#Train), the number of testing data (#Test), the number of categorical (discrete) variables in the
+tabular dataset (#Categorical), and the number of continuous variables (#Continuous). Moreover, the
+last column shows the evaluation task we adopted as detailed later. The details of the data generated
+from a Bayesian Network can be found in Appendix B.2.
+
+
+Table 6: Synethetic and Real-World Datasets Used in Generation Tasks.
+
+Dataset #Train #Test #Categorical #Continuous Utility
+
+
+Bayesian Network 20000 2000 3 2 Multi-class classification
+Census (Kohavi & Becker, 1996) 16000 4000 9 6 Binary classification
+MIMIC4ED (Xie et al., 2022) 353150 88287 46 27 Regression
+
+
+**Details of the Bayesian Network** Figure 2 demonstrates the Bayesian Network for generating
+the tabular data. It contains two continuous variables C1, C2, and three discrete random variables
+D1, D2, and D3. The distribution of these variables is set as follows. The marginal distribution of
+C1 is _N_ (25 _,_ 2), the conditional distribition of C2 given C1 is C2 _|_ C1 _∼N_ (0 _._ 1 _·_ C1 + 50 _,_ 5), and
+the marginal distribution of D1 is _Bernoulli_ (0 _._ 3), where _Bernoulli_ ( _ξ_ ) stands for the Bernoulli
+distribution with mean equal to _ξ_ . The conditional distribution of D2, given C1, C2 and D1, is set as
+
+
+
+D2 _|_ C1 _,_ C2 _,_ D1 _∼_
+
+
+
+ _CaCa_ (0(0 _.._ 32 _,,_ 0 0 _.._ 63 _,,_ 0 0 _.._ 1)5) C1C1 _> >_ 26 26 _,,_ C2 C2 _> ≤_ 5555 _,,_ D1 D1 = 1; = 1;
+
+_Ca_ (0 _._ 7 _,_ 0 _._ 1 _,_ 0 _._ 2) C1 _≤_ 26 _,_ C2 _>_ 55 _,_ D1 = 1;
+
+ _Ca_ (0 _._ 1 _,_ 0 _._ 2 _,_ 0 _._ 7) C1 _≤_ 26 _,_ C2 _≤_ 55 _,_ D1 = 1;
+
+ _Ca_ (0 _._ 05 _,_ 0 _._ 05 _,_ 0 _._ 9) D1 = 0 _,_
+
+
+
+where _Ca_ ( _p_ 1 _, p_ 2 _,_ 1 _−_ _p_ 1 _−_ _p_ 2) denotes the categorical (discrete) distribution for three pre-specified
+categories. The conditional distribution of D3 given D2 is
+
+
+
+D3 _|_ D2 _∼_
+
+
+
+ _Bernoulli_ (0 _._ 2) D2 = 0;
+
+_Bernoulli_ (0 _._ 4) D2 = 1;
+
+
+
+ _Bernoulli_ (0 _._ 8) D2 = 2 _._
+
+
+
+**Choice of Masks under Different Missing Mechanisms** To evaluate the performance of _MissDiff_
+on different missing mechanisms, we give a detailed explanation of the practical implementation of
+MCAR (Li et al., 2019; Yoon et al., 2018a), MAR(Ipsen et al., 2022; Li & Marlin, 2020), and NMAR
+(Muzellec et al., 2020; Ipsen et al., 2021).
+
+
+   - MCAR: there are three types of missing mechanisms in MCAR.
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+Figure 2: The demonstration of the Bayesian Network for generating the tabular data. “C1” and “C2”
+denote the continuous variables and “D1”, “D2”, “D3” denotes the discrete random variables. The
+marginal/conditional distributions for each node are detailed in Section B.2.
+
+
+**–** Row Missing. For a given missing ratio _α ∈_ (0 _,_ 1), we have the number of elements
+
+missing in each row (i.e., for each sample **x** _i_ ) is _⌊dα⌋_, where _⌊z⌋_ is the greatest integer
+less than _z_, and the location/index of the missing entries is randomly chosen according
+to the uniform distribution.
+
+
+**–** Column Missing. For a given missing ratio _α_, we have the number of elements missing
+
+in each column (for each feature) is _⌊nα⌋_, and the location/index of the missing entries
+is randomly chosen according to the uniform distribution.
+
+
+**–** Independent Missing. Each entry in the table is masked missing according to the
+
+realization of a Bernoulli random variable with parameter _α_ .
+
+
+   - MAR: a fixed subset of variables that cannot have missing values is first sampled. Then,
+the remaining variables will have missing values according to a logistic model with random
+weights, which takes the non-missing variables as inputs. The outcome of this logistic model
+is re-scaled to attain a given missing ratio _α_ .
+
+
+   - NMAR: the same pipeline as MAR with the inputs of the logistic model are masked by the
+MCAR mechanism. We refer to Muzellec et al. (2020) for more detailed explanations.
+
+
+_Remark_ B.1 _._ Under the three missing mechanisms in MCAR, with the missing ratio parameter set
+as 0 _< α <_ 1, the condition in Theorem 3.2 can be satisfied with probability at least 1 _−_ _δ_, where
+_δ_ = max _{_ ( _[αd]_ _d_ _[−]_ [1] ) _[n]_ _d, α, α_ _[n]_ _d}_ and it will be sufficiently small when _α_ is small and _n_ is sufficiently
+
+large.
+
+
+Remark B.1 gives the guarantee that _MissDiff_ can recover the oracle score under MCAR with high
+probability. In Sections 4.3, we adopt the missing ratio _α_ = 0 _._ 2 and XGBoost for the downstream
+tasks as the default setting. More experimental results can be found in Appendix B.5.
+
+
+B.3 A LGORITHMS FOR I MPUTATION AND G ENERATION T ASKS
+
+
+**Algorithm for Generating** _MissDiff_ adopts the algorithm 2 for imputation task and algorithm 3 for
+generating new complete data. For the imputation, the noising version of the observed data is used as
+the guidance. This element-wise multiplication guarantees the output **x** 0 has the same value as **x** obs
+in the observed entries.
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_̸_
+
+
+_̸_
+
+
+
+**Algorithm 2** _MissDiff_ for Imputation
+**Require:** Observed data **x** [obs] 0
+
+
+_̸_
+
+
+_̸_
+
+
+
+Observed data **x** 0 [, Diffusion model] **[ s]** _**[θ]**_ [, hyperparameter] _[ β]_ _[t]_ _[, σ]_ _[t]_ [, denote] _[ α]_ _[t]_ [= 1] _[ −]_ _[β]_ _[t]_ [ and]
+
+_α_ ¯ _t_ = [�] _[t]_ _s_ =1 _[α]_ _[s]_ [.]
+
+
+_̸_
+
+
+_̸_
+
+
+
+_α_ _t_ = _s_ =1 _[α]_ _[s]_ [.]
+
+1: Sample **x** _T_ _∼N_ ( **0** _,_ I);
+2: Infer mask **m** = 1 [ **x** [obs] 0 = na];
+3: _t_ = _T_ ;
+4: **while** _t_ = 0 _̸_ **do**
+5: Sample _ϵ_ [obs] _t_ _∼N_ ( **0** _,_ I) if _t >_
+
+
+_̸_
+
+
+
+_̸_
+
+[obs] _t_ _∼N_ ( **0** _,_ I) if _t >_ 1, else _ϵ_ [obs] _t_
+
+
+_̸_
+
+
+
+_̸_
+5: Sample _ϵ_ _t_ _∼N_ ( **0** _,_ I) if _t >_ ¯ 1, else _ϵ_ _t_ = **0** ;
+
+6: **x** [obs] [=] _[α]_ [¯] _[−]_ **[x]** [obs] _−_ _α_ _−_ _ϵ_ [obs]
+
+
+_̸_
+
+
+
+_̸_
+
+
+[obs] _t−_ 1 [=] _[ √][α]_ [¯] _[t][−]_ [1] **[x]** [obs] 0
+
+
+_̸_
+
+
+
+_̸_
+
+
+¯
+
+[obs] 0 + (1 _−_ _α_ _t−_ 1 ) _ϵ_ [obs] _t_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_t−_ 1 _[−]_ 0 _−_ _t_
+
+7: Sample _ϵ_ _t_ _∼N_ ( **0** _,_ I) if _t >_ 1, else _ϵ_ _t_ = **0** ;
+8: **x** _t−_ 1 = ~~_√_~~ 1 _α_ _t_ ( **x** _t_ _−_ ~~_√_~~ 1 _β−_ _t_ _α_ ¯ _t_ **s** _**θ**_ ( **x** _t_ _, t_ )) + _σ_ _t_ _ϵ_ _t_ ;
+
+
+_̸_
+
+
+
+_̸_
+
+
+9: **x** _t−_ 1 = **m** _⊙_ **x** [obs] _t−_ 1 [+ (] **[1]** _[ −]_ **[m]** [)] _[ ⊙]_ **[x]** _[t][−]_ [1]
+
+10: _t_ = _t −_ 1;
+11: **end while**
+
+12: **return** **x** 0 .
+
+
+**Algorithm 3** _MissDiff_ for Generation
+
+**Require:** Diffusion model **s** _**θ**_, hyperparameter _β_ _t_ _, σ_ _t_, denote _α_ _t_ = 1 _−_ _β_ _t_ and _α_ ¯ _t_ = [�] _[t]_ _s_ =1 _[α]_ _[s]_ [.]
+
+1: Sample **x** _T_ _∼N_ ( **0** _,_ I);
+2: _t_ = _T_ ;
+3: **while** _t_ = 0 _̸_ **do**
+4: Sample _ϵ_ _t_ _∼N_ ( **0** _,_ I) if _t >_ 1, else _ϵ_ _t_ = **0** ;
+5: **x** _t−_ 1 = ~~_√_~~ 1 _α_ _t_ ( **x** _t_ _−_ ~~_√_~~ 1 _β−_ _t_ _α_ ¯ _t_ **s** _**θ**_ ( **x** _t_ _, t_ )) + _σ_ _t_ _ϵ_ _t_ ;
+6: _t_ = _t −_ 1;
+7: **end while**
+
+8: **return** **x** 0 .
+
+
+B.4 I MPLEMENTATION D ETAILS
+
+
+To make the transition _p_ ( **x** [obs] ( _t_ ) _|_ **x** [obs] (0)) and the gradient _∇_ **x** obs ( _t_ ) log _p_ ( **x** [obs] ( _t_ ) _|_ **x** [obs] (0)) well
+defined for the mixed-type data, we use 0 to replace na for continuous variables and a new category
+to represent na for discrete variables, which is the same operation as in Nazabal et al. (2018); Ma ´
+et al. (2020) that can help to feed fixed dimensional data into neural networks. One-hot embedding is
+applied to discrete variables.
+
+
+We adopt four layers residual network as the backbone of the diffusion model. The dimension of the
+diffusion embedding is 128 with channels as 64. We set the minimum noise level _β_ 1 = 0 _._ 0001 and
+the maximum noise level _β_ _T_ = 0 _._ 5 in Algorithm 1 and Algorithm 3 with quadratic schedule
+
+
+
+_̸_
+
+
+_̸_
+
+
+2
+
+_._
+�
+
+
+
+_̸_
+
+
+_̸_
+
+
+_β_ _t_ =
+
+
+
+_̸_
+
+
+_̸_
+
+
+_T_ _−_ _t_
+� _T_ _−_ 1
+
+
+
+_̸_
+
+
+_̸_
+
+
+~~�~~ _β_ 1 + _T_ _[t][ −]_ _−_ [1] 1
+
+
+
+_̸_
+
+
+_̸_
+
+
+~~�~~ _β_ _T_
+
+
+
+_̸_
+
+
+_̸_
+
+
+We mainly follow the hyperparameter in the previous works that train the diffusion model on tabular
+data Tashiro et al. (2021); Zheng & Charoenphakdee (2022). We use the Adam optimizer with
+MultiStepLR with 0.1 decay at 25% _,_ 50% _,_ 75%, and 90% of the total epochs and with an initial
+learning rate as 0.0005.
+
+
+With regard to the baselines methods in Table 1, we either adopt the results and hyperparameters from
+Zheng & Charoenphakdee (2022) or use the open source implementation from [https://github.](https://github.com/vanderschaarlab/hyperimpute)
+[com/vanderschaarlab/hyperimpute for choosing the corresponding hyperparameters.](https://github.com/vanderschaarlab/hyperimpute)
+
+
+With regard to the baselines of STaSy, we adopt the same setting of its open resource implementation [8],
+i.e., Variance Exploding SDE with six layers ConcatSquash network as the backbone of the diffusion
+model and Fourier embedding, the adam optimizer with learning rate as 2e-03, training with batch
+size 64 and 250 epochs/1000 epochs with additional 50 finetuning epochs.
+
+
+8 [https://openreview.net/forum?id=1mNssCWt_v](https://openreview.net/forum?id=1mNssCWt_v)
+
+
+18
+
+
+Under review as a conference paper at ICLR 2024
+
+
+For the downstream classifier/regressor, we adopt the same base hyperparameters in [Kim et al.
+(2023), Table 26].
+
+
+B.5 A DDITIONAL E XPERIENTIAL R ESULTS
+
+
+B.5.1 A DDITIONAL R ESULTS FOR F IDELITY E VALUATION
+
+
+Table 7, 8, and 9 provide SDMetrics metric evaluation on _MissDiff_ . They correspond to Table 2, 3,
+and 4 in Section 4.3.2.
+
+
+Table 7: _Fidelity_ evaluation of _MissDiff_ on Census dataset. The _larger_ the score, the _better_ the overall
+quality of synthetic data is.
+
+|Col1|MissDiff|Diff -delete|Diff -mean|STaSy-delete|STaSy-mean|CSDI T|
+|---|---|---|---|---|---|---|
+|Row Missing<br>Column Missing<br>Independent Missing|**80.59**%<br>**82.70**%<br>**83.16**%|-<br>75.03%<br>74.94%|76.92%<br>76.17%<br>76.60%|-<br>56.90%<br>56.07%|56.75%<br>51.54%<br>57.06%|77.60%<br>73.84%<br>82.56%|
+
+
+
+Table 8: _Fidelity_ evaluation of _MissDiff_ on MIMIC4ED dataset. _Diff-delete_ and _STaSy-delete_ cannot
+be applied since no data **x** _i_ will be left after deleting the incomplete data.
+
+
+_MissDiff_ _Diff-mean_ _STaSy-mean_
+
+
+Row Missing **84.45** % 75.22% 82.94%
+Column Missing **79.24** % 76.57% 79.03%
+Independent Missing **78.01** % 76.16% 77.21%
+
+
+Table 9: _Fidelity_ evaluation of _MissDiff_ on Census dataset under MAR, NMAR.
+
+
+_MissDiff_ Diff-delete Diff-mean _STaSy-delete_ _STaSy-mean_ CSDI ~~T~~
+
+
+MAR 77.45% 73.78% 76.08% 57.51% 50.06% **78.14** %
+
+NMAR **77.88** % 75.72% 76.97% 54.11% 50.6% 77.51%
+
+
+B.5.2 A DDITIONAL R ESULTS OF O THER C RITERIA FOR _Utility_ E VALUATION
+
+
+Table 10, 11, and 12 provide the additional experimental results for other criteria under _Utility_
+evaluation for Table 2, 3, and 4 in the main paper, i.e., the F1, Weighted-F1, AUROC for the
+classification task and _R_ [2] for the regression task. A detailed explanation of the above-mentioned
+criteria can be found in Kim et al. (2023). To make our paper self-contained, we briefly restate it here.
+
+
+1. Binary F1 for binary classification: sklearn.metrics.f1 ~~s~~ core with ‘average’=‘binary’.
+
+2. Macro F1 for multi-class classification: sklearn.metrics.f1 ~~s~~ core with ‘average’=‘macro’.
+
+3. Weighted-F1: = [�] _[K]_ _i_ =0 _[w]_ _[i]_ _[s]_ _[i]_ [, where] _[ K]_ [denotes the number of classes, the weight of] _[ i]_ [-th class]
+_w_ _i_ is [1] _K_ _[−]_ _−_ _[p]_ 1 _[i]_ _[, p]_ _[i]_ [is the proportion of] _[ i]_ [-th class’s cardinality in the whole dataset, and score] _[ s]_ _[i]_ [is]
+
+a per-class F1 of _i_ -th class (in a One-vs-Rest manner).
+
+4. AUROC: sklearn.metrics.roc ~~a~~ uc ~~s~~ core.
+
+
+From the results in Table 10, 11, and 12, it can be seen that the proposed _MissDiff_ consistently
+outperforms the compared methods in most instances. For the column missing case, _MissDiff_
+tends to perform worse, which indicates the potential limitations of the proposed method for future
+investigations.
+
+
+B.5.3 E XPERIMENT R ESULTS FOR D IFFERENT C LASSIFIERS /R EGRESSORS
+
+
+As mentioned in section 4.2, we train various models, including Decision Tree, AdaBoost, Logistic/Linear Regression, MLP classifier/regressor, RandomForest, and XGBoost, on synthetic data.
+
+
+19
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 10: _Utility_ evaluation of _MissDiff_ on Census dataset with other criteria.
+
+
+
+
+
+
+|Criterion|MissingMechanism|MissDiff|Diff -delete|Diff -mean|STaSy-delete|STaSy-mean|
+|---|---|---|---|---|---|---|
+|Binary F1|Row Missing<br>Column Missing<br>Independent Missing|**0.344**<br>0.141<br>**0.291**|-<br>0.063<br>0.045|0.280<br>0.413<br>0.225|-<br>**0.509**<br>0.274|0.314<br>0.383<br>0.241|
+|Weighted-F1|Row Missing<br>Column Missing<br>Independent Missing|0.470<br>0.305<br>**0.431**|-<br>0.249<br>0.237|0.423<br>0.523<br>0.375|-<br>**0.571**<br>0.416|**0.488**<br>0.490<br>0.389|
+|AUROC|Row Missing<br>Column Missing<br>Independent Missing|**0.772**<br>0.539<br>**0.650**|-<br>0.469<br>0.474|0.685<br>**0.757**<br>0.655|-<br>0.750<br>0.621|0.731<br>0.637<br>0.613|
+
+
+
+Table 11: _Utility_ evaluation of _MissDiff_ on MIMIC4ED dataset with _R_ [2] criterion. _Diff-delete_ and
+_STaSy-delete_ cannot be applied since no data **x** _i_ will be left after deleting the incomplete data.
+
+
+Missing mechanism _MissDiff_ _Diff-mean_ _STaSy-mean_
+
+
+Row Missing **0.088** 0.057 0.067
+Column Missing **0.095** 0.023 0.073
+Independent Missing **0.156** 0.062 0.142
+
+
+Table 12: _Utility_ evaluation of _MissDiff_ on Census dataset under MAR, NMAR with other criteria.
+
+
+Criterion Missing Mechanism _MissDiff_ _Diff-delete_ _Diff-mean_
+
+
+MAR 0.346 0.108 0.224
+Binary F1
+NMAR **0.464** 0.233 0.383
+
+
+MAR **0.473** 0.276 0.376
+Weighted-F1
+NMAR **0.564** 0.364 0.501
+
+
+MAR **0.833** 0.441 0.774
+AUROC
+NMAR **0.834** 0.499 0.746
+
+
+Table 13 to 17 present the corresponding results on different classifiers/regressors, from which we
+can see that _MissDiff_ still performs well under most cases.
+
+
+Table 13: _Utility_ evaluation of _MissDiff_ on Census dataset by Decision Tree.
+
+
+_MissDiff_ _Diff-delete_ _Diff-mean_ _STaSy-delete_ _STaSy-mean_
+
+
+Row Missing **78.08** %    - 74.55%    - 60.74%
+Column Missing 62.65% 69.10% **78.88** % 65.38% 66.31%
+independent **80.68** % 72.68% 67.70% 76.35% 55.99%
+
+
+Table 14: _Utility_ evaluation of _MissDiff_ on Census dataset by AdaBoost.
+
+
+_MissDiff_ _Diff-delete_ _Diff-mean_ _STaSy-delete_ _STaSy-mean_
+
+
+Row Missing **80.38** %    - 79.28%    - 73.23%
+Column Missing 72.18% 76.30% **80.65** % 69.60% 42.24%
+independent **78.70** % 76.13% 75.96% 76.55% 78.39%
+
+
+20
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 15: _Utility_ evaluation of _MissDiff_ on Census dataset by Logistic Regression.
+
+
+_MissDiff_ _Diff-delete_ _Diff-mean_ _STaSy-delete_ _STaSy-mean_
+
+
+Row Missing **79.20** %    - 77.08%    - 71.04%
+Column Missing 73.50% 76.30% **77.45** % 66.91% 69.08%
+independent 76.20% **76.30** % 76.25% 77.13% 69.68%
+
+
+Table 16: _Utility_ evaluation of _MissDiff_ on Census dataset by Multi-layer Perceptron (MLP).
+
+
+_MissDiff_ _Diff-delete_ _Diff-mean_ _STaSy-delete_ _STaSy-mean_
+
+
+Row Missing **77.70** %    - 75.13%    - 49.78%
+Column Missing 68.33% 65.75% **75.00** % 70.97% 58.83%
+independent **75.33** % 72.18% 74.30% 76.81% 37.59%
+
+
+Table 17: _Utility_ evaluation of _MissDiff_ on Census dataset by Random Forest.
+
+
+_MissDiff_ _Diff-delete_ _Diff-mean_ _STaSy-delete_ _STaSy-mean_
+
+
+Row Missing **80.10** %    - 77.13%    - 72.68%
+Column Missing 73.68% 76.33% **79.88** % 74.70% 71.58%
+independent **79.33** % 76.30% 76.38% 76.31% 76.98%
+
+
+B.5.4 A DDITIONAL R ESULTS FOR _STaSy-delete_ AND _STaSy-mean_
+
+
+The experimental results of _STaSy-delete_ and _STaSy-mean_ in Tables 2 and 7 are obtained by training
+diffusion model for 1000 epochs, compared with 250 epochs of _MissDiff_, _Diff-delete_, and _Diff-_
+_mean_ . If we train _STaSy-delete_ and _STaSy-mean_ as the same training epochs (250 epochs) on the
+Census dataset under MCAR as _MissDiff_, their performance is demonstrated in Table 18 and 19.
+This observation highlights that the proposed _MissDiff_ requires considerably fewer training epochs
+compared to STaSy in order to achieve satisfactory results when handling data with missing values.
+
+
+Table 18: _Fidelity_ evaluation of _MissDiff_ on Census dataset with 250 training epochs.
+
+
+_MissDiff_ _Diff-delete_ _Diff-mean_ _STaSy-delete_ _STaSy-mean_
+
+
+Row Missing **80.59** %    - 76.92%    - 50.08%
+Column Missing **82.70** % 75.03% 76.17% 52.49% 49.63%
+independent **83.16** % 74.94% 76.60% 53.7% 50.11%
+
+
+Table 19: _Utility_ evaluation of _MissDiff_ on Census dataset with 250 training epochs.
+
+
+_MissDiff_ _Diff-delete_ _Diff-mean_ _STaSy-delete_ _STaSy-mean_
+
+
+Row Missing **79.48** %    - 78.45%    - 60.96%
+Column Missing 71.68% 72.89% **79.60** % 56.19% 61.46%
+independent **79.49** % 75.39% 75.96% 49.78% 70.68%
+
+
+B.6 C OMPUTATIONAL T IME
+
+
+All the experiments are conducted on NVIDIA A100 Tensor Core GPUs. It takes around 30 minutes
+for each experiment on the Bayesian Network, around 5 hours for each experiment on the UCI dataset,
+and around one day for each experiment on the MIMIC4ED dataset.
+
+
+21
+
+

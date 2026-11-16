@@ -1,0 +1,2395 @@
+Published as a conference paper at ICLR 2024
+
+# S OLVING H IGH F REQUENCY AND M ULTI -S CALE PDE S WITH G AUSSIAN P ROCESSES
+
+
+**Shikai Fang** _[∗]_ **, Madison Cooley** _[∗]_ **, Da Long** _[∗]_ **, Shibo Li, Robert M. Kirby, Shandian Zhe** _[†]_
+University of Utah, Salt Lake City, UT 84112, USA
+{shikai,mcooley,dl932,shibo,kirby,zhe}@cs.utah.edu
+
+
+A BSTRACT
+
+
+Machine learning based solvers have garnered much attention in physical simulation and scientific computing, with a prominent example, physics-informed neural
+networks (PINNs). However, PINNs often struggle to solve high-frequency and
+multi-scale PDEs, which can be due to the spectral bias during neural network training. To address this problem, we resort to the Gaussian process (GP) framework.
+To flexibly capture the dominant frequencies, we model the power spectrum of
+the PDE solution with a student _t_ mixture or Gaussian mixture. We apply inverse
+Fourier transform to obtain the covariance function (by Wiener-Khinchin theorem).
+The covariance derived from the Gaussian mixture spectrum corresponds to the
+known spectral mixture kernel. Next, we estimate the mixture weights in the log
+domain, which we show is equivalent to placing a Jeffreys prior. It automatically
+induces sparsity, prunes excessive frequencies, and adjusts the remaining toward
+the ground truth. Third, to enable efficient and scalable computation on massive
+collocation points, which are critical to capture high frequencies, we place the
+collocation points on a grid, and multiply our covariance function at each input dimension. We use the GP conditional mean to predict the solution and its derivatives
+so as to fit the boundary condition and the equation itself. As a result, we can derive
+a Kronecker product structure in the covariance matrix. We use Kronecker product
+properties and multilinear algebra to promote computational efficiency and scalability, without low-rank approximations. We show the advantage of our method
+in systematic experiments. The code is released at [https://github.com/](https://github.com/xuangu-fang/Gaussian-Process-Slover-for-High-Freq-PDE)
+[xuangu-fang/Gaussian-Process-Slover-for-High-Freq-PDE.](https://github.com/xuangu-fang/Gaussian-Process-Slover-for-High-Freq-PDE)
+
+
+**1** **Introduction**
+
+
+Scientific and engineering problems often demand we solve a set of partial differential equations
+(PDEs). Recently, machine learning (ML) solvers have attracted much attention. Compared to
+traditional numerical methods, ML solvers do not require complex mesh designs and sophisticated
+numerical tricks, are simple to implement, and can solve inverse problems efficiently and conveniently.
+The most popular ML solver is the physics-informed neural network (PINN) (Raissi et al., 2019).
+Consider a PDE of the following general form,
+
+
+_F_ [ _u_ ]( **x** ) = _f_ ( **x** ) ( **x** _∈_ Ω) _,_ _u_ ( **x** ) = _g_ ( **x** ) ( **x** _∈_ _∂_ Ω) _,_ (1)
+
+where _F_ is the differential operator, Ω is the domain, and _∂_ Ω is the boundary of the domain. To solve
+the PDE, the PINN uses a deep neural network (NN) � _u_ _**θ**_ ( **x** ) to model the solution _u_ . It samples _N_ _c_
+collocation points _{_ **x** _[j]_ _c_ _[}]_ _[N]_ =1 _[c]_ [from][ Ω] [and] _[ N]_ _[b]_ [points] _[ {]_ **[x]** _[j]_ _b_ _[}]_ _[N]_ =1 _[b]_ [from] _[ ∂]_ [Ω][, and minimizes a loss,]
+
+
+
+
+_[N]_ _j_ =1 _[c]_ [from][ Ω] [and] _[ N]_ _[b]_ [points] _[ {]_ **[x]** _[j]_ _b_
+
+
+
+
+_[b]_
+
+_j_ =1 [from] _[ ∂]_ [Ω][, and minimizes a loss,]
+
+
+
+
+_[j]_ _c_ _[}]_ _[N]_ _[c]_
+
+
+
+
+_[j]_
+
+_b_ _[}]_ _[N]_ _j_ _[b]_
+
+
+
+_**θ**_ _[∗]_ = argmin _**θ**_ _L_ _b_ ( _**θ**_ ) + _L_ _r_ ( _**θ**_ ) _,_ (2)
+
+
+
+2
+is the boundary term to fit the boundary condition,
+�
+
+
+
+_u_ � _**θ**_ ( **x** _[j]_ _b_ [)] _[ −]_ _[g]_ [(] **[x]** _[j]_ _b_
+�
+
+
+
+where _L_ _b_ ( _**θ**_ ) = _N_ 1 _b_
+
+
+
+� _Nj_ =1 _b_
+
+
+
+and _L_ _r_ ( _**θ**_ ) = _N_ 1 _c_
+
+
+
+� _Nj_ =1 _c_
+
+
+
+� _F_ [ _u_ � _**θ**_ ]( **x** _[j]_ _c_
+
+
+
+_b_ [)]
+
+
+_[j]_ _c_ [)]
+
+
+
+
+_[j]_ _c_ [)] _[ −]_ _[f]_ [(] **[x]** _[j]_ _c_
+
+
+
+2
+� is the residual term to fit the equation.
+
+
+
+Despite many success stories, the PINN often struggles to solve PDEs with high-frequency and
+multi-scale components in the solutions. This is consistent with the “spectrum bias” observed in
+
+
+_∗_ Equal contribution
+
+_†_ Corresponding author
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+NN training Rahaman et al. (2019). That is, NNs typically can learn the low-frequency information
+efficiently but grasping the high-frequency knowledge is much harder. To alleviate this problem,
+the recent work Wang et al. (2021b) proposes to construct a set of random Fourier features from
+zero-mean Gaussian distributions. The random features are then fed into the PINN layers for training
+(see (2) ). While effective, the performance of this method is unstable, and is highly sensitive to the
+number and scales of the Gaussian variances, which are difficult to choose beforehand.
+
+
+In this paper, we resort to an alternative arising ML solver framework, Gaussian processes (GP) (Chen
+et al., 2021; Long et al., 2022a). We propose GP-HM, a GP solver for High frequency and Multi-scale
+PDEs. By leveraging the Wiener-Khinchin theorem, we can directly model the solution in the
+frequency domain and estimate the target frequencies from the covariance function. We then develop
+an efficient learning algorithm to scale up to massive collocation points, which are critical to capture
+high frequencies. The major contributions of our work are as follows.
+
+
+    - **Model** . To flexibly capture the dominant frequencies, we use a mixture of student _t_ or
+Gaussian distributions to model the power spectrum of the solution. According to the
+Wiener-Khinchin theorem, we can derive the GP covariance function via inverse Fourier
+transform, which contains the component weights and frequency parameters. We show that
+by estimating the weights in the log domain, it is equivalent to assigning each weight a
+Jeffreys prior, which induces strong sparsity, automatically removes excessive frequency
+components, and drives the remaining toward the ground-truth. This way our GP can
+effectively extract the solution frequencies. Our covariance function derived from the
+Gaussian mixture power spectrum corresponds to the known spectral mixture kernel. We
+therefore are the first to realize its rationale and benefit for solving high-frequency and
+multi-scale PDEs.
+
+    - **Algorithm** . To enable efficient computation, we place all the collocation points and the
+boundary (and/or initial) points on a grid, and model the solution values at the grid with
+the GP finite projection. To obtain the derivative values in the equation, we compute the
+GP conditional mean via kernel differentiation. Next, we multiply our covariance function
+at each input dimension to obtain a product covariance. We then derive a Kronecker
+product form for the covariance and cross-covariance matrices. We use the properties of the
+Kronecker product and multilinear algebra to restrict the covariance matrix calculation to
+each input dimension. In this way, we can substantially reduce the cost and handle massive
+collocation points, without any low rank approximations.
+
+    - **Result** . We evaluated GP-HM with several benchmark PDEs that have high-frequency and
+multi-scale solutions. We compared with the standard PINN and several state-of-the-art
+variants. We compared with spectral methods (Boyd, 2001) that linearly combine a set of
+trigonometric bases to estimate the solution. We also compared with several other traditional
+numerical solvers. In all the cases, GP-HM consistently achieves relative _L_ 2 errors at
+_∼_ 10 _[−]_ [3] or _∼_ 10 _[−]_ [4] or even smaller. By contrast, the competing ML based approaches
+often failed and gave much larger errors. The visualization of the element-wise prediction
+error shows that GP-HM also recovers the local solution values much better. We examined
+the learned frequency parameters, which match the ground-truth. Our ablation study as
+in Section C of Appendix also shows enough collocation points is critical to the success,
+implying the importance of our efficient learning method.
+
+
+**2** **Gaussian Process**
+
+
+Gaussian processes (GPs) provide an expressive framework for function estimation. Suppose given a
+training dataset _D_ = _{_ ( **x** _n_ _, y_ _n_ ) _|_ 1 _≤_ _n ≤_ _N_ _}_, we aim to estimate a target function _f_ : R _[d]_ _→_ R . We
+can assign a GP prior,
+
+_f_ ( _·_ ) _∼GP_ ( _m_ ( _·_ ) _,_ cov( _·, ·_ )) _,_
+
+
+where _m_ ( _·_ ) is the mean function and cov( _·, ·_ ) is the covariance function. In practice, one often sets
+_m_ ( _·_ ) = 0, and adopts a kernel function as the covariance function, namely cov ( _f_ ( **x** ) _, f_ ( **x** _[′]_ )) =
+_k_ ( **x** _,_ **x** _[′]_ ) . A nice property of the GP prior is that if _f_ is sampled from a GP, then any derivative
+(if existent) of _f_ is also a GP, and the covariance between the derivative and the function _f_ is the
+derivative of the kernel function w.r.t the same input variable(s). For example,
+
+
+cov( _∂_ _x_ 1 _x_ 2 _f_ ( **x** ) _, f_ ( **x** _[′]_ )) = _∂_ _x_ 1 _x_ 2 _k_ ( **x** _,_ **x** _[′]_ ) _,_ (3)
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+where **x** = ( _x_ 1 _, . . ., x_ _d_ ) _[⊤]_ and **x** _[′]_ = ( _x_ _[′]_
+
+
+
+where **x** = ( _x_ 1 _, . . ., x_ _d_ ) _[⊤]_ and **x** _[′]_ = ( _x_ _[′]_ 1 _[, . . ., x]_ _[′]_ _d_ [)] _[⊤]_ [.] [Under] [the] [GP] [prior,] [the] [function] [values] [at]
+
+any finite input collection, **f** = [ _f_ ( **x** 1 ) _, . . ., f_ ( **x** _N_ )], follow a multi-variate Gaussian distribution,
+_p_ ( **f** ) = _N_ ( **f** _|_ **0** _,_ **K** ) where [ **K** ] _ij_ = cov( _f_ ( **x** _i_ ) _, f_ ( **x** _j_ )) = _k_ ( **x** _i_ _,_ **x** _j_ ) . This is called a GP projection.
+Suppose given **f**, we want to compute the distribution of the function value at any input **x**, namely
+_p_ ( _f_ ( **x** ) _|_ **f** ) . Since **f** and _f_ ( **x** ) also follow a multi-variate Gaussian distribution, we obtain a conditional
+Gaussian, _p_ ( _f_ ( **x** ) _|_ **f** ) = _N_ � _f_ ( **x** ) _|µ_ ( **x** ) _, σ_ [2] ( **x** )�, where the conditional mean
+
+
+_µ_ ( **x** ) = cov( _f_ ( **x** ) _,_ **f** ) **K** _[−]_ [1] **f** _,_ (4)
+
+
+and _σ_ [2] ( **x** ) = cov( _f_ ( **x** ) _, f_ ( **x** )) _−_ cov( _f_ ( **x** ) _,_ **f** ) **K** _[−]_ [1] cov( **f** _, f_ ( **x** )), cov( _f_ ( **x** ) _,_ **f** ) = _k_ ( **x** _,_ **X** ) =
+
+[ _k_ ( **x** _,_ **x** 1 ) _, . . ., k_ ( **x** _,_ **x** _N_ )] and **X** = [ **x** 1 _, . . .,_ **x** _N_ ] _[⊤]_ .
+
+
+**3** **Gaussian Process PDE Solvers**
+
+
+**Covariance Design.** When the PDE solution _u_ includes high frequencies or multi-scale information,
+one naturally wants to estimate these target frequencies outright in the frequency domain. To this
+end, we consider the solution’s power spectrum, _S_ ( _s_ ) = _|u_ �( _s_ ) _|_ [2] where � _u_ ( _s_ ) is the Fourier transform
+of _u_, and _s_ denotes the frequency. The power spectrum characterizes the strength of every possible
+frequency within the solution. To flexibly capture the dominant high and/or multi-scale frequencies,
+we use a mixture of student _t_ distributions to model the power spectrum,
+
+
+
+� _f_ ( **x** ) _|µ_ ( **x** ) _, σ_ [2] ( **x** )
+
+
+
+�, where the conditional mean
+
+
+
+_S_ ( _s_ ) =
+
+
+
+_Q_
+�
+
+
+
+_q_ =1 _[w]_ _[q]_ [St][(] _[s]_ [;] _[ µ]_ _[q]_ _[, ρ]_ _q_ [2]
+
+
+
+_q_ _[, ν]_ [)] _[,]_ (5)
+
+
+
+where _w_ _q_ _>_ 0 is the weight of component _q_, St stands for student _t_ distribution, _µ_ _q_ is the mean,
+_ρ_ [2] _q_ [is] [the] [inverse] [variance,] [and] _[ν]_ [is] [the] [degree] [of] [freedom.] [Note] [that] _[w]_ _[q]_ [does] [not] [need] [to] [be]
+
+normalized (their summation is not necessary to be one). Each student _t_ distribution characterizes
+one principle frequency _µ_ _q_, and also robustly models the (potentially many) minor frequencies
+with a fat tailed density (Bishop, 2007). An alternative choice is a mixture of Gaussian, _S_ ( _s_ ) =
+_Q_
+� _q_ =1 _[w]_ _[q]_ _[N]_ [(] _[s]_ [;] _[ µ]_ _[q]_ _[, ρ]_ [2] _q_ [)] [.] [But the Gaussian distribution has thin tails, hence is sensitive to long-tail]
+
+outliers and can be less robust (in capturing minor frequencies).
+
+
+Next, we convert the spectrum model into a covariance function to enable our GP solver to flexibly
+estimate the target frequencies. According to the Wiener-Khinchin theorem (Wiener, 1930; Khintchine, 1934), for a wide-sense stationary random process, under mild conditions, its power spectrum [1]
+and the auto-correlation form a Fourier pair. We model the solution _u_ as drawn from a stationary GP,
+and the auto-correlation is the covariance function, denoted by _k_ ( _x, x_ _[′]_ ) = _k_ ( _x −_ _x_ _[′]_ ). We then have
+
+
+
+_S_ ( _s_ ) _e_ _[i]_ [2] _[πzs]_ d _s,_ (6)
+�
+
+
+
+_S_ ( _s_ ) =
+
+
+
+_k_ ( _z_ ) _e_ _[−][i]_ [2] _[πsz]_ d _z,_ _k_ ( _z_ ) =
+�
+
+
+
+where _z_ = _x_ _−_ _x_ _[′]_, and _i_ indicates complex numbers. Therefore, we can obtain the covariance function
+by applying the inverse Fourier transform over _S_ ( _s_ ) . However, the straightforward mixture in (5)
+will lead to a complex-valued covariance function. To obtain a real-valued covariance, inside each
+component we add another student _t_ distribution with mean _−u_ _q_ so as to cancel out the imaginary
+part after integration. In addition, to make the derivation convenient, we scale the inverse variance
+and degree of freedom by a constant. We use the following power spectrum model,
+
+
+
+_q_ _[,]_ [ 2] _[ν]_ [)]
+
+
+
+_S_ ( _s_ ) =
+
+
+
+_Q_
+� _q_ =1 _[w]_ _[q]_
+
+
+
+�St( _s_ ; _µ_ _q_ _,_ 4 _π_ [2] _ρ_ [2] _q_
+
+
+
+
+[2] _q_ _[,]_ [ 2] _[ν]_ [) +][ St][(] _[s]_ [;] _[ −][µ]_ _[q]_ _[,]_ [ 4] _[π]_ [2] _[ρ]_ [2] _q_
+
+
+
+� _._ (7)
+
+
+
+Applying inverse Fourier transform in (6), we can derive the following covariance function,
+
+
+
+_k_ StM ( _x, x_ _[′]_ ) =
+
+
+
+_Q_
+� _q_ =1 _[w]_ _[q]_ _[γ]_ _[ν,ρ]_ _[q]_ [(] _[x, x]_ _[′]_ [) cos(2] _[πµ]_ _[q]_ [(] _[x][ −]_ _[x]_ _[′]_ [))] _[,]_ (8)
+
+
+
+where _γ_ _ν,ρ_ _q_ ( _x, x_ _[′]_ ) = 2Γ( [1] _[−]_ _ν_ _[ν]_ ) � _√_ 2 _ν_ _[|][x][−]_ _ρ_ _q_ _[x]_ _[′]_ _[|]_ � _K_ _ν_ ( _√_ 2 _ν_ _[|][x][−]_ _ρ_ _q_ _[x]_ _[′]_ _[|]_ ) is the Matérn kernel with degree of
+
+freedom _ν_ and length scale _ρ_ _q_, and _K_ _ν_ is the modified Bessel function of the second kind. The
+details of the derivation is left in Appendix. We now can see that the frequency information _µ_ _q_ and
+
+
+
+where _γ_ _ν,ρ_ _q_ ( _x, x_ _[′]_ ) = 2Γ( [1] _[−]_ _ν_ _[ν]_ )
+
+
+
+_√_ 2 _ν_ _[|][x][−][x]_ _[′]_ _[|]_
+� _ρ_ _q_
+
+
+
+_ν_
+_K_ _ν_ (
+�
+
+
+
+_√_
+
+
+
+1 To be well-posed, the power spectrum for a random process is defined in a slightly different way (taking the
+limit of a windowed signal), but it reflects the same insight; see (Lathi, 1998; Grimmett and Stirzaker, 2020) for
+details.
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+component weights _w_ _q_ are embedded into the covariance function. By learning a GP model, we
+expect to capture the true frequencies of the solution. One can also construct a symmetric Gaussian
+mixture in the same way, and via inverse Fourier transform obtain
+
+
+
+_k_ GM ( _x, x_ _[′]_ ) =
+
+
+
+_Q_
+� _q_ =1 _[w]_ _[q]_ [ exp]
+
+
+
+� _−ρ_ [2] _q_ [(] _[x][ −]_ _[x]_ _[′]_ [)] [2] [�]
+
+
+
+
+_·_ cos(2 _π_ ( _x −_ _x_ _[′]_ ) _µ_ _q_ ) _._ (9)
+
+
+
+This is known as the spectral mixture kernel (Wilson and Adams, 2013), which was originally
+proposed to construct an expressive stationary kernel according to its Fourier decomposition, because
+in principle the Gaussian mixture can well approximate any distribution, as long as using enough
+many components. Wilson and Adams (2013) showed that the spectral mixture kernel can well
+recover many popular kernels, such as rational quadratic and periodic kernel. In this paper, we take a
+different motivation and viewpoint. We argue that a similar design can be very effective in extracting
+dominant frequencies in PDE solving.
+
+
+**How** **to** **Determine** **the** **Component** **Number?** Since the number of dominant frequencies is unknown apriori, the solution accuracy can be sensitive to the choice of the component number _Q_ . A
+too small _Q_ can miss important (high) frequencies while a too big _Q_ can bring in excessive noisy
+frequencies. To address this problem, we set a large _Q_ (e.g., 50 ), initialize the frequency parameters
+_µ_ _q_ across a wide range, and then optimize the component weights in the log domain. This turns out
+to be equivalent to assigning each _w_ _q_ a Jefferys prior. Specifically, define _w_ _q_ = log( _w_ _q_ ) . Since we
+do not place an additional prior over _w_ _q_, we can view _p_ ( _w_ _q_ ) _∝_ 1. Then we have
+
+
+
+d _w_ _q_
+
+_p_ ( _w_ _q_ ) = _p_ ( _w_ _q_ ) ���� d _w_ _q_
+
+
+
+1
+
+_∝_
+���� _w_ _q_
+
+
+
+_._ (10)
+
+
+
+The Jeffreys prior has a very high density near zero, and hence induces strong sparsity during
+the learning of _w_ _q_ (Figueiredo, 2001). Accordingly, the excessive frequency components can be
+automatically pruned, and the learning drives the remaining _µ_ _q_ ’s toward the target frequencies. This
+have been verified by our experiments; see Fig. 4 in Section 6.
+
+
+**GP Solver Model to Enable Fast Computation.** To fulfill efficient and scalable calculation, we
+multiply our covariance function at each input dimension to construct a product kernel,
+
+
+
+cov( _f_ ( **x** ) _, f_ ( **x** _[′]_ )) = _κ_ ( **x** _,_ **x** _[′]_ _|_ Θ) =
+
+
+
+_d_
+�
+
+
+
+_j_ =1 _[k]_ [StM] [(] _[x]_ _[j]_ _[, x]_ _[′]_
+
+
+
+
+_[′]_ _j_ _[|]_ _**[θ]**_ _[q]_ [)] _[,]_ (11)
+
+
+
+where _**θ**_ _q_ = _{w_ _q_ _, µ_ _q_ _, ρ_ _q_ _}_ and Θ = _{_ _**θ**_ _q_ _}_ _[Q]_ _q_ =1 [are the kernel parameters.] [Note that the product kernel]
+
+is equivalent to performing a (high-dimensional) feature mapping for each input dimension and then
+computing the tensor-product across the features. It is a highly expressive structure and commonly
+used in finite element design (ARNOLD et al., 2012). Next, we create a grid on the domain Ω . We can
+randomly sample or specially design the locations at each input dimension, and then construct the grid
+through a Cartesian product. Denote the locations at each input dimension _j_ by **h** _j_ = [ _h_ _j_ 1 _, . . ., h_ _jM_ _j_ ],
+we have an _M_ 1 _× . . . × M_ _d_ grid,
+
+
+_G_ = **h** 1 _× . . . ×_ **h** _d_ = _{_ **x** = ( _x_ 1 _, . . ., x_ _d_ ) _|x_ _j_ _∈_ **h** _j_ _,_ 1 _≤_ _j_ _≤_ _d}._ (12)
+
+
+We will use the grid points on the boundary _∂_ Ω to fit the boundary conditions and all the grid points
+as the collocation points to fit the equation.
+
+
+Denote the solution values at _G_ by _U_ = _{u_ ( **x** ) _|_ **x** _∈G}_, which is an _M_ 1 _×. . .×M_ _d_ array. According to
+the GP prior over _u_ ( _·_ ), we have a multi-variate Gaussian prior distribution, _p_ ( _U_ ) = _N_ (vec( _U_ ) _|_ **0** _,_ **C** ),
+where vec( _·_ ) is to flatten _U_ into a vector, **C** is the covariance matrix computed from _G_ with kernel
+_κ_ ( _·, ·_ ) . Denote the grid points on the boundary by _B_ = _G ∩_ _∂_ Ω . To fit the boundary condition, we
+use a Gaussian likelihood, _p_ ( **g** _|_ **u** _B_ ) = _N_ ( **g** _|_ **u** _b_ _, τ_ 1 _[−]_ [1] **[I]** [)] [, where] **[ g]** [= vec (] _[{][g]_ [(] **[x]** [)] _[|]_ **[x]** _[ ∈B}]_ [)] [,] **[ u]** _[b]_ [are the]
+
+values of _U_ on _B_ (flatten into a vector), and _τ_ 1 _>_ 0 is the inverse variance. Next, we want to fit the
+equation at _G_ . To this end, we need to first obtain the prediction of all the relevant derivatives of _u_ in
+the PDE, e.g., _∂_ _x_ 1 _u_ and _∂_ _x_ 1 _x_ 2 _u_, at the grid _G_ . Since _u_ ’s derivatives also follow the GP prior, we use
+the kernel derivative to obtain their cross covariance function (see (3) ), with which to compute the GP
+conditional mean (conditioned on _U_ ) as the prediction. Take _∂_ _x_ 1 _u_ and _∂_ _x_ 1 _x_ 2 _u_ as examples. We have
+
+
+_∂_ _x_ 1 _u_ ( **x** ) = _∂_ _x_ 1 **k** ( **x** _, G_ ) **C** _[−]_ [1] vec( _U_ ) _,_ _∂_ _x_ 1 _x_ 2 _u_ ( **x** ) = _∂_ _x_ 1 _x_ 2 **k** ( **x** _, G_ ) **C** _[−]_ [1] vec( _U_ ) _,_ (13)
+
+
+
+where **k** ( **x** _, G_ ) = [ _k_ ( **x** _,_ **x** _[′]_
+
+
+
+
+_[′]_ 1 [)] _[, . . ., k]_ [(] **[x]** _[,]_ **[ x]** _[′]_ _M_ [)]] [where] _[M]_ [=] [�]
+
+
+
+_j_ _[M]_ _[j]_ [and] [all] **[x]** _[′]_
+
+
+
+where **k** ( **x** _, G_ ) = [ _k_ ( **x** _,_ **x** _[′]_ 1 [)] _[, . . ., k]_ [(] **[x]** _[,]_ **[ x]** _[′]_ _M_ [)]] [where] _[M]_ [=] [�] _j_ _[M]_ _[j]_ [and] [all] **[x]** _[′]_ _j_ [constitute] _[G]_ [.] [We] [can]
+
+accordingly predict the values of the all the relevant _u_ derivatives at _G_, and combine them to obtain
+
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+the PDE (see (1) ) evaluation at _G_, which we denote by _H_ . To fit the GP model to the equation, we use
+another Gaussian likelihood, _p_ ( **0** _|U_ ) = _N_ ( **0** _|_ vec( _H_ ) _, τ_ 2 _[−]_ [1] **[I]** [)] [, where] **[ 0]** [ is an virtual observation, and]
+
+_τ_ 2 _>_ 0 . Note that we use the same framework as in (Chen et al., 2021; Long et al., 2022b). However,
+there are two critical differences. First, rather than randomly sample the collocation points, we place
+all the collocation points on a grid. Second, rather than assign a multivariate Gaussian distribution
+over the function values and all of its derivatives, we only model the distribution of the function
+values (at the grid). We then use the GP conditional mean to predict the derivative values. As we
+will discuss in Section 4, these modeling strategies, coupled with the product covariance (11), enable
+highly efficient and scalable computation, yet do not need any low rank approximations.
+
+
+**4** **Algorithm**
+
+
+We maximize the log joint probability [2] to estimate _U_, the kernel parameters Θ, and the likelihood
+inverse variances _τ_ 1 and _τ_ 2 . To flexibly adjust the influence of the boundary likelihood so as to
+balance the competition between the boundary and equation likelihoods (Wang et al., 2020a;c), we
+introduce a free hyper-parameter _λ_ _b_ _>_ 0, and maximize the weighted log joint probability,
+
+_L_ ( _U,_ Θ _, τ_ 1 _, τ_ 2 ) = log _N_ (vec( _U_ ) _|_ **0** _,_ **C** ) + _λ_ _b_ _·_ log _N_ ( **g** _|_ **u** _b_ _, τ_ 1 _[−]_ [1] **[I]** [) + log] _[ N]_ [(] **[0]** _[|]_ [vec(] _[H]_ [)] _[, τ]_ 2 _[ −]_ [1] **[I]** [)]
+
+
+_̸_
+
+
+
+= _−_ [1]
+
+2 [log] _[ |]_ **[C]** _[| −]_ 2 [1] [vec(] _[U]_ [)] _[⊤]_ **[C]** _[−]_ [1] [vec(] _[U]_ [) +] _[ λ]_ _[b]_
+
+
+_̸_
+
+
+
+_N_ _b_
+� 2 [log] _[ τ]_ [1] _[ −]_ _[τ]_ 2 [1] _[∥]_ **[u]** _[b]_ _[ −]_ **[g]** _[∥]_ [2] �
+
+
+_̸_
+
+
+
++ _[M]_ (14)
+
+2 [log] _[ τ]_ [2] _[ −]_ _[τ]_ 2 [2] _[∥]_ [vec(] _[H]_ [)] _[∥]_ [2] [ +][ const] _[.]_
+
+
+_̸_
+
+
+
+Naive computation of _L_ is extremely expensive when the grid is dense, namely, _M_ is large. That
+is because the covariance matrix **C** is between all the grid points, of size _M_ _× M_ ( _M_ = [�] _j_ _[M]_ _[j]_ [).]
+
+Also, to obtain _H_, we need to compute the cross-covariance between every needed derivative in the
+PDE and _u_ across all the grid points. Consequently, the naive computation of the log determinant
+and inverse of **C** (see (14) ) and the required cross-covariance take the time and space complexity
+_O_ ( _M_ [3] ) and _O_ ( _M_ [2] ), respectively, which can be infeasible even when each _M_ _j_ is relatively small.
+For example, when _d_ = 3, and _M_ 1 = _M_ 2 = _M_ 3 = 100, we have _M_ = 10 [6] and the computation of
+**C** will be too costly to be practical (on most computing platforms).
+
+
+Thanks to that (1) our prior distribution is only on all the function values at the grid, and (2) our
+covariance function is a product over each input dimension (see (11) ). We can derive a Kronecker
+product structure in **C**, namely, **C** = **C** 1 _⊗_ _. . . ⊗_ **C** _d_, where _C_ _j_ = _k_ StM ( **h** _j_ _,_ **h** _j_ ) is the kernel matrix
+on **h** _j_ — the locations at input dimension _j_, of size _M_ _j_ _× M_ _j_ . Note that we can also use _k_ GM in (9) .
+Using the Kronecker product properties (Minka, 2000), we obtain
+
+
+_̸_
+
+
+
+_M_
+
+_M_ _j_
+
+
+_̸_
+
+
+
+log _|_ **C** _|_ =
+
+
+**C** _[−]_ [1] vec( _U_ ) =
+
+
+_̸_
+
+
+
+_d_
+� _j_ =1
+
+
+_̸_
+
+
+
+� **C** _[−]_ 1 [1]
+
+
+_̸_
+
+
+
+
+_[−]_ 1 [1] _⊗_ _. . . ⊗_ **C** _[−]_ _d_ [1]
+
+
+_̸_
+
+
+
+log _|_ **C** _j_ _|,_
+
+
+_̸_
+
+
+
+_d_
+
+
+_̸_
+
+
+
+� vec( _U_ ) = vec
+
+
+_̸_
+
+
+
+_d_
+
+
+_̸_
+
+
+
+� _,_ (15)
+
+
+_̸_
+
+
+
+� _U_ _×_ 1 **C** _[−]_ 1 [1]
+
+
+_̸_
+
+
+
+
+_[−]_ 1 [1] _×_ 2 _. . . ×_ _d_ **C** _[−]_ _d_ [1]
+
+
+_̸_
+
+
+
+where _×_ _j_ is the tensor-matrix product at mode _j_ . Accordingly, we can first compute the local log
+determinant and inverse at each input dimension (i.e., for each **C** _j_ ), which reduces the time and
+space complexity to _O_ ( [�] _[d]_ _j_ =1 _[M]_ [ 3] _j_ [)] [ and] _[ O]_ [(][�] _[d]_ _j_ =1 _[M]_ [ 2] _j_ [)] [, respectively.] [Then we perform the multilinear]
+
+operation in the last line of (15), i.e., sequentially multiplying the array _U_ with each _C_ _[−]_ [1], which
+
+
+_̸_
+
+
+
+
+[ 3] _j_ [)] [ and] _[ O]_ [(][�] _[d]_ _j_
+
+
+_̸_
+
+
+
+_j_ =1 _[M]_ [ 3] _j_
+
+
+_̸_
+
+
+
+_j_ =1 _[M]_ [ 2] _j_
+
+
+_̸_
+
+
+
+_j_ _[−]_, which
+
+
+_̸_
+
+
+
+�( [�] _[d]_ _j_ =1 _[M]_ _[j]_ [)] _[M]_
+
+
+_̸_
+
+
+
+�( [�] _[d]_ _j_
+
+
+_̸_
+
+
+
+. The computational cost is substantially reduced.
+�
+
+
+_̸_
+
+
+
+takes the time complexity _O_
+
+
+_̸_
+
+
+
+Furthermore, since our product covariance function is factorized over each input dimension, the cross
+covariance between any derivative of _u_ and _u_ itself still maintains a product form — because only
+the kernel(s) at the corresponding input dimension(s) need to be differentiated. For example,
+
+
+_̸_
+
+
+
+cov( _∂_ _x_ 1 _x_ 2 _u_ ( **x** ) _, u_ ( **x** _[′]_ )) = _∂_ _x_ 1 _x_ 2 _κ_ ( **x** _,_ **x** _[′]_ ) = _∂_ _x_ 1 _x_ 2
+
+
+_̸_
+
+
+
+�
+
+
+_̸_
+
+
+
+_j_ _[κ]_ [(] _[x]_ _[j]_ _[, x]_ _[′]_
+
+
+_̸_
+
+
+
+
+_[′]_ _j_ [)]
+
+
+_̸_
+
+
+
+
+_[′]_ 1 [)] _[ ·][ ∂]_ _[x]_ 2 _[κ]_ [(] _[x]_ [2] _[, x]_ 2 _[′]_ [)] _[ ·]_ � _̸_
+
+
+
+= _∂_ _x_ 1 _κ_ ( _x_ 1 _, x_ _[′]_ 1
+
+_̸_
+
+
+
+_j̸_ =1 _,_ 2 _[κ]_ [(] _[x]_ _[j]_ _[, x]_ _[′]_
+
+
+
+_̸_ _[′]_ _j_ [)] _[.]_ (16)
+
+
+
+_̸_
+
+
+2 We found that performing posterior inference over _U_ and other parameters, e.g., via variational inference,
+will degrade the solution accuracy, which partly be because the inference and optimization is much more
+complicated and challenging.
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+Accordingly, we can also obtain Kronecker product structures in predicting each derivative of _u_ . Take
+_∂_ _x_ 1 _x_ 2 _u_ as an example. According to (13), we can derive that
+
+
+
+� vec( _U_ )
+
+
+
+_∂_ _x_ 1 _x_ 2 _u_ ( **x** ) = ( _∂_ _x_ 1 **k** ( _x_ 1 _,_ **h** 1 ) _⊗_ _∂_ _x_ 2 **k** ( _x_ 2 _,_ **h** 2 ) _⊗_ _. . . ⊗_ **k** ( _x_ _d_ _,_ **h** _d_ ))
+
+
+
+� **C** _[−]_ 1 [1]
+
+
+
+
+_[−]_ 1 [1] _⊗_ _. . . ⊗_ **C** _[−]_ _d_ [1]
+
+
+
+_d_
+
+
+
+
+_[−]_ 2 [1] _⊗_ _. . . ⊗_ **k** ( _x_ _d_ _,_ **h** _d_ ) **C** _[−]_ _d_ [1]
+
+
+
+_d_
+
+
+
+� vec( _U_ )
+
+
+
+=
+
+
+
+� _∂_ _x_ 1 **k** ( _x_ 1 _,_ **h** 1 ) **C** _[−]_ 1 [1]
+
+
+
+
+_[−]_ 1 [1] _⊗_ _∂_ _x_ 2 **k** ( _x_ 2 _,_ **h** 2 ) **C** _[−]_ 2 [1]
+
+
+
+
+_[−]_ 2 [1] _×_ 3 **k** ( _x_ 3 _,_ **h** 3 ) **C** _[−]_ 3 [1]
+
+
+
+
+_[−]_ 3 [1] _×_ 4 _. . . ×_ _d_ **k** ( _x_ _d_ _,_ **h** _d_ ) **C** _[−]_ _d_ [1]
+
+
+
+_d_
+
+
+
+= vec
+
+
+
+� _U_ _×_ 1 _∂_ _x_ 1 **k** ( _x_ 1 _,_ **h** 1 ) **C** _[−]_ 1 [1]
+
+
+
+
+_[−]_ 1 [1] _×_ 2 _∂_ _x_ 2 **k** ( _x_ 2 _,_ **h** 2 ) **C** _[−]_ 2 [1]
+
+
+
+_._
+�
+
+
+
+∆
+
+Denote the values of _∂_ _x_ 1 _x_ 2 _u_ at the grid _M_ by _∂_ _x_ 1 _x_ 2 _U_ = _{∂_ _x_ 1 _x_ 2 _u_ ( **x** ) _|_ **x** _∈M}_ . Then it is straight
+forward to obtain _∂_ _x_ 1 _x_ 2 _U_ = _U_ _×_ 1 _∇_ 1 **C** 1 **C** _[−]_ 1 [1] _×_ 2 _∇_ 1 **C** 2 **C** _[−]_ 2 [1] [, where] _[ ∇]_ [1] [means taking the derivative]
+
+
+
+Denote the values of _∂_ _x_ 1 _x_ 2 _u_ at the grid _M_ by _∂_ _x_ 1 _x_ 2 _U_
+
+
+
+
+_[−]_ 1 [1] _×_ 2 _∇_ 1 **C** 2 **C** _[−]_ 2 [1]
+
+
+
+forward to obtain _∂_ _x_ 1 _x_ 2 _U_ = _U_ _×_ 1 _∇_ 1 **C** 1 **C** _[−]_ 1 _×_ 2 _∇_ 1 **C** 2 **C** _[−]_ 2 [, where] _[ ∇]_ [1] [means taking the derivative]
+
+w.r.t the first input variable, and we have _∇_ 1 **C** 1 = [ _∂_ _h_ 11 **k** ( _h_ 11 _,_ **h** 1 ); _. . ._ ; _∂_ _h_ 1 _M_ 1 **k** ( _h_ 1 _M_ 1 _,_ **h** 1 )] and
+_∇_ 1 **C** 2 = [ _∂_ _h_ 21 **k** ( _h_ 21 _,_ **h** 2 ); _. . ._ ; _∂_ _h_ 2 _M_ 2 **k** ( _h_ 2 _M_ 2 _,_ **h** 2 )] . Hence, we just need to perform two tensormatrix products, which takes _O_ (( _M_ 1 + _M_ 2 ) _M_ ) operations, and is efficient and convenient. Similarly,
+we can compute the prediction of all the associated _u_ derivatives in the PDE operator, with which we
+can obtain _H_ — the PDE evaluation at the grid in (14) . We can then use automatic differentiation to
+calculate the gradient to maximize (14).
+
+
+
+_j_ _[M]_ [ 3] _j_
+
+
+
+**Algorithm Complexity.** The time complexity of our algorithm is _O_ ( [�]
+
+
+
+
+[ 3] _j_ [+ (][�]
+
+
+
+**Algorithm Complexity.** The time complexity of our algorithm is _O_ ( [�] _j_ _[M]_ [ 3] _j_ [+ (][�] _j_ _[M]_ _[j]_ [)] _[M]_ [)] [.] [The]
+
+space complexity is _O_ ( [�] _j_ _[M]_ [ 2] _j_ [+] _[ M]_ [)] [, including the storage of the covariance matrix at each input]
+
+dimension, and the solution estimate at grid _G_, namely _U_ .
+
+
+
+_j_ _[M]_ [ 2] _j_
+
+
+
+**5** **Related Work**
+
+
+Although the PINN has many success stories, e.g., (Raissi et al., 2020; Chen et al., 2020; Jin et al.,
+2021; Sirignano and Spiliopoulos, 2018; Zhu et al., 2019; Geneva and Zabaras, 2020; Sahli Costabal
+et al., 2020), the training is known to be challenging, which is partly due to that applying differential
+operators over the NN can complicate the loss landscape (Krishnapriyan et al., 2021). Recent works
+have analyzed common failure modes of PINNs which include modeling problems exhibiting highfrequency, multi-scale, chaotic, or turbulent behaviors (Wang et al., 2020c;b;a; 2022), or when the
+governing PDEs are stiff (Krishnapriyan et al., 2021; Mojgani et al., 2022). One class of approaches
+to mitigate the training challenge is to set different weights for the boundary and residual loss
+terms. For example, Wight and Zhao (2020) suggested to set a large weight for the boundary loss
+to prevent the dominance of the residual loss. Wang et al. (2020a) proposed a dynamic weighting
+scheme based on the gradient statistics of the loss terms. Wang et al. (2020c) developed an adaptive
+weighting approach based on the eigen-values of NTK. Liu and Wang (2021) employed a mini-max
+optimization and updated the loss weights via stochastic ascent. McClenny and Braga-Neto (2020)
+used a multiplicative soft attention mask to dynamically re-weight the loss term on each data point
+and collocation point. Another strategy is to modify the NN architecture so as to exactly satisfy
+the boundary conditions, e.g., (Lu et al., 2021; Lyu et al., 2020; Lagaris et al., 1998). However,
+these methods are restricted to particular types of boundary conditions, and are less flexible than
+the original PINN framework. Tancik et al. (2020); Wang et al. (2021b) used Gaussian distributions
+to construct random Fourier features to improve the learning of the high-frequency and multi-scale
+information. The number of Gaussian variances and their scales are critical to the success of these
+methods. But these hyperparameters are quite difficult to choose.
+
+
+Earlier works (Graepel, 2003) have used GP for solving linear PDEs with noisy measurement of
+source terms. In (Wang et al., 2021a), the rationale and guarantees of using GP as a prior for PDE
+solutions are discussed. The work also justifies the usage of the product kernel in terms of sample
+path properties. The recent work (Chen et al., 2021) develops a general approach for solving both
+linear and nonlinear PDEs. Long et al. (2022b) proposed a GP framework to integrate various
+differential equations. The recent work (Chen et al., 2023) uses sparse inverse Cholesky factorization
+to approximate the kernel matrix so as to handle a large number of collocation points. These methods
+use SE and Matérn kernels and are challenging to capture high-frequency and multi-scale solutions.
+The recent work (Pförtner et al., 2022) proposes a physics-informed GP solver for linear PDEs
+that generalizes weighted residuals. In (Härkönen et al., 2022), a GP kernel is constructed via the
+Ehrenpreis-Palamodov fundamental principle and nonlinear Fourier transform to solve linear PDEs
+with constant coefficients. This work also derives the spectral mixture kernel as an instance of its own
+kernel design. The computational advantage of using Kronecker product structures have been realized
+in (Saat **c** ci, 2012), and applied in other tasks, such as nonparametric tensor decomposition (Xu et al.,
+2012), sparse approximation with massive inducing points (Wilson and Nickisch, 2015; Izmailov
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+et al., 2018), and high-dimensional output regression (Zhe et al., 2019). In Wilson et al. (2015) it
+further points out that if one uses a regular (evenly-spaced), each kernel matrix will has a Toeplitz
+structure, which can lead to _O_ ( _n_ log _n_ ) computation. However, in machine learning applications,
+data is typically not observed at a grid and the Kronecker product has a limited usage. By contrast,
+for PDE solving, it is natural to estimate the solution values on a grid, which opens the possibility of
+using Kronecker products combined with GP for efficient computation. More general discussions
+about Bayesian learning and PDE problems are given in (Owhadi, 2015; Cockayne et al., 2017).
+Tensor methods used in numerical computation are discussed in (Gavrilyuk and Khoromskij, 2019).
+
+
+**6** **Experiment**
+
+
+To evaluate GP-HM, we considered three commonly-used benchmark PDE families in the literature
+of machine learning solvers (Raissi et al., 2019; Wang et al., 2021b; Krishnapriyan et al., 2021):
+_Poisson_, _Allen-Cahn_ and _Advection_ . Following the prior works, we fabricated a series of solutions to
+thoroughly examine the performance. The details are given in Section B of Appendix.
+
+
+We compared with the following state-of-the-art ML solvers: (1) standard PINN, (2) Weighted PINN
+(W-PINN) that up-weight the boundary loss to reduce the dominance of the residual loss, and to
+more effectively propagate the boundary information, (3) Rowdy (Jagtap et al., 2022), PINN with an
+adaptive activation function, which combines a standard activation with several sin or cos activations.
+(4) RFF-PINN, feeding Random Fourier Features to the PINN (Wang et al., 2021b). To ensure RFFPINN to achieve the best performance, we followed (Wang et al., 2020c) to dynamically re-weight the
+loss terms based on NTK eigenvalues (Wang et al., 2020c). (5) Spectral Method (Boyd, 2001), which
+approximates the solution with a linear combination of trigonometric bases, and estimates the basis
+coefficients via least mean squares. In addition, we also tested (6) GP-SE and (7) GP-Matérn, GP
+solvers with the square exponential (SE) and the Matérn kernel. The details about the hyperparameter
+setting and tuning is provided in Section B of Appendix. We denote our method using the covariance
+function based on (8) and (9) by GP-HM-StM and GP-HM-GM, respectively. We compared with
+several traditional numerical solvers: (8) Chebfun [3] that solves PDEs based on Chebyshev interpolants,
+(9) Finite Difference (FD), which solves the PDEs via discretization based on finite difference. We
+used PyPDE library [4] to solve 1D/2D Poisson equations, and 1D advection (using methods of lines).
+Note that PyPDE does not support solving nonlinear stationary PDEs, namely 1D/2D Allen-Cahn
+Equation in (28), and so we implemented the finite difference with Scipy and Krylov method for root
+finding. Note also that the _Chebfun library does not support 2D Poisson and nonlinear stationary_
+_PDEs,_ _namely,_ _1D/2D_ _Allen-Cahn_ _equation,_ _and_ _so_ _it_ _has_ _very_ _limited_ _usage_ . We employed the
+default settings in Chebfun library. When using PyPDE, we set spacial discretization to 400 and 400
+time steps (if needed). For 1D Allen-cahn, the spatial discretization is set to 400. For 2D Allen-cahn,
+we used a 45 _×_ 45 grid; otherwise, the root finding either ran forever or failed due to numerical
+instability. We have also tested the Spectral Galerking method implemented by the Shenfun library [5] .
+However, we found it failed in every test case (the relative _L_ 2 error is at several thousands). Hence,
+we did not report the results.
+
+
+**Solution Accuracy.** We report the relative _L_ 2 error (normalized root-mean-square error) of each
+method in Table 1 and 2. The best result and the smaller error between GP-HM-StM and GP-HMGM are made bold. We can see that, _among all the ML solvers_, our method achieves the smallest
+solution error in all the cases except that for the 1D Poisson equation with solution _u_ 2, RFF-PINN
+is better. However, in all the cases, the solution error of GP-HM achieves at least 1e-3 level. In
+quite a few cases, our method even reaches an error around 1e-6 and 1e-7. It shows that GP-HM can
+successfully solve all these equations. By contrast, GP solvers using the plain SE and Matérn kernel
+result in several orders of the magnitude bigger errors. The standard PINN and W-PINN basically
+failed to solve every equation. While Rowdy improved upon PINN and W-PINN in most cases, the
+error is still quite large. The inferior performance of the spectral method implies that only using
+trigonometric bases is _not_ sufficient. With the usage of the random Fourier features, RFF-PINN can
+greatly boost the performance of PINN and W-PINN in many cases. However, in most cases, it is
+still much inferior to GP-HM. The performance of RFF-PINN is very sensitive to the number and
+scales of the Gaussian variance, and these hyper-parameters are not easy to choose. We have tried 20
+
+
+3 [https://www.chebfun.org/](https://www.chebfun.org/)
+4 [https://py-pde.readthedocs.io/en/latest/](https://py-pde.readthedocs.io/en/latest/)
+5 [https://shenfun.readthedocs.io/en/latest/](https://shenfun.readthedocs.io/en/latest/)
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+1D 2D
+_Method_
+_u_ 1 _u_ 2 _u_ 3 _u_ 4 _u_ 5 _u_ 6 _u_ 7
+PINN 1.36e0 1.40e0 1.00e0 1.42e1 6.03e-1 1.63e0 9.99e-1
+
+W-PINN 1.31e0 2.65e-1 1.86e0 2.60e1 6.94e-1 1.63e0 6.75e-1
+
+RFF-PINN 4.97e-4 2.00e-5 7.29e-2 2.80e-1 5.74e-1 1.69e0 7.99 e-1
+Rowdy 1.70e0 1.00e0 1.00e0 1.01e0 1.03e0 2.24e1 7.36e-1
+Spectral method 2.36e-2 3.47e0 1.02e0 1.02e0 9.98e-1 1.58e-2 1.04e0
+Chebfun **3.05e-11** **1.17e-11** **5.81e-11** **1.14e-10** **8.95e-10** N/A N/A
+
+Finite Difference 5.58e-1 4.78e-2 2.34e-1 1.47e0 1.40e0 2.33e-1 1.75e-2
+
+GP-SE 2.70e-2 9.99e-1 9.99e-1 3.19e-1 9.75e-1 9.99e-1 9.53e-1
+
+GP-Matérn 3.32e-2 9.8e-1 5.15e-1 1.83e-2 6.27e-1 6.28e-1 3.54e-2
+
+GP-HM-GM **3.99e-7** 2.73e-3 3.92e-6 1.55e-6 1.82e-3 **6.46e-5** 1.06e-3
+
+GP-HM-StM 6.53e-7 **2.71e-3** **3.17e-6** **8.97e-7** **4.22e-4** 6.87e-5 **1.02e-3**
+
+
+Table 1: Relative _L_ 2 error in solving 1D and 2D Poisson equations, where _u_ _j_ ’s are different highfrequency and multi-scale solutions: _u_ 1 = sin(100 _x_ ), _u_ 2 = sin( _x_ ) + 0 _._ 1 sin(20 _x_ ) + 0 _._ 05 cos(100 _x_ ),
+_u_ 3 = sin(6 _x_ ) cos(100 _x_ ), _u_ 4 = _x_ sin(200 _x_ ), _u_ 5 = sin(500 _x_ ) _−_ 2( _x −_ 0 _._ 5) [2], _u_ 6 = sin(100 _x_ ) sin(100 _y_ ) and
+_u_ 7 = sin(6 _x_ ) sin(20 _x_ ) + sin(6 _y_ ) sin(20 _y_ ).
+
+
+1D Allen-cahn
+_Method_ 2D Allen-cahn 1D Advection
+_u_ 1 _u_ 2
+
+PINN 1.41e0 1.14e1 1.96e1 1.00e0
+
+W-PINN 1.34e0 1.45e1 2.03e1 1.01e0
+
+RFF-PINN 1.24e-3 2.46e-1 7.17e-1 9.96e-1
+Rowdy 1.30e0 1.31e0 1.18e0 1.03e0
+Spectral method 2.34e-2 2.45e1 2.45e1 2.67e0
+Chebfun **1.39e-08** **2.94e-10** N/A 1.39e0
+
+Finite Difference 2.32e-01 2.36e-1 3.23e0 1.29e-1
+
+GP-SE 2.74e-2 1.06e-2 3.48e-1 9.99e-1
+
+GP-Matérn 3.32e-2 5.16e-2 2.96e-1 9.99e-1
+
+GP-HM-StM 7.71e-6 4.76e-6 **2.99e-3** **9.08e-4**
+
+GP-HM-GM **4.91e-6** **4.24e-6** 5.78e-3 3.59e-3
+
+
+Table 2: Relative _L_ 2 error in solving 1D, 2D Allen-cahn equations and 1D advection equation, where _u_ 1 and
+_u_ 2 are two test solutions for 1D Allen-cahn: _u_ 1 = sin(100 _x_ ), _u_ 2 = sin(6 _x_ ) cos(100 _x_ ) . The test solution
+for 2D Allen-cahn is (sin( _x_ ) + 0 _._ 1 sin(20 _x_ ) + cos(100 _x_ )) _·_ (sin( _y_ ) + 0 _._ 1 sin(20 _y_ ) + cos(100 _y_ )), and for 1D
+advection equation is sin( _x −_ 200 _t_ ).
+
+
+settings and report the best performance (see Section B in Appendix). Compared with traditional
+solvers, we can see Chebfun performs very well, and achieves the highest solution accuracy except
+for the 1D advection problem. However, Chebfun is limited to 1D problems and temporal PDEs.
+It cannot handle 2D stationary PDEs, no matter linear or nonlinear. Finite Difference can provide
+reasonable accuracy, but the performance is consistently much worse than GP-HM. This might be
+due to the challenge in solving the root finding problem, caused by the high-frequency/multi-scale
+information implied in the source term. Overall, we can see that our method is general enough to
+solve different types of PDEs (1D/2D, linear/nonlinear, stationary and non-stationary); to achieve
+a satisfactory accuracy, we do NOT need to change the computation framework to re-develop the
+solver. By contrast, it is known that the success of numerical solvers tightly binds to the specifci
+problem, domain knowledge, skillful implementation, and numerous numerical tricks. Any change
+
+                                         -                                          of these aspects can cause failures of the solvers and demand for a re design and re implementation.
+It therefore brings significant challenges in usage.
+
+
+**Point-wise Error.** We then show the point-wise solution error in Fig. 1, 2, 3, and in Appendix Fig. 5,
+6, 7. We can see that GP-SE is difficult to capture high frequencies. While GP-Matérn is better, it is
+unable to grasp all the scale information. RFF-PINN successfully captured multi-scale frequencies in
+Fig. 1, but it failed in more challenging cases as in Fig. 2 and 3. In 2D Poisson and 1D Advection,
+the point-wise error of both GP-HM-StM and GP-HM-GM is quite uniform across the domain and
+is close to zero (dark blue); see Fig. 3, and in Appendix Fig. 6, 7. By contrast, the other methods
+exhibit large errors in a few local regions. These results show that GP-HM not only gives a superior
+global accuracy, but locally recovers individual solution values.
+
+
+**Frequency Learning.** Third, we investigated the learned component weights _w_ _q_ and frequencies _µ_ _q_
+of GP-HM. In Fig. 4, we show the results for two Poisson equations. As we can see, although the
+number of components _Q_ is set to be much larger than the number of true frequencies, the estimation
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+1
+
+
+
+
+
+0
+
+
+-1
+
+
+0 2
+GP-HM-StM
+
+
+
+0 2
+GP-HM-GM
+
+
+
+0 2
+GP-SE
+
+
+
+0 2
+GP-Matern
+
+
+
+0 2
+RFF-PINN
+
+
+
+Figure 1: Prediction for the 1D Poisson equation with solution sin( _x_ ) + 0 _._ 1 sin(20 _x_ ) + 0 _._ 05 cos(100 _x_ ).
+
+
+1
+
+
+0
+
+
+-1.5
+
+
+
+0 0.5 1
+GP-HM-StM
+
+
+
+0 0.5 1
+GP-HM-GM
+
+
+
+0 0.5 1
+GP-SE
+
+
+
+0 0.5 1
+GP-Matern
+
+
+
+0 0.5 1
+RFF-PINN
+
+
+
+Figure 2: Prediction for the 1D Poisson equation with solution sin(500 _x_ ) _−_ 2( _x −_ 0 _._ 5) [2] .
+
+
+of most weights _w_ _q_ is very small (less than 10 _[−]_ [10] ). That means, excessive frequency components
+have been automatically pruned. The remaining components with significant weights completely
+match the number of true frequencies in the solution. The frequency estimation _µ_ _q_ is very close
+to the ground-truth. This demonstrates that the implicit Jefferys prior (by optimizing _w_ _q_ in the log
+space) can indeed implement sparsity, select the right frequency number, and recover the ground-truth
+frequency values. Finally, we show additional results in Section C of Appendix.
+
+
+1.636 3.271 0.00 4.52
+
+
+Ground-Truth GP-HM-StM GP-HM-GM GP-SE GP-Matern RFF-PINN
+
+
+Figure 3: Point-wise solution error for 2D Allen-cahn equation, and the solution is
+(sin( _x_ ) + 0 _._ 1 sin(20 _x_ ) + cos(100 _x_ )) (sin( _y_ ) + 0 _._ 1 sin(20 _y_ ) + cos(100 _y_ )).
+
+
+
+u(x, y) = sin(100x)sin(100y)
+
+
+2e-2 100.000(100)
+
+
+1e-3
+
+0
+
+
+1 2 3 4 5 6 7 8 9 101112131415161718192021222324252627282930
+Index of freq components
+
+
+(c) Poisson-2D _y_ -dim
+
+
+
+u(x, y) = sin(100x)sin(100y)
+
+
+99.957(100)
+
+
+1 2 3 4 5 6 7 8 9 101112131415161718192021222324252627282930
+Index of freq components
+
+
+(b) Poisson-2D _x_ -dim
+
+
+
+0.3
+
+
+0.01
+0
+
+
+
+u(x) = sin(6x)cos(100x)
+
+
+106.002 (106)
+
+
+93.999 (94)
+
+
+1 2 3 4 5 6 7 8 9 101112131415161718192021222324252627282930
+Index of freq components
+
+
+(a) Poisson-1D
+
+
+
+1.4
+
+
+0.1
+
+0
+
+
+
+Figure 4: The learned component weights and frequency values. For each number pair a(b) in the figure, “a” is
+the learned frequency by GP-HM, and “b” is the ground-truth. The expressions on the top are the solutions.
+
+
+**7** **Conclusion**
+
+
+We have presented GP-HM, a GP solver specifically designed for high-frequency and multi-scale
+PDEs. On a set of benchmark tasks, GP-HM shows promising performance. This might motivate
+alternative directions of developing machine learning solvers. In the future, we plan to develop more
+powerful optimization algorithms to further accelerate the convergence and to investigate GP-HM in
+a variety of practical applications.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Acknowledgments**
+
+
+This work has been supported by MURI AFOSR grant FA9550-20-1-0358, NSF CAREER Award
+IIS-2046295, and and NSF OAC-2311685.
+
+
+**References**
+
+
+ARNOLD, D. N., BOFFI, D., and BONIZZONI, F. (2012). Tensor product finite element differential
+
+forms and their approximation properties. arXiv preprint arXiv:1212.6559.
+
+
+Bishop, C. M. (2007). Pattern Recognition and Machine Learning. Springer.
+
+
+Boyd, J. P. (2001). Chebyshev and Fourier spectral methods. Courier Corporation.
+
+
+Chen, Y., Hosseini, B., Owhadi, H., and Stuart, A. M. (2021). Solving and learning nonlinear PDEs
+
+with Gaussian processes. arXiv preprint arXiv:2103.12959.
+
+
+Chen, Y., Lu, L., Karniadakis, G. E., and Dal Negro, L. (2020). Physics-informed neural networks
+
+for inverse problems in nano-optics and metamaterials. Optics express, 28(8):11618–11633.
+
+
+Chen, Y., Owhadi, H., and Schäfer, F. (2023). Sparse cholesky factorization for solving nonlinear
+
+pdes via gaussian processes. arXiv preprint arXiv:2304.01294.
+
+
+Cockayne, J., Oates, C., Sullivan, T., and Girolami, M. (2017). Probabilistic numerical methods for
+
+pde-constrained bayesian inverse problems. In AIP Conference Proceedings, volume 1853. AIP
+Publishing.
+
+
+Figueiredo, M. (2001). Adaptive sparseness using Jeffreys prior. Advances in neural information
+
+processing systems, 14.
+
+
+Frostig, R., Johnson, M. J., and Leary, C. (2018). Compiling machine learning programs via high-level
+
+tracing. Systems for Machine Learning, 4(9).
+
+
+Gavrilyuk, I. and Khoromskij, B. N. (2019). Tensor numerical methods: actual theory and recent
+
+applications. Computational Methods in Applied Mathematics, 19(1):1–4.
+
+
+Geneva, N. and Zabaras, N. (2020). Modeling the dynamics of pde systems with physics-constrained
+
+deep auto-regressive networks. Journal of Computational Physics, 403:109056.
+
+
+Graepel, T. (2003). Solving noisy linear operator equations by gaussian processes: Application to
+
+ordinary and partial differential equations. In ICML, volume 3, pages 234–241.
+
+
+Grimmett, G. and Stirzaker, D. (2020). Probability and random processes. Oxford university press.
+
+
+Härkönen, M., Lange-Hegermann, M., and Rai **c** t **u** a, B. (2022). Gaussian process priors for systems
+
+of linear partial differential equations with constant coefficients. arXiv preprint arXiv:2212.14319 .
+
+
+Izmailov, P., Novikov, A., and Kropotov, D. (2018). Scalable gaussian processes with billions
+
+of inducing inputs via tensor train decomposition. In International Conference on Artifciali
+Intelligence and Statistics, pages 726–735.
+
+
+Jagtap, A. D., Shin, Y., Kawaguchi, K., and Karniadakis, G. E. (2022). Deep kronecker neu
+ral networks: A general framework for neural networks with adaptive activation functions.
+Neurocomputing, 468:165–180.
+
+
+Jin, X., Cai, S., Li, H., and Karniadakis, G. E. (2021). Nsfnets (navier-stokes flow nets): Physics
+informed neural networks for the incompressible navier-stokes equations. Journal of Computational
+Physics, 426:109951.
+
+
+Khintchine, A. (1934). Korrelationstheorie der stationären stochastischen prozesse. Mathematische
+
+Annalen, 109(1):604–615.
+
+
+Krishnapriyan, A., Gholami, A., Zhe, S., Kirby, R., and Mahoney, M. W. (2021). Characterizing
+
+possible failure modes in physics-informed neural networks. Advances in Neural Information
+Processing Systems, 34:26548–26560.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Lagaris, I. E., Likas, A., and Fotiadis, D. I. (1998). Artificial neural networks for solving ordinary
+
+and partial differential equations. IEEE transactions on neural networks, 9(5):987–1000.
+
+
+Lathi, B. P. (1998). Modern digital and analog communication systems . Oxford University Press,
+
+Inc.
+
+
+Liu, D. and Wang, Y. (2021). A dual-dimer method for training physics-constrained neural networks
+
+with minimax architecture. Neural Networks, 136:112–125.
+
+
+Long, D., Wang, Z., Krishnapriyan, A., Kirby, R., Zhe, S., and Mahoney, M. (2022a). AutoIP: A
+
+united framework to integrate physics into Gaussian processes. In International Conference on
+Machine Learning, pages 14210–14222. PMLR.
+
+
+Long, D., Wang, Z., Krishnapriyan, A., Kirby, R., Zhe, S., and Mahoney, M. (2022b). AutoIP: A
+
+united framework to integrate physics into Gaussian processes. In Chaudhuri, K., Jegelka, S.,
+Song, L., Szepesvari, C., Niu, G., and Sabato, S., editors, Proceedings of the 39th International
+Conference on Machine Learning, volume 162 of Proceedings of Machine Learning Research,
+pages 14210–14222. PMLR.
+
+
+Lu, L., Pestourie, R., Yao, W., Wang, Z., Verdugo, F., and Johnson, S. G. (2021). Physics-informed
+
+neural networks with hard constraints for inverse design. SIAM Journal on Scientific Computing,
+43(6):B1105–B1132.
+
+
+Lyu, L., Wu, K., Du, R., and Chen, J. (2020). Enforcing exact boundary and initial conditions in the
+
+deep mixed residual method. arXiv preprint arXiv:2008.01491.
+
+
+McClenny, L. and Braga-Neto, U. (2020). Self-adaptive physics-informed neural networks using a
+
+soft attention mechanism. arXiv preprint arXiv:2009.04544.
+
+
+Minka, T. P. (2000). Old and new matrix algebra useful for statistics. See www. stat. cmu.
+edu/minka/papers/matrix. html, 4.
+
+
+Mojgani, R., Balajewicz, M., and Hassanzadeh, P. (2022). Lagrangian pinns: A causality-conforming
+
+solution to failure modes of physics-informed neural networks. arXiv preprint arXiv:2205.02902 .
+
+
+Owhadi, H. (2015). Bayesian numerical homogenization. Multiscale Modeling & Simulation,
+
+13(3):812–828.
+
+
+Paszke, A., Gross, S., Massa, F., Lerer, A., Bradbury, J., Chanan, G., Killeen, T., Lin, Z., Gimelshein,
+
+N., Antiga, L., et al. (2019). Pytorch: An imperative style, high-performance deep learning library.
+Advances in neural information processing systems, 32.
+
+
+Pförtner, M., Steinwart, I., Hennig, P., and Wenger, J. (2022). Physics-informed gaussian process
+
+regression generalizes linear pde solvers. arXiv preprint arXiv:2212.12474.
+
+
+Rahaman, N., Baratin, A., Arpit, D., Draxler, F., Lin, M., Hamprecht, F., Bengio, Y., and Courville, A.
+
+(2019). On the spectral bias of neural networks. In International Conference on Machine Learning,
+pages 5301–5310. PMLR.
+
+
+Raissi, M., Perdikaris, P., and Karniadakis, G. E. (2017). Machine learning of linear differential
+
+equations using gaussian processes. Journal of Computational Physics, 348:683–693.
+
+
+Raissi, M., Perdikaris, P., and Karniadakis, G. E. (2019). Physics-informed neural networks: A
+
+deep learning framework for solving forward and inverse problems involving nonlinear partial
+differential equations. Journal of Computational Physics, 378:686–707.
+
+
+Raissi, M., Yazdani, A., and Karniadakis, G. E. (2020). Hidden fluid mechanics: Learning velocity
+
+and pressure fields from flow visualizations. Science, 367(6481):1026–1030.
+
+
+Rasmussen, C. E. and Williams, C. K. I. (2006). Gaussian Processes for Machine Learning . MIT
+
+Press.
+
+
+Saat **c** ci, Y. (2012). Scalable inference for structured Gaussian process models . PhD thesis, Citeseer.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Sahli Costabal, F., Yang, Y., Perdikaris, P., Hurtado, D. E., and Kuhl, E. (2020). Physics-informed
+
+neural networks for cardiac activation mapping. Frontiers in Physics, 8:42.
+
+
+Sirignano, J. and Spiliopoulos, K. (2018). Dgm: A deep learning algorithm for solving partial
+
+differential equations. Journal of computational physics, 375:1339–1364.
+
+
+Tancik, M., Srinivasan, P., Mildenhall, B., Fridovich-Keil, S., Raghavan, N., Singhal, U., Ramamoor
+thi, R., Barron, J., and Ng, R. (2020). Fourier features let networks learn high frequency functions
+in low dimensional domains. Advances in Neural Information Processing Systems, 33:7537–7547.
+
+
+Wang, J., Cockayne, J., Chkrebtii, O., Sullivan, T. J., and Oates, C. J. (2021a). Bayesian numerical
+
+methods for nonlinear partial differential equations. Statistics and Computing, 31:1–20.
+
+
+Wang, S., Sankaran, S., and Perdikaris, P. (2022). Respecting causality is all you need for training
+
+physics-informed neural networks. arXiv preprint arXiv:2203.07404.
+
+
+Wang, S., Teng, Y., and Perdikaris, P. (2020a). Understanding and mitigating gradient pathologies in
+
+physics-informed neural networks. arXiv preprint arXiv:2001.04536.
+
+
+Wang, S., Wang, H., and Perdikaris, P. (2020b). On the eigenvector bias of fourier feature networks:
+
+From regression to solving multi-scale pdes with physics-informed neural networks. arXiv preprint
+arXiv:2012.10047.
+
+
+Wang, S., Wang, H., and Perdikaris, P. (2021b). On the eigenvector bias of fourier feature networks:
+
+From regression to solving multi-scale pdes with physics-informed neural networks. Computer
+Methods in Applied Mechanics and Engineering, 384:113938.
+
+
+Wang, S., Yu, X., and Perdikaris, P. (2020c). When and why pinns fail to train: A neural tangent
+
+kernel perspective. arXiv preprint arXiv:2007.14527.
+
+
+Wiener, N. (1930). Generalized harmonic analysis. Acta mathematica, 55(1):117–258.
+
+
+Wight, C. L. and Zhao, J. (2020). Solving allen-cahn and cahn-hilliard equations using the adaptive
+
+physics informed neural networks. arXiv preprint arXiv:2007.04542.
+
+
+Wilson, A. and Adams, R. (2013). Gaussian process kernels for pattern discovery and extrapolation.
+
+In International conference on machine learning, pages 1067–1075. PMLR.
+
+
+Wilson, A. and Nickisch, H. (2015). Kernel interpolation for scalable structured gaussian processes
+
+(kiss-gp). In International Conference on Machine Learning, pages 1775–1784.
+
+
+Wilson, A. G., Dann, C., and Nickisch, H. (2015). Thoughts on massively scalable gaussian processes.
+
+arXiv preprint arXiv:1511.01870.
+
+
+Xu, Z., Yan, F., and Qi, Y. (2012). Infinite tucker decomposition: nonparametric bayesian models
+
+for multiway data analysis. In Proceedings of the 29th International Coference on International
+Conference on Machine Learning, pages 1675–1682.
+
+
+Zhe, S., Xing, W., and Kirby, R. M. (2019). Scalable high-order gaussian process regression. In The
+
+22nd International Conference on Artificial Intelligence and Statistics, pages 2611–2620.
+
+
+Zhu, Y., Zabaras, N., Koutsourelakis, P.-S., and Perdikaris, P. (2019). Physics-constrained deep
+
+learning for high-dimensional surrogate modeling and uncertainty quantification without labeled
+data. Journal of Computational Physics, 394:56–81.
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Appendix**
+
+
+**A** **Covariance Function Derivation**
+
+
+In this section, we show how to obtain our covariance function in (8) of the main paper. We leverage
+the fact that the student _t_ density is a scale mixture of Gaussians with a Gamma prior over the inverse
+variance,
+
+
+
+_p_ ( _x|µ, a, b_ ) =
+
+
+
+_∞_
+
+_N_ ( _x|µ, τ_ _[−]_ [1] )Gam( _τ_ _|a, b_ )d _τ_
+
+� 0
+
+
+
+_−a−_ 1 _/_ 2
+Γ( _a_ + 1 _/_ 2) _._ (17)
+�
+
+
+
+1 _/_ 2
+_b_ + [(] _[x][ −]_ _[µ]_ [)] [2]
+� � 2
+
+
+
+_b_ _[a]_
+
+=
+
+Γ( _a_ )
+
+
+
+1
+� 2 _π_
+
+
+
+The key to obtain this is to leverage the form of the normalizer of the Gamma distribution. When
+merging terms in the Gaussian and Gamma prior in the integration, one can construct another
+unnormalized Gamma distribution. Accordingly, the integration w.r.t _τ_ gives rises to the normalizer.
+
+
+If we set _ν_ = 2 _a_ and _λ_ = _a/b_, we immediately obtain the standard student _t_ density,
+
+
+
+_−ν/_ 2 _−_ 1 _/_ 2
+_,_ (18)
+�
+
+
+
+1 _/_ 2
+1 + _[λ]_ [(] _[x][ −]_ _[µ]_ [)] [2]
+� � _ν_
+
+
+
+St( _x|µ, λ, ν_ ) = [Γ][(] _[ν][/]_ [2 + 1] _[/]_ [2][)]
+
+Γ( _ν/_ 2)
+
+
+
+_λ_
+� _πν_
+
+
+
+where _µ_ is the mean, _λ_ is the precision (inverse variance) parameters, and _ν_ is the degree of freedom.
+
+
+Next, we observe that the spectral density of a Matérn covariance function is a student _t_ density (Rasmussen and Williams, 2006). Given the Matérn covariance
+
+
+
+2 _ν_ _[|][x][ −]_ _[x]_ _[′]_ _[|]_ ) _,_ (19)
+_ρ_ _q_
+
+
+
+_γ_ _ν,ρ_ _q_ ( _x, x_ _[′]_ ) = [2] Γ( [1] _[−]_ _ν_ _[ν]_ )
+
+
+
+_√_ 2 _ν_ _[|][x][ −]_ _[x]_ _[′]_ _[|]_
+� _ρ_ _q_
+
+
+
+_ν_
+_K_ _ν_ ( _√_
+�
+
+
+
+the spectral density is St( _s_ ; 0 _,_ 4 _π_ [2] _ρ_ [2] _,_ 2 _ν_ ). That means,
+
+
+
+_γ_ _ν,ρ_ (∆) =
+
+
+
+� _−∞∞_
+
+
+
+St( _s_ ; 0 _,_ 4 _π_ [2] _ρ_ [2] _,_ 2 _ν_ ) exp _{i_ 2 _πs ·_ ∆ _}_ d _s,_ (20)
+
+
+
+where ∆= _|x −_ _x_ _[′]_ _|_ . From the scale-mixture form (17), we can set ˆ _a_ = _ν_ and [ˆ] _b_ = ˆ _a/_ (4 _π_ [2] _ρ_ [2] ), and
+obtain
+
+
+
+St( _s_ ; 0 _,_ 4 _π_ [2] _ρ_ [2] _,_ 2 _ν_ ) =
+
+
+Substituting (21) into (20), we have
+
+
+
+_∞_
+
+_N_ ( _s|_ 0 _, τ_ _[−]_ [1] )Gam( _τ_ _|a,_ ˆ [ˆ] _b_ )d _τ._ (21)
+
+� 0
+
+
+
+_γ_ _ν,ρ_ (∆) =
+
+
+
+_∞_ _∞_
+
+Gam( _τ_ _|a,_ ˆ [ˆ] _b_ )
+
+� 0 � _−∞_
+
+
+
+_N_ ( _s|_ 0 _, τ_ _[−]_ [1] ) exp _{i_ 2 _πs ·_ ∆ _}_ d _s_ d _τ._ (22)
+
+
+
+Consider the inverse Fourier transform,
+
+
+
+� _−∞∞_
+
+
+
+St( _s_ ; _µ,_ 4 _π_ [2] _ρ_ [2] _,_ 2 _ν_ ) exp( _i_ 2 _π_ ∆ _· s_ )d _s_
+
+
+
+� _−∞∞_
+
+
+
+_−∞_
+
+
+
+=
+
+
+
+� 0 _∞_
+
+
+
+Gam( _τ_ _|a,_ ˆ [ˆ] _b_ )
+0
+
+
+
+_N_ ( _s|µ, τ_ _[−]_ [1] ) exp ( _i_ 2 _πs ·_ ∆) d _s_ d _τ,_ (23)
+
+
+
+we observe that
+
+
+
+F _[−]_ [1] [ _N_ ( _s|µ, τ_ _[−]_ [1] )] =
+
+
+
+_N_ ( _s|µ, τ_ _[−]_ [1] ) exp ( _i_ 2 _πs ·_ ∆) d _s_
+�
+
+
+
+= exp
+
+
+
+� _−_ 2 _π_ [2] _τ_ _[−]_ [1] ∆ [2] [�] exp ( _i_ 2 _πµ ·_ ∆)
+
+
+
+= F _[−]_ [1] [ _N_ ( _s|_ 0 _, τ_ _[−]_ [1] )] exp ( _i_ 2 _πµ ·_ ∆)
+
+
+
+=
+
+
+
+_N_ ( _s|_ 0 _, τ_ _[−]_ [1] ) exp ( _i_ 2 _πs ·_ ∆) d _s ·_ exp ( _i_ 2 _πµ ·_ ∆) _,_ (24)
+�
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+where F _[−]_ [1] is the inverse Fourier transform, and _i_ indicates complex numbers. Note that when we
+set _µ_ = 0, from the second line, we see F _[−]_ [1] [ _N_ ( _s|_ 0 _, τ_ _[−]_ [1] )] = exp � _−_ 2 _π_ [2] _τ_ _[−]_ [1] ∆ [2] [�] . That means, the
+
+inverse transform just moves out a Fourier basis with frequency _µ_ .
+
+
+Substitute (24) into (22), we obtain
+
+
+
+� _−∞∞_
+
+
+
+St( _s_ ; _µ,_ 4 _π_ [2] _ρ_ [2] _,_ 2 _ν_ ) exp( _i_ 2 _π_ ∆ _· s_ )d _s_
+
+
+
+� _−∞∞_
+
+
+
+_−∞_
+
+
+
+=
+
+
+
+� 0 _∞_
+
+
+
+Gam( _τ_ _|a,_ ˆ [ˆ] _b_ )
+0
+
+
+
+_N_ ( _s|_ 0 _, τ_ _[−]_ [1] ) exp ( _i_ 2 _πs ·_ ∆) d _s_ d _τ_ _·_ exp( _i_ 2 _πµ ·_ ∆)
+
+
+
+= _γ_ _ν,ρ_ (∆) _·_ exp( _i_ 2 _πµ ·_ ∆) _._
+
+
+Therefore, when we model the spectral density _S_ ( _s_ ) as a mixture of student-t distribution,
+
+
+
+_q_ _[,]_ [ 2] _[ν]_ [)]
+
+
+
+� _,_ (25)
+
+
+
+_S_ ( _s_ ) =
+
+
+
+_Q_
+�
+
+_q_ =1
+
+
+
+_w_ _q_
+
+
+
+�St( _s_ ; _µ_ _q_ _,_ 4 _π_ [2] _ρ_ [2] _q_
+
+
+
+
+[2] _q_ _[,]_ [ 2] _[ν]_ [) +][ St][(] _[s]_ [;] _[ −][µ]_ _[q]_ _[,]_ [ 4] _[π]_ [2] _[ρ]_ [2] _q_
+
+
+
+It is straightforward to obtain the following covariance function,
+
+
+
+_k_ StM ( _x, x_ _[′]_ ) =
+
+
+**B** **Experimental Settings**
+
+
+
+_Q_
+�
+
+_q_ =1
+
+
+
+_w_ _q_ _· γ_ _ν,ρ_ _q_ ( _x, x_ _[′]_ ) cos(2 _πµ_ _q_ ( _x −_ _x_ _[′]_ )) _._ (26)
+
+
+
+**The Poisson Equation** . We considered 1D and 2D Poisson equations with different source functions
+that lead to various scale information in the solution. We used Dirichlet boundary conditions.
+
+
+_u_ _xx_ = _f_ ( _x_ ) _,_ _x ∈_ [0 _,_ 2 _π_ ] _,_
+_u_ _xx_ + _u_ _yy_ = _f_ ( _x, y_ ) _,_ ( _x, y_ ) _∈_ [0 _,_ 2 _π_ ] _×_ [0 _,_ 2 _π_ ] _._ (27)
+
+
+For the 1D Poisson equation, we created source functions _f_ that give the following high-frequency
+and multi-frequency solutions, _u_ 1 = sin(100 _x_ ), _u_ 2 = sin( _x_ ) + 0 _._ 1 sin(20 _x_ ) + 0 _._ 05 cos(100 _x_ ),
+_u_ 3 = sin(6 _x_ ) cos(100 _x_ ), and _u_ 4 = _x_ sin(200 _x_ ) . In addition, we tested with a _challenging_ hybrid
+solution that mixes a high-frequency with a quadratic function, _u_ 5 = sin(500 _x_ ) _−_ 2( _x −_ 0 _._ 5) [2] where
+we set _x ∈_ [0 _,_ 1] . For the 2D Poisson equation, we tested with the following multi-scale solutions,
+_u_ 6 = sin(100 _x_ ) sin(100 _y_ ) and _u_ 7 = sin(6 _x_ ) sin(20 _x_ ) + sin(6 _y_ ) sin(20 _y_ ).
+
+
+**Allen-Cahn Equation** . We considered 1D and 2D Allen-Cahn (nonlinear diffusion-reaction) equations with different source functions and Dirichlet boundary conditions.
+
+
+_u_ _xx_ + _u_ ( _u_ [2] _−_ 1) = _f_ ( _x_ ) _,_ _x ∈_ [0 _,_ 2 _π_ ] _,_
+
+_u_ _xx_ + _u_ _yy_ + _u_ ( _u_ [2] _−_ 1) = _f_ ( _x, y_ ) _,_ ( _x, y_ ) _∈_ [0 _,_ 1] _×_ [0 _,_ 1] _._ (28)
+
+
+For the 1D equation, we tested with solutions _u_ 1 = sin(100 _x_ ) and _u_ 2 = sin(6 _x_ ) cos(100 _x_ ) . For
+the 2D equation, we created the source _f_ that gives the following mixed-scale solution, _u_ =
+(sin( _x_ ) + 0 _._ 1 sin(20 _x_ ) + cos(100 _x_ )) _·_ (sin( _y_ ) + 0 _._ 1 sin(20 _y_ ) + cos(100 _y_ )) _._
+
+
+**Advection Equation.** Third, we evaluated with a 1D advection (one-way) equation,
+
+
+_u_ _t_ + 200 _u_ _x_ = 0 _,_ _x ∈_ [0 _,_ 2 _π_ ] _,_ _t ∈_ [0 _,_ 1] _._ (29)
+
+
+We used the Dirichlet boundary conditions, and the solution has an analytical form, _u_ ( _x, t_ ) =
+_h_ ( _x −_ 200 _t_ ) where _h_ ( _x_ ) is the initial condition for which we chose as _h_ ( _x_ ) = sin( _x_ ).
+
+
+**Method Implementation.** We implemented our method with JAX (Frostig et al., 2018) while all the
+competing ML based solvers with Pytorch (Paszke et al., 2019). For all the kernels, we initialized
+the length-scale to 1 . For the Matérn kernel (component), we chose _ν_ = 5 _/_ 2 . For our method, we
+set the number of components _Q_ = 30, and initialized each _w_ _q_ = 1 _/Q_ . For 1D Poisson and 1D
+Allen-cahn equations, we varied the 1D mesh points from 400, 600 and 900. For 2D Poisson, 2D
+Allen-cahn and 1D advection, we varied the mesh from 200 _×_ 200, 400 _×_ 400 and 600 _×_ 600 . We
+chose an ending frequency _F_ from {20, 40, 100}, and initialize _u_ _q_ ’s with linspace(0, F, Q) .
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+6
+
+
+0
+
+
+-6
+
+
+
+0 2
+GP-HM-StM
+
+
+
+0 2
+GP-HM-GM
+
+
+
+
+
+0 2
+GP-Matern
+
+
+
+0 2
+RFF-PINN
+
+
+
+Figure 5: Prediction for the 1D Poisson equation with solution _x_ sin(200 _x_ ).
+
+
+1.997 1.997 0.000 1.925
+
+
+Ground-Truth GP-HM-StM GP-HM-GM GP-SE GP-Matern RFF-PINN
+
+
+Figure 6: Point-wise solution error for 2D Poisson equation and the solution is _u_ ( _x_ ) = sin(6 _x_ ) sin(20 _x_ ) +
+sin(6 _y_ ) sin(20 _y_ ).
+
+
+We used ADAM for optimization, and the learning rate was set to 10 _[−]_ [2] . The maximum number of
+iterations was set to 1M, and we used the summation of the boundary loss and residual loss less
+than 10 _[−]_ [6] as the stopping condition. The solution estimate _U_ was initialized as zero. We set the
+_λ_ _b_ = 500 . For W-PINN, we varied the weight of the residual loss from _{_ 10 _,_ 10 [3] _,_ 10 [4] _}_ . For Rowdy,
+we combined tanh with sin activation, _φ_ ( _x_ ) = tanh( _x_ ) + [�] _[K]_ _k_ =2 _[n]_ [ sin((] _[k][ −]_ [1)] _[nx]_ [)] [.] [We followed]
+
+the original Rowdy paper (Jagtap et al., 2022) to set the scaling factor _n_ = 10 and varied _K_ from 3, 5
+and 9. For the spectral method, we used 200 Trigonometric bases, including cos( _nx_ ) and sin( _nx_ )
+where _n_ = 1 _,_ 2 _, . . .,_ 100 . We used the tensor-product for the 2D problems and 1D advection. We
+used the least mean square method to estimate the basis weights. To run RFF-PINNs, we need to
+specify the number and scales of the Gaussian variances to construct the random features. To ensure
+a broad coverage, we varied the number of variances from {1, 2, 3, 5}. For each number, we set the
+variances to be the commonly used values suggested by authors, _{_ 1 _,_ 20 _,_ 50 _,_ 100 _}_, combined with
+randomly sampled ones. The detailed specification is given by Table 3. There are in total 20 settings.
+We report the best result of RFF-PINN from these settings. For all the PINN based methods, we
+varied the number of collocation points from 10K and 12K.
+
+
+_Number_ _Scales_
+1 1 _,_ 20 _,_ 50 _,_ 100 _,_ rand(1 _,_ [1 _, K_ ])
+2 3 _×_ rand (2 _, {_ 1 _,_ 20 _,_ 50 _,_ 100 _,_ rand(1 _,_ [1 _, K_ ]) _}_ ) _,_ 2 _×_ rand(2 _,_ [1 _, K_ ])
+3 3 _×_ rand (3 _, {_ 1 _,_ 20 _,_ 50 _,_ 100 _,_ rand(1 _,_ [1 _, K_ ]) _}_ ) _,_ 2 _×_ rand(3 _,_ [1 _, K_ ])
+5 2 _× {_ 1 _,_ 20 _,_ 50 _,_ 100 _,_ rand(1 _,_ [1 _, K_ ]) _},_ 3 _×_ rand(5 _,_ [1 _, K_ ])
+
+
+Table 3: The number and scales of the Gaussian variances used in RFF-PINN, where rand( _k, A_ ) means
+randomly selecting _k_ elements from the set _A_ without replacement, _l×_ means repeating the sampling to generate
+_l_ configurations, and _K_ is the maximum candidate frequency for which we set _K_ = 200.
+
+
+**C** **More Results**
+
+
+**C.1** **Learning Behavior and Computational Efficiency**
+
+
+We examined the training behavior of our method. As shown in Fig. 8, with the covariance based
+on the student _t_ mixture, GP-HM can converge faster or behave more robustly during the training.
+Overall, in most cases, GP-HM with covariance based on the student _t_ mixture performs better than
+with Gaussian mixture.
+
+
+The computation efficiency of GP-HM is comparable to PINN-type approaches. For example, on
+solving 1D Poisson and Allen-cahn equations, the average per-iteration time of GP-HM (mesh 200),
+PINN and RFF-PINN are 0.006, 0.004 and 0.004 seconds. For 2D Poisson and Allen-cahn equations
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+
+1 1 0.000 1.112
+
+
+Ground-Truth GP-HM-StM GP-HM-GM GP-SE GP-Matern RFF-PINN
+
+
+Figure 7: Point-wise solution error for 1D Advection equation and the solution is sin( _x −_ 200 _t_ ).
+
+
+1D 2D
+_Method_
+_u_ 1 _u_ 2 _u_ 3 _u_ 4 _u_ 5 _u_ 6 _u_ 7
+PINN 622 688 624 610 619 4 _,_ 275 5 _,_ 355
+RFF-PINN 562 546 576 555 544 3 _,_ 394 5 _,_ 493
+Spectral method 502 495 600 480 517 5 _,_ 778 7 _,_ 062
+Chebfun 1.05 1.22 1.19 1.38 3.90 N/A N/A
+
+Finite Difference 1.25e-02 1.27e-2 1.22e-2 1.22e-2 1.22e-2 N/A N/A
+
+GP-HM-GM 536 1 _,_ 858 775 703 3 _,_ 510 4 _,_ 173 5 _,_ 561
+GP-HM-StM 683 2 _,_ 164 914 852 4 _,_ 263 5 _,_ 263 6 _,_ 435
+
+
+Table 4: Running time in seconds in solving 1D and 2D Poisson equations, where _u_ _j_ ’s are different highfrequency and multi-scale solutions: _u_ 1 = sin(100 _x_ ), _u_ 2 = sin( _x_ ) + 0 _._ 1 sin(20 _x_ ) + 0 _._ 05 cos(100 _x_ ), _u_ 3 =
+sin(6 _x_ ) cos(100 _x_ ), _u_ 4 = _x_ sin(200 _x_ ), _u_ 5 = sin(500 _x_ ) _−_ 2( _x_ _−_ 0 _._ 5) [2], _u_ 6 = sin(100 _x_ ) sin(100 _y_ ) and
+_u_ 7 = sin(6 _x_ ) sin(20 _x_ ) + sin(6 _y_ ) sin(20 _y_ ).
+
+
+
+0
+
+
+1
+
+
+3
+
+
+5
+
+
+0 20K 40K 60K 80K 100K
+Training epoch
+
+
+(a) 1D Poisson with solution _u_ 3 .
+
+
+
+2
+
+
+3
+
+
+0 200K 400K 600K 800K 1M
+Training epoch
+
+
+(b) 2D Poisson with solution _u_ 7
+
+
+
+0
+
+
+1
+
+
+
+
+
+Figure 8: The learning curve.
+
+
+and 1D advection, the average per-iteration time of GP-HM (mesh 200 _×_ 200 ) is 0.022 seconds while
+PINN and RFF-PINN (with two scales) took 0.006 and 0.02 seconds, respectively. We examined the
+running time on a Linux workstation with NVIDIA GeForce RTX 3090 GPU. Thanks to the usage of
+the grid structure and the product covariance, our GP solver can scale to a large number of collocation
+points, without need for additional low rank approximations.
+
+
+We also reported the total running time for every test case in Table 4 and 5. We can see that the running
+time of GP-HM is comparable to PINN and RFF-PINN in most cases. However, the ML based
+solvers are slower than traditional methods. This might be because the ML solvers use optimization
+to find the solution approximation while the numerical methods often use interpolation and fixed
+point iterations, which are usually more efficient.
+
+
+**C.2** **Influence of Collocation Point Quantity**
+
+
+We examined how the number of collocation points influences the solution accuracy. To this end, we
+tested with a 1D Poisson and 2D Poisson equation, whose solutions include high frequencies. In Fig.
+9, we show the solution accuracy with different grid sizes (resolutions). We can see that in both PDEs,
+using low resolutions gives much worse accuracy, e.g., less than 200 in 1D and 200 _×_ 200 in 2D
+Poisson. The decent performance is obtained only when resolutions is high enough, e.g., 300 in 1D
+and 400 _×_ 400 in 2D Poisson. That means, the number of collocation points is large (particularly for
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+1D Allen-cahn
+_Method_ 2D Allen-cahn 1D Advection
+_u_ 1 _u_ 2
+PINN 509 828 2,509 2,496
+RFF-PINN 1,227 1,172 4,421 2,495
+Spectral method 504 552 3,840 2,188
+Chebfun 6.57 6.0 N/A 1.39
+Finite Difference 2.32e-1 2.36e-1 1,130 12.6
+GP-HM-StM 735 2,291 7,447 2,574
+GP-HM-GM 612 2,013 6,238 2,239
+
+
+Table 5: Running time in seconds solving 1D, 2D Allen-cahn equations and 1D advection equation, where _u_ 1
+and _u_ 2 are two test solutions for 1D Allen-cahn: _u_ 1 = sin(100 _x_ ), _u_ 2 = sin(6 _x_ ) cos(100 _x_ ) . The test solution
+for 2D Allen-cahn is (sin( _x_ ) + 0 _._ 1 sin(20 _x_ ) + cos(100 _x_ )) _·_ (sin( _y_ ) + 0 _._ 1 sin(20 _y_ ) + cos(100 _y_ )), and for 1D
+advection equation is sin( _x −_ 200 _t_ ).
+
+
+
+0
+
+
+1
+
+
+2
+
+
+3
+
+
+4
+
+
+5
+
+
+
+
+
+
+
+0
+
+
+1
+
+
+2
+
+
+3
+
+
+4
+
+
+
+10 50 100 200 300 400
+Resolution
+
+
+(a) 1D Poisson with _u_ 3
+
+
+
+10x10 50x50 100x100 200x200 300x300 400x400
+Resolution
+
+
+(b) 2D Poisson with _u_ 6
+
+
+
+Figure 9: The solution error using different grid resolutions.
+
+
+2D problems, e.g., 160K collocation points for the resolution 400 _×_ 400 ). However, it is extremely
+costly or practically infeasible for the existent GP solvers to incorporate massive collocation points,
+due to the huge covariance matrix. Our GP solver (defined on a grid) and computational method
+can avoid computing the full covariance matrix, and highly efficiently scale to high resolutions. The
+results have demonstrated the importance and value of our model and computation method.
+
+
+**D** **Limitation and Discussion**
+
+
+The learning of GP-HM can automatically prune useless frequencies and meanwhile adjusts _µ_ _q_
+for the preserved components, namely, those with nontrivial values of _w_ _q_, to align with the true
+frequencies in the solution. However, the selection and adjustment of the covariance components
+often require many iterations, like tens of thousands, see Fig. 8a. More interestingly, we found that
+the first-order optimization approaches, like ADAM, perform well, yet the second-order optimization,
+which in theory converges much faster, such as L-BFGS, performs badly. This might be because the
+component selection and adjustment is a challenging optimization task, and might easily encounter
+inferior local optimums. To overcome this limitation and challenge, we plan to try with alternative
+sparse prior distribution over the weights _w_ _q_, such as the horse-shoe prior and the spike-and-slab prior,
+to accelerate the pruning and frequency learning. We also plan to try other optimization strategies,
+such as alternating updates of the component weights and frequencies, to see if we can accelerate the
+convergence and if we can embed and take advantage of the second-order optimization algorithms.
+
+
+17
+
+

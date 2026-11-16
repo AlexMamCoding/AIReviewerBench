@@ -1,0 +1,9219 @@
+Published as a conference paper at ICLR 2024
+
+# L ARGE L ANGUAGE M ODELS TO E NHANCE B AYESIAN O PTIMIZATION
+
+
+**Tennison Liu** _[∗]_ **, Nicol´as Astorga, Nabeel Seedat & Mihaela van der Schaar** _[∗]_
+DAMTP, University of Cambridge
+Cambirdge, UK
+_{_ tl522,nja46 _}_ @cam.ac.uk
+
+
+A BSTRACT
+
+
+Bayesian optimization (BO) is a powerful approach for optimizing complex and
+expensive-to-evaluate black-box functions. Its importance is underscored in many
+applications, notably including hyperparameter tuning, but its efficacy depends on
+efficiently balancing exploration and exploitation. While there has been substantial progress in BO methods, striking this balance remains a delicate process. In
+this light, we present LLAMBO, a novel approach that integrates the capabilities
+of Large Language Models (LLM) within BO. At a high level, we frame the BO
+problem in natural language, enabling LLMs to iteratively _propose_ and _evaluate_
+promising solutions conditioned on historical evaluations. More specifically, we
+explore how combining contextual understanding, few-shot learning proficiency,
+and domain knowledge of LLMs can improve model-based BO. Our findings illustrate that LLAMBO is effective at zero-shot warmstarting, and enhances surrogate
+modeling and candidate sampling, especially in the early stages of search when
+observations are sparse. Our approach is performed in context and does not require LLM finetuning. Additionally, it is modular by design, allowing individual
+components to be integrated into existing BO frameworks, or function cohesively
+as an end-to-end method. We empirically validate LLAMBO’s efficacy on the problem of hyperparameter tuning, highlighting strong empirical performance across
+a range of diverse benchmarks, proprietary, and synthetic tasks.
+
+
+1 I NTRODUCTION
+
+
+**Black-box optimization.** Expensive black-box functions are common in many disciplines and applications including robotics [1, 2], experimental design [3], drug discovery [4], interface design [5]
+and, in machine learning, hyperparameter tuning [6, 7, 8]. _Bayesian optimization_ (BO) is an efficient
+model-based approach for globally optimizing these functions [9, 10]. BO’s effectiveness lies in its
+ability to operate based on a limited set of observations without the need for direct access to the
+objective function or its gradients. It does so by using observed data to learn a _surrogate model_ to
+approximate the black-box function and a _candidate point sampler_ to iteratively propose potentially
+good points. In each trial, the acquisition function selects the proposed point with the highest utility,
+based on surrogate evaluations. This chosen point undergoes evaluation, and the cycle continues.
+
+
+**Challenges of search efficiency.** For BO, the name of the game is efficient search, but this efficiency
+largely depends on the quality of the surrogate model and candidate point sampler to quickly identify
+high-potential regions [11]. Given that BO is designated for scenarios with limited observations,
+constructing an accurate - **surrogate** **model** with sparse observations is inherently challenging.
+Additionally, the model can be sensitive to misspecification, and even slight misrepresentations
+of the model can introduce undesired bias, skewing the - **sampling** **of** **potential** **solutions** [12].
+A further challenge arises when considering the integration of - **prior** **knowledge**, especially in
+effectively transferring knowledge about correlations in the optimization space to new tasks.
+
+
+At the core, these challenges pertain to accurately _learning_ the objective function and effectively
+_generating_ candidate solutions with limited data. This scenario is typically framed as the _few-shot_
+
+
+_∗_ Equal contribution
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+
+
+|Suggest good hyperparameters ...|Col2|
+|---|---|
+|_Performance: [_<br>_], hyperparameters: [_<br>_]_<br>_..._<br>_Performance: [_<br>_], hyperparameters: [_<br>_]_<br>_Performance: [_<br>_], hyperparameters: ?_<br>_""_<br>_""_<br>_""_|_Performance: [_<br>_], hyperparameters: [_<br>_]_<br>_..._<br>_Performance: [_<br>_], hyperparameters: [_<br>_]_<br>_Performance: [_<br>_], hyperparameters: ?_<br>_""_<br>_""_<br>_""_|
+|_""_|_""_|
+|_""_|_""_|
+|_Hyperparameters: [_<br>_] performance: [_<br>_]_<br>_""_|_Hyperparameters: [_<br>_] performance: [_<br>_]_<br>_""_|
+|_""_<br>_""_|<br>_,_<br><br>_..._<br>_Hyperparameters: [_<br>_], performance: [_<br>_]_<br>_Hyperparameters: [ ], performance: ?_|
+
+
+Figure 1: **Overview of LLAMBO.** In order: LLAMBO can initialize BO through ▶ **zero-shot warm-**
+**starting**, ▶ efficiently **sample candidate points** from high-potential regions given past observations
+and problem description, and ▶ evaluate these candidate points via a **surrogate model** .
+
+
+
+_setting_, a context that demands swift learning and generalization from very few examples [13]. Interestingly, such challenges of the few-shot paradigm align with the proficiencies of Large Language
+Models (LLM). Contemporary LLMs, which have been pre-trained on Internet-scale data, showcase
+an exceptional capacity to generalize from sparse data, enabling them to excel in few-shot prediction,
+generation [14, 15, 16, 17, 18], and contextual understanding [19, 20]. They achieve this remarkable
+sample-efficient performance, in part, by exploiting encoded priors [21, 22].
+
+
+**Key** **considerations.** This study examines the potential of extending the capabilities of LLMs beyond standard natural language tasks to enhance model-based BO. Our approach is grounded in
+representing BO components using natural language, introducing novel methods to effectively capture LLM’s distinct strengths. This exploration gives rise to two key questions: **[Q1]** _Can_ _LLMs,_
+_with their encoded knowledge and few-shot learning abilities, enhance key elements of BO, including_
+_the surrogate model and candidate point sampler?_ **[Q2]** _How effectively can LLM-augmented BO_
+_components operate as a cohesive, end-to-end pipeline?_ In answering these questions, we chose _hy-_
+_perparameter tuning_ (HPT) as our initial area of investigation. This is for two main reasons: firstly,
+the extensive knowledge potentially acquired by LLMs about HPT during pretraining, coupled with
+its relatively low-dimensional nature, makes it an ideal test bed to probe the applications of LLMs
+within BO. Secondly, HPT is practically important and a core enabler in many applications.
+
+
+**Contributions.** We present LLAMBO, a novel approach for integrating the capabilities of LLMs into
+BO. To understand the performance gains from this integration, we execute a systematic investigation, exploring the aforementioned questions. Our primary contributions are:
+
+- We propose LLAMBO, a novel approach to enhance components of model-based BO with LLMs,
+
+- We systematically investigate the enhancements of LLAMBO throughout the BO pipeline, showcasing significant improvements to ▶ **zero-shot warmstarting**, the ▶ **efficacy of the surrogate**
+**model**, and the ▶ **efficiency of candidate sampling**,
+
+- We empirically investigated the end-to-end performance of LLAMBO for hyperparameter tuning,
+demonstrating strong performance on diverse benchmarks.
+
+
+2 LLAMBO: LLM S TO E NHANCE BO
+
+
+Figure 1 illustrates the LLAMBO framework. Fundamentally, our methodology translates different
+components in the BO pipeline into natural language. This allows the LLM to iteratively suggest
+and evaluate solutions, informed both by the BO problem description and search history.
+
+
+2.1 T HE I NTEGRATION OF LLM S INTO BO
+
+
+**Preliminaries.** To aid with exposition, we introduce the following notation. Let us consider an
+objective function, _f_ : _H_ _→S_, where _h_ _∈H_ _⊆_ R _[d]_ is the _d_ -dimensional input, and _S_ _∈_ R is the
+output space. We aim to find _h_ _[∗]_ _∈H_ that minimizes this objective function:
+
+
+
+_h_ _[∗]_ = arg min
+
+_h∈H_
+
+
+
+_f_ ( _h_ )
+
+
+
+where _f_ is a costly black-box function without accessible gradient information. To overcome these
+limitations, BO employs a surrogate model to approximate _f_ and a candidate sampler to generate
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+_h_ _∈H_ . In general terms, a surrogate model can be viewed as a machine learning (ML) method
+producing the _predictive distribution_ of _s_ given _h_ and some observed data _D_ _n_ = _{_ ( _h_ _i_ _, s_ _i_ ) _}_ _[n]_ _i_ =1 [:]
+
+
+
+_p_ ( _s|h_ ; _D_ _n_ ) =
+
+
+
+� Θ
+
+
+
+_p_ ( _s|h, θ_ ; _D_ _n_ ) _p_ ( _θ|h_ ; _D_ _n_ ) _dθ_
+
+
+
+Here, the marginalization is over _θ_, a latent variable that captures the underlying structure between
+_s_ and _h_ . Specifically, _p_ ( _θ|D_ _n_ _, h_ ) _∝_ _p_ ( _D_ _n_ _|θ, h_ ) _p_ ( _θ_ ) describes the posterior distribution after observing some data, with _p_ ( _θ_ ) being the prior knowledge of this underlying structure. The candidate point sampler can be viewed similarly, as generating samples from a posterior distribution:
+_p_ ( _h|D_ _n_ ) = � Θ _[p]_ [(] _[h][|][θ,][ D]_ _[n]_ [)] _[p]_ [(] _[θ][|D]_ _[n]_ [)] _[dθ]_ [.] [These] [priors,] _[p]_ [(] _[θ]_ [)][,] [can] [play] [a] [significant] [role,] [especially]
+
+given the typically sparse observations in BO [23]. [1] However, in practice, many BO applications
+adopt non-informative priors, potentially missing out on valuable domain-specific knowledge. The
+challenge lies not just in the inclusion of prior knowledge, but also in accurately learning the associated predictive distribution with ML methods, especially in settings with limited observations.
+
+
+**Synergy of LLMs and BO.** In this light, LLMs can offer significant enhancements due to the following capabilities: **(1) Prior knowledge:** Recently, [25] explained LLM in-context learning (ICL)
+as performing implicit Bayesian inference [14]. This raises the interesting prospect of using ICL
+to tap into an LLM’s encoded knowledge for BO. In this framework, _p_ ( _θ_ ) represents the priors
+related to the optimization problem and domain-specific correlations absorbed through pretraining
+
+[15, 26]. **(2) ICL:** Learning generalizable models given only limited observations is highly challenging. LLMs have demonstrated the capacity to generalize from a few in-context examples, an ability
+that can directly complement BO’s needs for sample-efficient exploration [14, 27, 28]. **(3) Contex-**
+**tual** **understanding:** LLMs are adept at processing contextual information, especially via natural
+language [29]. This offers a versatile interface to incorporate _meta-features_ about optimization tasks,
+search spaces, and auxiliary details that can improve search performance.
+
+
+**Operationalizing** **this** **synergy.** Despite these hypothesized advantages of LLMs, effectively capitalizing on them in an _iterative_ _optimization_ framework like BO is challenging. Recently, [30]
+explored the use of LLM-based BO for molecules. While this work primarily focused on the surrogate model, we introduce novel methods for LLM enhancement of multiple components of BO and
+conduct a systematic investigation to understand the performance gains offered by this integration.
+Specifically, we employ ICL to enhance three key components of BO (Figure 1):
+
+
+- **Warmstarting:** Warmstarting initializes the optimization process with a pre-identified set of _n_
+points, denoted as _{h_ _i_ _}_ _[n]_ _i_ =1 [, which are evaluated first to build up a meaningful representation of] _[ f]_ [.]
+
+We propose a strategy to identify promising initializations through _zero-shot_ prompting.
+
+- **Sampling** **candidates:** The sampling process proposes points _{h_ [˜] _k_ _}_ _[K]_ _k_ =1 [that] [are] [considered] [for]
+future evaluations. Drawing inspiration from TPE [6], we propose a mechanism to conditionally
+sample candidates based on a target objective value _s_ _[′]_ : _h_ [˜] _k_ _∼_ _p_ ( _h|s_ _[′]_ ; _D_ _n_ ). Here, we employ ICL
+by providing the optimization history as few-shot examples.
+
+- **Surrogate modeling:** The surrogate model, denoted as _p_ ( _s|h_ ; _D_ _n_ ), is an approximation of _f_ and
+is trained using _D_ _n_ . Specifically, we introduce two methods, leveraging ICL on the optimization history: a _discriminative_ approach that produces regression estimates with uncertainty, and a
+_generative_ approach that scores via binary classification.
+
+
+**Overview of investigation.** Having outlined our approach for leveraging LLMs in BO, we now describe the structure of our investigative study. The framework is presented below, and centres around
+the two aforementioned questions **[Q1-2]** . We begin by analyzing each component in isolation while
+keeping other factors consistent whenever possible. We conclude our study with an assessment of
+LLAMBO’s performance as an end-to-end BO method.
+
+
+1 It is worth mentioning the different approaches to encode priors: Gaussian Processes [7] embed prior
+distributions over functions _p_ ( _f_ ), while Bayesian NNs use prior distributions over weights _p_ ( _w_ ) [24].
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Experimental setup.** We conduct our investigations using 74 tasks extracted from Bayesmark and
+HPOBench [31, 32] and OpenAI’s GPT-3.5 Language Model (see Appendix D for detailed experimental procedures). While it is important to recognize that the choice of LLM can substantially
+influence the results of optimization, we note that the overarching methodology and fundamental
+insights covered in this work are broadly applicable _beyond_ the specifics of any single LLM.
+
+
+2.2 BO P ROMPT D ESIGN
+
+
+The proposed integrations are realized through structured natural language queries to the LLM.
+While the specifics of each query differ (e.g. for surrogate modeling and sampling), they are constructed from three essential elements. For the complete prompts, please refer to Appendix C.1.
+
+
+- **Problem** **description.** This includes information of the input space _H_, the output space _S_, and
+the objective function _f_ . Specifically for HPT, this entails a <MODEL CARD>, describing the ML
+model being optimized ( _f_ ), the hyperparameters ( _H_ ), and the scoring metric ( _S_ ). We also include
+a <DATA CARD> containing dataset attributes.
+
+- **Optimization history.** The history contains the sequence of points and scores observed during the
+optimization process, captured in _D_ _n_ . The observed points are provided as few-shot examples for
+ICL of the surrogate model and candidate point sampler.
+
+- **Task** **instructions.** For each component under consideration (e.g. surrogate model), we include
+task-specific instructions on desired inference and guidelines on the format of the response.
+
+
+3 R ELATED W ORKS
+
+
+**Bayesian optimization.** At its core, BO relies on probabilistic modeling. One widely adopted technique is the Gaussian Processes (GP) due to their flexibility and analytical tractability [7, 33]. Recent
+works have sought to enhance their expressiveness through deep kernel GP [34, 35] and manifold
+GPs [36]. On another front, NN-based and tree-based surrogates have been considered, particularly
+due to their flexibility in high-dimensional or hierarchical optimization problems [24, 37, 38, 39].
+Tree-structured Parzen Estimator (TPE) is an alternate approach based on the generative surrogate
+model _p_ ( _h|s_ ) [6, 40, 41]. Recent trends have also leaned towards Transformers as surrogate models
+
+[42, 43]. BO is commonly used to optimize expensive, black-box functions, including in robotics
+and experimental design [1, 2, 3] and most prominently for autoML [40, 44, 45, 46].
+
+
+**Transfer** **learning** **for** **BO.** Recent research in BO has explored transfer learning to improve optimization across similar domains. Prominent among these are multitask GPs, designed to optimize several related black-box functions by leveraging common structures or patterns across tasks
+
+[47, 48, 49]. Other approaches have sought to transfer learnings from previously optimized functions
+to new functions [50, 51]. However, these approaches only consider inductive transfer over a fixed
+search space, i.e. all tasks share the same search space. More recently, [42] introduced a pretrained
+Transformer for meta-learning across tasks with different search spaces. In our work, we explore a
+_lightweight_ alternative by harnessing prior knowledge contained in generalist LLMs, which does not
+require dedicated pretraining and structured results collected from related optimization problems.
+
+
+**LLMs and optimization.** Recent works have explored the use of LLMs for optimization tasks, notably for prompt optimization [52, 53, 54] and as genetic search operators in evolutionary algorithms
+
+[55, 56, 57]. Of particular note is the research that delves into LLM for BO of molecules in [30],
+which primarily focused on surrogate modeling. In contrast, we introduce novel methods for LLM
+enhancement of multiple components of model-based BO and conduct a systematic investigation to
+understand the performance gains offered by this integration.
+
+
+4 W ARMSTARTING THE BO P ROCESS
+
+
+**Motivation.** We start by analyzing whether LLMs can transfer prior knowledge about an optimization problem through warmstarting. While warmstarting can accelerate convergence by supplying
+more insightful initial points, conventional approaches require prior results collected from similar
+optimization problems [58, 59]. This data collection can be resource-intensive and might not be
+feasible for certain applications. In contrast, we explore the use of LLMs for warmstarting as a
+more efficient and lightweight alternative, allowing the acquisition of warmstarting points without
+explicitly requiring data collection from related problems.
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Method.** LLAMBO employs _zero-shot_ _prompting_ to sample
+points for warmstarting. We explore three distinct settings,
+each providing different levels of information about the optimization problem. - **No** **context** : the LLM is prompted
+to recommend good initial hyperparameters for a given ML
+model, but no dataset details are provided; - **Partial** **con-**
+**text** : provides _meta-features_ about the dataset through the
+<DATA CARD>, including the number of samples, features,
+the type of features (categorical _vs_ continuous), and the learning task (e.g. classification); ▶ **Full context** : further augments
+the <DATA CARD> with information on marginal distributions, inter-feature correlations, and feature-label correlations.
+
+
+**Experimental setup.** To evaluate the impact of warmstarting,
+we employ two widely adopted BO methods: Gaussian Processes (GP) [7] and Tree Parzen Estimator (TPE) [6]. We compare these against random initialization techniques, namely
+Random, Sobol, and Latin Hypercube (HCube) sampling.
+Each search begins with 5 initialization points and proceeds
+for 25 trials, and we report average results over ten seeded
+searches. Our evaluation metrics focus on two aspects: _search_
+_performance_ and the _diversity_ of the initialization points. To
+assess search performance, we adopt the normalized regret
+metric, defined as min _h∈H_ _t_ ( _f_ ( _h_ ) _−_ _s_ _[∗]_ _min_ [)] _[/]_ [(] _[s]_ _max_ _[∗]_ _[−]_ _[s]_ _[∗]_ _min_ [)][,]
+
+
+
+Avg Regret vs trials
+
+0 _._ 4
+
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+
+5 10 15 20 25 30
+
+
+
+Random
+Avg corr: 0.2546
+
+
+Partial Context
+Avg corr: 0.3905
+
+
+
+No Context
+Avg corr: 0.3006
+
+
+Full Context
+Avg corr: 0.4301
+
+
+
+
+_[∗]_ _min_ [)] _[/]_ [(] _[s]_ _[∗]_
+
+
+
+metric, defined as min _h∈H_ _t_ ( _f_ ( _h_ ) _−_ _s_ _[∗]_ _min_ [)] _[/]_ [(] _[s]_ _max_ _[∗]_ _[−]_ _[s]_ _[∗]_ _min_ [)][,]
+
+where _H_ _t_ denotes the points chosen up to trial _t_, and _s_ _[∗]_ _min_ [and]
+
+_s_ _[∗]_ _max_ [represent] [the] [best] [and] [worse] [scores,] [respectively] [[60].]
+
+To assess diversity, we use the generalized variance: det(Σ),
+with Σ being the covariance matrix of the hyperparameters.
+
+
+
+
+
+
+_[∗]_ _max_ _[−]_ _[s]_ _[∗]_
+
+
+
+**Empirical insights. (1) Performance:** Figure 2 (Top) visual- 0 _._ 0 0 _._ 2 0 _._ 4 0 _._ 6 0 _._ 8
+izes the average regret across all tasks. We begin our analysis Generalized Variance
+with a _sanity_ _check_ —namely, warmstarting using **no** **context** Figure 2: **Warmstarting.** **(Top)**
+surpasses the performance of random initialization techniques. average regret, **(Middle)** correlaThis verifies that our LLM possesses a basic knowledge of tion of sampled points, **(Bottom)**
+generalizable correlations (independent of specific problems) diversity of initial points sampled
+between hyperparameters. Interestingly, we observe that pro- with different methods.
+viding additional information about the dataset improves the
+search performance when warmstarting for both **partial** **context** and **full** **context** . This is particularly prominent in the early stages of the search (i.e. trials _<_ 5). However, these initial gains
+are maintained as the search progresses. **(1a)** **Correlations:** To explore deeper, we compute the
+correlation matrix of sampled warmstarting points depicted in (Middle) (with further analysis in
+Appendix E). Our findings reveal that the points recommended by the LLM exhibit considerably
+greater correlations between hyperparameters compared to those from random initialization. More
+strikingly, the correlation matrices computed for different tasks reveal different correlation structures, suggesting that the LLM is dynamically adjusting its suggestions to different optimization
+problems. **(2) Diversity:** A closer look at the diversity of warmstarting points in (Bottom) reveals
+that their generalized variance is typically lower than that of randomly initialized points. This trend
+aligns with our expectations: higher correlations often lead to a decreased determinant of the covariance matrix due to ‘redundant’ information. Since random initialization methods sample each
+hyperparameter independently, they exhibit lower correlation levels, resulting in higher diversity.
+
+
+
+0 _._ 0 0 _._ 2 0 _._ 4 0 _._ 6 0 _._ 8
+
+Generalized Variance
+
+
+
+Figure 2: **Warmstarting.** **(Top)**
+average regret, **(Middle)** correlation of sampled points, **(Bottom)**
+diversity of initial points sampled
+with different methods.
+
+
+
+� _Warmstart initialization via zero-shot prompting is an efficient strategy to transfer knowledge_
+_about correlations in the optimization landscape, enhancing search performance._
+
+
+5 S URROGATE MODELING
+
+
+**Motivation.** Surrogate modeling, a core component of BO, aims to learn accurate representations
+of complex functions using only a limited set of evaluations. The efficacy of these models depends
+on their capacity to generalize and make accurate predictions from sparse observations. Recent
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+5 _._ 0
+
+
+2 _._ 5
+
+
+0 _._ 0
+
+
+_−_ 2 _._ 5
+
+
+
+5 10 20 30
+
+
+5 10 20 30
+
+
+
+5 10 20 30
+
+
+5 10 20 30
+
+
+
+0
+
+
+_−_ 1
+
+
+_−_ 2
+
+5 10 20 30
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+
+GP
+
+SMAC
+
+LLAMBO
+(MC)
+
+LLAMBO
+
+
+
+Number of Observed Points _*_ _Dashed_ _grey_ _line_ _represents_ _desired_ _coverage_ _at_ _1_ _std_ _dev_
+
+
+Figure 3: **Discriminative** **surrogate** **models.** **(Top)** prediction performance measured in NRMSE
+and _R_ [2], and regret; **(Bottom)** uncertainty calibration evaluated using LPD, coverage, and sharpness.
+
+
+studies have underscored LLM’s remarkable ability to perform few-shot learning [25, 61]. Building
+on this, we propose two tailored approaches to surrogate modeling via ICL: **(1)** a _discriminative_
+approach to predict the mean and uncertainty of the objective value of a given candidate point,
+i.e. _p_ ( _s|h_ ; _D_ _n_ ) in Section 5.1; and **(2)** a _generative_ approach that scores each point based on the
+probability that its objective value is better than some performance threshold _τ_, i.e. _p_ ( _s ≤_ _τ_ _|h_ ; _D_ _n_ )
+in Appendix B. These represent two distinct approaches, with **(1)** framing surrogate modeling as a
+regression problem, while **(2)** views surrogate modeling as probabilistic binary classification.
+
+
+5.1 D ISCRIMINATIVE S URROGATE M ODEL
+
+
+
+One of the main approaches to surrogate modeling involves learning the conditional probability of
+the output _s_ given the input _h_ using data _D_ _n_, expressed as _p_ ( _s|h_ ; _D_ _n_ )—a _discriminative_ approach.
+An effective surrogate model should produce an accurate mean prediction of the objective function’s
+central tendencies, and well-calibrated uncertainty estimates to balance exploration and exploitation.
+
+
+**Method.** We serialize the observed _optimization trajectory_ into natural text. For example, with _h_ _i_
+as an RF’s hyperparameters and _s_ _i_ the accuracy, the serialization would read: _“max_ ~~_d_~~ _epth_ _is_ _15,_
+_min_ ~~_s_~~ _amples_ ~~_s_~~ _plit is 0.5,. . ., accuracy is 0.9”_ [62, 63]. These text representations, for all _n_ observed
+samples, are concatenated into few-shot examples, symbolized as _D_ _n_ [nl] [.] [Here, we use the superscript]
+
+nl to mean representations of observations in natural text. Together with the problem description and
+query example _h_ [nl] _k_ [, they form the input to the LLM. For each query, the LLM outputs a response:]
+
+(ˆ _s_ _k_ _, p_ (ˆ _s_ _k_ )), denoting the predicted score and associated probability, respectively: (ˆ _s_ _k_ _, p_ (ˆ _s_ _k_ )) =
+LLAMBO( _h_ [nl] _k_ _[,][ D]_ _n_ [nl] [)][. To obtain probabilistic estimates, this prediction step is repeated] _[ K]_ [ times, from]
+
+which we compute the empirical mean and standard deviation. This Monte Carlo-based approach is
+termed LLAMBO (MC), and mirrors the method proposed in [30].
+
+
+Our empirical observations revealed that the MC implementation often achieved suboptimal calibration of uncertainty estimates. After further explorations, we found the sensitivity to the ordering of
+in-context examples as a likely cause. As LLMs process inputs in a left-to-right manner, the predictions are sensitive to permutations within the prompt [64, 65]. To enhance robustness, we introduce
+a shuffling mechanism that randomly permutes the few-shot examples within _D_ _n_ [nl] [,] [which] [is] [com-]
+
+bined with MC sampling. We acknowledge that while this approach is not grounded in principled
+probabilistic reasoning—similar to the popular SMAC method [8]—it can be an effective technique
+to obtain probabilistic estimates. This improved method is hereby referred to as LLAMBO.
+
+
+**Experimental setup.** We compare LLAMBO against GP and SMAC, two established surrogate models. We evaluate these probabilistic discriminative models via _prediction_ _performance_ and _uncer-_
+_tainty calibration_ . For performance metrics, we use NRMSE ( _↓_ ) and _R_ [2] ( _↑_ ). Calibration is assessed
+using the scoring rule, log predictive density (LPD) ( _↓_ ), empirical coverage (where the desired coverage for 1 standard deviation, assuming Gaussianity, is _≈_ 0 _._ 68), and sharpness ( _↓_ ) [66]. We also
+include normalized regret of the point acquired using expected improvement (EI) [10]. Our goal is
+to assess the surrogate model’s efficacy when a different number of evaluations are available ( _n_ ).
+We evaluate each task when _n ∈_ [5 _,_ 10 _,_ 20 _,_ 30], and we test predictions against 20 unseen points.
+
+
+**Empirical insights. (1) Prediction performance:** Figure 3 (Top) plots the NRMSE and _R_ [2] against
+the number of observed samples. LLAMBO consistently outperforms in prediction across all sam
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+ple counts, particularly with fewer observed samples. Moving on, we examine normalized regret:
+notably, all methods show increased regret at _n_ = 5, this reflects greater uncertainty across unexplored regions, leading to heightened levels of exploration (and higher regret). For _n >_ 5, LLAMBO
+attains lower regret, demonstrating better exploitation than other methods. **(2) Uncertainty quan-**
+**tification:** (Bottom) assesses uncertainty quantification. We find that, in this aspect, GPs, with their
+probabilistic grounding, produce the best uncertainty estimates, particularly in LPD and empirical
+coverage. GPs maintain good coverage even with a low number of samples, while LLAMBO only
+approaches similar performances as _n_ increases. In this regard, our approach exhibits performance
+more similar to SMAC, a frequentist method that also makes use of empirical variance. Interestingly, we note that the sharpness of uncertainty intervals for GPs remains consistently higher, while
+in LLAMBO, the sharpness decreases as the coverage improves. This is likely due to the better prediction performance, enabling the predictions to be more confident (lower sharpness) while achieving
+improved empirical coverage. **(3) LLAMBO** _**vs**_ **LLAMBO (MC)** The purely MC-driven approach exhibits subpar uncertainty calibration, evident through worse LPD and coverage metrics. Coupled
+with low sharpness values, this suggests the predictions are overly confident, tending to underestimate uncertainty. We also observe that LLAMBO consistently achieves better prediction performance.
+
+
+
+As such, empirical evidence supports that permuting few-shot examples, while straightforward in implementation, improves both
+uncertainty quantification and prediction performance, both critical aspects of balancing exploration and exploitation. **(4) Role of**
+**prior** **knowledge** Lastly, we investigate the importance of prior
+knowledge to LLAMBO’s few-shot performances. To this end,
+we introduce an ablation setting LLAMBO (UnInf) where the
+problem description (containing the <DATA CARD> and <MODEL
+CARD>) are omitted, and the hyperparameter names are substituted with _“X_ _i_ _”_ . Figure 4 reveals better prediction performance
+and calibration when compared to the uninformative ablation. This
+reveals the crucial role of prior knowledge in enhancing surrogate
+modeling, especially in few-shot settings [25, 63].
+
+
+
+0
+
+
+_−_ 2
+
+
+_−_ 4
+
+
+
+0 _._ 5
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+
+
+
+5 10 20 30
+
+Number of Observed Points
+
+
+Figure 4: **Ablation.** LLAMBO
+(UnInf) omits problem description and hyperparameter
+
+names.
+
+
+
+� _Discriminative surrogate models implemented through ICL can produce effective regression_
+_estimates with uncertainty, although there is a tradeoff of stronger prediction performance with_
+_worse calibration than probabilistic methods. The LLM’s encoded prior is crucial to improving_
+_the efficacy of such surrogate models._
+
+
+6 S AMPLING OF C ANDIDATE P OINTS
+
+
+
+**Motivation.** The sampling of candidate points is another crucial component of BO, as high-potential
+points can speed up convergence to the optimal solution. In this context, we present a novel mechanism to conditionally generate candidate points based on desired objective values through ICL.
+
+
+**Method.** Our proposed sampling mechanism draws inspiration from TPE. While TPE focuses on
+sampling candidate points, denoted as _h_ [˜] _m_, from ‘good’ regions in the search space (i.e. _h_ [˜] _m_ _∼_
+_l_ ( _h_ ) = _p_ ( _h|s_ _≤_ _τ_ ; _D_ _n_ )), we sample from regions of high potential by directly conditioning on
+a desired objective value _s_ _[′]_ : _h_ [˜] _m_ _∼_ _p_ ( _h|s_ _[′]_ ; _D_ _n_ ). This distinction is fundamental as it allows us to
+target specific objective values, something TPE’s binary categorization cannot achieve. The few-shot
+generation capabilities of LLMs are crucial here, as learning such a conditional generator through
+conventional means poses significant challenges due to the limited number of observations.
+
+
+We define the desired objective value using the equation: _s_ _[′]_ = _s_ _min_ _−α×_ ( _s_ _max_ _−s_ _min_ ), where _s_ _max_
+and _s_ _min_ are the worst and best objective values observed up until that point. Intuitively, _s_ _[′]_ is defined
+relative to the best objective value, with the difference proportional to the observed variability in _s_ .
+The exact value is controlled by _α_, the _exploration_ hyperparameter. A positive _α_ sets _s_ _[′]_ to improve
+over _s_ _min_ . Here, we are essentially extrapolating, which cannot be achieved through conventional
+TPE. Conversely, a negative _α_ (i.e. _−_ 1 _≤_ _α_ _<_ 0) results in a more conservative target value that is
+within the observed objective value range. To operationalize this, we implement _p_ ( _h|s_ _[′]_ ; _D_ _n_ ) through
+ICL. We generate _M_ candidate points independently, i.e. _h_ [˜] _k_ _∼_ LLAMBO( _s_ _[′]_ _, D_ _n_ [nl] [)][, after which, we]
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+TPE (Ind)
+
+
+TPE (Multi)
+
+Random
+
+LLAMBO
+(UnInf)
+
+LLAMBO
+
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+5 10 20 30
+
+
+
+5 10 20 30
+
+
+
+5 10 20 30
+
+
+
+_−_ 10
+
+
+_−_ 15
+
+
+_−_ 20
+
+
+_−_ 25
+
+5 10 20 30
+
+
+
+Number of Observed Points
+
+
+Figure 6: **Candidate** **point** **sampling.** Quality is evaluated using average regret and best regret.
+Diversity is assessed using generalized variance and log-likelihood.
+
+
+
+select the point that maximizes the acquisition function as the point to evaluate next. Thus, our
+approach, like TPE, uses a sampling-based approximation to optimize the acquisition function.
+
+
+**Experimental setup.** We compare our proposed sampler against TPE (Ind), TPE (Multi), and random sampling (Random). As before, we also include ablation of our method LLAMBO (UnInf),
+which omits problem description and hyperparameter names. Our analysis examines two aspects:
+_candidate_ _point_ _quality_ and _diversity_ . To evaluate quality, we compute the average regret ( _↓_ ) and
+best regret ( _↓_ ) among the _M_ sampled points [60]. For assessing diversity, we use generalized variance ( _↑_ ) to evaluate the spread of candidate points and log-likelihood ( _↑_ ) to assess the probability
+of candidate points being sampled from observed points. We start by investigating the effect of
+_α_ on sampling performance. Then, following the experimental procedure outlined previously, we
+evaluate sampling performance when a different number of observations are available.
+
+
+**Empirical** **insights.** **(1)** **Effect** **of** _α_ **:** In Figure 5, we
+observe that as _α_ increases from _−_ 0 _._ 5 to 0, both av- 0 _._ 4 _°_ 6
+erageincreases beyondregret and 0best, the average regret increases as theregret improves. However, as _α_ 0 _._ 2 _°_ 8
+candidate points are increasingly sampled from beyond 0 _._ 0 -0.5 -0.2 -0.1 -0.01 0 0.01 0.1
+the observed distribution, compromising the reliability
+of these points. Interestingly, the optimal best regret 0 _._ 10
+emerges at _α_ =0 _._ 01, hinting at our mechanism’s ability 0 _._ 2
+to extrapolate from observed distributions. The gen- 0 _._ 05
+eralized variance decreases with increasing _α_, this is 0 _._ 0 -0.5 -0.2 -0.1 -0.01 0 0.01 0.1
+reasonable as the candidate points are sampled from Exploration Hyperparameter ( _Æ_ )
+smaller regions in the search space. Similarly, the log- 10 10
+likelihood decreases as _α_ increases, as the points are
+increasingly sampled away from observed points. To 0 0
+confirm that this is indeed the case, we visually examine _°_ 10
+t-SNE projections of sampled points, localizing them _°_ 10 0 10 _°_ 10 0 10
+against good (top 20% of samples) and bad points [67]. _Good_ Points _Bad_ Points LLAMBO
+We note that when _α_ = _−_ 0 _._ 2, the candidate points cover
+a similar region as good points, but when _α_ =0 _._ 01, the Figure 5: **(Top)** quality and diversity of
+sampled points are observed outside the regions of good points sampled with different _α_ . **(Bot-**
+points. **(2)** **Quality:** Figure 6 compares the quality of **tom)** projection of sampled points at
+our sampled points against baselines, with our method _α_ = _−_ 0 _._ 2 and _α_ =0 _._ 01.
+set at _α_ = _−_ 0 _._ 2. We observe that LLAMBO consistently
+achieves the lowest average and best regret as _n_ varies, but is especially notable at _n_ = 5. This gain
+is also present when compared against the ablation, suggesting the crucial role of prior knowledge in
+proposing high-potential candidates. **(3) Diversity:** An examination of generalized variance reveals
+that TPE (Ind) proposes more diverse points. In contrast, the spread of LLAMBO-sampled points
+is similar to that achieved by TPE (Multi). This is reasonable, as both LLAMBO and TPE (Multi)
+model correlations, while TPE (Ind) models each dimension independently (and higher correlation
+decreases generalized variance). Furthermore, the log-likelihood of LLAMBO proposed points are
+the highest, indicating that they are more plausible given the observed points.
+
+
+
+0 _._ 4
+
+
+
+_°_ 6
+
+
+
+0 _._ 2
+
+
+
+_°_ 8
+
+
+
+0 _._ 0
+-0.5 -0.2 -0.1 -0.01 0 0.01 0.1
+
+
+
+0 _._ 10
+
+
+
+0 _._ 2
+
+
+
+0 _._ 05
+
+
+
+0 _._ 0
+
+
+
+-0.5 -0.2 -0.1 -0.01 0 0.01 0.1
+Exploration Hyperparameter ( _Æ_ )
+
+
+
+10
+
+
+
+10
+
+
+
+0
+
+
+
+0
+
+
+
+_°_ 10
+
+
+
+_°_ 10 0 10
+
+
+
+_°_ 10 0 10
+
+
+
+_Good_ Points _Bad_ Points LLAMBO
+
+
+
+Figure 5: **(Top)** quality and diversity of
+points sampled with different _α_ . **(Bot-**
+**tom)** projection of sampled points at
+_α_ = _−_ 0 _._ 2 and _α_ =0 _._ 01.
+
+
+
+� _Sampling candidate points by direct conditioning on desired target value can generate high-_
+_quality points, although this can sacrifice diversity among sampled points._ _The α exploration_
+_hyperparameter allows balancing of this trade-off._
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+7 E ND - TO -E ND D EMONSTRATION OF LLAMBO
+
+
+
+Private + Synthetic
+
+
+
+**Motivation.** Having examined the integration of
+LLMs into key components of BO, we now holistically evaluate the performance of LLAMBO as an
+end-to-end BO algorithm. Here, we instantiate
+LLAMBO with our discriminative surrogate model, as
+this is the most classic form of surrogate modeling.
+
+
+
+5 10 15 20 25 30
+
+Trials
+
+
+
+Public
+
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+
+5 10 15 20 25 30
+
+Trials
+
+
+
+**Experimental setup.** We evaluate BO performance Random SMAC3 Optuna (TPE)
+on 25 tasks extracted from Bayesmark [31], a con- GP DKL (BoTorch) SKOpt (GP) LLAMBO
+tinuous HPT benchmark. Here, a _task_ is a dataset- Figure 7: **End-to-end** **performance** **of**
+ML model pair, and we consider all 5 included **LLAMBO.** **(Left)** average regret on public
+datasets and 5 ML models. Additionally, we intro- datasets and **(Right)** private and synthetic
+duce 3 proprietary and 2 synthetic datasets into the datasets evaluated on Bayesmark.
+benchmark—these are datasets for which the LLM
+would not have seen during pretraining, and thus
+serve to check for any memorization concerns. This results in a total of 50 HPT tasks, where for
+each task, we executed 5 seeded searches, each with 25 trials. **Baselines.** We compare LLAMBO
+against 4 established baselines commonly used in production: GP-DKL [34], SKOpt (GP) [68], Optuna (TPE) [41], and SMAC3 (RF) [8]. To ensure a fair comparison, we do not use warmstarting
+and initialize all methods with the same set of 5 randomly sampled points in each run. We describe
+complete experimental details in Appendix D.
+
+
+**Empirical insights. (1) Performance:** Figure 7 shows the average regrets across all HPT tasks on
+both public Bayesmark datasets, and private and synthetic datasets. We note that in both settings,
+LLAMBO achieves the best tuning performance. Additionally, we observe that, consistent with prior
+findings, LLAMBO excels in earlier stages of the search, when fewer observations are available. **(2)**
+**Additional** **results:** In the interest of space, we include additional results in Appendix E. Specifically, we - evaluate LLAMBO with our generative surrogate model; - compare against additional
+baselines on Bayesmark; ▶ evaluate BO performance on 24 additional tasks from HPOBench [32];
+
+- and report individual task search results (by task metric, average regret, and average rank).
+
+
+
+Random SMAC3 Optuna (TPE)
+GP DKL (BoTorch) SKOpt (GP) LLAMBO
+
+
+Figure 7: **End-to-end** **performance** **of**
+**LLAMBO.** **(Left)** average regret on public
+datasets and **(Right)** private and synthetic
+datasets evaluated on Bayesmark.
+
+
+
+Random
+
+GP DKL (BoTorch)
+
+
+
+SMAC3
+
+SKOpt (GP)
+
+
+
+� _LLAMBO performs effectively as an end-to-end pipeline, exhibiting sample-efficient search._
+_Its modularity further enables individual components to be integrated into existing frameworks._
+
+
+8 D ISCUSSIONS
+
+
+In summary, we introduced LLAMBO, a novel framework that integrated LLM capabilities to enhance
+model-based BO. Our approach introduced three specific enhancements: - **zero-shot warmstart-**
+**ing** to initialize search, generative and discriminative ▶ **surrogate models** of the objective function
+via ICL, and a ▶ **candidate point sampler** that can conditionally generate for specific target values.
+Our investigative study on the problem of HPT uncovered performance improvements across all
+three integrations, which was especially notable when fewer samples were available. Additionally,
+we found that LLAMBO to be an effective stand-alone BO method, exemplified through superior
+performance on diverse benchmarks.
+
+
+**Limitations** **&** **future** **works.** While LLAMBO does not perform any finetuning, performing inference through LLMs incurs a much larger computational footprint than traditional BO algorithms.
+Our findings indicated that LLAMBO trades off this computational complexity for improved sample efficiency, an especially desirable property in black-box optimization tasks. This suggests the
+potential fusion of LLAMBO with more computationally efficient methods. For instance, deploying
+LLAMBO in earlier stages of the search, or only leveraging an individual component to complement
+existing BO frameworks. Additionally, while we have demonstrated the potential for integrating
+LLM in BO with GPT-3.5, it is important to recognize the choice of LLMs can significantly influence optimization results. A promising future direction involves benchmarking various LLMs, to
+understand their strengths and limitations in different BO problem settings. Our study has primarily
+focused on HPT tasks, which are relatively low-dimensional. However, a notable area for future research is the expansion LLAMBO’s application to higher-dimensional BO tasks with more complex
+search spaces, such as neural architecture search and robotic control [39, 69].
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+E THICS AND R EPRODUCIBILITY S TATEMENTS
+
+
+**Ethics.** In this work, we evaluate both public benchmarks and private datasets. The private datasets
+are _de-identified_ and used following the guidance of the respective data providers. We follow recommendations to use the Azure OpenAI service when using GPT models, where via the agreement
+we ensure the medical data is not sent for human review or stored, hence respecting the guidelines
+given by the dataset providers.
+
+
+**Reproducibility.** Experimental investigations are described in Sections 4 to 7 with further details
+of the method, experimental setup, and datasets included in Appendix Appendix D. We provide
+[the code to reproduce our results at https://github.com/tennisonliu/LLAMBO and the](https://github.com/tennisonliu/LLAMBO)
+[wider lab repository https://github.com/vanderschaarlab/LLAMBO.](https://github.com/vanderschaarlab/LLAMBO)
+
+
+A CKNOWLEDGMENTS
+
+
+We thank the anonymous ICLR reviewers, members of the van der Schaar lab, and Andrew Rashbass
+for many insightful comments and suggestions. TL would like to thank AstraZeneca for their sponsorship and support. NA thanks W.D. Armstrong Trust for their support. NS is funded by the Cystic
+Fibrosis Trust. This work was supported by Microsoft’s Accelerate Foundation Models Academic
+Research initiative.
+
+
+R EFERENCES
+
+
+[1] D. J. Lizotte, T. Wang, M. H. Bowling, D. Schuurmans _et_ _al._, “Automatic gait optimization
+
+with gaussian process regression.” in _IJCAI_, vol. 7, 2007, pp. 944–949.
+
+
+[2] R. Calandra, A. Seyfarth, J. Peters, and M. P. Deisenroth, “Bayesian optimization for learning
+
+gaits under uncertainty: An experimental comparison on a dynamic bipedal walker,” _Annals of_
+_Mathematics and Artificial Intelligence_, vol. 76, pp. 5–23, 2016.
+
+
+[3] S. Greenhill, S. Rana, S. Gupta, P. Vellanki, and S. Venkatesh, “Bayesian optimization for
+
+adaptive experimental design: A review,” _IEEE access_, vol. 8, pp. 13 937–13 948, 2020.
+
+
+[4] K. Korovina, S. Xu, K. Kandasamy, W. Neiswanger, B. Poczos, J. Schneider, and E. Xing,
+
+“Chembo: Bayesian optimization of small organic molecules with synthesizable recommendations,” in _International Conference on Artificial Intelligence and Statistics_ . PMLR, 2020,
+pp. 3393–3403.
+
+
+[5] E. Brochu, T. Brochu, and N. De Freitas, “A bayesian interactive optimization approach to pro
+cedural animation design,” in _Proceedings_ _of_ _the_ _2010_ _ACM_ _SIGGRAPH/Eurographics_ _Sym-_
+_posium on Computer Animation_, 2010, pp. 103–112.
+
+
+[6] J. Bergstra, R. Bardenet, Y. Bengio, and B. K´egl, “Algorithms for hyper-parameter optimiza
+tion,” _Advances in neural information processing systems_, vol. 24, 2011.
+
+
+[7] J. Snoek, H. Larochelle, and R. P. Adams, “Practical bayesian optimization of machine learning
+
+algorithms,” _Advances in neural information processing systems_, vol. 25, 2012.
+
+
+[8] M. Lindauer, K. Eggensperger, M. Feurer, A. Biedenkapp, D. Deng, C. Benjamins, T. Ruhkopf,
+
+R. Sass, and F. Hutter, “Smac3: A versatile bayesian optimization package for hyperparameter
+optimization,” _The_ _Journal_ _of_ _Machine_ _Learning_ _Research_, vol. 23, no. 1, pp. 2475–2483,
+2022.
+
+
+[9] H. Kushner, “A new method of locating the maximum point of an arbitrary multipeak curve in
+
+the presence of noise,” _Journal of Basic Engineering_, vol. 86, no. 1, pp. 97–106, 1964.
+
+
+[10] D. R. Jones, M. Schonlau, and W. J. Welch, “Efficient global optimization of expensive black
+box functions,” _Journal of Global optimization_, vol. 13, pp. 455–492, 1998.
+
+
+[11] T. Desautels, A. Krause, and J. W. Burdick, “Parallelizing exploration-exploitation tradeoffs
+
+in gaussian process bandit optimization,” _Journal of Machine Learning Research_, vol. 15, pp.
+3873–3923, 2014.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+[12] P. I. Frazier, “A tutorial on bayesian optimization,” _arXiv preprint arXiv:1807.02811_, 2018.
+
+
+[13] Y. Wang, Q. Yao, J. T. Kwok, and L. M. Ni, “Generalizing from a few examples: A survey on
+
+few-shot learning,” _ACM computing surveys (csur)_, vol. 53, no. 3, pp. 1–34, 2020.
+
+
+[14] T. Brown, B. Mann, N. Ryder, M. Subbiah, J. D. Kaplan, P. Dhariwal, A. Neelakantan,
+
+P. Shyam, G. Sastry, A. Askell _et_ _al._, “Language models are few-shot learners,” _Advances_
+_in neural information processing systems_, vol. 33, pp. 1877–1901, 2020.
+
+
+[15] A. Chowdhery, S. Narang, J. Devlin, M. Bosma, G. Mishra, A. Roberts, P. Barham, H. W.
+
+Chung, C. Sutton, S. Gehrmann _et_ _al._, “Palm: Scaling language modeling with pathways,”
+_arXiv preprint arXiv:2204.02311_, 2022.
+
+
+[16] G. Penedo, Q. Malartic, D. Hesslow, R. Cojocaru, A. Cappelli, H. Alobeidli, B. Pannier, E. Al
+mazrouei, and J. Launay, “The refinedweb dataset for falcon llm: outperforming curated corpora with web data, and web data only,” _arXiv preprint arXiv:2306.01116_, 2023.
+
+
+[17] N. Seedat, N. Huynh, B. van Breugel, and M. van der Schaar, “Curated llm: Synergy of
+
+llms and data curation for tabular augmentation in ultra low-data regimes,” _arXiv_ _preprint_
+_arXiv:2312.12112_, 2023.
+
+
+[18] S. Holt, M. R. Luyten, and M. van der Schaar, “L2mac: Large language model automatic com
+puter for unbounded code generation,” in _The_ _Twelfth_ _International_ _Conference_ _on_ _Learning_
+_Representations_, 2023.
+
+
+[19] J. Wei, X. Wang, D. Schuurmans, M. Bosma, F. Xia, E. Chi, Q. V. Le, D. Zhou _et al._, “Chain
+of-thought prompting elicits reasoning in large language models,” _Advances_ _in_ _Neural_ _Infor-_
+_mation Processing Systems_, vol. 35, pp. 24 824–24 837, 2022.
+
+
+[20] J. Wei, Y. Tay, R. Bommasani, C. Raffel, B. Zoph, S. Borgeaud, D. Yogatama, M. Bosma,
+
+D. Zhou, D. Metzler _et_ _al._, “Emergent abilities of large language models,” _arXiv_ _preprint_
+_arXiv:2206.07682_, 2022.
+
+
+[21] V. Sanh, A. Webson, C. Raffel, S. Bach, L. Sutawika, Z. Alyafeai, A. Chaffin, A. Stiegler,
+
+A. Raja, M. Dey, M. S. Bari, C. Xu, U. Thakker, S. S. Sharma, E. Szczechla, T. Kim,
+G. Chhablani, N. Nayak, D. Datta, J. Chang, M. T.-J. Jiang, H. Wang, M. Manica,
+S. Shen, Z. X. Yong, H. Pandey, R. Bawden, T. Wang, T. Neeraj, J. Rozen, A. Sharma,
+A. Santilli, T. Fevry, J. A. Fries, R. Teehan, T. L. Scao, S. Biderman, L. Gao, T. Wolf,
+and A. M. Rush, “Multitask prompted training enables zero-shot task generalization,”
+in _International_ _Conference_ _on_ _Learning_ _Representations_, 2022. [Online]. Available:
+[https://openreview.net/forum?id=9Vrb9D0WI4](https://openreview.net/forum?id=9Vrb9D0WI4)
+
+
+[22] L. Ouyang, J. Wu, X. Jiang, D. Almeida, C. Wainwright, P. Mishkin, C. Zhang, S. Agarwal,
+
+K. Slama, A. Ray _et_ _al._, “Training language models to follow instructions with human feedback,” _Advances in Neural Information Processing Systems_, vol. 35, pp. 27 730–27 744, 2022.
+
+
+[23] J. O. Berger, _Statistical decision theory and Bayesian analysis_ . Springer Science & Business
+Media, 2013.
+
+
+[24] J. Snoek, O. Rippel, K. Swersky, R. Kiros, N. Satish, N. Sundaram, M. Patwary, Prabhat, and
+
+R. P. Adams, “Scalable bayesian optimization using deep neural networks,” in _International_
+_Conference on Machine Learning_, 2015, pp. 2171–2180.
+
+
+[25] S. M. Xie, A. Raghunathan, P. Liang, and T. Ma, “An explanation of in-context learning as
+
+implicit bayesian inference,” in _International Conference on Learning Representations_, 2022.
+
+[Online]. Available: [https://openreview.net/forum?id=RdJVFCHjUMI](https://openreview.net/forum?id=RdJVFCHjUMI)
+
+
+[26] K. Singhal, S. Azizi, T. Tu, S. S. Mahdavi, J. Wei, H. W. Chung, N. Scales, A. Tanwani,
+
+H. Cole-Lewis, S. Pfohl _et_ _al._, “Large language models encode clinical knowledge,” _Nature_,
+pp. 1–9, 2023.
+
+
+[27] J. Wei, J. Wei, Y. Tay, D. Tran, A. Webson, Y. Lu, X. Chen, H. Liu, D. Huang, D. Zhou _et al._,
+
+“Larger language models do in-context learning differently,” _arXiv preprint arXiv:2303.03846_,
+2023.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+[28] S. Mirchandani, F. Xia, P. Florence, B. Ichter, D. Driess, M. G. Arenas, K. Rao,
+
+D. Sadigh, and A. Zeng, “Large language models as general pattern machines,” _arXiv preprint_
+_arXiv:2307.04721_, 2023.
+
+
+[29] C. Yang, X. Wang, Y. Lu, H. Liu, Q. V. Le, D. Zhou, and X. Chen, “Large language models as
+
+optimizers,” _arXiv preprint arXiv:2309.03409_, 2023.
+
+
+[30] M. C. Ramos, S. S. Michtavy, M. D. Porosoff, and A. D. White, “Bayesian optimization of
+
+catalysts with in-context learning,” _arXiv preprint arXiv:2304.05341_, 2023.
+
+
+[31] Uber, “Uber/bayesmark: Benchmark framework to easily compare bayesian optimization
+
+methods on real machine learning tasks,” 2020. [Online]. Available: [https://github.com/uber/](https://github.com/uber/bayesmark)
+[bayesmark](https://github.com/uber/bayesmark)
+
+
+[32] K. Eggensperger, P. M¨uller, N. Mallik, M. Feurer, R. Sass, A. Klein, N. Awad, M. Lindauer,
+
+and F. Hutter, “Hpobench: A collection of reproducible multi-fidelity benchmark problems
+for hpo,” in _Thirty-fifth_ _Conference_ _on_ _Neural_ _Information_ _Processing_ _Systems_ _Datasets_ _and_
+_Benchmarks Track (Round 2)_, 2021.
+
+
+[33] C. E. Rasmussen, C. K. Williams _et al._, _Gaussian processes for machine learning_ . Springer,
+2006, vol. 1.
+
+
+[34] A. G. Wilson, Z. Hu, R. Salakhutdinov, and E. P. Xing, “Deep kernel learning,” in
+
+_Proceedings_ _of_ _the_ _19th_ _International_ _Conference_ _on_ _Artificial_ _Intelligence_ _and_ _Statistics_,
+ser. Proceedings of Machine Learning Research, A. Gretton and C. C. Robert, Eds.,
+vol. 51. Cadiz, Spain: PMLR, 09–11 May 2016, pp. 370–378. [Online]. Available:
+[https://proceedings.mlr.press/v51/wilson16.html](https://proceedings.mlr.press/v51/wilson16.html)
+
+
+[35] A. Hebbal, L. Brevault, M. Balesdent, E.-G. Taibi, and N. Melab, “Efficient global optimization
+
+using deep gaussian processes,” in _2018 IEEE Congress on evolutionary computation (CEC)_ .
+IEEE, 2018, pp. 1–8.
+
+
+[36] R. Calandra, J. Peters, C. E. Rasmussen, and M. P. Deisenroth, “Manifold gaussian processes
+
+for regression,” in _2016 International joint conference on neural networks (IJCNN)_ . IEEE,
+2016, pp. 3338–3345.
+
+
+[37] F. Hutter, H. H. Hoos, and K. Leyton-Brown, “Sequential model-based optimization for general
+
+algorithm configuration,” in _International_ _Conference_ _on_ _Learning_ _and_ _Intelligent_ _Optimiza-_
+_tion_ . Springer, 2011, pp. 507–523.
+
+
+[38] J. T. Springenberg, A. Klein, S. Falkner, and F. Hutter, “Bayesian optimization with robust
+
+bayesian neural networks,” in _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, D. Lee,
+M. Sugiyama, U. Luxburg, I. Guyon, and R. Garnett, Eds., vol. 29. Curran Associates,
+Inc., 2016. [Online]. Available: [https://proceedings.neurips.cc/paper](https://proceedings.neurips.cc/paper_files/paper/2016/file/a96d3afec184766bfeca7a9f989fc7e7-Paper.pdf) ~~f~~ iles/paper/2016/file/
+[a96d3afec184766bfeca7a9f989fc7e7-Paper.pdf](https://proceedings.neurips.cc/paper_files/paper/2016/file/a96d3afec184766bfeca7a9f989fc7e7-Paper.pdf)
+
+
+[39] Z. Dai, Y. Shu, B. K. H. Low, and P. Jaillet, “Sample-then-optimize batch neural thompson
+
+sampling,” _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, vol. 35, pp. 23 331–23 344,
+2022.
+
+
+[40] J. Bergstra, B. Komer, C. Eliasmith, D. Yamins, and D. D. Cox, “Hyperopt: A python library
+
+for model selection and hyperparameter optimization,” _Computational_ _Science_ _&_ _Discovery_,
+vol. 8, no. 1, p. 014008, 2015.
+
+
+[41] T. Akiba, S. Sano, T. Yanase, T. Ohta, and M. Koyama, “Optuna: A next-generation hyper
+parameter optimization framework,” in _Proceedings_ _of the_ _25th ACM_ _SIGKDD International_
+_Conference on Knowledge Discovery and Data Mining_, 2019.
+
+
+[42] Y. Chen, X. Song, C. Lee, Z. Wang, R. Zhang, D. Dohan, K. Kawakami, G. Kochanski,
+
+A. Doucet, M. Ranzato _et_ _al._, “Towards learning universal hyperparameter optimizers with
+transformers,” _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, vol. 35, pp. 32 053–
+32 068, 2022.
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+[43] S. M¨uller, M. Feurer, N. Hollmann, and F. Hutter, “Pfns4bo: In-context learning for bayesian
+
+optimization,” _arXiv preprint arXiv:2305.17535_, 2023.
+
+
+[44] S. Falkner, A. Klein, and F. Hutter, “Bohb: Robust and efficient hyperparameter optimization
+
+at scale,” in _International conference on machine learning_ . PMLR, 2018, pp. 1437–1446.
+
+
+[45] D. Jarrett, B. C. Cebere, T. Liu, A. Curth, and M. van der Schaar, “Hyperimpute: Generalized
+
+iterative imputation with automatic model selection,” in _International Conference on Machine_
+_Learning_ . PMLR, 2022, pp. 9916–9937.
+
+
+[46] F. Imrie, B. Cebere, E. F. McKinney, and M. van der Schaar, “Autoprognosis 2.0: Democ
+ratizing diagnostic and prognostic modeling in healthcare with automated machine learning,”
+_PLOS Digital Health_, vol. 2, no. 6, p. e0000276, 2023.
+
+
+[47] K. Swersky, J. Snoek, and R. P. Adams, “Multi-task bayesian optimization,” _Advances in neu-_
+
+_ral information processing systems_, vol. 26, 2013.
+
+
+[48] M. Wistuba and J. Grabocka, “Few-shot bayesian optimization with deep kernel surrogates,”
+
+in _International Conference on Learning Representations_, 2021.
+
+
+[49] M. Feurer, B. Letham, and E. Bakshy, “Scalable meta-learning for bayesian optimization,”
+
+_arXiv preprint arXiv:1802.02219_, 2018.
+
+
+[50] R. Bardenet, M. Brendel, B. K´egl, and M. Sebag, “Collaborative hyperparameter tuning,” in
+
+_International conference on machine learning_ . PMLR, 2013, pp. 199–207.
+
+
+[51] M. Poloczek, J. Wang, and P. I. Frazier, “Warm starting bayesian optimization,” in _2016 Winter_
+
+_Simulation Conference (WSC)_ . IEEE, 2016, pp. 770–781.
+
+
+[52] H. Sun, A. H¨uy¨uk, and M. van der Schaar, “Query-dependent prompt evaluation and
+
+optimization with offline inverse RL,” in _The_ _Twelfth_ _International_ _Conference_ _on_ _Learning_
+_Representations_, 2024. [Online]. Available: [https://openreview.net/forum?id=N6o0ZtPzTg](https://openreview.net/forum?id=N6o0ZtPzTg)
+
+
+[53] C. Yang, X. Wang, Y. Lu, H. Liu, Q. V. Le, D. Zhou, and X. Chen, “Large language models as
+
+optimizers,” _arXiv preprint arXiv:2309.03409_, 2023.
+
+
+[54] Q. Guo, R. Wang, J. Guo, B. Li, K. Song, X. Tan, G. Liu, J. Bian, and Y. Yang, “Connecting
+
+large language models with evolutionary algorithms yields powerful prompt optimizers,” in
+_The Twelfth International Conference on Learning Representations_, 2024. [Online]. Available:
+[https://openreview.net/forum?id=ZG3RaNIsO8](https://openreview.net/forum?id=ZG3RaNIsO8)
+
+
+[55] E. Meyerson, M. J. Nelson, H. Bradley, A. Gaier, A. Moradi, A. K. Hoover, and
+
+J. Lehman, “Language model crossover: Variation through few-shot prompting,” _arXiv_
+_preprint arXiv:2302.12170_, 2023.
+
+
+[56] J. Lehman, J. Gordon, S. Jain, K. Ndousse, C. Yeh, and K. O. Stanley, “Evolution through large
+
+models,” in _Handbook of Evolutionary Machine Learning_ . Springer, 2023, pp. 331–366.
+
+
+[57] A. Chen, D. Dohan, and D. So, “Evoprompting: Language models for code-level neural archi
+tecture search,” _Advances in Neural Information Processing Systems_, vol. 36, 2024.
+
+
+[58] M. Feurer, J. T. Springenberg, and F. Hutter, “Initializing bayesian hyper-parameter optimiza
+tion via meta-learning,” in _Twenty-Ninth AAAI Conference on Artificial Intelligence_, 2015.
+
+
+[59] H. S. Jomaa, L. Schmidt-Thieme, and J. Grabocka, “Dataset2vec: Learning dataset meta
+features,” _Data Mining and Knowledge Discovery_, vol. 35, no. 3, pp. 964–985, 2021.
+
+
+[60] S. P. Arango, H. S. Jomaa, M. Wistuba, and J. Grabocka, “Hpo-b: A large-scale reproducible
+
+benchmark for black-box hpo based on openml,” in _Thirty-fifth_ _Conference_ _on_ _Neural_ _Infor-_
+_mation Processing Systems Datasets and Benchmarks Track (Round 2)_, 2021.
+
+
+[61] C. Han, Z. Wang, H. Zhao, and H. Ji, “In-context learning of large language models explained
+
+as kernel regression,” _arXiv preprint arXiv:2305.12766_, 2023.
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+[62] T. Dinh, Y. Zeng, R. Zhang, Z. Lin, M. Gira, S. Rajput, J. Y. Sohn, D. Papailiopoulos, and
+
+K. Lee, “Lift: Language-interfaced fine-tuning for non-language machine learning tasks,” in
+_Advances in Neural Information Processing Systems_, A. H. Oh, A. Agarwal, D. Belgrave, and
+K. Cho, Eds., 2022.
+
+
+[63] S. Hegselmann, A. Buendia, H. Lang, M. Agrawal, X. Jiang, and D. Sontag, “Tabllm: Few
+shot classification of tabular data with large language models,” in _International Conference on_
+_Artificial Intelligence and Statistics_ . PMLR, 2023, pp. 5549–5581.
+
+
+[64] Z. Zhao, E. Wallace, S. Feng, D. Klein, and S. Singh, “Calibrate before use: Improving few
+shot performance of language models,” in _International_ _Conference_ _on_ _Machine_ _Learning_ .
+PMLR, 2021, pp. 12 697–12 706.
+
+
+[65] Y. Lu, M. Bartolo, A. Moore, S. Riedel, and P. Stenetorp, “Fantastically ordered prompts and
+
+where to find them: Overcoming few-shot prompt order sensitivity,” in _Proceedings of the 60th_
+_Annual_ _Meeting_ _of_ _the_ _Association_ _for_ _Computational_ _Linguistics_ _(Volume_ _1:_ _Long_ _Papers)_,
+2022, pp. 8086–8098.
+
+
+[66] P. D. Arendt, D. W. Apley, and W. Chen, “Quantification of model uncertainty: Calibration,
+
+model discrepancy, and identifiability,” _Journal of mechanical design_, vol. 134, no. 10, 2012.
+
+
+[67] L. Van der Maaten and G. Hinton, “Visualizing data using t-sne.” _Journal of machine learning_
+
+_research_, vol. 9, no. 11, 2008.
+
+
+[68] F. Pedregosa, G. Varoquaux, A. Gramfort, V. Michel, B. Thirion, O. Grisel, M. Blondel,
+
+P. Prettenhofer, R. Weiss, V. Dubourg, J. Vanderplas, A. Passos, D. Cournapeau,
+M. Brucher, M. Perrot, and E. Duchesnay, “Scikit-learn: Machine learning in Python,”
+_Journal_ _of_ _Machine_ _Learning_ _Research_, vol. 12, pp. 2825–2830, 2011. [Online]. Available:
+[http://www.jmlr.org/papers/volume12/pedregosa11a/pedregosa11a.pdf](http://www.jmlr.org/papers/volume12/pedregosa11a/pedregosa11a.pdf)
+
+
+[69] K. Kandasamy, W. Neiswanger, J. Schneider, B. Poczos, and E. P. Xing, “Neural architec
+ture search with bayesian optimisation and optimal transport,” _Advances in neural information_
+_processing systems_, vol. 31, 2018.
+
+
+[70] N. Srinivas, A. Krause, S. Kakade, and M. Seeger, “Gaussian process optimization in the
+
+bandit setting: no regret and experimental design,” in _Proceedings_ _of_ _the_ _27th_ _International_
+_Conference on International Conference on Machine Learning_, 2010, pp. 1015–1022.
+
+
+[71] M. Sugiyama, T. Suzuki, and T. Kanamori, _Density_ _ratio_ _estimation_ _in_ _machine_ _learning_ .
+
+Cambridge University Press, 2012.
+
+
+[72] M. A. Duggan, W. F. Anderson, S. Altekruse, L. Penberthy, and M. E. Sherman, “The surveil
+lance, epidemiology and end results (SEER) program and pathology: towards strengthening
+the critical relationship,” _The American Journal of Surgical Pathology_, vol. 40, no. 12, p. e94,
+2016.
+
+
+[73] S. J. Pocock, C. A. Ariti, J. J. McMurray, A. Maggioni, L. Køber, I. B. Squire, K. Swedberg,
+
+J. Dobson, K. K. Poppe, G. A. Whalley _et_ _al._, “Predicting survival in heart failure: a risk
+score based on 39 372 patients from 30 studies,” _European Heart Journal_, vol. 34, no. 19, pp.
+1404–1413, 2013.
+
+
+[74] P. C. U. PCUK, “Cutract,” _https://prostatecanceruk.org_, 2019.
+
+
+[75] S. Watanabe, “Tree-structured Parzen estimator: Understanding its algorithm components and
+
+their roles for better empirical performance,” _arXiv preprint arXiv:2304.11127_, 2023.
+
+
+[76] D. Eriksson, M. Pearce, J. Gardner, R. D. Turner, and M. Poloczek, “Scalable
+global optimization via local Bayesian optimization,” in _Advances_ _in_ _Neural_ _Information_
+_Processing_ _Systems_, 2019, pp. 5496–5507. [Online]. Available: [http://papers.nips.cc/paper/](http://papers.nips.cc/paper/8788-scalable-global-optimization-via-local-bayesian-optimization.pdf)
+[8788-scalable-global-optimization-via-local-bayesian-optimization.pdf](http://papers.nips.cc/paper/8788-scalable-global-optimization-via-local-bayesian-optimization.pdf)
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+[77] A. I. Cowen-Rivers, W. Lyu, R. Tutunov, Z. Wang, A. Grosnit, R. R. Griffiths, A. M. Mar
+aval, H. Jianye, J. Wang, J. Peters _et al._, “Hebo: Pushing the limits of sample-efficient hyperparameter optimisation,” _Journal_ _of_ _Artificial_ _Intelligence_ _Research_, vol. 74, pp. 1269–1349,
+2022.
+
+
+[78] D. Duvenaud, “Automatic model construction with gaussian processes,” Ph.D. dissertation,
+
+University of Cambridge, 2014.
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+
+A B AYESIAN O PTIMIZATION B ACKGROUND
+
+
+A.1 P RELIMINARIES
+
+
+Consider an objective function: _f_ : _H_ _→S_, where _h_ _∈H_ is the input (which could be R _[d]_ for
+_d_ -dimensional input) and _S_ _∈_ R is the output space. We aim to find _h_ _[∗]_ _∈H_ that minimizes the
+objective function:
+
+
+
+_h_ _[∗]_ = arg min
+
+_h∈H_
+
+
+
+_f_ ( _h_ )
+
+
+
+However, _f_ is assumed to be a black-box function and evaluations of _f_ might be expensive. To address these limitations, BO is a promising method that constructs a surrogate model to approximate
+_f_ and iteratively proposes potential points. In more detail, the core components are:
+
+
+1. **Surrogate model** : BO methods typically construct a surrogate approximation of _f_ using available samples. We denote the surrogate model _p_ ( _s|h_ ; _D_ _n_ ), where _D_ _n_ := _{_ ( _h_ _i_ _, s_ _i_ ) _}_ _[n]_ _i_ =1 [are the] _[ n]_
+
+observed input-output pairs. Some commonly used models include the Gaussian Process (GP)
+
+[7], and random forests (SMAC) [8]. An alternative approach is the Tree Parzen Estimator (TPE)
+
+[6] which uses two hierarchical processes _l_ ( _x_ ) and _g_ ( _x_ ) to model input distributions when the
+objective function is above or below a specified quantile _τ_ : _p_ ( _h|s_ ; _D_ _n_ ) = _l_ ( _h_ ) if _h < τ,_ else _g_ ( _h_ ).
+
+
+2. **Candidate** **point** **sampler:** The sampler proposes a set of candidate points _H_ [˜] := _{h_ [˜] _i_ _}_ _[K]_ _i_ =1 [to]
+query next. We denote the sampler _p_ ( _h|D_ _n_ ), where each candidate point is sampled independently _h_ [˜] _i_ _∼_ _p_ ( _h|D_ _n_ ). For GPs, the candidate points are typically randomly sampled but then
+further optimized directly using the acquisition function. In SMAC, candidate points are sampled
+using a combination of random search and local search in the good regions found by the random
+forest. For TPE, the candidate points are sampled directly from the density of “good” points,
+_g_ ( _h_ ).
+
+
+3. **Acquisition** **function:** The acquisition function _a_ : _H_ _→_ R scores and selects the candidate
+points using the surrogate model. One of the most popular acquisition functions is expected
+improvement (EI): _a_ ( _h_ ) = E[max( _p_ ( _s|h_ ) _−_ _f_ ( _h_ _best_ ) _,_ 0)], where _f_ ( _h_ _best_ ) is the value of the
+best observation so far [10]. The point that maximizes the acquisition function is selected as the
+next sample to evaluate _h_ = arg max _h_ ˜ _∈{H}_ ˜ _[a]_ [(˜] _[h]_ [)][.] [Other] [popular] [acquisition] [functions] [include]
+the probability of improvement [9] and upper confidence bound [70].
+
+
+The BO process thus operates by first updating the surrogate model with existing data, and then
+sampling a set of promising candidate points. Using the surrogate model, the acquisition function
+scores each candidate point and selects the best point for evaluation. The new point and observed
+value are appended to available observations, and the cycle continues.
+
+
+B G ENERATIVE S URROGATE M ODEL [ _[†]_ M OVED DOWN FROM MAIN PAPER ]
+
+
+**Method.** An alternative approach to surrogate modelling is to learn the _generative process_ of inputs
+given the output, represented as _p_ ( _h|s_ ; _D_ _n_ ). This approach is exemplified in TPE-based methods [6],
+which constructs two hierarchical processes formulated as _p_ ( _h|s_ ; _D_ _n_ ) = _l_ ( _h_ ) if _s_ _≤_ _τ_ else _g_ ( _h_ ).
+Here _l_ ( _h_ ) is the generative model of _good_ points, and _g_ ( _h_ ) is the model for _bad_ points. In this
+context, good points refer to those with score _s_ _≤_ _τ_, where _τ_ defines the threshold of the top _γ_
+quantile of observed _s_ . Conversely, bad points correspond to scores _s_ _>_ _τ_, or the bottom 1 _−_ _γ_
+quantile of results. TPE evaluates each point using the acquisition function _a_ ( _h_ ) _∝_ _l_ ( _h_ ) _/g_ ( _h_ ),
+which intuitively scores each point based on their likelihood of being good over bad. At first glance,
+it appears challenging to learn the two densities _l_ ( _h_ ) and _g_ ( _h_ ) directly with an LLM.
+
+
+**Density** **ratio** **estimation.** To address this, we employ Bayes’ rule, transforming the density ratio
+estimation into probabilistic _binary classification_ [71]. In introducing TPE, [6] showed that the EI
+of each point is defined as such:
+
+
+
+� _−_ 1
+
+
+
+_EI_ ( _h_ ) _∝_
+
+
+
+_γ_ + _[g]_ [(] _[h]_ [)]
+� _l_ ( _h_ )
+
+
+
+_l_ ( _h_ ) [(1] _[ −]_ _[γ]_ [)]
+
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+In other words, to maximize EI, we would like _h_ that has a high probability under _l_ ( _h_ ) and a low
+probability under _g_ ( _h_ ). By simple application of Bayes rule, we can rewrite this as:
+
+
+
+_γ_ + _[p]_ [(] _[h][|][s > τ]_ [)]
+� _p_ ( _h|s ≤_ _τ_ )
+
+
+
+_γ_ + _[g]_ [(] _[h]_ [)]
+� _l_ ( _h_ )
+
+
+
+_−_ 1
+
+=
+�
+
+
+
+� _−_ 1
+
+
+
+_l_ ( _h_ ) [(1] _[ −]_ _[γ]_ [)]
+
+
+
+_p_ ( _h|s ≤_ _τ_ ) [(1] _[ −]_ _[γ]_ [)]
+
+
+
+� _−_ 1
+
+
+
+� _−_ 1
+
+
+
+=
+
+
+=
+
+
+=
+
+
+
+_γ_ + _[p]_ [(] _[s > τ]_ _[|][h]_ [)] _[p]_ [(] _[s][ ≤]_ _[τ]_ [)]
+� _p_ ( _s ≤_ _τ_ _|h_ ) _p_ ( _s > τ_ )
+
+_γ_ + _[p]_ [(] _[s > τ]_ _[|][h]_ [)] _[p]_ [(] _[s][ ≤]_ _[τ]_ [)]
+� _p_ ( _s ≤_ _τ_ _|h_ )
+
+
+
+_−_ 1
+
+_γ_
+� _p_ ( _s ≤_ _τ_ _|h_ ) �
+
+
+
+_p_ ( _s ≤_ _τ_ _|h_ ) _p_ ( _s > τ_ ) [(1] _[ −]_ _[γ]_ [)]
+
+
+
+_p_ ( _s ≤_ _τ_ _|h_ )
+
+
+
+= _γ_ _[−]_ [1] _p_ ( _s ≤_ _τ_ _|h_ )
+
+
+
+Thus, the expression is equivalently rewritten as _γ_ _[−]_ [1] _p_ ( _s_ _≤_ _τ_ _|h_ ), which is proportional to _p_ ( _s_ _≤_
+_τ_ _|h_ ), i.e. the probability of _h_ belonging to the _good_ points. Intuitively, this gives us a scoring function that scores each sample according to the probability of producing good objective values. Using
+this reformulation, we can now estimate the score _a_ ( _h_ ) through ICL, by obtaining the probabilistic classification _p_ ( _s_ _≤_ _τ_ _|h_ ). We recategorize the observed samples, such that _z_ _i_ = 1 ( _s_ _i_ _≤_ _τ_ ),
+meaning the label is 1 if the performance exceeds the desired threshold. As before, we transform the observed samples to text _D_ _n_ [nl] [:=] _[{]_ [(] _[h]_ [nl] _i_ _[, z]_ _i_ [nl] [)] _[}]_ _[n]_ [,] [obtaining] _[ K]_ [predictions from the LLM,]
+
+(ˆ _z_ _k_ _, p_ (ˆ _z_ _k_ )) = LLAMBO( _h_ [nl] _k_ _[,][ D]_ _n_ [nl] [)][, and computing empirical average to estimate] _[ a]_ [(] _[h]_ [)][.]
+
+
+
+_n_ [nl] [:=] _[{]_ [(] _[h]_ [nl] _i_
+
+
+
+
+[nl] _i_ _[, z]_ _i_ [nl]
+
+
+
+
+[nl] _k_ _[,][ D]_ _n_ [nl]
+
+
+
+_n_ [nl] [)][, and computing empirical average to estimate] _[ a]_ [(] _[h]_ [)][.]
+
+
+
+**Experimental setup.** We compare the performance of the
+proposed generative surrogate model vs two variants of
+TPE: TPE (Ind) which models each dimension independently, and TPE (Multi) which models joint multivariate
+densities [44]. We evaluate the _scoring_ _performance_ and
+_regret_ attained by these surrogate models. To assess scoring performance, we report the correlation between estimated scores _a_ ( _h_ ) with ground-truth scores. Additionally,
+we calculate regret with respect to the point that was assigned the highest score. As before, we evaluate each task
+when _n_ _∈_ [5 _,_ 10 _,_ 20 _,_ 30], and we test predictions against
+20 unseen samples.
+
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+**Empirical** **insights.** **(1)** **Scoring** **performance.** Figure 8 5 10 20 30
+(Top) visualizes the correlation between surrogate model Number of Observed Points
+predicted scores and ground truth objective values. We
+observe that LLAMBO achieves notably higher correla- TPE (Ind) LLAMBO
+tions, especially at _n_ =5, where the TPE variants generated TPE (Multi)
+scores that are only weakly correlated with the ground Figure 8: **Generative** **surrogate**
+truth performance. We note that as _n_ increases, the cor- **model.** **(Top)** score correlation and
+relation of baseline scores improves, but LLAMBO is still
+
+**(Bottom)** regret.
+
+superior. **(2) Regret** (Bottom) examines the regret of the
+point picked from the 20 available points. We find that while all methods show higher regret at low
+sample sizes when levels of exploration are higher, LLAMBO quickly identifies good regions in the
+search space, leading to lower regret as _n_ increases.
+
+
+
+5 10 20 30
+
+
+
+Number of Observed Points
+
+
+
+TPE (Ind)
+
+
+
+LLAMBO
+
+
+
+TPE (Multi)
+
+
+
+Figure 8: **Generative** **surrogate**
+**model.** **(Top)** score correlation and
+**(Bottom)** regret.
+
+
+
+� _Generative surrogate modeling via ICL predicts scores that are more highly correlated with_
+_ground-truth scores, leading to better identification of high-potential points._
+
+
+C P ROMPT D ESIGNS
+
+
+In this section, we aim to shed light on the prompt design process. We start by supplying the
+complete prompts used in LLAMBO in Appendix C.1, before performing an ablation study in Appendix C.2 to analyze the effects of different components of the prompt.
+
+
+17
+
+
+Published as a conference paper at ICLR 2024
+
+
+C.1 C OMPLETE P ROMPTS
+
+
+In this section, we include the complete prompts used for each component of BO, including:
+
+
+1. Zero-shot prompts for warmstarting with - **No** **Context** (Figure 9); - **Partial** **Context** (Figure 10); and ▶ **Full Context** (Figure 11).
+2. ICL prompts for - **discriminative** **surrogate** **model** (Figure 13) and - **generative** **surrogate**
+**model** (Figure 14).
+3. ICL prompts for target value conditioned **candidate sampling** in Figure 15.
+
+
+Note that in all figures, _{}_ is used to indicate placeholders. Each prompt is constructed with the four
+key components highlighted in Figure 1 and Section 2.2:
+
+
+_•_ <Model Card> describing the ML model being optimized;
+
+_•_ <Data Card> providing information about the dataset;
+
+_•_ Instructions task-specific guidelines on the format and requirements of the response;
+
+_•_ Observations of current optimization trajectory.
+
+
+
+
+
+Figure 9: Prompt for warmstarting with **No Context** .
+
+
+
+
+
+Figure 10: Prompt for warmstarting with **Partial Context** .
+
+
+
+
+
+Figure 11: Prompt for warmstarting with **Full Context** .
+
+
+
+
+
+Figure 12: Prompt of _{_ statistical information _}_ used in **Full Context** .
+
+
+18
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+Figure 13: Prompt for **discriminative surrogate model** .
+
+
+
+
+
+Figure 14: Prompt for **generative surrogate model** .
+
+
+
+
+
+Figure 15: Prompt for **candidate sampling** .
+
+
+19
+
+
+Published as a conference paper at ICLR 2024
+
+
+C.2 A BLATION S TUDY
+
+
+Our prompt design aligns with the framework outlined in Section 2.2, encompassing three essential
+components: (1) the description of the optimization problem, (2) the optimization history, and
+(3) explicit task instructions. To evaluate the influence of each component on performance, we
+conducted an ablation study with the following configurations:
+
+
+- **LLAMBO** : Represents the standard LLAMBO configuration employed in our experiments.
+
+- **LLAMBO [No context]** : This variant assesses the impact of the optimization problem description
+(refer to component (1)) on performance. Specifically, it omits metadata about the underlying
+dataset from the prompts (see Figures 16 and 17 for details).
+
+- **LLAMBO** **[No** **instructions]** : In this setting, we exclude additional, non-formatting-related instructions from the prompts (refer to component (3)). This includes removing guidelines in the
+candidate point samplers regarding the types of points to be sampled. As such, the instructions
+that are maintained are purely to ensure adherence to the required format for regex processing (see
+Figure 18).
+
+
+
+
+
+Figure 16: LLAMBO [No context]. Prompt for the discriminative surrogate model with parts of
+the optimization problem description removed. Note that in this setting, no meta-data about the
+underlying datasets are provided. ~~Strikethrough~~ indicates the component that is removed.
+
+
+
+
+
+Figure 17: LLAMBO [No context]. Prompt for the candidate point sampler with parts of the optimization problem description removed. Note that in this setting, no meta-data about the underlying
+datasets are provided. ~~Strikethrough~~ indicates the component that is removed.
+
+
+20
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+Figure 18: LLAMBO [No instructions]. Prompt for the candidate point sampler with additional
+instructions removed. ~~Strikethrough~~ indicates the component that is removed.
+
+
+
+**Empirical** formance of our ablation configurations on Bayesmark **analysis.** We assessed the end-to-end per- 0 _._ 25
+tasks containing RandomForest models. The outcomes are illustrated in Figure 19. Our findings re- 0 _._ 20
+veal that the standard LLAMBO configuration outperforms other variants, underscoring the significance of
+each prompt component in enhancing overall perfor- 0 _._ 15
+mance. Additionally, we note that our ablated settings
+achieve competitive optimization performances when
+compared against the baselines. This is more notable 0 _._ 10
+on LLAMBO [No context], which demonstrated similar optimization behavior without any meta-data about 0 _._ 05
+the underlying task. On one hand, this suggests the
+important role of meta-data in guiding the optimiza- 5 10 15 Trials 20 25 30
+tion process. For instance, specific hyperparameters LLAMBO LLAMBO [No Context]
+better suited for large-p-small-n datasets can mitigate LLAMBOSMAC3 [No Instruction] GPSKOptDKL(GP)(BoTorch)
+overfitting, and datasets with a higher proportion of Optuna (TPE)
+categorical features may benefit from deeper decision
+
+Figure 19: Ablation of prompt designs, av
+trees. On the other hand, the robust performance of
+
+eraged over 5 seeds.
+
+LLAMBO [No context], despite the lack of metadata,
+signifies the model’s effectiveness beyond mere reliance on data memorization or leakage, as it
+operates without access to specific dataset information.
+
+
+Furthermore, our investigations into the role of candidate generation instructions indicate worse performance for LLAMBO [No instructions]. To understand this, we examined the acceptance rate of
+proposed points, defined as the proportion of points that both meet search space constraints and are
+unique (not duplicates of existing or other proposed points). LLAMBO [No instructions] recorded
+an acceptance rate of 69 _._ 26% _±_ 0 _._ 79%, significantly lower than LLAMBO (91 _._ 60% _±_ 0 _._ 45%) and
+LLAMBO [No context] (88 _._ 8% _±_ 0 _._ 39%). This reduced rate limits the effective pool of candidate
+points for evaluation and selection by the surrogate model. These findings underscore the importance of detailed task instructions in enhancing the quality and efficiency of the candidate sampling
+process, ultimately contributing to the overall optimization effectiveness.
+
+
+
+0 _._ 25
+
+
+
+0 _._ 20
+
+
+
+0 _._ 15
+
+
+
+0 _._ 10
+
+
+
+0 _._ 05
+
+
+
+5 10 15 20 25 30
+
+Trials
+
+
+
+LLAMBO
+
+LLAMBO [No Instruction]
+
+SMAC3
+
+Optuna (TPE)
+
+
+
+LLAMBO [No Context]
+
+
+
+GP DKL (BoTorch)
+
+
+
+SKOpt (GP)
+
+
+
+Figure 19: Ablation of prompt designs, averaged over 5 seeds.
+
+
+
+D D ETAIL OF E XPERIMENTAL P ROCEDURES
+
+
+In this section, we outline the benchmarks employed in our evaluations as well as the implementation
+details of our method and considered baselines. To evaluate the performance of LLAMBO on HPT,
+
+
+21
+
+
+Published as a conference paper at ICLR 2024
+
+
+we considered _25_ built-in tasks from Bayesmark [31] (Appendix D.1, and _24_ built-in tasks from
+HPOBench [32] (Appendix D.2). Additionally, we included three synthetic and three private datasets
+into Bayesmark, resulting in additional _30_ tasks (Appendix D.3). We used _5_ tasks extracted from
+Bayesmark (all 5 datasets on RandomForest) to evaluate each component, and used all tasks for
+end-to-end evaluations.
+
+
+D.1 B AYESMARK
+
+
+We utilize Bayesmark [31] as a continuous HPT benchmark. [2] We included the 5 public datasets that
+came with the benchmark and 5 ML models, including RandomForest, SVM, DecisionTree, MLP,
+and AdaBoost. This makes a total of 25 tasks, with each task defined as the (dataset, model) pair.
+We execute all tasks using five different seeds for 25 trials, ensuring that all models share the same
+initialization for each seed. This approach guarantees consistency across results. For classification
+and regression tasks, the scoring function is accuracy and MSE, respectively.
+
+
+**Hyperparameter** **space.** We follow the search space designated in Bayesmark, including the hyperparameter type, space, and range (lower and upper bound). We use this specified search space in
+all baselines, performing the transformations before the optimization process. The search space for
+each ML model is summarized below, i.e. _{_ hyperparam ~~n~~ ame: [ _{_ space _}_, _{_ lower ~~b~~ ound _}_,
+_{_ upper ~~b~~ ound _}_ ] _}_ :
+
+
+- SVM [3 _d_ ]: _{_ C: [log, 1, 1e3], _γ_ : [log, 1e-4, 1e-3], tolerance: [log, 1e-5, 1e-1] _}_
+
+- DecisionTree [6 _d_ ]: _{_ max ~~d~~ epth: [linear, 1, 15], min ~~s~~ amples ~~s~~ plit: [logit, 0.01, 0.99],
+min ~~s~~ amples ~~l~~ eaf: [logit, 0.01, 0.49], min ~~w~~ eight ~~f~~ raction ~~l~~ eaf: [logit, 0.01, 0.49], max ~~f~~ eatures:
+
+[logit, 0.01, 0.99], min ~~i~~ mpurity ~~d~~ ecrease: [linear, 0.0, 0.5] _}_
+
+- RandomForest [6 _d_ ]: _{_ max ~~d~~ epth: [linear, 1, 15], min ~~s~~ amples ~~s~~ plit: [logit, 0.01, 0.99],
+min ~~s~~ amples ~~l~~ eaf: [logit, 0.01, 0.49], min ~~w~~ eight ~~f~~ raction ~~l~~ eaf: [logit, 0.01, 0.49], max ~~f~~ eatures:
+
+[logit, 0.01, 0.99], min ~~i~~ mpurity ~~d~~ ecrease: [linear, 0.0, 0.5] _}_
+
+- MLP [8 _d_ ]: _{_ hidden ~~l~~ ayer sizes: [linear, 50, 200], alpha: [log, 1e-5, 1e1], batch ~~s~~ ize: [linear,
+10, 250], learning ~~r~~ ate ~~i~~ nit: [log, 1e-5, 1e-1], power ~~t~~ : [logit, 0.1, 0.9], tol: [log, 1e-5, 1e-1],
+momentum: [logit, 0.001, 0.999], validation ~~f~~ raction: [logit, 0.1, 0.9] _}_
+
+- AdaBoost [2 _d_ ]: _{_ n ~~e~~ stimators: [linear, 10, 100], learning ~~r~~ ate: [log, 1e-4, 1e1] _}_
+
+
+D.2 HPOB ENCH
+
+
+We included HPOBench, specifically the tabular benchmarks for computationally efficient evaluations [32]. We included all 8 OpenML datasets with pre-computed tabulated results, and 3 ML
+models, including XGBoost, RandomForest, and MLP. In total, we included 24 tasks. We execute
+all tasks using five different seeds for 25 trials, ensuring that all models share the same initialization
+for each seed. For all tasks, the scoring function is validation loss.
+
+
+**Hyperparameter space.** The search spaces for all ML models, including their dimensionalities and
+search ranges, are provided below. The search spaces are discretized (see App D.3 in [32] for more
+details), allowing efficient tabular _look-up_ operations for different configurations. For all baselines,
+the hyperparameters are treated as ordinal variables, following recommendations in the benchmark.
+
+
+- XGBoost [4 _d_ ]: _{_ colsample ~~b~~ ytree: [0.1, 1.0], eta: [2e-10, 1], max ~~d~~ epth: [1, 50], reg ~~l~~ ambda:
+
+[2e-10, 2e10] _}_
+
+- RandomForest [4 _d_ ]: _{_ max ~~d~~ epth: [1, 50], max ~~f~~ eatures: [0.0, 1.0], min ~~s~~ amples ~~l~~ eaf: [1, 2],
+min ~~s~~ amples ~~s~~ plit: [2, 128] _}_
+
+- MLP [5 _d_ ]: _{_ alpha: [1e-8, 1], batch ~~s~~ ize: [4, 256], depth: [1, 3], learning ~~r~~ ate ~~i~~ nit: [1e-5, 1],
+width: [16, 1024] _}_
+
+
+D.3 P RIVATE AND S YNTHETIC D ATASET
+
+
+Additionally, we introduce 3 proprietary (SEER [72], MAGGIC [73], and CUTRACT [74]) and 3
+synthetic datasets. These are datasets for which the LLM would not have seen during pretraining,
+
+
+2 [https://github.com/uber/bayesmark/tree/8c420e935718f0d6867153b781e58943ecaf2338](https://github.com/uber/bayesmark/tree/8c420e935718f0d6867153b781e58943ecaf2338)
+
+
+22
+
+
+Published as a conference paper at ICLR 2024
+
+
+and thus used to address any memorization concerns. The synthetic datasets were generated from the
+complex multimodal functions, specifically: Rosenbrock, Griewank, and KTablet (see [75] for full
+simulation parameters). We selected the input dimension as 15, where each dimension is uniformly
+sampled in the range of [0 _,_ 1]. Subsequently, we used the designated functions in [75] to generate
+the corresponding output. All 6 datasets were introduced into Bayesmark, where the same set of
+ML models was evaluated (see Appendix D.1), leading to a total of 30 tasks. The other aspects of
+the evaluation were identical, with the same seeding, trials, scoring functions, and search spaces.
+
+
+D.4 I MPLEMENTATIONS
+
+
+**End-to-end** **LLAMBO.** The end-to-end procedure iteratively performs three steps: **(1)** sample M
+candidate points _{h_ [˜] _m_ _}_ _[M]_ _m_ =1 [.] **[(2)]** [evaluate] _[M]_ [points] [using] [the] [surrogate] [model,] [i.e.] _[p]_ [(] _[s][|][h]_ [˜] _[m]_ [)] [to] [ob-]
+
+
+
+candidate points _{h_ [˜] _m_ _}_ _[M]_ _m_ =1 [.] **[(2)]** [evaluate] _[M]_ [points] [using] [the] [surrogate] [model,] [i.e.] _[p]_ [(] _[s][|][h]_ [˜] _[m]_ [)] [to] [ob-]
+
+tain scores _{a_ ( _h_ [˜] _m_ ) _}_ _[M]_ _m_ =1 [according to an acquisition function.] [We use expected improvement (EI),]
+
+_a_ ( _h_ [˜] _m_ ) = E[max( _p_ ( _s|h_ [˜] _m_ ) _−_ _f_ ( _h_ _best_ ) _,_ 0)]. **(3)** select point with the highest score to evaluate next,
+_h_ = arg max _h_ ˜ _∈{h_ ˜ _m_ _}_ _Mm_ =1 _[a]_ [(˜] _[h]_ [)][.]
+
+
+**Setting** **of** **LLAMBO.** For our instantiation of LLAMBO, we sample _M_ = 20 candidate points, and
+set the exploration hyperparameter to _α_ = _−_ 0 _._ 1. _M_ = 20 is similar to the default number of
+candidates sampled by popular TPE implementations, including HyperOpt, and Optuna. [34] We set
+the exploration hyperparameter to _α_ = _−_ 0 _._ 1 based on observations in Figure 5 as a value that
+balanced exploration (diversity) and exploitation. For the surrogate model, we sample _K_ = 10 MC
+predictions to compute the empirical estimates. For our experiments, we used gpt-3.5-turbo,
+version 0301 with default hyperparameters temperature = 0 _._ 7 and top ~~p~~ = 0 _._ 95 _._
+
+
+**Baselines.** We select the following baselines:
+
+
+- [SKOpt (GP-based) [68]: We used the library implementation https://scikit-optimize.](https://scikit-optimize.github.io/stable/modules/generated/skopt.gp_minimize.html)
+[github.io/stable/modules/generated/skopt.gp_minimize.html.](https://scikit-optimize.github.io/stable/modules/generated/skopt.gp_minimize.html) Additionally, we optimize the acquisition of candidates for better results, acq ~~o~~ ptimizer = lbfgs. Version
+0.9.0.
+
+- GP (Deep Kernel Learning) [48]: We use the implementation of GPytorch [https://docs.](https://docs.gpytorch.ai/en/stable/examples/06_PyTorch_NN_Integration_DKL/KISSGP_Deep_Kernel_Regression_CUDA.html)
+[gpytorch.ai/en/stable/examples/06_PyTorch_NN_Integration_DKL/](https://docs.gpytorch.ai/en/stable/examples/06_PyTorch_NN_Integration_DKL/KISSGP_Deep_Kernel_Regression_CUDA.html)
+[KISSGP_Deep_Kernel_Regression_CUDA.html](https://docs.gpytorch.ai/en/stable/examples/06_PyTorch_NN_Integration_DKL/KISSGP_Deep_Kernel_Regression_CUDA.html) in combination with the optimization
+of acquisition function used in BoTorch [https://botorch.org/docs/acquisition](https://botorch.org/docs/acquisition)
+for a better performance. (BoTorch version 0.8.5).
+
+- [DNGO: We used a public implementation https://github.com/automl/pybnn.](https://github.com/automl/pybnn)
+
+- SMAC3 [8]: We used version 1.4.0. [from https://github.com/automl/SMAC3.](https://github.com/automl/SMAC3)
+
+- Turbo [76]: We used the implementation found in [https://github.com/](https://github.com/uber-research/TuRBO)
+[uber-research/TuRBO.](https://github.com/uber-research/TuRBO)
+
+- HEBO [77]: We used the available pip version of HEBO [https://pypi.org/project/](https://pypi.org/project/HEBO/)
+[HEBO/.Version 0.3.5.](https://pypi.org/project/HEBO/)
+
+- Optuna [41]. [We consider the implementation of https://optuna.org/. We used the mul-](https://optuna.org/)
+tivariate version, which was found to have better performance in [44]. Version 3.3.0.
+
+- TPE [75]. We incorporated an additional implementation of TPE, essentially a heavily optimized variant of TPE designed to achieve competitive results [https://github.com/](https://github.com/nabenabe0928/tpe)
+[nabenabe0928/tpe.](https://github.com/nabenabe0928/tpe)
+
+- STO [39]. We used the official implementation provided by the authors [https://github.](https://github.com/daizhongxiang/sto-bnts)
+[com/daizhongxiang/sto-bnts.](https://github.com/daizhongxiang/sto-bnts)
+
+
+E A DDITIONAL R ESULTS
+
+
+E.1 A DDITIONAL W ARMSTARTING R ESULTS
+
+
+As part of our investigation into warmstarting, we investigated the effect of varying the amount of
+information provided in the zero-shot prompts on the quality of warmstart initialization. Specifi
+
+3 [https://optuna.readthedocs.io/en/stable/reference/samplers/generated/](https://optuna.readthedocs.io/en/stable/reference/samplers/generated/optuna.samplers.TPESampler.html)
+[optuna.samplers.TPESampler.html](https://optuna.readthedocs.io/en/stable/reference/samplers/generated/optuna.samplers.TPESampler.html)
+
+4 [https://github.com/hyperopt/hyperopt/blob/master/hyperopt/tpe.py](https://github.com/hyperopt/hyperopt/blob/master/hyperopt/tpe.py)
+
+
+23
+
+
+
+_M_
+
+_m_ =1 _[a]_ [(˜] _[h]_ [)][.]
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+Private (TPE)
+
+
+0 5 10 15 20 25
+
+Trials
+
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+
+Private (GP)
+
+
+0 5 10 15 20 25
+
+Trials
+
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+
+Public (GP)
+
+
+0 5 10 15 20 25
+
+Trials
+
+
+
+Public (TPE)
+
+
+0 5 10 15 20 25
+
+Trials
+
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+Random Sobol HCube Partial Context No Context Full Context
+
+Figure 20: **Fine-grained warmstarting results.**
+
+
+0 _._ 225
+
+
+
+0 _._ 200
+
+
+0 _._ 175
+
+
+0 _._ 150
+
+
+0 _._ 125
+
+
+0 _._ 100
+
+
+0 _._ 075
+
+
+
+TPE
+
+GP (BoTorch)
+
+
+GP DKL (BoTorch)
+
+STO
+
+SMAC3
+
+SKOpt (GP)
+
+Turbo
+
+Optuna (TPE)
+
+HEBO
+
+DNGO
+
+LLAMBO (Dis)
+
+
+
+LLAMBO (Gen)
+
+0 _._ 050
+
+
+0 _._ 025
+
+
+5 10 15 20 25 30
+
+Trials
+
+
+Figure 21: **End-to-end** **performance** **of** **LLAMBO** **(generative** **surrogate** **model)** **on** **Bayesmark.**
+Average regret on public, private, and synthetic datasets.
+
+
+cally, - **No** **Context**, - **Partial** **Context** and - **Full** **Context** . We evaluate the effectiveness of
+warmstarting by evaluating the search performance of GP and TPE under different initialization. In
+Figure 20, we plot average regret across tasks for both BO models. We observe similar trends, that
+increasing the informativeness of the prompts led to improved search performance. In Figure 25, we
+visualize the correlation matrices between sampled warmstarting points, observing higher correlations between points recommended by an LLM.
+
+
+E.2 LLAMBO WITH G ENERATIVE S URROGATE M ODEL
+
+
+Due to budgetary constraints, we did not evaluate LLAMBO with both proposed surrogate models
+in Section 7. To determine the stronger surrogate model for our end-to-end evaluations, we tested
+both methods in a constrained setting. This meant assessing both models on a single run across all
+25 tasks within the public Bayesmark benchmark. The outcomes of this preliminary evaluation are
+depicted in Figure 21. Our findings indicated that the LLAMBO with a discriminative surrogate model
+outperformed its counterpart. Consequently, we opted for the discriminative surrogate model for a
+comprehensive evaluation. However, it’s worth noting that the LLAMBO using a generative surrogate
+model showcased competitive results when compared with baseline measures. Both approaches
+exhibited swift search and convergence in the initial trials, especially when _n <_ 10. The generative
+instantiation was a close second until the last few trials.
+
+
+Drawing definitive conclusions from a single seed can be challenging. However, we postulate that
+our model’s generative version might exhibit sensitivity to the _τ_ hyperparameter, which dictates the
+boundary between good and bad points. A recent study on inherent LLM biases in ICL by [64]
+underscored the majority label bias—a tendency of the model to favor the majority label in the given
+few-shot examples. This bias is intrinsically tied to our generative surrogate model’s design, where
+_τ_ determines the proportion of points labeled as good versus bad. We see a thorough examination of
+this potential bias, an in-depth analysis of the _τ_ hyperparameter’s sensitivity, and the exploration of
+bias-correction techniques as key future research avenues to fully explore the generative surrogate
+model’s capabilities.
+
+
+24
+
+
+Published as a conference paper at ICLR 2024
+
+
+Public
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 05
+
+
+5 10 15 20 25 30
+
+Trials
+
+
+
+0 _._ 30
+
+
+0 _._ 25
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+
+Private + Synthetic
+
+
+5 10 15 20 25 30
+
+Trials
+
+
+
+GP DKL (BoTorch)
+
+Turbo
+
+LLAMBO
+
+
+
+TPE
+
+SMAC3
+
+HEBO
+
+
+
+GP (BoTorch)
+
+
+SKOpt (GP)
+
+DNGO
+
+
+
+STO
+
+Optuna (TPE)
+
+
+
+Figure 22: **End-to-end performance of LLAMBO on Bayesmark. (Left)** Average regret on public
+datasets and **(Right)** private and synthetic datasets aggregated on all tasks.
+
+
+
+Table 1: Average rank ( _↓_ ) achieved for different
+ML methods on public datasets.
+
+
+DT MLP RF SVM ADA
+
+
+TPE 6 _._ 16 5 _._ 12 5 _._ 34 **4.64** 5 _._ 52
+GP (BoTorch) 6 _._ 72 5 _._ 62 5 _._ 94 6 _._ 06 4 _._ 74
+GP DKL (BoTorch) 4 _._ 30 4 _._ 63 5 _._ 52 5 _._ 60 6 _._ 26
+SMAC3 5 _._ 82 6 _._ 42 5 _._ 40 5 _._ 66 6 _._ 02
+SKOpt (GP) 3 _._ 66 **4.40** 4 _._ 90 4 _._ 84 5 _._ 12
+Turbo 5 _._ 86 **4.40** 5 _._ 60 5 _._ 38 5 _._ 78
+Optuna (TPE) 6 _._ 58 5 _._ 34 5 _._ 48 5 _._ 08 5 _._ 08
+HEBO 6 _._ 14 4 _._ 88 5 _._ 10 6 _._ 30 5 _._ 72
+
+DNGO 7 _._ 74 8 _._ 62 8 _._ 08 6 _._ 62 7 _._ 14
+
+
+**LLAMBO** **2.02** 5 _._ 06 **3.64** 4 _._ 82 **3.62**
+
+
+E.3 A DDITIONAL R ESULTS ON B AYESMARK
+
+
+
+Table 2: Average rank ( _↓_ ) achieved for different
+ML methods on private and synthetic datasets.
+
+
+DT MLP RF SVM ADA
+
+
+TPE 4 _._ 85 4 _._ 83 4 _._ 95 4 _._ 83 **3.98**
+GP (BoTorch) 6 _._ 70 6 _._ 18 7 _._ 08 7 _._ 10 5 _._ 45
+GP DKL (BoTorch) 4 _._ 78 4 _._ 25 4 _._ 60 5 _._ 05 5 _._ 60
+SMAC3 5 _._ 12 5 _._ 33 5 _._ 13 6 _._ 15 5 _._ 40
+SKOpt (GP) 4 _._ 83 4 _._ 98 4 _._ 52 **2.32** 4 _._ 95
+Turbo 5 _._ 80 5 _._ 07 5 _._ 77 6 _._ 10 4 _._ 88
+Optuna (TPE) 4 _._ 98 5 _._ 75 5 _._ 37 5 _._ 12 5 _._ 52
+HEBO 6 _._ 50 6 _._ 33 6 _._ 25 6 _._ 13 5 _._ 15
+
+DNGO 7 _._ 83 8 _._ 17 9 _._ 12 7 _._ 32 7 _._ 62
+
+
+**LLAMBO** **3.35** **4.10** **2.08** 4 _._ 88 6 _._ 45
+
+
+
+In this section, we include additional results to supplement our end-to-end evaluation of Bayesmark.
+
+
+**Additional baselines.** We include additional baselines in Figure 22, including an optimized version
+of TPE from [75], DNGO (a Bayesian neural network approach [24]), STO (a neural network approach [39]), Turbo [76] (a GP approach that identifies ‘trusted regions’ of the input space to search
+for improvements), and HEBO [77]. This presents a more comprehensive evaluation against a wide
+array of BO approaches.
+
+
+**Search performance across ML models.** In Tables 1 and 2 we compare the tuning performance of
+BO methods for different types of ML models. We show the average rank achieved by methods at
+the end of each search. Although LLAMBO consistently demonstrates the best overall performance,
+it exhibits model-dependent variability. Notably, LLAMBO excels in tuning DecisionTree and RandomForest across both public and private benchmarks. However, it does less well on SVMs. The
+underlying cause of this remains speculative, but one plausible explanation is the inherent characteristics of the black-box function being optimized. This sensitivity and such nuances are common to
+all BO techniques, given their sensitivities to black-box functions with different attributes (e.g. the
+choice of kernel directly affects the effectiveness of GP for specific functions) [78]. Exploring the
+characteristics of black-box functions where our method shines is a crucial avenue for future research and remains beyond the scope of our current study.
+
+
+**Individual task results.** We plot individual task results by optimization metric (Figure 26), regret
+(Figure 27), and average rank of BO methods (Figure 28) (all results are averaged over 5 runs).
+
+
+25
+
+
+Published as a conference paper at ICLR 2024
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+5 10 15 20 25 30
+
+Trials
+
+
+
+Random
+
+GP DKL (BoTorch)
+
+SMAC3
+
+SKOpt (GP)
+
+
+Optuna (TPE)
+
+LLAMBO
+
+
+
+Figure 23: **End-to-end** **performance** **of** **LLAMBO** **(discriminative** **surrogate** **model)** **on**
+**HPOBench.** Average regret on all tasks across five seeds.
+
+
+E.4 A DDITIONAL R ESULTS ON HPOB ENCH
+
+
+In this section, we include additional results on HPOBench to supplement our end-to-end evaluation.
+This included a total of 24 tasks (where each _task_ is a dataset-model pair, see Appendix D.2 for
+details). For each task, we executed 5 seeded search. Figure 23 shows the average regret across
+all tasks, we note that LLAMBO achieves the best tuning performance. Additionally, we observe
+that, consistent with prior findings, LLAMBO excels in earlier stages of the search, when fewer
+observations are available.
+
+
+**Individual task results.** We plot individual task results by optimization metric (Figure 29), regret
+(Figure 30), and rank of LLAMBO and other BO methods (Figure 31).
+
+
+E.5 C LOCK T IME
+
+
+
+We analyze the runtimes of various algorithms. Figure 24 illustrates the average clock time per iteration
+as a function of the number of observed points. It
+is important to note that the times recorded represent solely the surrogate model’s computation duration, excluding any black-box query time. For context, all runtime measurements were conducted on
+an Intel i7-1260P (a consumer-grade laptop). Our
+observations reveal that LLAMBO incurs a higher average clock time per iteration. However, it’s essential to highlight that this increased time is predominantly influenced by external factors such as internet connectivity and API latency. Additionally,
+in black-box optimization scenarios, querying the
+black-box function is typically the primary computational expense, overshadowing the time required
+for Bayesian Optimization (BO). Therefore, optimizing the search process to minimize the number
+of iterations performed, and consequently, the number of black-box queries (i.e. sample efficiency), is
+arguably more significant than the time taken in each
+iteration of a BO algorithm.
+
+
+26
+
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+
+0
+
+
+
+5 10 15 20 25 30
+
+Number of observations
+
+
+
+GP (BoTorch)
+
+
+GP DKL (BoTorch)
+
+SMAC3
+
+
+
+SKOpt (GP)
+
+
+Optuna (TPE)
+
+LLAMBO
+
+
+
+Figure 24: Average clock time (s) of BO algorithms.
+
+
+Published as a conference paper at ICLR 2024
+
+
+Task: digits                                           - DT
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+No Context
+Average correlation: 0.3006
+
+
+
+No Context
+Average correlation: 0.3307
+
+
+
+Partial Context
+Average correlation: 0.3304
+
+
+
+Full Context
+Average correlation: 0.4767
+
+
+Full Context
+Average correlation: 0.3551
+
+
+Full Context
+Average correlation: 0.6394
+
+
+Full Context
+Average correlation: 0.3997
+
+
+Full Context
+Average correlation: 0.3697
+
+
+Full Context
+Average correlation: 0.4301
+
+
+
+max ~~d~~ epth
+
+
+min ~~s~~ amples ~~s~~ plit
+
+
+min ~~s~~ amples ~~l~~ eaf
+
+
+min ~~w~~ eight ~~f~~ raction ~~l~~ eaf
+
+
+max ~~f~~ eatures
+
+
+min ~~i~~ mpurity ~~d~~ ecrease
+
+
+max ~~d~~ epth
+
+
+max ~~f~~ eatures
+
+
+min ~~s~~ amples ~~s~~ plit
+
+
+min ~~s~~ amples ~~l~~ eaf
+
+
+min ~~w~~ eight ~~f~~ raction ~~l~~ eaf
+
+
+min ~~i~~ mpurity ~~d~~ ecrease
+
+
+max ~~d~~ epth
+
+
+min ~~s~~ amples ~~s~~ plit
+
+
+min ~~s~~ amples ~~l~~ eaf
+
+
+min ~~w~~ eight ~~f~~ raction ~~l~~ eaf
+
+
+max ~~f~~ eatures
+
+
+min ~~i~~ mpurity ~~d~~ ecrease
+
+
+max ~~d~~ epth
+
+
+max ~~f~~ eatures
+
+
+min ~~s~~ amples ~~s~~ plit
+
+
+min ~~s~~ amples ~~l~~ eaf
+
+
+min ~~w~~ eight ~~f~~ raction ~~l~~ eaf
+
+
+min ~~i~~ mpurity ~~d~~ ecrease
+
+
+max ~~d~~ epth
+
+
+min ~~s~~ amples ~~s~~ plit
+
+
+min ~~s~~ amples ~~l~~ eaf
+
+
+min ~~w~~ eight ~~f~~ raction ~~l~~ eaf
+
+
+max ~~f~~ eatures
+
+
+min ~~i~~ mpurity ~~d~~ ecrease
+
+
+max ~~d~~ epth
+
+
+max ~~f~~ eatures
+
+
+min ~~s~~ amples ~~s~~ plit
+
+
+min ~~s~~ amples ~~l~~ eaf
+
+
+min ~~w~~ eight ~~f~~ raction ~~l~~ eaf
+
+
+min ~~i~~ mpurity ~~d~~ ecrease
+
+
+
+Random
+Average correlation: 0.2402
+
+
+Random
+Average correlation: 0.2367
+
+
+Random
+Average correlation: 0.2402
+
+
+Random
+Average correlation: 0.2367
+
+
+Random
+Average correlation: 0.2402
+
+
+Random
+Average correlation: 0.2546
+
+
+
+(a) Task: DT on Digits.
+
+
+Task: digits       - RF
+
+
+
+No Context
+Average correlation: 0.3091
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+Partial Context
+Average correlation: 0.2969
+
+
+
+(b) Task: RF on Digits.
+
+
+Task: wine       - DT
+
+
+
+No Context
+Average correlation: 0.3307
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+Partial Context
+Average correlation: 0.3304
+
+
+
+(c) Task: DT on Wine.
+
+
+Task: wine       - RF
+
+
+
+No Context
+Average correlation: 0.3091
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+Partial Context
+Average correlation: 0.2969
+
+
+
+(d) Task: RF on Wine.
+
+
+Task: breast       - DT
+
+
+
+No Context
+Average correlation: 0.3307
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+Partial Context
+Average correlation: 0.3304
+
+
+
+(e) Task: DT on Breast.
+
+
+Task: breast       - RF
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 25
+
+
+_−_ 0 _._ 50
+
+
+_−_ 0 _._ 75
+
+
+_−_ 1 _._ 00
+
+
+
+Partial Context
+Average correlation: 0.3905
+
+
+
+(f) Task: RF on Breast.
+
+
+Figure 25: **Comparison of correlations between sampled initializations.** Correlation matrix calculated on 50 initialization sampled for each task.
+
+
+27
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+0 _._ 965 5 10 15 20 25 30
+
+
+DT diabetes
+
+
+_−_ 0 _._ 64
+
+
+_−_ 0 _._ 66
+
+
+_−_ 0 _._ 68
+
+
+_−_ 0 _._ 70
+
+
+_−_ 0 _._ 72
+
+
+_−_ 0 _._ 74
+
+
+_−_ 0 _._ 76
+
+
+5 10 15 20 25 30
+
+
+DT digits
+
+
+0 _._ 8
+
+
+0 _._ 7
+
+
+0 _._ 6
+
+
+0 _._ 5
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+5 10 15 20 25 30
+
+
+DT cutract
+
+
+0 _._ 76
+
+
+0 _._ 74
+
+
+0 _._ 72
+
+
+0 _._ 70
+
+5 10 15 20 25 30
+
+
+DT seer
+
+
+0 _._ 80
+
+
+0 _._ 78
+
+
+0 _._ 76
+
+
+0 _._ 74
+
+
+0 _._ 72
+
+
+0 _._ 70
+
+
+0 _._ 68 5 10 15 20 25 30
+
+
+DT maggic
+
+
+0 _._ 64
+
+
+0 _._ 62
+
+
+0 _._ 60
+
+
+0 _._ 58
+
+
+0 _._ 56
+
+
+0 _._ 54
+
+
+0 _._ 52
+
+
+0 _._ 50
+
+5 10 15 20 25 30
+
+
+DT Rosenbrock
+
+
+_−_ 0 _._ 900
+
+
+_−_ 0 _._ 925
+
+
+_−_ 0 _._ 950
+
+
+_−_ 0 _._ 975
+
+
+_−_ 1 _._ 000
+
+
+_−_ 1 _._ 025
+
+
+_−_ 1 _._ 050
+
+
+_−_ 1 _._ 075
+
+5 10 15 20 25 30
+
+
+DT KTablet
+
+
+_−_ 0 _._ 87
+
+
+_−_ 0 _._ 88
+
+
+_−_ 0 _._ 89
+
+
+_−_ 0 _._ 90
+
+
+_−_ 0 _._ 91
+
+
+_−_ 0 _._ 92
+
+
+5 10 15 20 25 30
+
+
+DT Griewank
+
+
+_−_ 0 _._ 850
+
+
+_−_ 0 _._ 855
+
+
+_−_ 0 _._ 860
+
+
+_−_ 0 _._ 865
+
+
+5 10 15 20 25 30
+
+
+
+RF breast
+
+
+0 _._ 98
+
+
+0 _._ 96
+
+
+0 _._ 94
+
+
+0 _._ 92
+
+
+0 _._ 90 5 10 15 20 25 30
+
+
+RF wine
+
+
+1 _._ 000
+
+
+0 _._ 975
+
+
+0 _._ 950
+
+
+0 _._ 925
+
+
+0 _._ 900
+
+
+0 _._ 875
+
+
+0 _._ 850
+
+
+0 _._ 825 5 10 15 20 25 30
+
+
+RF iris
+
+
+1 _._ 000
+
+
+0 _._ 995
+
+
+0 _._ 990
+
+
+0 _._ 985
+
+
+0 _._ 980
+
+
+0 _._ 975
+
+
+0 _._ 970
+
+
+0 _._ 965 5 10 15 20 25 30
+
+
+RF diabetes
+
+
+_−_ 0 _._ 56
+
+
+_−_ 0 _._ 58
+
+
+_−_ 0 _._ 60
+
+
+_−_ 0 _._ 62
+
+
+5 10 15 20 25 30
+
+
+RF digits
+
+
+0 _._ 90
+
+
+0 _._ 85
+
+
+0 _._ 80
+
+
+0 _._ 75
+
+
+0 _._ 70
+
+
+0 _._ 65
+
+
+0 _._ 60
+
+
+5 10 15 20 25 30
+
+
+RF cutract
+
+
+0 _._ 74
+
+
+0 _._ 73
+
+
+0 _._ 72
+
+
+0 _._ 71
+
+
+0 _._ 70
+
+5 10 15 20 25 30
+
+
+RF seer
+
+
+0 _._ 78
+
+
+0 _._ 76
+
+
+0 _._ 74
+
+
+0 _._ 72
+
+
+0 _._ 70
+
+
+0 _._ 68 5 10 15 20 25 30
+
+
+RF maggic
+
+
+0 _._ 67
+
+
+0 _._ 66
+
+
+0 _._ 65
+
+
+0 _._ 64
+
+
+0 _._ 63
+
+
+0 _._ 62
+
+
+0 _._ 61
+
+
+5 10 15 20 25 30
+
+
+RF Rosenbrock
+
+
+_−_ 0 _._ 7
+
+
+_−_ 0 _._ 8
+
+
+_−_ 0 _._ 9
+
+
+_−_ 1 _._ 0
+
+
+5 10 15 20 25 30
+
+
+RF KTablet
+
+
+_−_ 0 _._ 65
+
+
+_−_ 0 _._ 70
+
+
+_−_ 0 _._ 75
+
+
+_−_ 0 _._ 80
+
+
+_−_ 0 _._ 85
+
+
+_−_ 0 _._ 90
+
+
+5 10 15 20 25 30
+
+
+RF Griewank
+
+
+_−_ 0 _._ 60
+
+
+_−_ 0 _._ 65
+
+
+_−_ 0 _._ 70
+
+
+_−_ 0 _._ 75
+
+
+_−_ 0 _._ 80
+
+
+_−_ 0 _._ 85
+
+
+_−_ 0 _._ 90
+
+
+_−_ 0 _._ 95 5 10 15 20 25 30
+
+
+
+0 _._ 94 5 10 15 20 25 30
+
+
+SVM cutract
+
+
+0 _._ 7375
+
+
+0 _._ 7350
+
+
+0 _._ 7325
+
+
+0 _._ 7300
+
+
+0 _._ 7275
+
+
+0 _._ 7250
+
+
+0 _._ 7225
+
+5 10 15 20 25 30
+
+
+SVM seer
+
+
+0 _._ 795
+
+
+0 _._ 794
+
+
+0 _._ 793
+
+
+0 _._ 792
+
+
+0 _._ 791
+
+
+0 _._ 790
+
+5 10 15 20 25 30
+
+
+SVM maggic
+
+
+0 _._ 654
+
+
+0 _._ 652
+
+
+0 _._ 650
+
+
+0 _._ 648
+
+
+5 10 15 20 25 30
+
+
+SVM Rosenbrock
+
+
+_−_ 0 _._ 60
+
+
+_−_ 0 _._ 65
+
+
+_−_ 0 _._ 70
+
+
+_−_ 0 _._ 75
+
+
+_−_ 0 _._ 80
+
+
+_−_ 0 _._ 85
+
+
+_−_ 0 _._ 90
+
+
+_−_ 0 _._ 95 5 10 15 20 25 30
+
+
+SVM KTablet
+
+
+_−_ 0 _._ 70
+
+
+_−_ 0 _._ 75
+
+
+_−_ 0 _._ 80
+
+
+_−_ 0 _._ 85
+
+
+_−_ 0 _._ 90
+
+
+_−_ 0 _._ 95
+
+
+_−_ 1 _._ 00
+
+
+5 10 15 20 25 30
+
+
+SVM Griewank
+
+
+_−_ 0 _._ 7
+
+
+_−_ 0 _._ 8
+
+
+_−_ 0 _._ 9
+
+
+_−_ 1 _._ 0
+
+
+5 10 15 20 25 30
+
+
+
+ada breast
+
+
+1 _._ 04
+
+
+1 _._ 02
+
+
+1 _._ 00
+
+
+0 _._ 98
+
+
+0 _._ 96
+
+
+0 _._ 94
+
+5 10 15 20 25 30
+
+
+ada wine
+
+
+1 _._ 00
+
+
+0 _._ 99
+
+
+0 _._ 98
+
+
+0 _._ 97
+
+
+0 _._ 96
+
+
+0 _._ 95
+
+
+5 10 15 20 25 30
+
+
+ada iris
+
+
+1 _._ 000
+
+
+0 _._ 995
+
+
+0 _._ 990
+
+
+0 _._ 985
+
+
+0 _._ 980
+
+
+0 _._ 975
+
+
+0 _._ 970
+
+
+0 _._ 965 5 10 15 20 25 30
+
+
+ada diabetes
+
+
+_−_ 0 _._ 55
+
+
+_−_ 0 _._ 56
+
+
+_−_ 0 _._ 57
+
+
+_−_ 0 _._ 58
+
+
+_−_ 0 _._ 59
+
+
+_−_ 0 _._ 60
+
+
+_−_ 0 _._ 61
+
+
+5 10 15 20 25 30
+
+
+ada digits
+
+
+0 _._ 72
+
+
+0 _._ 70
+
+
+0 _._ 68
+
+
+0 _._ 66
+
+
+5 10 15 20 25 30
+
+
+ada cutract
+
+
+0 _._ 76
+
+
+0 _._ 74
+
+
+0 _._ 72
+
+
+0 _._ 70
+
+5 10 15 20 25 30
+
+
+ada seer
+
+
+0 _._ 80
+
+
+0 _._ 79
+
+
+0 _._ 78
+
+
+0 _._ 77
+
+
+0 _._ 76
+
+
+5 10 15 20 25 30
+
+
+ada maggic
+
+
+0 _._ 680
+
+
+0 _._ 675
+
+
+0 _._ 670
+
+
+0 _._ 665
+
+
+0 _._ 660
+
+
+5 10 15 20 25 30
+
+
+ada Rosenbrock
+
+
+_−_ 0 _._ 62
+
+
+_−_ 0 _._ 64
+
+
+_−_ 0 _._ 66
+
+
+_−_ 0 _._ 68
+
+
+5 10 15 20 25 30
+
+
+ada KTablet
+
+
+_−_ 0 _._ 60
+
+
+_−_ 0 _._ 61
+
+
+_−_ 0 _._ 62
+
+
+_−_ 0 _._ 63
+
+
+_−_ 0 _._ 64
+
+
+_−_ 0 _._ 65
+
+
+_−_ 0 _._ 66
+
+
+_−_ 0 _._ 67
+
+
+5 10 15 20 25 30
+
+
+ada Griewank
+
+
+_−_ 0 _._ 54
+
+
+_−_ 0 _._ 56
+
+
+_−_ 0 _._ 58
+
+
+_−_ 0 _._ 60
+
+
+_−_ 0 _._ 62
+
+
+5 10 15 20 25 30
+
+
+
+MLP-sgd breast
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd wine
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd iris
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd diabetes
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd digits
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd cutract
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd seer
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd maggic
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd Rosenbrock
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd KTablet
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd Griewank
+
+
+
+0 _._ 955
+
+
+0 _._ 950
+
+
+0 _._ 945
+
+
+0 _._ 940
+
+
+0 _._ 935
+
+
+0 _._ 930
+
+
+0 _._ 915
+
+
+0 _._ 910
+
+
+0 _._ 905
+
+
+0 _._ 900
+
+
+0 _._ 895
+
+
+0 _._ 890
+
+
+1 _._ 04
+
+
+1 _._ 02
+
+
+1 _._ 00
+
+
+0 _._ 98
+
+
+0 _._ 96
+
+
+_−_ 0 _._ 55
+
+
+_−_ 0 _._ 60
+
+
+_−_ 0 _._ 65
+
+
+_−_ 0 _._ 70
+
+
+_−_ 0 _._ 75
+
+
+1 _._ 04
+
+
+1 _._ 02
+
+
+1 _._ 00
+
+
+0 _._ 98
+
+
+0 _._ 96
+
+
+
+SVM breast
+
+
+5 10 15 20 25 30
+
+
+SVM wine
+
+
+5 10 15 20 25 30
+
+
+SVM iris
+
+
+5 10 15 20 25 30
+
+
+SVM diabetes
+
+
+5 10 15 20 25 30
+
+
+SVM digits
+
+
+
+DT breast
+
+
+0 _._ 97
+
+
+0 _._ 96
+
+
+0 _._ 95
+
+
+0 _._ 94
+
+
+0 _._ 93
+
+
+0 _._ 92
+
+
+0 _._ 91
+
+
+0 _._ 90 5 10 15 20 25 30
+
+
+DT wine
+
+
+
+0 _._ 96
+
+
+0 _._ 94
+
+
+0 _._ 92
+
+
+0 _._ 90
+
+
+1 _._ 000
+
+
+0 _._ 995
+
+
+0 _._ 990
+
+
+0 _._ 985
+
+
+0 _._ 980
+
+
+0 _._ 975
+
+
+0 _._ 970
+
+
+
+5 10 15 20 25 30
+
+
+DT iris
+
+
+
+0 _._ 940
+
+
+0 _._ 935
+
+
+0 _._ 930
+
+
+0 _._ 925
+
+
+0 _._ 920
+
+
+0 _._ 915
+
+
+0 _._ 910
+
+
+0 _._ 905
+
+
+0 _._ 8
+
+
+0 _._ 7
+
+
+0 _._ 6
+
+
+0 _._ 5
+
+
+1 _._ 0
+
+
+0 _._ 9
+
+
+0 _._ 8
+
+
+0 _._ 7
+
+
+0 _._ 6
+
+
+_−_ 0 _._ 55
+
+
+_−_ 0 _._ 60
+
+
+_−_ 0 _._ 65
+
+
+_−_ 0 _._ 70
+
+
+_−_ 0 _._ 75
+
+
+_−_ 0 _._ 80
+
+
+0 _._ 98
+
+
+0 _._ 97
+
+
+0 _._ 96
+
+
+0 _._ 95
+
+
+0 _._ 94
+
+
+0 _._ 93
+
+
+0 _._ 92
+
+
+0 _._ 72
+
+
+0 _._ 70
+
+
+0 _._ 68
+
+
+0 _._ 66
+
+
+0 _._ 77
+
+
+0 _._ 76
+
+
+0 _._ 75
+
+
+0 _._ 74
+
+
+0 _._ 73
+
+
+0 _._ 65
+
+
+0 _._ 64
+
+
+0 _._ 63
+
+
+0 _._ 62
+
+
+0 _._ 61
+
+
+0 _._ 60
+
+
+_−_ 0 _._ 900
+
+
+_−_ 0 _._ 925
+
+
+_−_ 0 _._ 950
+
+
+_−_ 0 _._ 975
+
+
+_−_ 1 _._ 000
+
+
+_−_ 1 _._ 025
+
+
+_−_ 1 _._ 050
+
+
+_−_ 0 _._ 985
+
+
+_−_ 0 _._ 990
+
+
+_−_ 0 _._ 995
+
+
+_−_ 1 _._ 000
+
+
+_−_ 1 _._ 005
+
+
+_−_ 1 _._ 010
+
+
+_−_ 0 _._ 94
+
+
+_−_ 0 _._ 96
+
+
+_−_ 0 _._ 98
+
+
+_−_ 1 _._ 00
+
+
+_−_ 1 _._ 02
+
+
+
+_−_ 1 _._ 04 5 10 15 20 25 30
+
+
+
+GP DKL (BoTorch)
+
+Turbo
+
+LLAMBO
+
+
+
+TPE
+
+SMAC3
+
+HEBO
+
+
+
+GP (BoTorch)
+
+
+SKOpt (GP)
+
+DNGO
+
+
+
+STO
+
+Optuna (TPE)
+
+
+
+Figure 26: **Bayesmark:** **individual HPT task results (task metric).** Evaluations according to task
+metrics, i.e. accuracy ( _↑_ ) for classification tasks, and _negative_ MSE ( _↑_ ) for regression tasks, averaged
+over 5 runs.
+
+
+28
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+DT breast
+
+
+0 _._ 175
+
+
+0 _._ 150
+
+
+0 _._ 125
+
+
+0 _._ 100
+
+
+0 _._ 075
+
+
+0 _._ 050
+
+
+0 _._ 025
+
+
+0 _._ 000
+
+5 10 15 20 25 30
+
+
+DT wine
+
+
+0 _._ 150
+
+
+0 _._ 125
+
+
+0 _._ 100
+
+
+0 _._ 075
+
+
+0 _._ 050
+
+
+0 _._ 025
+
+
+0 _._ 000
+
+5 10 15 20 25 30
+
+
+DT iris
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+DT diabetes
+
+
+0 _._ 30
+
+
+0 _._ 25
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 05
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+0 _._ 8 DT digits
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+DT cutract
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 02
+
+
+_−_ 0 _._ 04
+
+
+5 10 15 20 25 30
+
+
+DT seer
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+DT maggic
+
+
+1 _._ 0
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+DT Rosenbrock
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+DT KTablet
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+DT Griewank
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+
+RF breast
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 05
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+RF wine
+
+
+0 _._ 30
+
+
+0 _._ 25
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 05
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+RF iris
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+RF diabetes
+
+
+0 _._ 25
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 05
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+RF digits
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+RF cutract
+
+
+0 _._ 175
+
+
+0 _._ 150
+
+
+0 _._ 125
+
+
+0 _._ 100
+
+
+0 _._ 075
+
+
+0 _._ 050
+
+
+0 _._ 025
+
+
+0 _._ 000
+
+5 10 15 20 25 30
+
+
+RF seer
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+0 _._ 4 RF maggic
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+RF Rosenbrock
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+0 _._ 8 RF KTablet
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+RF Griewank
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+
+SVM breast
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+SVM wine
+
+
+0 _._ 14
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+SVM iris
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 02
+
+
+_−_ 0 _._ 04
+
+
+5 10 15 20 25 30
+
+
+SVM diabetes
+
+
+0 _._ 7
+
+
+0 _._ 6
+
+
+0 _._ 5
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+_×_ 10 _[−]_ [14] SVM digits
+
+
+1 _._ 0
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+SVM cutract
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+0 _._ 10 SVM seer
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+SVM maggic
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+SVM Rosenbrock
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+SVM KTablet
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+SVM Griewank
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+
+MLP-sgd breast
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+MLP-sgd wine
+
+
+0 _._ 5
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+MLP-sgd iris
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+MLP-sgd diabetes
+
+
+0 _._ 5
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+MLP-sgd digits
+
+
+0 _._ 07
+
+
+0 _._ 06
+
+
+0 _._ 05
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+MLP-sgd cutract
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 05
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+MLP-sgd seer
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+MLP-sgd maggic
+
+
+0 _._ 25
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 05
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+0 _._ 10 MLP-sgd Rosenbrock
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+MLP-sgd KTablet
+
+
+0 _._ 008
+
+
+0 _._ 006
+
+
+0 _._ 004
+
+
+0 _._ 002
+
+
+0 _._ 000
+
+5 10 15 20 25 30
+
+
+MLP-sgd Griewank
+
+
+0 _._ 06
+
+
+0 _._ 05
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+
+0 _._ 000
+
+5 10 15 20 25 30
+
+
+0 _._ 08 ada iris
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+ada diabetes
+
+
+0 _._ 0175
+
+
+0 _._ 0150
+
+
+0 _._ 0125
+
+
+0 _._ 0100
+
+
+0 _._ 0075
+
+
+0 _._ 0050
+
+
+0 _._ 0025
+
+
+0 _._ 0000
+
+5 10 15 20 25 30
+
+
+ada digits
+
+
+0 _._ 14
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+ada cutract
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 02
+
+
+_−_ 0 _._ 04
+
+
+5 10 15 20 25 30
+
+
+0 _._ 10 ada seer
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+ada maggic
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+ada Rosenbrock
+
+
+0 _._ 005
+
+
+0 _._ 004
+
+
+0 _._ 003
+
+
+0 _._ 002
+
+
+0 _._ 001
+
+
+0 _._ 000
+
+5 10 15 20 25 30
+
+
+ada KTablet
+
+
+0 _._ 006
+
+
+0 _._ 004
+
+
+0 _._ 002
+
+
+0 _._ 000
+
+5 10 15 20 25 30
+
+
+ada Griewank
+
+
+0 _._ 008
+
+
+0 _._ 006
+
+
+0 _._ 004
+
+
+0 _._ 002
+
+
+0 _._ 000
+
+5 10 15 20 25 30
+
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+
+_−_ 0 _._ 02
+
+
+_−_ 0 _._ 04
+
+
+0 _._ 150
+
+
+0 _._ 125
+
+
+0 _._ 100
+
+
+0 _._ 075
+
+
+0 _._ 050
+
+
+0 _._ 025
+
+
+
+ada breast
+
+
+5 10 15 20 25 30
+
+
+ada wine
+
+
+
+GP DKL (BoTorch)
+
+Turbo
+
+LLAMBO
+
+
+
+TPE
+
+SMAC3
+
+HEBO
+
+
+
+GP (BoTorch)
+
+
+SKOpt (GP)
+
+DNGO
+
+
+
+STO
+
+Optuna (TPE)
+
+
+
+Figure 27: **Bayesmark:** **individual HPT task results (regret).** Evaluations according to normalized regret ( _↓_ ), averaged over 5 runs.
+
+
+29
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+DT breast
+
+
+8
+
+
+7
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+5 10 15 20 25 30
+
+
+DT wine
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+DT iris
+
+
+7
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+5 10 15 20 25 30
+
+
+DT diabetes
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+DT digits
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+DT cutract
+
+
+6 _._ 0
+
+
+5 _._ 9
+
+
+5 _._ 8
+
+
+5 _._ 7
+
+
+5 _._ 6
+
+
+5 _._ 5
+
+5 10 15 20 25 30
+
+
+DT seer
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+DT maggic
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+DT Rosenbrock
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+DT KTablet
+
+
+7
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+5 10 15 20 25 30
+
+
+DT Griewank
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+
+SVM breast
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+5 10 15 20 25 30
+
+
+SVM wine
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+SVM iris
+
+
+6 _._ 0
+
+
+5 _._ 9
+
+
+5 _._ 8
+
+
+5 _._ 7
+
+
+5 _._ 6
+
+
+5 _._ 5
+
+5 10 15 20 25 30
+
+
+SVM diabetes
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+SVM digits
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+5 10 15 20 25 30
+
+
+SVM cutract
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+SVM seer
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+SVM maggic
+
+
+7
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+5 10 15 20 25 30
+
+
+SVM Rosenbrock
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+SVM KTablet
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+SVM Griewank
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+
+ada breast
+
+
+6 _._ 0
+
+
+5 _._ 9
+
+
+5 _._ 8
+
+
+5 _._ 7
+
+
+5 _._ 6
+
+
+5 _._ 5
+
+5 10 15 20 25 30
+
+
+ada wine
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+ada iris
+
+
+9
+
+
+8
+
+
+7
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+5 10 15 20 25 30
+
+
+ada diabetes
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+ada digits
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+ada cutract
+
+
+6 _._ 0
+
+
+5 _._ 9
+
+
+5 _._ 8
+
+
+5 _._ 7
+
+
+5 _._ 6
+
+
+5 _._ 5
+
+5 10 15 20 25 30
+
+
+ada seer
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+ada maggic
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+ada Rosenbrock
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+ada KTablet
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+ada Griewank
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+5 10 15 20 25 30
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+RF breast
+
+
+5 10 15 20 25 30
+
+
+RF wine
+
+
+5 10 15 20 25 30
+
+
+RF iris
+
+
+5 10 15 20 25 30
+
+
+RF diabetes
+
+
+5 10 15 20 25 30
+
+
+RF digits
+
+
+5 10 15 20 25 30
+
+
+RF cutract
+
+
+5 10 15 20 25 30
+
+
+RF seer
+
+
+5 10 15 20 25 30
+
+
+RF maggic
+
+
+5 10 15 20 25 30
+
+
+RF Rosenbrock
+
+
+5 10 15 20 25 30
+
+
+RF KTablet
+
+
+5 10 15 20 25 30
+
+
+RF Griewank
+
+
+5 10 15 20 25 30
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+MLP-sgd breast
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd wine
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd iris
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd diabetes
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd digits
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd cutract
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd seer
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd maggic
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd Rosenbrock
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd KTablet
+
+
+5 10 15 20 25 30
+
+
+MLP-sgd Griewank
+
+
+5 10 15 20 25 30
+
+
+STO
+
+Optuna (TPE)
+
+
+
+GP DKL (BoTorch)
+
+Turbo
+
+LLAMBO
+
+
+
+TPE
+
+SMAC3
+
+HEBO
+
+
+
+GP (BoTorch)
+
+
+SKOpt (GP)
+
+DNGO
+
+
+
+Figure 28: **Bayesmark:** **individual** **HPT** **task** **results** **(rank).** Evaluations according to average
+rank ( _↓_ ) during each search, averaged over 5 runs.
+
+
+30
+
+
+Published as a conference paper at ICLR 2024
+
+
+nn australian
+
+
+0 _._ 906
+
+
+
+rf australian
+
+
+
+xgb australian
+
+
+5 10 15 20 25 30
+
+
+xgb blood ~~t~~ ransfusion
+
+
+5 10 15 20 25 30
+
+
+xgb car
+
+
+5 10 15 20 25 30
+
+
+xgb credit ~~g~~
+
+
+5 10 15 20 25 30
+
+
+xgb kc1
+
+
+5 10 15 20 25 30
+
+
+xgb phoneme
+
+
+
+0 _._ 888
+
+
+0 _._ 886
+
+
+0 _._ 884
+
+
+0 _._ 882
+
+
+0 _._ 880
+
+
+0 _._ 878
+
+
+0 _._ 770
+
+
+0 _._ 768
+
+
+0 _._ 766
+
+
+0 _._ 764
+
+
+0 _._ 762
+
+
+0 _._ 999
+
+
+0 _._ 998
+
+
+0 _._ 997
+
+
+0 _._ 996
+
+
+0 _._ 780
+
+
+0 _._ 778
+
+
+0 _._ 776
+
+
+0 _._ 774
+
+
+0 _._ 772
+
+
+0 _._ 770
+
+
+0 _._ 768
+
+
+
+5 10 15 20 25 30
+
+
+nn blood ~~t~~ ransfusion
+
+
+5 10 15 20 25 30
+
+
+nn car
+
+
+5 10 15 20 25 30
+
+
+nn credit ~~g~~
+
+
+
+0 _._ 904
+
+
+0 _._ 902
+
+
+0 _._ 900
+
+
+0 _._ 788
+
+
+0 _._ 787
+
+
+0 _._ 786
+
+
+0 _._ 785
+
+
+0 _._ 784
+
+
+0 _._ 783
+
+
+0 _._ 97
+
+
+0 _._ 96
+
+
+0 _._ 95
+
+
+0 _._ 94
+
+
+0 _._ 93
+
+
+0 _._ 80
+
+
+0 _._ 79
+
+
+0 _._ 78
+
+
+0 _._ 77
+
+
+0 _._ 76
+
+
+0 _._ 75
+
+
+0 _._ 867
+
+
+0 _._ 866
+
+
+0 _._ 865
+
+
+0 _._ 864
+
+
+0 _._ 863
+
+
+0 _._ 862
+
+
+0 _._ 895
+
+
+0 _._ 890
+
+
+0 _._ 885
+
+
+0 _._ 880
+
+
+
+5 10 15 20 25 30
+
+
+rf blood ~~t~~ ransfusion
+
+
+5 10 15 20 25 30
+
+
+rf car
+
+
+5 10 15 20 25 30
+
+
+rf credit ~~g~~
+
+
+5 10 15 20 25 30
+
+
+rf kc1
+
+
+5 10 15 20 25 30
+
+
+rf phoneme
+
+
+
+0 _._ 894
+
+
+0 _._ 892
+
+
+0 _._ 890
+
+
+0 _._ 888
+
+
+0 _._ 886
+
+
+0 _._ 884
+
+
+0 _._ 7760
+
+
+0 _._ 7755
+
+
+0 _._ 7750
+
+
+0 _._ 7745
+
+
+0 _._ 7740
+
+
+0 _._ 990
+
+
+0 _._ 989
+
+
+0 _._ 988
+
+
+0 _._ 987
+
+
+0 _._ 986
+
+
+0 _._ 780
+
+
+0 _._ 775
+
+
+0 _._ 770
+
+
+0 _._ 765
+
+
+0 _._ 857
+
+
+0 _._ 856
+
+
+0 _._ 855
+
+
+0 _._ 854
+
+
+0 _._ 853
+
+
+0 _._ 901
+
+
+0 _._ 900
+
+
+0 _._ 899
+
+
+0 _._ 898
+
+
+0 _._ 897
+
+
+0 _._ 896
+
+
+0 _._ 895
+
+
+
+0 _._ 766
+
+5 10 15 20 25 30
+
+
+nn kc1
+
+
+0 _._ 875
+
+
+0 _._ 874
+
+
+0 _._ 873
+
+
+0 _._ 872
+
+
+0 _._ 871
+
+
+0 _._ 870
+
+
+5 10 15 20 25 30
+
+
+nn phoneme
+
+
+0 _._ 9000
+
+
+0 _._ 8975
+
+
+0 _._ 8950
+
+
+0 _._ 8925
+
+
+0 _._ 8900
+
+
+0 _._ 8875
+
+
+0 _._ 8850
+
+
+5 10 15 20 25 30
+
+
+nn segment
+
+
+0 _._ 940
+
+
+0 _._ 938
+
+
+0 _._ 936
+
+
+0 _._ 934
+
+
+0 _._ 932
+
+
+5 10 15 20 25 30
+
+
+nn vehicle
+
+
+0 _._ 870
+
+
+0 _._ 865
+
+
+0 _._ 860
+
+
+0 _._ 855
+
+
+0 _._ 850
+5 10 15 20 25 30
+
+
+
+0 _._ 875
+5 10 15 20 25 30
+
+
+rf segment
+
+
+0 _._ 930
+
+
+0 _._ 925
+
+
+0 _._ 920
+
+
+0 _._ 915
+
+
+0 _._ 910
+
+
+5 10 15 20 25 30
+
+
+rf vehicle
+
+
+0 _._ 79
+
+
+0 _._ 78
+
+
+0 _._ 77
+
+
+0 _._ 76
+
+
+0 _._ 75 5 10 15 20 25 30
+
+
+
+0 _._ 894
+
+5 10 15 20 25 30
+
+
+xgb segment
+
+
+0 _._ 9335
+
+
+0 _._ 9330
+
+
+0 _._ 9325
+
+
+0 _._ 9320
+
+
+0 _._ 9315
+
+
+5 10 15 20 25 30
+
+
+xgb vehicle
+
+
+0 _._ 824
+
+
+0 _._ 822
+
+
+0 _._ 820
+
+
+0 _._ 818
+
+
+0 _._ 816
+
+
+5 10 15 20 25 30
+
+
+SKOpt (GP)
+
+
+
+GP DKL (BoTorch)
+
+
+Optuna (TPE)
+
+
+
+SMAC3
+
+LLAMBO
+
+
+
+Figure 29: **HPOBench:** **individual HPT task results (task metric).** Evaluations according to task
+metrics, i.e. accuracy ( _↑_ ), averaged over 5 runs.
+
+
+31
+
+
+Published as a conference paper at ICLR 2024
+
+
+nn australian
+
+
+
+rf australian
+
+
+
+0 _._ 040
+
+
+0 _._ 035
+
+
+0 _._ 030
+
+
+0 _._ 025
+
+
+0 _._ 020
+
+
+0 _._ 015
+
+
+0 _._ 045
+
+
+0 _._ 040
+
+
+0 _._ 035
+
+
+0 _._ 030
+
+
+0 _._ 025
+
+
+0 _._ 020
+
+
+
+xgb australian
+
+
+5 10 15 20 25 30
+
+
+xgb blood ~~t~~ ransfusion
+
+
+
+5 10 15 20 25 30
+
+
+nn blood ~~t~~ ransfusion
+
+
+
+0 _._ 05
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+
+5 10 15 20 25 30
+
+
+rf blood ~~t~~ ransfusion
+
+
+
+0 _._ 18
+
+
+0 _._ 16
+
+
+0 _._ 14
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+
+0 _._ 06
+
+5 10 15 20 25 30
+
+
+SKOpt (GP)
+
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+xgb car
+
+
+
+0 _._ 015
+
+5 10 15 20 25 30
+
+
+nn car
+
+
+0 _._ 008
+
+
+0 _._ 006
+
+
+0 _._ 004
+
+
+0 _._ 002
+
+
+5 10 15 20 25 30
+
+
+nn credit ~~g~~
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+5 10 15 20 25 30
+
+
+nn kc1
+
+
+0 _._ 06
+
+
+0 _._ 05
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+5 10 15 20 25 30
+
+
+nn phoneme
+
+
+0 _._ 05
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+5 10 15 20 25 30
+
+
+nn segment
+
+0 _._ 016
+
+
+0 _._ 014
+
+
+0 _._ 012
+
+
+0 _._ 010
+
+
+0 _._ 008
+
+
+0 _._ 006
+
+
+0 _._ 004
+
+5 10 15 20 25 30
+
+
+nn vehicle
+
+
+0 _._ 050
+
+
+0 _._ 045
+
+
+0 _._ 040
+
+
+0 _._ 035
+
+
+0 _._ 030
+
+
+0 _._ 025
+
+
+0 _._ 020
+
+
+5 10 15 20 25 30
+
+
+
+0 _._ 02
+
+5 10 15 20 25 30
+
+
+rf car
+
+
+0 _._ 175
+
+
+0 _._ 150
+
+
+0 _._ 125
+
+
+0 _._ 100
+
+
+0 _._ 075
+
+
+0 _._ 050
+
+
+0 _._ 025
+
+
+0 _._ 000 5 10 15 20 25 30
+
+
+rf credit ~~g~~
+
+
+0 _._ 4
+
+
+0 _._ 3
+
+
+0 _._ 2
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+5 10 15 20 25 30
+
+
+rf kc1
+
+
+0 _._ 25
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 05
+
+
+5 10 15 20 25 30
+
+
+rf phoneme
+
+
+0 _._ 12
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+rf segment
+
+
+0 _._ 05
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+rf vehicle
+
+
+0 _._ 10
+
+
+0 _._ 08
+
+
+0 _._ 06
+
+
+0 _._ 04
+
+
+0 _._ 02
+
+
+0 _._ 00
+
+5 10 15 20 25 30
+
+
+
+0 _._ 030
+
+
+0 _._ 025
+
+
+0 _._ 020
+
+
+0 _._ 015
+
+
+0 _._ 010
+
+
+0 _._ 005
+
+
+0 _._ 35
+
+
+0 _._ 30
+
+
+0 _._ 25
+
+
+0 _._ 20
+
+
+0 _._ 15
+
+
+0 _._ 10
+
+
+0 _._ 300
+
+
+0 _._ 275
+
+
+0 _._ 250
+
+
+0 _._ 225
+
+
+0 _._ 200
+
+
+0 _._ 175
+
+
+0 _._ 150
+
+
+0 _._ 06
+
+
+0 _._ 05
+
+
+0 _._ 04
+
+
+0 _._ 03
+
+
+0 _._ 02
+
+
+0 _._ 01
+
+
+0 _._ 035
+
+
+0 _._ 030
+
+
+0 _._ 025
+
+
+0 _._ 020
+
+
+0 _._ 015
+
+
+0 _._ 010
+
+
+0 _._ 12
+
+
+0 _._ 11
+
+
+0 _._ 10
+
+
+0 _._ 09
+
+
+0 _._ 08
+
+
+0 _._ 07
+
+
+
+5 10 15 20 25 30
+
+
+xgb credit ~~g~~
+
+
+5 10 15 20 25 30
+
+
+xgb kc1
+
+
+5 10 15 20 25 30
+
+
+xgb phoneme
+
+
+5 10 15 20 25 30
+
+
+xgb segment
+
+
+5 10 15 20 25 30
+
+
+xgb vehicle
+
+
+
+GP DKL (BoTorch)
+
+
+Optuna (TPE)
+
+
+
+SMAC3
+
+LLAMBO
+
+
+
+Figure 30: **HPOBench:** **individual HPT task results (regret).** Evaluations according to normalized regret ( _↓_ ), averaged over 5 runs.
+
+
+32
+
+
+Published as a conference paper at ICLR 2024
+
+
+nn australian
+
+
+
+rf australian
+
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+
+5 10 15 20 25 30
+
+
+nn blood ~~t~~ ransfusion
+
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+
+5 10 15 20 25 30
+
+
+rf blood ~~t~~ ransfusion
+
+
+5 10 15 20 25 30
+
+
+rf car
+
+
+
+4 _._ 5 xgb australian
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+5 10 15 20 25 30
+
+
+xgb blood ~~t~~ ransfusion
+
+
+3 _._ 8
+
+
+3 _._ 6
+
+
+3 _._ 4
+
+
+3 _._ 2
+
+
+3 _._ 0
+
+
+2 _._ 8
+
+
+2 _._ 6
+
+
+2 _._ 4
+
+5 10 15 20 25 30
+
+
+4 _._ 5 xgb car
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+xgb credit ~~g~~
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+
+1 _._ 5
+
+5 10 15 20 25 30
+
+
+nn car
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+nn credit ~~g~~
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+nn kc1
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+nn phoneme
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+5 10 15 20 25 30
+
+
+nn segment
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+nn vehicle
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+5 10 15 20 25 30
+
+
+
+1 _._ 0
+
+5 10 15 20 25 30
+
+
+rf credit ~~g~~
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+1 _._ 0
+
+5 10 15 20 25 30
+
+
+rf kc1
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+1 _._ 0
+
+5 10 15 20 25 30
+
+
+rf phoneme
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+5 10 15 20 25 30
+
+
+rf segment
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+5 10 15 20 25 30
+
+
+rf vehicle
+
+
+4 _._ 5
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+5 10 15 20 25 30
+
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+4 _._ 5 xgb phoneme
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+5 10 15 20 25 30
+
+
+xgb segment
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+xgb vehicle
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+5 10 15 20 25 30
+
+
+SKOpt (GP)
+
+
+
+4 _._ 0
+
+
+
+xgb kc1
+
+
+
+GP DKL (BoTorch)
+
+
+Optuna (TPE)
+
+
+
+SMAC3
+
+LLAMBO
+
+
+
+Figure 31: **HPOBench:** **individual** **HPT** **task** **results** **(rank).** Evaluations according to average
+rank ( _↓_ ), averaged over 5 runs.
+
+
+33
+
+

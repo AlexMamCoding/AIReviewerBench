@@ -1,0 +1,4577 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# S UCCESSOR R EPRESENTATIONS E NABLE E MERGENT C OMPOSITIONAL I NSTRUCTION F OLLOWING
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Effective task representations should facilitate compositionality, such that after
+learning a variety of basic tasks, an agent can perform compound tasks consisting
+of multiple steps simply by composing the representations of the constituent steps
+together. While this is conceptually simple and appealing, it is not clear how to
+automatically learn representations that enable this sort of compositionality. We
+show that learning to associate the representations of current and future states
+with a temporal alignment loss can improve compositional generalization, even
+in the absence of any explicit subtask planning or reinforcement learning. This
+approach is able to generalize to novel composite tasks specified as goal images
+or language instructions, without assuming any additional reward supervision or
+explicit subtask planning. We evaluate our approach across diverse tabletop robotic
+manipulation tasks, showing substantial improvements for tasks specified with
+either language or goal images.
+
+
+1 I NTRODUCTION
+
+
+Compositionality is a core aspect of intelligent behavior, describing the ability to sequence previously
+learned capabilities and solve new tasks (Lashley, 1951). In domains involving long-horizon decisionmaking like robotics, various learning approaches have been proposed to enable this property,
+including hierarchical learning (Kulkarni et al., 2016), explicit subtask planning (Schrittwieser et al.,
+2021; Fang et al., 2022b; Ahn et al., 2022), and dynamic-programming-based “stitching” (Ghugare
+et al., 2023; Kostrikov et al., 2022). In practice, these techniques are often unstable and/or datainefficient in real-world robotics settings, making them difficult to scale (Laidlaw et al., 2024).
+
+
+By contrast, biological learners are adept at quickly composing behaviors to reach new goals (Lashley,
+1951). Possible explanations for these capabilities have been proposed, including the ability to perform
+transitive inference (Ciranka et al., 2022), learn successor representations and causal models (Dayan,
+1993b; Gopnik et al., 2017), and plan with world models (Vikbladh et al., 2019). In common among
+these theories is the idea of learning structured representations of the world, which inference about
+which actions will lead to certain goals.
+
+
+How might these concepts translate to algorithms for robot learning? In this work, we study how
+adding an auxiliary successor representation learning objective affects compositional behavior in a
+real-world tabletop manipulation setting. We show that learning this representation structure improves
+the ability of the robot to perform long-horizon, compositionally-new tasks, specified either through
+goal images or natural language instructions. Perhaps surprisingly, we found that this temporal
+alignment does not need to be used for training the policy or test-time inference, as long as it is used
+as an auxiliary loss over the same representations used for the tasks. An example of this can be seen
+in Fig. 1.
+
+
+We evaluate our method, **T** emporal **R** epresentation **A** lignment (TRA), on a set of challenging multistep manipulation tasks in the BridgeData setup (Walke et al., 2023). These tasks specifically test the
+compositional capabilities of the robot policies: as a whole, the tasks are out-of-distribution, but each
+distinct subtask can be described through a goal image that lies in the training distribution. Adding a
+simple time-contrastive alignment loss improves compositional performance on these tasks by _>_ 40%
+across 13 tasks in 4 scenes.
+
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+Figure 1: Example rollouts of a task with TRA and GCBC to put all food items in the bowl. While
+TRA can implicitly decompose the task into steps and execute them one by one, GCBC is unable to
+do that and fails to ground to any relevant objects. GCBC+AWR on the other hand only grounds one
+object, failing to display any compositionality.
+
+
+2 R ELATED W ORK
+
+
+Our approach builds upon prior work on goal- and language-conditioned control, focusing particularly
+on the problem of compositional generalization.
+
+
+**Robot manipulation with language and goals.** Recent improvements in robot learning datasets
+have enabled the development of robot policies that can be commanded with image goals and language
+instructions (Ahn et al., 2022; Walke et al., 2023; Shridhar et al., 2021). These policies can be trained
+with goal- and language-conditioned imitation learning from human demonstrations (Chowdhery
+et al., 2023; Jiang et al., 2023; Lynch and Sermanet, 2021; Lynch et al., 2023; Brohan et al., 2023),
+reinforcement learning (Chebotar et al., 2023; Chen et al., 2021), or other forms of supervision (Bobu
+et al., 2023; Cui et al., 2023). When being trained to reach goals, methods can additionally use
+hindsight relabeling (Andrychowicz et al., 2017; Kaelbling, 1993) to improve performance (Walke
+et al., 2023; Myers et al., 2023; Dehaene et al., 2022; Ding et al., 2019). Our work shows how the
+benefits of goal-conditioned and language-conditioned supervised learning can be combined with
+temporal representation alignment to enable compositionality that would otherwise require planning
+or reinforcement learning.
+
+
+**Compositional generalization in sequential decision making.** In the context of decision making,
+compositional generalization refers to the ability to generalize to new behaviors that are composed of
+known sub-behaviors (Rubino et al., 2023; Steedman, 2004). Biological learning systems show strong
+compositional generalization abilities (Ciranka et al., 2022; Dehaene et al., 2022; Dickins, 2011;
+Lake et al., 2019), and recent work has explored how similar capabilities can be achieved in artificial
+systems (Akyürek et al., 2021; Ito et al., 2022; Lewis et al., 2024). In the context of policy learning,
+exploiting the compositionality of the behaviors can lead to generalization to unseen and temporarily
+extended tasks (Ghugare et al., 2023; Kumar et al., 2022; Fang et al., 2019; 2022b; Mandlekar
+et al., 2021; Nasiriany et al., 2019). Hierarchical and planning-based approaches also aim to enable
+compositional behavior by explicitly partitioning a task into its components (Fang et al., 2022a;
+Myers et al., 2024a; Zhang et al., 2022; Park et al., 2023). With improvements in vision-language
+models (VLMs), many recent works have explored using a pre-trained VLM to decompose a task into
+subtasks that are more attainable for the low-level manipulation policy (Ahn et al., 2022; Attarian
+et al., 2022; Belkhale et al., 2024; Kwon et al., 2023; Myers et al., 2024a; Singh et al., 2023; Zhang
+et al., 2023). These approaches are limited by the need for robust pre-trained models that can be
+fine-tuned and prompted for embodied tasks. Our contribution is to show compositional properties
+can be achieved _without_ any explicit hierarchical structure or planning, by learning a structured
+representation through time-contrastive representation alignment.
+
+
+2
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Representation learning for states and tasks.** State and task representations for decision making
+aim to improve generalization and exploit additional sources of data. Recent work in the robotics
+domain have explored the use of pre-trained representations across multimodal data, including images
+and language, for downstream tasks (Karamcheti et al., 2023; Li et al., 2022; Ma et al., 2023a; Myers
+et al., 2023; Nair et al., 2022; Pari et al., 2022; Shah and Kumar, 2021; Cui et al., 2022; Jang et al.,
+2021). In reinforcement learning problems, representations are often trained to predict future states,
+rewards, goals, or actions (Anand et al., 2019; Ma et al., 2023b; Zhang et al., 2021; Fan et al., 2022),
+and can improve generalization and sample efficiency when used as value functions (Barreto et al.,
+2017; Blier et al., 2021; Dayan, 1993a; Dosovitskiy and Koltun, 2017; Choi et al., 2021). Some
+recent works have explored the use of additional structural constraints on representations to enable
+planning (Fang et al., 2022a; Zhang et al., 2022; Eysenbach et al., 2024; Hafner et al., 2019), or
+enforced metric properties to improve compositional generalization (Liu et al., 2023; Myers et al.,
+2024b; Wang et al., 2023).
+
+
+The key distinction between our approach and past contrastive representation methods for robotics
+like VIP (Ma et al., 2023b), GRIF (Myers et al., 2023), and R3M (Nair et al., 2022) is that we focus on
+the real-world compositional generalization capabilities enabled by simply aligning representations
+across time in addition to the task modalities, without using the learned representations for policy
+extraction or defining a value function.
+
+
+3 T EMPORAL R EPRESENTATION A LIGNMENT
+
+
+Given training on a series of short-horizon goal-reaching and instruction-following tasks, our goal
+is to learn a representation space such that our policy can generalize to a new (long-horizon) task
+that can be viewed as a sequence of known subtasks. We propose to structure this representation
+space by aligning the representations of states, goals, and language in a way that is more amenable to
+compositional generalization.
+
+
+**Notation.** We take the setting of a goal- and language-conditioned MDP _M_ with state space _S_,
+continuous action space _A ⊆_ (0 _,_ 1) _[d]_ _[A]_, initial state distribution _p_ 0, dynamics P( _s_ _[′]_ _| s, a_ ), discount
+factor _γ_, and language task distribution _p_ _ℓ_ . A policy _π_ ( _a | s_ ) maps states to a distribution over actions.
+We inductively define the _k_ -step (action-conditioned) policy visitation distribution as:
+
+
+_p_ _[π]_ 1 [(] _[s]_ [1] _[|][ s]_ [1] _[, a]_ [1] [)][ ≜] _[p]_ [(] _[s]_ [1] _[|][ s]_ [1] _[, a]_ [1] [)] _[,]_
+
+
+
+is gathered by an expert policy _π_ [E], and is then annotated with _p_ _ℓ_ ( _ℓ_ _i_ _| s_ 1 _,i_ _, s_ _H,i_ ) . Our aim is to learn a
+policy _π_ that can select actions conditioned on a new language instruction _ℓ_ . As in prior work (Walke
+et al., 2023), we handle the continuous action space by both our policy and the expert policy as an
+isotropic Gaussian with fixed variance; we will equivalently write _π_ ( _a | s, φ_ ) or denote the mode as
+
+ˆ
+_a_ = _π_ ( _s, φ_ ) for a task _φ_ .
+
+
+3.1 M OTIVATION : R EPRESENTATIONS FOR R EACHING D ISTANT G OALS
+
+
+We learn a goal-conditioned policy _π_ ( _a_ _|_ _s, g_ ) that selects actions to reach a goal _g_ from expert
+demonstrations with behavioral cloning. Suppose we directly selected actions to imitate the expert on
+
+
+3
+
+
+
+� _S_
+
+
+
+_p_ _[π]_ _k_ +1 [(] _[s]_ _[k]_ [+1] _[|][ s]_ [1] _[, a]_ [1] [)][ ≜]
+
+
+
+� _A_
+
+
+
+_p_ ( _s_ _k_ +1 _| s, a_ ) d _p_ _[π]_ _k_ [(] _[s][ |][ s]_ [1] _[, a]_ [1] [) d] _[π]_ [(] _[a][ |][ s]_ [)]
+
+
+
+_p_ _[π]_ _k_ + _t_ [(] _[s]_ _[k]_ [+] _[t]_ _[|][ s]_ _[t]_ _[, a]_ _[t]_ [)][ ≜] _[p]_ _[π]_ [(] _[s]_ _[k]_ _[|][ s]_ [1] _[, a]_ [1] [)] _[.]_ (1)
+
+
+
+Then, the discounted state visitation distribution can be defined as the distribution over _s_ [+], the state
+reached after _K_ _∼_ Geom(1 _−_ _γ_ ) steps:
+
+
+
+_p_ _[π]_ _γ_ [(] _[s]_ [+] _[|][ s, a]_ [)][ ≜]
+
+
+
+_∞_
+�
+
+
+_k_ =0
+
+
+
+_γ_ _[k]_ _p_ _[π]_ _k_ [(] _[s]_ [+] _[|][ s, a]_ [)] _[.]_ (2)
+
+
+
+We assume access to a dataset of expert demonstrations _D_ = _{τ_ _i_ _, ℓ_ _i_ _}_ _[K]_ _i_ =1 [, where each trajectory]
+
+
+
+_τ_ _i_ = _{s_ _t,i_ _, a_ _t,i_ _}_ _[H]_ _t_ =1 _[∈S × A]_ (3)
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+two trajectories in _D_ :
+
+
+_s_ 1 _s_ 2 _. . ._ _s_ _H_ _w_
+
+
+
+Note that the NCE alignment loss uses a CLIP-style symmetric contrastive objective (Radford et al.,
+2021; Eysenbach et al., 2024) — we highlight the indices in the NCE alignment loss (8) for clarity.
+
+
+4
+
+
+
+_τ_ _i_ _∈D_ (4)
+
+
+
+_w_ _s_ _[′]_
+
+
+
+
+_[′]_ 1 _. . ._ _s_ _[′]_
+
+
+
+_H_ _g_
+
+
+
+When conditioned with the composed goal _g_, we would be unable to imitate effectively as the
+composed state-goal ( _s, g_ ) is jointly out of the training distribution.
+
+
+What _would_ work for reaching _g_ is to first condition the policy on the intermediate waypoint _w_, then
+upon reaching _w_, condition on the goal _g_, as the state-goal pairs ( _s_ _i_ _, w_ ), ( _w, g_ ), and ( _s_ _[′]_ _i_ _[, g]_ [)] [ are all]
+
+in the training distribution. If we condition the policy on some intermediate waypoint distribution
+_p_ ( _w_ ) (or sufficient statistics thereof) that captures all of these cases, we can stitch together the expert
+behaviors to reach the goal _g_ .
+
+
+
+Consider the goal-conditioned behavioral cloning (Kaelbling, 1993) loss _L_ _[ϕ,ψ,ξ]_ BC
+
+
+
+Consider the goal-conditioned behavioral cloning (Kaelbling, 1993) loss _L_ BC conditioned with
+
+waypoints _w_ .
+
+
+
+� _{s_ _i_ _, a_ _i_ _, s_ [+] _i_
+
+
+
+_K_
+�
+
+
+
+� _a_ _i_ _| s_ _i_ _, ψ_ ( _g_ _i_ )� _._ (5)
+
+
+
+� _a_ _i_ _| s_ _i_ _, ψ_ ( _g_ _i_ )
+
+
+
+_L_ BC
+
+
+
+
+[+] _i_ _[, g]_ _[i]_ _[}]_ _i_ _[K]_
+
+
+
+_i_ =1
+
+
+
+=
+�
+
+
+
+log _π_
+
+
+
+_i_ =1
+
+
+Enforcing the invariance needed to stitch Eq. (4) then reduces to aligning _ψ_ ( _g_ ) _↔_ _ψ_ ( _w_ ) _._ The temporal
+alignment objective _ϕ_ ( _s_ ) _↔_ _ϕ_ ( _s_ [+] ) accomplishes this indirectly by aligning both _ψ_ ( _w_ ) and _ψ_ ( _g_ ) to
+the shared waypoint representation _ϕ_ ( _w_ ):
+
+
+
+_K_
+�
+
+_j_ =1
+
+
+
+_e_ _[ϕ]_ [(] _[s]_ _i_ [+]
+
+
+_K_
+
+� � _[e]_ _[ϕ]_
+
+
+
+� = log
+
+
+
+� _{s_ _i_ _, s_ [+] _i_
+
+
+
+_e_ _[ϕ]_ [(] _[s]_ _i_ [+]
+
+
+_K_
+
+� � _[e]_ _[ϕ]_
+
+
+
+_e_ _[ϕ]_ [(] _[s]_ _i_ [+] [)] _[T]_ _[ ψ]_ [(] _[s]_ _[i]_ [)]
+
+
+_K_ _i_ [)] _[T]_ _[ ψ]_
+� _j_ =1 _[e]_ _[ϕ]_ [(] _[s]_ [+]
+
+
+
+_i_ [)] _[T]_ _[ ψ]_ [(] _[s]_ _[j]_ [)]
+
+
+
+_L_ NCE
+
+
+
+
+[+] _i_ _[}]_ _i_ _[K]_
+
+
+
+_i_ =1 [;] _[ ϕ, ψ]_
+
+
+
+_e_ _[ϕ]_ [(] _[s]_ _i_ [+] [)] _[T]_ _[ ψ]_ [(] _[s]_ _[i]_ [)]
+
+
+_K_ _i_ [)] _[T]_ _[ ψ]_
+� _i_ =1 _[e]_ _[ϕ]_ [(] _[s]_ [+]
+
+
+
+_i_ [)] _[T]_ _[ ψ]_ [(] _[s]_ _[j]_ [)]
+
+
+
++
+�
+
+
+
+log
+
+
+
+(6)
+�
+
+
+
+3.2 I NTERFACING WITH L ANGUAGE I NSTRUCTIONS
+
+
+To extend the representations from Section 3.1 to compositional instruction following with language
+tasks, we need some way to ground language into the _ψ_ representation space. We use a similar
+approach to GRIF (Myers et al., 2023), which uses an additional CLIP-style (Radford et al., 2021)
+contrastive alignment loss with an additional pretrained language encoder _ξ_ :
+
+
+
+_e_ _[ψ]_ [(] _[g]_ _[i]_ [)] _[T]_ _[ ξ]_ [(] _[ℓ]_ _[i]_ [)]
+
+log _K_
+
+� � _j_ =1 _[e]_ _[ψ]_ [(] _[g]_ _[i]_ [)] _[T]_ _[ ξ]_ [(] _[ℓ]_ _[j]_ [)]
+
+
+
+_K_
+
+
++
+
+�
+
+� _j_ =1
+
+
+
+_e_ _[ψ]_ [(] _[g]_ _[i]_ [)] _[T]_ _[ ξ]_ [(] _[ℓ]_ _[i]_ [)]
+
+log _K_
+
+� � _i_ =1 _[e]_ _[ψ]_ [(] _[g]_ _[i]_ [)] _[T]_ _[ ξ]_ [(] _[ℓ]_ _[j]_ [)]
+
+
+
+_K_
+�
+
+
+_i_ =1
+
+
+
+(7)
+�
+
+
+
+_L_ NCE
+
+
+
+� _{g_ _i_ _, ℓ_ _i_ _}_ _[K]_ _i_ =1 [;] _[ ψ, ξ]_
+
+
+
+� _{g_ _i_ _, ℓ_ _i_ _}_ _[K]_ _i_
+
+
+
+=
+�
+
+
+
+3.3 T EMPORAL A LIGNMENT
+
+
+The Temporal Representation Alignment (TRA) approach structures the representation space of goals
+and language instructions to better enable compositional generalization. We learn encoders _ϕ, ψ,_ and
+_ξ_ to map states, goals, and language instructions to a shared representation space.
+
+
+
+_e_ _[f]_ [(] _[y]_ _[i]_ [)] _[T]_ _[ h]_ [(] _[x]_ _[i]_ [)]
+
+_K_
+� � _j_ =1 _[e]_ _[f]_ [(] _[y]_ _[i]_ [)] _[T]_ _[ h]_ [(] _[x]_ _[j]_ [)]
+
+
+
+_K_
+� log
+
+_j_ =1
+
+
+
+_e_ _[f]_ [(] _[y]_ _[i]_ [)] _[T]_ _[ h]_ [(] _[x]_ _[i]_ [)]
+_K_ (8)
+� � _i_ =1 _[e]_ _[f]_ [(] _[y]_ _[i]_ [)] _[T]_ _[ h]_ [(] _[x]_ _[j]_ [)] �
+
+
+
+_L_ NCE ( _{x_ _i_ _, y_ _i_ _}_ _[K]_ _i_ =1 [;] _[ f, h]_ [) =]
+
+
+
+_K_
+� log
+
+
+_i_ =1
+
+
+
++
+�
+
+
+
+=
+�
+
+
+
+� (9)
+
+
+
+� _a_ _i_ _| s_ _i_ _, ψ_ ( _s_ [+] _i_
+
+
+
+_L_ BC
+
+
+_L_ TRA
+
+
+
+� _{s_ _i_ _, a_ _i_ _, s_ [+] _i_
+
+
+
+� _{s_ _i_ _, a_ _i_ _, s_ [+] _i_
+
+
+
+
+[+] _i_ _[, ℓ]_ _[i]_ _[}]_ _i_ _[K]_
+
+
+
+_i_ =1 [;] _[ π, ϕ, ψ, ξ]_
+
+
+
+� _a_ _i_ _| s_ _i_ _, ξ_ ( _ℓ_ _i_ )� + log _π_
+
+
+
+� _a_ _i_ _| s_ _i_ _, ξ_ ( _ℓ_ _i_ )
+
+
+
+_i_ [)]
+
+
+
+_i_ =1 [;] _[ π]_
+
+
+
+_K_
+�
+
+
+_i_ =1
+
+
+
+log _π_
+
+
+
+�
+
+
+
+�
+
+
+
+�
+
+
+
+�
+
+
+
+� _{s_ _i_ _, s_ [+] _i_
+
+
+
+
+[+] _i_ _[}]_ _i_ _[K]_
+
+
+
+_i_ =1 [;] _[ ϕ, ψ]_
+
+
+
+� _{g_ _i_ _, ℓ_ _i_ _}_ _[K]_ _i_ =1 [;] _[ ψ, ξ]_
+
+
+
+= _L_ BC
+
+
+
+
+[+] _i_ _[, g]_ _[i]_ _[, ℓ]_ _[i]_ _[}]_ _i_ _[K]_
+
+� _{s_ _i_ _, a_ _i_ _, s_ [+] _i_
+
+
+
+
+[+] _i_ _[, ℓ]_ _[i]_ _[}]_ _i_ _[K]_
+
+
+
+_i_ =1 [;] _[ π, ψ, ξ]_
+
+
+
++ _L_ NCE
+
+
+
++ _L_ NCE
+
+
+
+� �� �
+behavioral cloning
+
+
+
+� �� �
+temporal alignment
+
+
+
+� �� �
+task alignment
+
+(10)
+
+
+**216**
+
+
+**217**
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+
+**222**
+
+**223**
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+
+**228**
+
+**229**
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+
+**234**
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+
+**240**
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+
+**245**
+
+**246**
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+
+**251**
+
+**252**
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+
+**257**
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+
+**263**
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+
+**268**
+
+**269**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Our overall objective is to minimize Eq. (10) across states, actions, future states, goals, and language
+tasks within the training data:
+
+
+
+E RR ( _π_ ; _D_ _[∗]_ ) _≤_ E RR ( _π_ ; _D_ ) + _[α][ −]_ [1] +
+
+2 _α_
+
+
+5
+
+
+
+� [�] _._ (11)
+
+
+
+_π,ϕ,ψ,ξ_ min [E] [(] _[s]_ [1] _[,i]_ _[,a]_ [1] _i_ _[,i]_ _∼_ _[,...,s]_ Unif(1 _[H,i]_ _...H_ _[,a]_ _[H,i]_ ) _[,ℓ]_ [)] _[∼D]_
+
+_k∼_ Geom(1 _−γ_ )
+
+
+
+_L_ TRA
+�
+
+
+
+� _{s_ _t,i_ _, a_ _t,i_ _, s_ min( _t_ + _k,H_ ) _,i_ _, s_ _H,i_ _, ℓ}_ _[K]_ _i_ =1 [;] _[ π, ϕ, ψ, ξ]_
+
+
+
+� _{s_ _t,i_ _, a_ _t,i_ _, s_ min( _t_ + _k,H_ ) _,i_ _, s_ _H,i_ _, ℓ}_ _[K]_ _i_
+
+
+
+**Algorithm 1:** Temporal Representation Alignment (TRA)
+
+
+1: **input:** dataset _D_ = ( _{s_ _t,i_ _, a_ _t,i_ _}_ _[H]_ _t_ =1 _[, ℓ]_ _[i]_ [)] _[N]_ _i_ =1
+
+2: initialize networks Θ ≜ ( _π, ϕ, ψ, ξ_ )
+3: **while** training **do**
+
+
+
+4: sample a batch of transitions
+
+
+
+_K_
+
+�( _s_ _t,i_ _, a_ _t,i_ _, s_ _t_ + _k,i_ _, ℓ_ _i_ )� _i_ =1 _[∼D]_ [ for] _[ k]_ _[∼]_ [Geom(1] _[ −]_ _[γ]_ [)]
+
+
+
+�
+
+
+
+5: Θ _←_ ( _π, ϕ, ψ, ξ_ ) _−_ _α∇_ Θ _L_ TRA
+
+
+
+� _{s_ _t,i_ _, a_ _t,i_ _, s_ _t_ + _k,i_ _, ℓ_ _i_ _}_ _[K]_ _i_
+
+
+
+_i_ =1 [; Θ]
+
+
+
+6: **output:** language _ℓ_ -conditioned policy _π_ ( _a_ _t_ _|s_ _t_ _, ξ_ ( _ℓ_ ))
+7: goal _g_ -conditioned policy _π_ ( _a_ _t_ _|s_ _t_ _, ψ_ ( _g_ ))
+
+
+A summary of our approach is shown in Algorithm 1.
+
+
+3.4 T EMPORAL A LIGNMENT AND C OMPOSITIONALITY
+
+
+We will formalize the intuition from Section 3.1 that TRA enables compositional generalization
+by considering the error on a “compositional” version of _D,_ denoted _D_ _[∗]_ . Using the notation from
+Eq. (3), we can say _D_ is distributed according to:
+
+
+
+_D_ ≜ _D_ _[H]_ _∼_
+
+
+or equivalently
+
+
+
+_K_
+�
+
+
+_i_ =1
+
+
+
+_p_ 0 ( _s_ 1 _,i_ ) _p_ _ℓ_ ( _ℓ_ _i_ _| s_ 1 _,i_ _, s_ _H,i_ )
+
+
+
+_H_
+�
+
+
+_t_ =1
+
+
+
+_π_ [E] ( _a_ _t,i_ _| s_ _t,i_ ) P( _s_ _t_ +1 _,i_ _| s_ _t,i_ _, a_ _t,i_ ) _,_ (12)
+
+
+
+_H_
+�
+
+
+_t_ =1
+
+
+
+_D_ _[H]_ _∼_
+
+
+
+_K_
+�
+
+
+_i_ =1
+
+
+
+_p_ 0 ( _s_ 1 _,i_ ) _p_ _ℓ_ ( _ℓ_ _i_ _| s_ 1 _,i_ _, s_ _H,i_ )
+
+
+
+_e_ _[σ]_ [2] _[∥][π]_ [E] [(] _[s]_ _[t,i]_ [)] _[−][a]_ _[t,i]_ _[∥]_ [2] P( _s_ _t_ +1 _,i_ _| s_ _t,i_ _, a_ _t,i_ ) _,_ (13)
+
+
+
+by the isotropic Gaussian assumption. We will define _D_ _[∗]_ ≜ _D_ _[H]_ _[′]_ to be a longer-horizon version of
+_D_ extending the behaviors gathered under _π_ [E] across a horizon _αH_ _≥_ _H_ _[′]_ _≥_ _H_ that additionally
+satisfies a “time-isotropy” property: the marginal distribution of the states is uniform across the
+horizon, i.e., _p_ 0 ( _s_ 1 _,i_ ) = _p_ 0 ( _s_ _t,i_ ) for all _t ∈{_ 1 _. . . H_ _[′]_ _}_ .
+
+
+We will relate the in-distribution imitation error E RR ( _•_ ; _D_ ) to the compositional out-of-distribution
+imitation error E RR ( _•_ ; _D_ _[∗]_ ). We define
+
+
+
+1
+
+E RR (ˆ _π_ ; _D_ [˜] ) = E _D_ ˜
+
+� _H_
+
+
+
+_H_
+�
+
+
+_t_ =1
+
+
+
+� _∥a_ ˜ _t,i_ _−_ _π_ ˆ(˜ _s_ _t,i_ _,_ ˜ _s_ _H,i_ ) _∥_ [2] _/d_ _A_
+
+
+
+E _π_ ˆ
+
+
+
+� [�] (14)
+
+
+
+for _{s_ ˜ _t,i_ _,_ ˜ _a_ _t,i_ _,_ _ℓ_ [˜] _i_ _}_ _[H]_ _t_ =1 _[∼]_ _[D]_ [˜] _[.]_ (15)
+
+
+
+On the training dataset this is equivalent to the expected behavioral cloning loss from Eq. (9).
+
+
+**Assumption 1.** _The policy factorizes through inferred waypoints as:_
+
+
+
+_goals:_ _π_ ( _a | s, g_ ) =
+
+
+_language:_ _π_ ( _a | s, ℓ_ ) =
+
+
+
+_π_ ( _a | s, w_ ) P( _s_ _t_ = _w_ _| s_ _t_ + _k_ = _g_ ) d _w_ (16)
+�
+
+
+_π_ ( _a | s, w_ ) P( _s_ _t_ = _w_ _| s_ _t_ + _k_ = _g_ ) P( _s_ _t_ + _k_ = _g_ _| ℓ_ ) d _w_ d _g,_ (17)
+�
+
+
+
+_where denote by π_ ( _s, g_ ) _the MLE estimate of the action a._
+
+
+**Theorem** **1.** _Suppose_ _D_ _is_ _distributed_ _according_ _to_ _Eq._ (12) _and_ _D_ _[∗]_ _is_ _distributed_ _according_ _to_
+_Eq._ (12) _._ _When γ_ _>_ 1 _−_ 1 _/H_ _and α >_ 1 _, for optimal features ϕ and ψ under Eq._ (11) _, we have_
+
+
+
+_α −_ 2
+
+1 _{α >_ 2 _}._ (18)
+
+� 2 _α_ �
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+We can also define a notion of the language-conditioned compositional generalization error:
+
+
+
+Figure 2: Aggregated performance on compositional generalization tasks, consisting of instructionfollowing and goal-reaching tasks.
+
+
+Table 1: Compositional Generalization Error of Methods
+
+
+Modality **TRA** GRIF LCBC GCBC Octo
+
+
+image **4.25** _±_ **0.37** 5.24 _±_ 0.34 4.84 _±_ 0.11 5.15 _±_ 0.41
+language **3.82** _±_ **0.25** 4.95 _±_ 0.32 4.84 _±_ 0.11 4.56 _±_ 0.32
+
+
+4.1 E XPERIMENTAL D ETAILS
+
+
+We evaluate TRA on a collection of held-out _compositionally-OOD_ tasks – tasks for which the
+individual substeps are represented in the dataset, but the combination of those steps is unseen.
+For example, in a task such as “removing a bell pepper from a towel, and then sweep the towel”,
+both the tasks “remove the bell pepper from the towel” and “sweep the towel” have similar entries
+within BridgeData, but such combined trajectory and language description does not exist. We utilize
+a real-world robot manipulation interface with a 7 DoF WidowX250 manipulator arm with 5Hz
+execution frequency. We train on an augmented version of the BridgeDataV2 dataset (Walke et al.,
+2023), which contains over 50k trajectories with 72k language annotations. We augment the dataset
+by rephrasing the language annotations, as described by (Myers et al., 2023), with 5 additional
+
+
+6
+
+
+
+_H_
+�
+
+
+_t_ =1
+
+
+
+E RR _[ℓ]_ ( _π_ ; _D_ _[∗]_ ) ≜ E _D_ _∗_
+
+
+
+� _H_ 1
+
+
+
+E _π_
+
+
+
+� _∥a_ ˜ _t,i_ _−_ _π_ (˜ _s_ _t,i_ _,_ _ℓ_ [˜] _i_ ) _∥_ [2] [��]
+
+
+
+_._ (19)
+
+
+
+**Corollary 1.1.** _Under the same conditions as Theorem 1,_
+
+E RR _[ℓ]_ ( _π_ ; _D_ _[∗]_ ) _≤_ E RR _[ℓ]_ ( _π_ ; _D_ ) + _[α][ −]_ [1] +
+
+2 _α_
+
+
+
+� _α_ 2 _−α_ 2
+
+
+
+1 _{α >_ 2 _}._ (20)
+�
+
+
+
+The proofs as well as a visualization of the bound are in Appendix E.
+
+
+4 E XPERIMENTS
+
+
+Our experimental evaluation aims to answer the following research questions for TRA:
+
+
+1. Can TRA enable zero-shot composition of multiple sequential tasks without additional
+prompting or planning methods?
+2. How well does TRA perform compared to conventional offline RL algorithms in terms of
+task generalization and composition?
+3. How well does TRA capture skills that are seen at a lower percentage within the dataset,
+compared to the numerous entries of object manipulation?
+4. Is time alignment by itself sufficient for effective compositional generalization?
+
+
+
+LCBC
+
+
+Octo
+
+
+GRIF
+
+
+AWR
+
+
+**TRA(Ours)**
+
+
+
+Instruction Following Performance
+
+
+Success Rate
+
+
+
+GCBC
+
+
+Octo
+
+
+GRIF
+
+
+AWR
+
+
+**TRA(Ours)**
+
+
+
+Goal Reaching Performance
+
+
+Success Rate
+
+
+
+(a) Language instruction tasks
+
+
+
+(b) Goal-image conditioned tasks
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+rephrased language instruction for each language instruction present in the dataset, and randomly
+sample them during training.
+
+In order to specifically test the ability of TRA to perform compositional generalization, we organize
+our evaluation tasks into 4 scenes that are unseen in BridgeData, each with increasing difficulty:
+
+**Scene A – One-Step Drawer:** this is the only scene that are not compositionally-OOD, as all the
+tasks are one-step tasks. This scene involves opening, putting an item in, and closing a drawer. These
+tasks have been seen in BridgeData, although at a lower frequency than object manipulation, but
+the position in which they are initialized are unseen. They will be used to compare TRA’s ability to
+baselines when solving single-step tasks.
+
+
+**Scene B – Task Concatenation:** this scene involves concatenating multiple tasks of the same nature
+in sequence, where a robot must be able to perform all tasks within the same trajectory. During
+evaluation, we instruct the policy with instructions such as sweeping multiple objects in the scene
+that require composition (though are not sensitive to the _order_ of the composition).
+
+
+**Scene C – Semantic Generalization:** Unlike scene B, these tasks require manipulation with different
+objects of the same class. We test this using various food items seen within BridgeData and instruct
+the policy to put various food items within a container. An example of such task would be to have a
+table containing a banana, a sushi, a bowl, and various distractor objects, and instead of using specific
+language commands such as “put the banana and the sushi in the bowl,” a more general statement
+such as “put the food items in a container” will be used.
+
+
+**Scene D – Tasks with Dependency:** This is the most challenging of the set of tasks: these tasks have
+subtasks that require previous subtasks being completed for them to succeed. An example of this
+would be to open a drawer, and to take out an item in the drawer, as one cannot take out an item from
+the drawer if the drawer is not open.
+
+The complete list of tasks is noted in Appendix C.
+
+
+4.2 B ASELINES
+
+
+We compare against the following baselines:
+
+
+**GRIF (Myers et al., 2023)** learns a goal- and language- conditioned policy using aligned goal image
+
+and language representations. In our experiments, this becomes equivalent to TRA when the
+temporal alignment objective is removed.
+
+**GCBC (Walke et al., 2023)** learns a goal-conditioned behavioral cloning policy that concatenates
+
+the goal image with the image observation.
+
+**LCBC (Walke et al., 2023)** learns a language-conditioned policy that concatenates the language
+
+with the image observation.
+
+**OCTO (Ghosh et al., 2024)** uses a multimodal transformer to learn a goal- and language
+conditioned policy. The policy is trained on Open-X dataset (O’Neill et al., 2024), which
+incorporates BridgeData in its entirety.
+
+**AWR (Peng et al., 2019)** uses advantages produced by a value function to effectively extract a policy
+
+from an offline dataset. In this experiment, we use the difference between the contrastive loss
+between the current observation and the goal representation and the contrastive loss between the
+next observation and the goal representation as a surrogate for value function.
+
+
+We train GRIF, GCBC, LCBC, and AWR using the same augmented Bridge Dataset as TRA, and we
+use an Octo-Base 1.5 model for our evaluation. A more detail approach is detailed in Appendix B.
+During evaluation, we give all policies the same goal state and language instruction regardless of
+the architecture, as they are trained on the same language instruction with the exception of Octo,
+which doesn’t benefit from paraphrased language data, but does benefit from a more diverse language
+annotation set across a larger dataset of varying length and complexity.
+
+
+4.3 E XPERIMENTAL E VALUATION
+
+
+**Does TRA enable compositionality?** In Table 1, we compare the normalized mean squared error
+(MSE) of the TRA method with other methods on held-out compositionally-OOD image- and goalspecified tasks. These values are derived from passing the inputs through the policy network and
+sampling the mode of the distribution without unnormalizing the outputs based on the dataset. The
+
+
+7
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 2: Real-world Language Conditioned Evaluation
+
+
+Task **TRA** GRIF LCBC Octo AWR
+
+
+open the drawer **0.80** _±_ **0.1** _[†]_ 0.20 _±_ 0.2 **0.60** _±_ **0.2** **0.60** _±_ **0.2** 0.40 _±_ 0.2
+
+
+mushroom in drawer **0.80** _±_ **0.1** **0.80** _±_ **0.2** 0.40 _±_ 0.2 0.00 _±_ 0.0 **0.60** _±_ **0.2**
+
+
+close drawer **0.60** _±_ **0.2** **0.60** _±_ **0.2** **0.40** _±_ **0.2** **0.60** _±_ **0.2** **0.40** _±_ **0.2**
+
+
+( _∗_ ) put the spoons on towels **1.00** _±_ **0.0** 0.40 _±_ 0.2 0.20 _±_ 0.2 0.00 _±_ 0.0 0.20 _±_ 0.2
+
+
+( _∗_ ) put the spoons on the plates **0.80** _±_ **0.2** 0.20 _±_ 0.2 0.20 _±_ 0.2 0.20 _±_ 0.2 0.00 _±_ 0.0
+
+
+( _∗_ ) fold cloth into the center **1.00** _±_ **0.0** 0.20 _±_ 0.2 0.40 _±_ 0.2 0.40 _±_ 0.2 0.40 _±_ 0.2
+
+
+( _∗_ ) sweep to the right **0.80** _±_ **0.1** 0.20 _±_ 0.2 0.40 _±_ 0.2 0.40 _±_ 0.2 0.00 _±_ 0.0
+
+
+( _∗_ ) put the corn and sushi on plate **0.90** _±_ **0.1** 0.00 _±_ 0.0 0.40 _±_ 0.2 0.00 _±_ 0.0 0.50 _±_ 0.2
+
+
+( _∗_ ) sushi and mushroom in bowl **0.80** _±_ **0.2** 0.00 _±_ 0.0 **0.60** _±_ **0.2** 0.20 _±_ 0.2 **0.60** _±_ **0.2**
+
+
+( _∗_ ) corn, banana, and sushi in bowl **0.80** _±_ **0.1** 0.00 _±_ 0.0 0.00 _±_ 0.0 0.00 _±_ 0.0 0.20 _±_ 0.1
+
+
+( _∗_ ) take the item out of the drawer **0.60** _±_ **0.2** 0.00 _±_ 0.0 0.00 _±_ 0.0 0.20 _±_ 0.2 0.00 _±_ 0.0
+
+
+( _∗_ ) move bell pepper and sweep towel **0.50** _±_ **0.2** 0.00 _±_ 0.0 0.00 _±_ 0.0 0.20 _±_ 0.2 0.00 _±_ 0.0
+
+
+( _∗_ ) corn on plate then sushi in pot **0.70** _±_ **0.1** 0.00 _±_ 0.0 0.40 _±_ 0.2 **0.60** _±_ **0.2** 0.20 _±_ 0.2
+
+
+_∗_ indicates task is compositionally-OOD (has multiple steps never seen together in training)
+
+_†_ The best-performing method(s) up to statistical significance are **highlighted**
+
+
+Table 3: Real-world Goal-Conditioned Evaluation
+
+
+Task **TRA** GRIF GCBC Octo AWR
+
+
+open the drawer **0.60** _±_ **0.2** _[†]_ 0.60 _±_ 0.2 **0.40** _±_ **0.2** **0.50** _±_ **0.2** **0.80** _±_ **0.2**
+
+
+mushroom in drawer **0.90** _±_ **0.1** 0.40 _±_ 0.2 **0.80** _±_ **0.2** **0.90** _±_ **0.1** **0.60** _±_ **0.2**
+
+
+close drawer **1.00** _±_ **0.0** 0.40 _±_ 0.2 0.80 _±_ 0.2 0.60 _±_ 0.2 0.40 _±_ 0.2
+
+
+( _∗_ ) put the spoons on towels **1.00** _±_ **0.0** 0.20 _±_ 0.2 0.60 _±_ 0.2 0.40 _±_ 0.2 0.60 _±_ 0.2
+
+
+( _∗_ ) put the spoons on the plates **1.00** _±_ **0.0** 0.00 _±_ 0.0 0.40 _±_ 0.2 0.00 _±_ 0.0 0.80 _±_ 0.2
+
+
+( _∗_ ) fold cloth into the center **1.00** _±_ **0.0** 0.00 _±_ 0.0 0.00 _±_ 0.0 0.60 _±_ 0.2 0.00 _±_ 0.0
+
+
+( _∗_ ) sweep to the right **0.70** _±_ **0.1** 0.40 _±_ 0.2 0.00 _±_ 0.0 **0.80** _±_ **0.2** 0.00 _±_ 0.0
+
+
+( _∗_ ) put the corn and sushi on plate **0.70** _±_ **0.1** 0.00 _±_ 0.0 0.20 _±_ 0.2 0.00 _±_ 0.0 0.30 _±_ 0.1
+
+
+( _∗_ ) sushi and mushroom in bowl **0.60** _±_ **0.2** 0.00 _±_ 0.0 0.20 _±_ 0.2 **0.40** _±_ **0.2** **0.60** _±_ **0.2**
+
+
+( _∗_ ) corn, banana, and sushi in bowl **0.50** _±_ **0.2** 0.00 _±_ 0.0 0.00 _±_ 0.0 **0.40** _±_ **0.2** 0.50 _±_ 0.2
+
+
+( _∗_ ) take the item out of the drawer **0.40** _±_ **0.2** 0.00 _±_ 0.0 0.00 _±_ 0.0 0.20 _±_ 0.2 0.00 _±_ 0.0
+
+
+( _∗_ ) move bell pepper and sweep towel **0.60** _±_ **0.2** 0.20 _±_ 0.2 0.20 _±_ 0.2 **0.40** _±_ **0.2** 0.00 _±_ 0.0
+
+
+( _∗_ ) corn on plate then sushi in pot **0.30** _±_ **0.1** **0.20** _±_ **0.2** 0.00 _±_ 0.0 0.00 _±_ 0.0 0.00 _±_ 0.0
+
+
+_∗_ indicates task is compositionally-OOD (has multiple steps never seen together in training)
+
+_†_ The best-performing method(s) up to statistical significance are **highlighted**
+
+
+validation MSE for these tasks are lower with a statistically significant margin, demonstrating that in
+a compositionally-OOD setting, TRA provides a trajectory closer to expert demonstrations.
+
+
+Section 4.2 and Section 4.2 show the success rates of the TRA method compared to other methods on
+real-world robot evaluation tasks. We marked all policies within the task orange if they achieve the
+best statistically significant performance. We first compare the performance against methods in Scene
+A. We observe that while TRA performs well with drawer tasks, its performance against baseline
+methods are not statistically significant. However, when being evaluated on compositionally-OOD
+**instruction following** tasks, TRA performs considerably better than that of any baseline methods.
+
+
+While TRA completed 88.9% of tasks seen in Scene B, 83.3% of evaluations in Scene C, and 60% of
+tasks in Scene D with instruction following, the best-performing baseline for Scene B was 30% with
+
+
+8
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**How well does TRA perform against Conven-** Figure 4: Aggregated success rate of using AWR
+**tional Offline RL Algorithms?** While offline as an additional policy learning metric over all 4
+reinforcement learning promises good stitching scenes.
+behavior (Kumar et al., 2021), we demonstrate
+that TRA still outperforms offline reinforcement
+learning on robotic manipulation. Overall, TRA performs better than AWR for both language and
+image tasks, outperforming AWR by 45% on instruction following tasks, and by 25% on goal reaching
+tasks, showing considerable improvement over an offline RL method that promises compositional
+generalization via stitching.
+
+Qualitatively, it is often seen that a policy trained with AWR would stop after one subtask, even
+though the goal instruction or image demanded all of the subtasks be completed. We can see this
+behavior in Fig. 1, in which we have the same goal image being fed in to 3 different policies in which
+all 3 food items must be put in the bowl. While TRA successfully completes all 3 subtasks, AWR
+chose to only complete one subtask and terminates right after putting the banana in the bowl. This is
+due to the fact that AWR on an offline dataset has a goal-reaching reward function, in which it does
+not attempt to align the representations of all trajectories across time unlike TRA.
+
+
+**Does TRA help capturing rarely-seen skills within the dataset?** We also compare the performance of TRA against AWR across all scenes and compare the performance of the policies with
+all 3 tasks in Scene D as well as folding the towel, all rarely seen skills within BridgeData, as
+it mainly focused on object manipulation. When compared by task within language conditioned
+set, we discover AWR suffered a significant drop off in effectiveness, with its average success rate
+plummeting from 43.3% in Scene C compared to 6.67% in Scene D, while TRA had a smaller drop
+
+
+9
+
+
+
+
+
+LCBC, 43.3% for Scene C with AWR, and 33.3% on Scene D with Octo. The same improvement
+was also present in goal reaching tasks, although at a lower level, in which Scene C produced 60%
+success rate and scene D produced a 43.3% success rate, as compared to 46.7% and 20% for the
+best-performing baselines.
+
+
+
+Qualitatively, we see that policies trained under TRA provides a much smoother trajectory
+between different subtasks while following instructions, while other cannot replicate the same
+performance. Take removing the bell pepper +
+sweep task for example, with its visualization
+shown Fig. 3, while TRA was able to remove
+the bell pepper by grasping it and putting it to
+the bottom right corner of the table, LCBC cannot replicate the same performance, choosing
+to nudge the bell pepper instead and failed to
+execute the task.
+
+
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+off, from 83.3% to 60%, displaying that TRA generates better understanding of tasks that are rarely
+seen in the dataset. Other agents do not nearly achieve the same performance even as AWR in Scene
+D, as the lack of such compositional generalization prevented the policies from achieving all of the
+tasks at a reliable rate.
+
+
+**Is** **TRA** **sufficient** **in** **achieving** **compositional** **generalization?** We demonstrate in our realworld experiment that only using temporal alignment is sufficient for achieving good compositional
+generalization. We evaluate this by comparing a policy trained on only temporal alignment loss (our
+method), and another policy trained on such loss and have these losses weighed by AWR.
+
+
+Figure 4 shows that across all evaluation tasks, there exists no statistically significant difference
+between using and not using AWR in addition to temporal alignment, in fact, using AWR marginally
+decreases the efficacy of TRA, as compared to showing marginal improvement over vanilla GCBC
+methods and a similar performance with vanilla LCBC methods. While TRA qualitatively improve
+the smoothness of the execution trajectories, the same cannot be said about using AWR, in which
+after executing every subtask, the robot chose to return near the starting joint angles before executing
+the next subtask.
+
+
+4.4 F AILURE C ASES
+
+
+While TRA provides an effective mechanism for compositional generalization, it is not immune
+to failures. Qualitatively, we observe that despite showing better compositional generalization, the
+policy still fails at a similar rate compared to other multivariate Gaussian policies when multimodal
+behavior is observed, other cases of early grasping and incorrect reaching are also observed at a
+similar rate. While TRA did provide marginal improvements as seen in Scene A, it does not provide
+full coverage of such scenarios. More analysis of failure cases can be seen in Appendix D.1.
+
+
+5 C ONCLUSIONS AND L IMITATIONS
+
+
+In this paper, we studied the effects of adding a temporal representation alignment objective in
+behavior cloning, and we have discovered that by adding this metric, it allows a robot policy to
+perform robust compositional generalization even when the composition of such tasks are OOD.
+
+
+**Limitations** **and** **Future** **Work** Due to restrictions placed by dataloaders, TRA cannot handle
+extremely long sequence of language, even though the difficulty of subtasks contained within the
+instructions may remain the same. Future work could also examine long-horizon tasks in bimanual or
+multi-agent settings, or investigate other properties like cross-embodiment generalization. To scale
+to these more complex settings, similar approaches with more complex architectures architectures
+such as transformers and diffusion policies may be needed for policy and/or representation learning.
+Future work could also examine combining TRA with hierarchical task decomposition using VLMs,
+or with other forms of structured task representations.
+
+
+R EFERENCES
+
+
+Michael Ahn, Anthony Brohan, Noah Brown, Yevgen Chebotar, Omar Cortes, Byron David, Chelsea
+
+Finn, Chuyuan Fu, et al. Do as I Can, Not as I Say: Grounding Language in Robotic Affordances.
+In _Conference on Robot Learning_ . 2022.
+
+Ekin Akyürek, Afra Feyza Akyürek, and Jacob Andreas. Learning to Recombine and Resample
+
+Data for Compositional Generalization. In _International Conference on Learning Representations_ .
+2021.
+
+Ankesh Anand, Evan Racah, Sherjil Ozair, Yoshua Bengio, Marc-Alexandre Côté, and R. Devon
+
+Hjelm. Unsupervised State Representation Learning in Atari. In _Neural Information Processing_
+_Systems_ . 2019.
+
+Marcin Andrychowicz, Filip Wolski, Alex Ray, Jonas Schneider, Rachel Fong, Peter Welinder, Bob
+
+McGrew, Josh Tobin, Pieter Abbeel, and Wojciech Zaremba. Hindsight Experience Replay. In
+_Neural Information Processing Systems_, volume 30. 2017.
+
+Maria Attarian, Advaya Gupta, Ziyi Zhou, Wei Yu, Igor Gilitschenski, and Animesh Garg. See, Plan,
+
+Predict: Language-Guided Cognitive Planning With Video Prediction. arXiv:2210.03825, 2022.
+
+
+10
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+André Barreto, Will Dabney, Rémi Munos, Jonathan J Hunt, Tom Schaul, Hado P van Hasselt, and
+
+David Silver. Successor Features for Transfer in Reinforcement Learning. In _Neural Information_
+_Processing Systems_, volume 30. 2017.
+
+Suneel Belkhale, Tianli Ding, Ted Xiao, Pierre Sermanet, Quon Vuong, Jonathan Tompson, Yevgen
+
+Chebotar, Debidatta Dwibedi, and Dorsa Sadigh. RT-H: Action Hierarchies Using Language.
+arXiv:2403.01823, 2024.
+
+Léonard Blier, Corentin Tallec, and Yann Ollivier. Learning Successor States and Goal-Dependent
+
+Values: A Mathematical Viewpoint. arXiv:2101.07123, 2021.
+
+Andreea Bobu, Yi Liu, Rohin Shah, Daniel S. Brown, and Anca D. Dragan. SIRL: Similarity-Based
+
+Implicit Representation Learning. In _ACM/IEEE_ _International_ _Conference_ _on_ _Human-Robot_
+_Interaction_, pp. 565–574. 2023.
+
+Anthony Brohan, Noah Brown, Justice Carbajal, Yevgen Chebotar, Xi Chen, Krzysztof Choromanski,
+
+Tianli Ding, Danny Driess, et al. RT-2: Vision-Language-Action Models Transfer Web Knowledge
+to Robotic Control. In _Conference on Robot Learning_ . 2023.
+
+Yevgen Chebotar, Quan Vuong, Karol Hausman, Fei Xia, Yao Lu, Alex Irpan, Aviral Kumar, Tianhe
+
+Yu, et al. Q-Transformer: Scalable Offline Reinforcement Learning via Autoregressive Q-Functions.
+
+In _Conference on Robot Learning_ . 2023.
+
+Lili Chen, Kevin Lu, Aravind Rajeswaran, Kimin Lee, Aditya Grover, Michael Laskin, Pieter Abbeel,
+
+Aravind Srinivas, and Igor Mordatch. Decision Transformer: Reinforcement Learning via Sequence
+Modeling. 2021.
+
+Jongwook Choi, Archit Sharma, Honglak Lee, Sergey Levine, and Shixiang Shane Gu. Variational
+
+Empowerment as Representation Learning for Goal-Conditioned Reinforcement Learning. In
+_International Conference on Machine Learning_, pp. 1953–1963. 2021.
+
+Aakanksha Chowdhery, Sharan Narang, Jacob Devlin, Maarten Bosma, Gaurav Mishra, Adam
+
+Roberts, Paul Barham, Hyung Won Chung, et al. PaLM: Scaling Language Modeling With
+Pathways. In _J. Mach. Learn. Res_ . 2023.
+
+Simon Ciranka, Juan Linde-Domingo, Ivan Padezhki, Clara Wicharz, Charley M. Wu, and Bernhard
+
+Spitzer. Asymmetric Reinforcement Learning Facilitates Human Inference of Transitive Relations.
+_Nature Human Behaviour_, 6(4):555–564, 2022.
+
+Yuchen Cui, Siddharth Karamcheti, Raj Palleti, Nidhya Shivakumar, Percy Liang, and Dorsa Sadigh.
+
+No, to the Right: Online Language Corrections for Robotic Manipulation via Shared Autonomy.
+In _ACM/IEEE International Conference on Human-Robot Interaction_, pp. 93–101. 2023.
+
+Yuchen Cui, Scott Niekum, Abhinav Gupta, Vikash Kumar, and Aravind Rajeswaran. Can Foundation
+
+Models Perform Zero-Shot Task Specification for Robot Manipulation? In _L4DC_ . 2022.
+
+Peter Dayan. Improving Generalisation for Temporal Difference Learning: The Successor Represen
+tation. _Neural Computation_, 1993a.
+
+Peter Dayan. Improving Generalization for Temporal Difference Learning: The Successor Represen
+tation. In _Neural Computation_, volume 5, pp. 613–624. 1993b.
+
+Stanislas Dehaene, Fosca Al Roumi, Yair Lakretz, Samuel Planton, and Mathias Sablé-Meyer.
+
+Symbols and Mental Programs: A Hypothesis About Human Singularity. _Trends in Cognitive_
+_Sciences_, 26(9):751–766, 2022.
+
+David W. Dickins. Transitive Inference in Stimulus Equivalence and Serial Learning. _European_
+
+_Journal of Behavior Analysis_, 12(2):523–555, 2011.
+
+Yiming Ding, Carlos Florensa, Pieter Abbeel, and Mariano Phielipp. Goal-Conditioned Imitation
+
+Learning. _Neural Information Processing Systems_, 32, 2019.
+
+Alexey Dosovitskiy and Vladlen Koltun. Learning to Act by Predicting the Future. In _International_
+
+_Conference on Learning Representations_ . 2017.
+
+Benjamin Eysenbach, Vivek Myers, Ruslan Salakhutdinov, and Sergey Levine. Inference via Interpo
+lation: Contrastive Representations Provably Enable Planning and Inference. arXiv:2403.04082,
+2024.
+
+Benjamin Eysenbach, Tianjun Zhang, Sergey Levine, and Russ R Salakhutdinov. Contrastive
+
+Learning as Goal-Conditioned Reinforcement Learning. _Neural Information Processing Systems_,
+35:35603–35620, 2022.
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Linxi Fan, Guanzhi Wang, Yunfan Jiang, Ajay Mandlekar, Yuncong Yang, Haoyi Zhu, Andrew Tang,
+
+De-An Huang, Yuke Zhu, and Anima Anandkumar. MineDojo: Building Open-Ended Embodied
+Agents With Internet-Scale Knowledge. In _Neural Information Processing Systems_ . 2022.
+
+Kuan Fang, Patrick Yin, Ashvin Nair, and Sergey Levine. Planning to Practice: Efficient Online
+
+Fine-Tuning by Composing Goals in Latent Space. In _International Conference on Intelligent_
+_Robots and Systems_ . 2022a.
+
+Kuan Fang, Patrick Yin, Ashvin Nair, Homer Walke, Gengchen Yan, and Sergey Levine. Generaliza
+tion With Lossy Affordances: Leveraging Broad Offline Data for Learning Visuomotor Tasks. In
+_Conference on Robot Learning_ . 2022b.
+
+Kuan Fang, Yuke Zhu, Animesh Garg, Silvio Savarese, and Li Fei-Fei. Dynamics Learning With
+
+Cascaded Variational Inference for Multi-Step Manipulation. _Conference_ _on_ _Robot_ _Learning_,
+2019.
+
+Dibya Ghosh, Homer Walke, Karl Pertsch, Kevin Black, Oier Mees, Sudeep Dasari, Joey Hejna,
+
+Tobias Kreiman, et al. Octo: An Open-Source Generalist Robot Policy. In _Robotics:_ _Science and_
+_Systems_ . 2024.
+
+Raj Ghugare, Matthieu Geist, Glen Berseth, and Benjamin Eysenbach. Closing the Gap Between
+
+TD Learning and Supervised Learning - a Generalisation Point of View. In _Twelfth International_
+_Conference on Learning Representations_ . 2023.
+
+Alison Gopnik, Shaun O’Grady, Christopher G. Lucas, Thomas L. Griffiths, Adrienne Wente, Sophie
+
+Bridgers, Rosie Aboody, Hoki Fung, and Ronald E. Dahl. Changes in Cognitive Flexibility and
+Hypothesis Search Across Human Life History From Childhood to Adolescence to Adulthood.
+_National Academy of Sciences_, 114(30):7892–7899, 2017.
+
+Danijar Hafner, Timothy Lillicrap, Ian Fischer, Ruben Villegas, David Ha, Honglak Lee, and James
+
+Davidson. Learning Latent Dynamics for Planning From Pixels. arXiv:1811.04551, 2019.
+
+Takuya Ito, Tim Klinger, Doug Schultz, John Murray, Michael Cole, and Mattia Rigotti. Composi
+tional Generalization Through Abstract Representations in Human and Artificial Neural Networks.
+_Neural Information Processing Systems_, 35:32225–32239, 2022.
+
+Eric Jang, Alex Irpan, Mohi Khansari, Daniel Kappler, Frederik Ebert, Corey Lynch, Sergey Levine,
+
+and Chelsea Finn. BC-Z: Zero-Shot Task Generalization With Robotic Imitation Learning. _Confer-_
+_ence on Robot Learning_, p. 12, 2021.
+
+Yunfan Jiang, Agrim Gupta, Zichen Zhang, Guanzhi Wang, Yongqiang Dou, Yanjun Chen, Li Fei
+Fei, Anima Anandkumar, Yuke Zhu, and Linxi Fan. VIMA: General Robot Manipulation With
+Multimodal Prompts. In _International Conference on Machine Learning_ . 2023.
+
+Leslie Pack Kaelbling. Learning to Achieve Goals. In _International Joint Conference on Artificial_
+
+_Intelligence_ . 1993.
+
+Siddharth Karamcheti, Suraj Nair, Annie S. Chen, Thomas Kollar, Chelsea Finn, Dorsa Sadigh, and
+
+Percy Liang. Language-Driven Representation Learning for Robotics. In _Robotics - Science and_
+_Systems_ . 2023.
+
+Ilya Kostrikov, Ashvin Nair, and Sergey Levine. Offline Reinforcement Learning With Implicit
+
+Q-Learning. In _International Conference on Learning Representations_ . 2022.
+
+Tejas D Kulkarni, Karthik Narasimhan, Ardavan Saeedi, and Josh Tenenbaum. Hierarchical Deep
+
+Reinforcement Learning: Integrating Temporal Abstraction and Intrinsic Motivation. In _Neural_
+_Information Processing Systems_, volume 29. 2016.
+
+Aviral Kumar, Joey Hong, Anikait Singh, and Sergey Levine. Should I Run Offline Reinforcement
+
+Learning or Behavioral Cloning? In _International Conference on Learning Representations_ . 2021.
+
+Aviral Kumar, Anikait Singh, Frederik Ebert, Yanlai Yang, Chelsea Finn, and Sergey Levine.
+
+Pre-Training for Robots: Offline RL Enables Learning New Tasks From a Handful of Trials.
+arXiv:2210.05178, 2022.
+
+Minae Kwon, Hengyuan Hu, Vivek Myers, Siddharth Karamcheti, Anca Dragan, and Dorsa Sadigh.
+
+Toward Grounded Commonsense Reasoning. In _International Conference on Robotics and Au-_
+_tomation_ . 2023.
+
+Cassidy Laidlaw, Banghua Zhu, Stuart Russell, and Anca Dragan. The Effective Horizon Explains
+
+Deep RL Performance in Stochastic Environments. In _International_ _Conference_ _on_ _Learning_
+_Representations_ . 2024.
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Brenden M. Lake, Tal Linzen, and Marco Baroni. Human Few-Shot Learning of Compositional
+
+Instructions. In _CogSci_ . 2019.
+
+K. S. Lashley. The Problem of Serial Order in Behavior. In _Cerebral Mechanisms in Behavior_, pp.
+
+112–136. 1951.
+
+Martha Lewis, Nihal V. Nayak, Peilin Yu, Qinan Yu, Jack Merullo, Stephen H. Bach, and Ellie Pavlick.
+
+Does CLIP Bind Concepts? Probing Compositionality in Large Image Models. In _Conference of_
+_the European Chapter of the Association for Computational Linguistics_ . 2024.
+
+Liunian Harold Li, Pengchuan Zhang, Haotian Zhang, Jianwei Yang, Chunyuan Li, Yiwu Zhong, Li
+juan Wang, Lu Yuan, Lei Zhang, Jenq-Neng Hwang, Kai-Wei Chang, and Jianfeng Gao. Grounded
+Language-Image Pre-Training. In _IEEE/CVF Conference on Computer Vision and Pattern Recog-_
+_nition_, pp. 10955–10965. 2022.
+
+Bo Liu, Yihao Feng, Qiang Liu, and Peter Stone. Metric Residual Network for Sample Efficient Goal
+Conditioned Reinforcement Learning. In _AAAI Conference on Artificial Intelligence_, volume 37,
+pp. 8799–8806. 2023.
+
+Corey Lynch and Pierre Sermanet. Language Conditioned Imitation Learning Over Unstructured
+
+Data. In _Robotics:_ _Science and Systems XVII_ . 2021.
+
+Corey Lynch, Ayzaan Wahid, Jonathan Tompson, Tianli Ding, James Betker, Robert Baruch, Travis
+
+Armstrong, and Pete Florence. Interactive Language: Talking to Robots in Real Time. _IEEE_
+_Robotics and Automation Letters_, pp. 1–8, 2023.
+
+Yecheng Jason Ma, William Liang, Vaidehi Som, Vikash Kumar, Amy Zhang, Osbert Bastani, and
+
+Dinesh Jayaraman. LIV: Language-Image Representations and Rewards for Robotic Control. In
+_International Conference on Machine Learning_ . 2023a.
+
+Yecheng Jason Ma, Shagun Sodhani, Dinesh Jayaraman, Osbert Bastani, Vikash Kumar, and Amy
+
+Zhang. VIP: Towards Universal Visual Reward and Representation via Value-Implicit Pre-Training.
+In _International Conference on Learning Representations_ . 2023b.
+
+Ajay Mandlekar, Danfei Xu, Roberto Martín-Martín, Silvio Savarese, and Li Fei-Fei. Learning to
+
+Generalize Across Long-Horizon Tasks From Human Demonstrations. arXiv:2003.06085, 2021.
+
+Vivek Myers, Andre Wang He, Kuan Fang, Homer Rich Walke, Philippe Hansen-Estruch, Ching-An
+
+Cheng, Mihai Jalobeanu, Andrey Kolobov, Anca Dragan, and Sergey Levine. Goal Representations
+for Instruction Following: A Semi-Supervised Language Interface to Control. In _Conference on_
+_Robot Learning_, pp. 3894–3908. 2023.
+
+Vivek Myers, Bill Chunyuan Zheng, Oier Mees, Sergey Levine, and Kuan Fang. Policy Adaptation
+
+via Language Optimization: Decomposing Tasks for Few-Shot Imitation. In _Conference on Robot_
+_Learning_ . 2024a.
+
+Vivek Myers, Chongyi Zheng, Anca Dragan, Sergey Levine, and Benjamin Eysenbach. Learning
+
+Temporal Distances: Contrastive Successor Features Can Provide a Metric Structure for DecisionMaking. In _International Conference on Machine Learning_, arXiv:2406.17098. 2024b.
+
+Suraj Nair, Aravind Rajeswaran, Vikash Kumar, Chelsea Finn, and Abhinav Gupta. R3M: A Universal
+
+Visual Representation for Robot Manipulation. In _Conference on Robot Learning_, pp. 892–909.
+2022.
+
+Soroush Nasiriany, Vitchyr H. Pong, Steven Lin, and Sergey Levine. Planning With Goal-Conditioned
+
+Policies. arXiv:1911.08453, 2019.
+
+Gerhard Neumann and Jan Peters. Fitted Q-Iteration by Advantage Weighted Regression. In _Neural_
+
+_Information Processing Systems_, volume 21. 2008.
+
+Abby O’Neill, Abdul Rehman, Abhiram Maddukuri, Abhishek Gupta, Abhishek Padalkar, Abraham
+
+Lee, Acorn Pooley, Agrim Gupta, et al. Open X-Embodiment: Robotic Learning Datasets and
+RT-X Models. In _International Conference on Robotics and Automation_ . 2024.
+
+Jyothish Pari, Nur Muhammad (Mahi) Shafiullah, Sridhar Pandian Arunachalam, and Lerrel Pinto.
+
+The Surprising Effectiveness of Representation Learning for Visual Imitation. In _Robotics:_ _Science_
+_and Systems XVIII_ . 2022.
+
+Seohong Park, Dibya Ghosh, Benjamin Eysenbach, and Sergey Levine. HIQL: Offline GoalConditioned RL With Latent States as Actions. In _Neural Information Processing Systems_ . 2023.
+
+Xue Bin Peng, Aviral Kumar, Grace Zhang, and Sergey Levine. Advantage-Weighted Regression:
+
+Simple and Scalable Off-Policy Reinforcement Learning. arXiv:1910.00177, 2019.
+
+
+13
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever.
+Learning Transferable Visual Models From Natural Language Supervision. In _International_
+_Conference on Machine Learning_, arXiv:2103.00020. 2021.
+
+Valerio Rubino, Mani Hamidi, Peter Dayan, and Charley M. Wu. Compositionality Under Time
+
+Pressure. In _Cognitive Science Society_, volume 45. 2023.
+
+Julian Schrittwieser, Thomas Hubert, Amol Mandhane, Mohammadamin Barekatain, Ioannis
+
+Antonoglou, and David Silver. Online and Offline Reinforcement Learning by Planning With a
+Learned Model. In _Neural Information Processing Systems_, volume 34, pp. 27580–27591. 2021.
+
+Rutav Shah and Vikash Kumar. RRL: Resnet as Representation for Reinforcement Learning. In
+
+_International Conference on Machine Learning_ . 2021.
+
+Mohit Shridhar, Lucas Manuelli, and Dieter Fox. CLIPort: What and Where Pathways for Robotic
+
+Manipulation. In _Conference on Robot Learning_ . 2021.
+
+Ishika Singh, Valts Blukis, Arsalan Mousavian, Ankit Goyal, Danfei Xu, Jonathan Tremblay, Dieter
+
+Fox, Jesse Thomason, and Animesh Garg. ProgPrompt: Generating Situated Robot Task Plans
+Using Large Language Models. In _International Conference on Robotics and Automation_ . 2023.
+
+Mark Steedman. Where Does Compositionality Come From? In _AAAI Technical Report_ . 2004.
+
+Oliver M. Vikbladh, Michael R. Meager, John King, Karen Blackmon, Orrin Devinsky, Daphna
+
+Shohamy, Neil Burgess, and Nathaniel D. Daw. Hippocampal Contributions to Model-Based
+Planning and Spatial Memory. _Neuron_, 102(3):683–693, 2019.
+
+Homer Rich Walke, Kevin Black, Tony Z. Zhao, Quan Vuong, Chongyi Zheng, Philippe Hansen
+Estruch, Andre Wang He, Vivek Myers, et al. BridgeData V2: A Dataset for Conference on Robot
+Learning at Scale. In _Conference on Robot Learning_, pp. 1723–1736. 2023.
+
+Tongzhou Wang, Antonio Torralba, Phillip Isola, and Amy Zhang. Optimal Goal-Reaching Rein
+forcement Learning via Quasimetric Learning. In _International Conference on Machine Learning_,
+pp. 36411–36430. 2023.
+
+Amy Zhang, Rowan McAllister, Roberto Calandra, Yarin Gal, and Sergey Levine. Learning Invariant
+
+Representations for Reinforcement Learning Without Reconstruction. In _International Conference_
+_on Learning Representations_ . 2021.
+
+Tianjun Zhang, Benjamin Eysenbach, Ruslan Salakhutdinov, Sergey Levine, and Joseph E Gonzalez.
+
+C-Planning: An Automatic Curriculum for Learning Goal-Reaching Tasks. In _International_
+_Conference on Learning Representations_ . 2022.
+
+Zichen Zhang, Yunshuang Li, Osbert Bastani, Abhishek Gupta, Dinesh Jayaraman, Yecheng Jason
+
+Ma, and Luca Weihs. Universal Visual Decomposer: Long-Horizon Manipulation Made Easy.
+arXiv:2310.08581, 2023.
+
+
+A TRA I MPLEMENTATION
+
+
+In this section, we provide some details on the implementatinon of temporal representation alignment
+(TRA) and its training process.
+
+
+A.1 D ATASET C URATION
+
+
+We use an augmented version of BridgeData. We augment the dataset by generating 5 additional
+paraphrased instruction per language instruction. During training process, we randomly sample the
+instructions for each trajectory to ensure an equal coverage of texts.
+
+During data loading process, for each observation that is being sampled with timestep _k_, we also
+sample _k_ [+] ≜ min( _k_ + _x, H_ ) _, x ∼_ Geom(1 _−_ _γ_ ), and load _s_ _k_ along with _s_ _k_ + . We employ random
+cropping, resizing, and hue changes during training process image robustness.
+
+
+A.2 P OLICY T RAINING
+
+
+We use a ResNet-34 architecture for the policy network. We train our policy with one Google V4-8
+TPU VM instance for 150,000 steps, which takes a total of 20 hours. We use a learning rate of
+3 _×_ 10 _[−]_ [4], 2000 linear warmup steps, and a MLP head of 3 layers of 256 dimensions after encoding
+the observation representations as well as goal representations.
+
+
+14
+
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+B B ASELINE I MPLEMENTATIONS
+
+
+We summarize the implementation details of the baselines discussed in Section 4.2.
+
+
+B.1 O CTO
+
+
+We use the Octo-base 1.5 model publicly available on HuggingFace for evaluating Octo baselines. We
+use inference code that is readily available for both image- and language- conditioned tasks. During
+inference, we use an action chunking window of 4 and an execution horizon window of 4.
+
+
+B.2 B EHAVIOR C LONING
+
+
+We use the same architecture for LCBC as in Walke et al. (2023); Myers et al. (2023). During the
+training process we use the same hyperparameters as TRA.
+
+
+B.3 A DVANTAGE W EIGHTED R EGRESSION
+
+
+In order to train an AWR agent without separately implementing a reward critic, we follow Eysenbach
+et al. (2022) and use a surrogate for advantage:
+
+
+
+During training, we set _β_ to 1, and we use a batch size of 128, the same value as policy training for
+our method.
+
+
+C E XPERIMENT D ETAILS
+
+
+In this section, we go through our experiment details and how they are set up. During evaluation, we
+randomly reset the positions of each item within the table, and perform 5 to 10 trials on each task,
+depending on whether this task is important within each scene. We examine tasks that are seen in
+BridgeData, which include conventionally less challenging tasks such as object manipulation, and
+challenging tasks to learn within the dataset such as cloth folding and drawer opening.
+
+
+C.1 L IST OF T ASKS
+
+
+Table 4 describes each task within each scene, and the language annotation used when the policy
+is used for inference. Every task that is outside of the drawer scene are multiple step, and require
+compositional generalization.
+
+
+C.2 I NFERENCE D ETAILS
+
+
+During inference, we use a maximum of 200 timesteps to account for long-horizon behaviors, which
+remains the same for all policies. We determine a task as successful when the robot completes the
+task it was instructed to within the timeframe. For evaluating baselines, we use 5 trials for each of the
+tasks.
+
+
+C.3 V ALIDATION MSE
+
+
+In addition to rolling out the policy on real-world robot settings, we additionally collected 9 additional
+tasks that are compositionally OOD for 5 trajectories each, and we use 3 randomly selected seeds to
+train policies to evaluate the MSE on the validation trajectories.
+
+
+15
+
+
+
+� _f_ ( _s_ _t_ +1 ) _, f_ ( _g_ )� _._ (21)
+
+
+
+_A_ ( _s_ _t_ ) = _L_ NCE
+
+
+
+� _f_ ( _s_ _t_ ) _, f_ ( _g_ )� _−L_ NCE
+
+
+
+Here, _f_ can be any of the encoders _ϕ_, _ξ_, _ψ_ . _L_ is the same InfoNCE loss defined Section 3, and _g_ is
+defined as either the goal observation or the goal language instruction, depending on the modality.
+
+
+And we extract the policy using advantage weighted regression (AWR) (Neumann and Peters, 2008):
+
+
+
+� [�] _._ (22)
+
+
+
+_π_ _←_ arg max E _s,a∼D_
+
+_π_
+
+
+
+�log _π_ ( _a|s, z_ ) exp� _A_ ( _s, a_ ) _/β_
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+|Col1|Table 4: Task Instructions|
+|---|---|
+|**Scene**|**Count**<br>**Task Description**<br>**Instruction**|
+|Drawer|10<br>open the drawer<br>“open the drawer”<br>10<br>put the mushroom in the drawer<br>“put the mushroom in the drawer”<br>10<br>close the drawer<br>“close the drawer”|
+|Task Generalization|5<br>put the spoons on the plates<br>“move the spoons onto the plates.”<br>5<br>put the spoons on the towels<br>“move the spoons on the towels”<br>6<br>fold the cloth into the center from all corners<br>“fold the cloth into center”<br>10<br>sweep the towels to the right<br>“sweep the towels to the right of the table”|
+|Semantic Generalization|10<br>put the sushi and the corn on the plate<br>“put the food items on the plate”<br>5<br>put the sushi and the mushroom in the bowl<br>“put the food items in the bowl”<br>10<br>put the sushi, corn, and the banana in the bowl<br>“put everything in the bowl”|
+|Tasks With Dependency|10<br>take mushroom out of drawer<br>“open the drawer and then take the mush-<br>room out of the drawer”<br>10<br>move bell pepper and sweep towel<br>“move the bell pepper to the bottom right<br>corner of the table, and then sweep the<br>towel to the top right corner of the table”<br>10<br>put the corn on the plate,_ and then_ put the sushi in the pot<br>“put the corn on the plate and then put<br>the sushi in the pot”|
+
+
+
+over a variety of tasks seen within BridgeData
+
+
+D A DDITIONAL V ISUALIZATIONS
+
+
+In this section, we show additional visualizations of TRA’s execution on compositionally-OOD tasks.
+We use _folding,_ _taking_ _mushroom_ _out_ _of_ _the_ _drawer_, and _corn_ _on_ _plate,_ _then_ _sushi_ _in_ _the_ _pot_ as
+examples, as these tasks require a strong degree of dependency to complete at Appendix D.
+
+
+D.1 F AILURE C ASES
+
+
+We break down failure cases in this section. While TRA performs well in compositional generalization,
+it cannot counteract against previous failures seen with behavior cloning with a Gaussian Policy.
+
+
+16
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+**EVAL ENDS!**
+
+
+
+**864**
+
+**865**
+
+
+**866**
+
+**867**
+
+**868**
+
+**869**
+
+**870**
+
+**871**
+
+
+**872**
+
+**873**
+
+**874**
+
+**875**
+
+**876**
+
+**877**
+
+
+**878**
+
+**879**
+
+**880**
+
+**881**
+
+**882**
+
+
+**883**
+
+**884**
+
+**885**
+
+**886**
+
+**887**
+
+**888**
+
+
+**889**
+
+**890**
+
+**891**
+
+**892**
+
+**893**
+
+**894**
+
+
+**895**
+
+**896**
+
+**897**
+
+**898**
+
+**899**
+
+**900**
+
+
+**901**
+
+**902**
+
+**903**
+
+**904**
+
+**905**
+
+
+**906**
+
+**907**
+
+**908**
+
+**909**
+
+**910**
+
+**911**
+
+
+**912**
+
+**913**
+
+**914**
+
+**915**
+
+**916**
+
+**917**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+“put everything in the bowl”
+
+
+“open the drawer, and then take the mushroom out of the
+
+drawer”
+
+
+
++ _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+E _K_
+
+
+
+
+
+Figure 6: Most of the failure cases came from the fact that a policy cannot learn depth reasoning,
+causing early grasping or late release, and it has trouble reconciling with multimodal behavior
+
+
+E A NALYSIS OF C OMPOSITIONALITY
+
+
+We prove the results from Section 3.4.
+
+
+E.1 G OAL C ONDITIONED A NALYSIS
+
+
+**Theorem** **1.** _Suppose_ _D_ _is_ _distributed_ _according_ _to_ _Eq._ (12) _and_ _D_ _[∗]_ _is_ _distributed_ _according_ _to_
+_Eq._ (12) _._ _When γ_ _>_ 1 _−_ 1 _/H_ _and α >_ 1 _, for optimal features ϕ and ψ under Eq._ (11) _, we have_
+
+
+
+E RR ( _π_ ; _D_ _[∗]_ ) _≤_ E RR ( _π_ ; _D_ ) + _[α][ −]_ [1] +
+
+2 _α_
+
+
+_Proof._ We have from Eq. (15) for _K_ _∼_ Geom(1 _−_ _γ_ ):
+
+
+
+� _α_ 2 _−α_ 2
+
+
+
+1 _{α >_ 2 _}._ (18)
+�
+
+
+
+1
+
+E RR ( _π_ ; _D_ _[∗]_ ) ≜ E _D_ _∗_
+
+� _H_ _[′]_
+
+
+
+_H_ _[′]_
+�
+
+
+_t_ =1
+
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,g_ ˜ _i_ ) _∥_ [2]
+
+_n_ _dA_ �
+
+
+
+= [1]
+
+
+
+_H_ _[′]_ _−_ 2 _H_
+�� _∥_
+
+
+
+� _[H]_ � _[′]_ _[−][H]_
+
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,g_ ˜ _i_ ) _∥_ [2]
+
+
+_n_ _dA_
+
+
+
+_H_ _[′]_ [E] _[D]_ _[∗]_
+
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,g_ ˜ _i_ ) _∥_ [2]
+
+
+
+_n_ _dA_
+
+
+
+� + _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+_t_ =1
+
+
+
+_H_ _[′]_ _−_ 2 _H_ +1
+
+
+
++ _H_ [1] _[′]_ [E] _[D]_ _[∗]_ �� _[H]_ _[′]_
+
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,g_ ˜ _i_ ) _∥_ [2]
+
+
+_n_ _dA_
+
+
+
+�
+
+
+
+_t_ = _H_ _[′]_ _−H_ +1
+
+
+
+� + _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+_≤_ _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+_≤_ [1]
+
+
+
+�� _[H]_ _[′]_
+
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,g_ ˜ _i_ ) _∥_ [2]
+
+
+_n_ _dA_
+
+
+
+� _[H]_ � _[′]_ _[−][H]_
+
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,g_ ˜ _i_ ) _∥_ [2]
+
+
+_n_ _dA_
+
+
+
+�
+
+
+�
+
+
+
+_t_ = _H_ _[′]_ _−H_ +1
+
+
+
+_t_ = _H_ _[′]_ _−_ 2 _H_ +1
+
+
+
+_α −_ 2
+
+1 _{α >_ 2 _}_
+
+� 2 _α_ �
+
+
+
+_≤_ _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+_≤_ [1]
+
+
+
++
+
+�� _[H]_ _[′]_
+
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,s_ ˜ _H′_ _,i_ ) _∥_ [2]
+
+
+_n_ _dA_
+
+
+
+�
+
+
+
+_t_ = _H_ _[′]_ _−H_ +1
+
+
+
+� _[H]_ � _[′]_ _[−][H]_
+
+
+
+_α −_ 2
+
+1 _{α >_ 2 _}_
+
+� 2 _α_ �
+
+
+
+_∥a_ ˜ _t,i_ _−p_ _[π]_ ( _s_ ˜ _t,i_ _|s_ ˜ _H′−K,i_ ) _∥_ [2]
+� _n_ _dA_
+
+
+17
+
+
+
+� [�] +
+
+
+
+_t_ = _H_ _[′]_ _−_ 2 _H_ +1
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**918**
+
+**919**
+
+
+**920**
+
+**921**
+
+**922**
+
+**923**
+
+**924**
+
+**925**
+
+
+**926**
+
+**927**
+
+**928**
+
+**929**
+
+**930**
+
+**931**
+
+
+**932**
+
+**933**
+
+**934**
+
+**935**
+
+**936**
+
+
+**937**
+
+**938**
+
+**939**
+
+**940**
+
+**941**
+
+**942**
+
+
+**943**
+
+**944**
+
+**945**
+
+**946**
+
+**947**
+
+**948**
+
+
+**949**
+
+**950**
+
+**951**
+
+**952**
+
+**953**
+
+**954**
+
+
+**955**
+
+**956**
+
+**957**
+
+**958**
+
+**959**
+
+
+**960**
+
+**961**
+
+**962**
+
+**963**
+
+**964**
+
+**965**
+
+
+**966**
+
+**967**
+
+**968**
+
+**969**
+
+**970**
+
+**971**
+
+
+
+18
+
+
+
+_≤_ _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+�� _[H]_ _[′]_
+
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,s_ ˜ _H′_ _,i_ ) _∥_ [2]
+
+
+_n_ _dA_
+
+
+
+�
+
+
+
+_t_ = _H_ _[′]_ _−H_ +1
+
+
+
++ _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+� _[H]_ � _[′]_ _[−][H]_
+
+
+
+� _α_ 2 _−α_ 2
+
+
+
+1 _{α >_ 2 _}_
+�
+
+
+
+E _K_
+
+
+
+_∥a_ ˜ _t,i_ _−p_ _[π]_ ( _s_ ˜ _t,i_ _|s_ ˜ _H′−K,i_ ) _∥_ [2]
+� _n_
+
+
+
+_n_ _dA_
+
+
+
+� [�] +
+
+
+
+�
+
+
+
+_t_ = _H_ _[′]_ _−_ 2 _H_ +1
+
+
+_∥a_ ˜ _t,i_ _−π_ ( _s_ ˜ _t,i_ _,s_ ˜ _H′_ _,i_ ) _∥_ [2]
+
+
+_n_ _dA_
+
+
+
+_≤_ _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+�� _[H]_ _[′]_
+
+
+
+_t_ = _H_ _[′]_ _−H_ +1
+
+
+
++ _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+� _[H]_ � _[′]_ _[−][H]_
+
+
+
+� [�] +
+
+
+
+� _α_ 2 _−α_ 2
+
+
+
+1 _{α >_ 2 _}_
+�
+
+
+
+E _K_
+
+
+
+_∥a_ ˜ _t,i_ _−p_ _[π]_ ( _s_ ˜ _t,i_ _|ψ_ ( _s_ ˜ _H′−K,i_ )) _∥_ [2]
+� _n_ _dA_
+
+
+
+_t_ = _H_ _[′]_ _−_ 2 _H_ +1
+
+
+
+_≤_ E RR ( _π_ ; _D_ _[∗]_ ) + _H_ [1] _[′]_ [E] _[D]_ _[∗]_
+
+
+
+� 11 _− −γγ_ _H_
+
+
+
+_α −_ 2
+
++
+� � 2 _α_
+
+
+
+1 _{α >_ 2 _}_
+�
+
+
+
+_≤_ E RR ( _π_ ; _D_ _[∗]_ ) + _[α][ −]_ [1]
+
+
+
+� _α_ 2 _−α_ 2
+
+
+
++
+2 _α_
+
+
+
+1 _{α >_ 2 _}._ (23)
+�
+
+
+
+E.2 L ANGUAGE C ONDITIONED A NALYSIS
+
+
+**Corollary 1.1.** _Under the same conditions as Theorem 1,_
+
+
+
+E RR _[ℓ]_ ( _π_ ; _D_ _[∗]_ ) _≤_ E RR _[ℓ]_ ( _π_ ; _D_ ) + _[α][ −]_ [1]
+
+
+
+� _α_ 2 _−α_ 2
+
+
+
++
+2 _α_
+
+
+
+1 _{α >_ 2 _}._ (20)
+�
+
+
+
+The proof is similar to Appendix E.1, but over the predictions of _ξ_ instead of _ψ_ .
+
+
+E.3 V ISUALIZING THE B OUND
+
+
+We compare the bound from Theorem 1 with the “worst-case” bound of E RR ( _π_ ; _D_ _[∗]_ ) _−_ E RR ( _π_ ; _D_ )
+in Appendix E.3. The bound from Theorem 1 is tighter than the worst-case bound, and it shows that
+the compositional generalization error decreases as _α_ increases.
+
+
+
+
+
+
+
+

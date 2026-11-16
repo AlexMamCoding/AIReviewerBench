@@ -1,0 +1,4028 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# L OW -R ANK C ORRECTION FOR Q UANTIZED LLM S
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+We consider the problem of model compression for Large Language Models
+(LLMs) at post-training time, where the task is to compress a well-trained model
+using only a small set of calibration input data. In this work, we introduce a new
+low-rank approach to correct for quantization errors of _activations_ in LLMs: we
+propose to add low-rank weight matrices in full precision that act on the _unquan-_
+_tized_ activations. We then solve a joint optimization problem over the quantized
+representation of the weights and additional low-rank weight matrices to quantize
+both weights and activations. We focus on the case of 4-bit weight-and-activation
+quantization (W4A4). Using ranks equivalent to 10% of the original weight matrix size, our approach reduces the accuracy gap with the original model by more
+than 50%. Using ranks equivalent to 30% of the original weight matrix, the accuracy gap is closed completely. We demonstrate our results on four recent LLMs,
+namely Llama-2, Llama-3, Phi-3 and Mixtral models.
+
+
+1 I NTRODUCTION
+
+
+Large Language Models (LLMs) (Abdin et al., 2024; Dubey et al., 2024; Jiang et al., 2024) have
+demonstrated exceptional performances across a wide range of applications. However, due to their
+massive size, these models require considerable computational and memory resources at inference.
+
+
+Post-training quantization (PTQ) is among the most important techniques to solve both memory and
+compute issues during LLM inference. The majority of quantization schemes focus on compressing
+LLMs by using weight-only quantization (Frantar et al., 2022; Shao et al., 2023; Dettmers et al.,
+2023b). One major limitation of PTQ is the presence of magnitude outliers in the model layer
+weights, which can severely affects the quantization process (Wei et al., 2022; Xiao et al., 2023)
+and deteriorate the performances of quantized models. To handle them, several offline approaches
+has been proposed in the literature, such as mixed-precision strategies (Dettmers et al., 2023b),
+adapted rescaling Lin et al. (2024), and incoherence processing Chee et al. (2024); Tseng et al.
+(2024). Recently, several works have introduced the use of supplementary low-rank weight matrices
+in full precision to mitigate quantization errors in weights Kang et al. (2024); Ou et al. (2024).
+This approach is analogous to the utilization of additional low-rank weight matrices for fine-tuning
+(Dettmers et al., 2023a; Hu et al., 2021).
+
+
+Weight only quantization methods enable to store LLMs on smaller devices, and accelerate the
+General Matrix-Vector Multiply (GEMV) operators in the decoding stage Lin et al. (2024); Frantar
+et al. (2022), however, these approaches still require to keep activations in full precision (usually
+FP16). To improve on this, several works (Ashkboos et al., 2023; Xiao et al., 2023; Dettmers et al.,
+2022; Zhao et al., 2024) aim at quantizing both the weights and activations (and sometime KV cache)
+to compute the forward pass in low bit precision. Unlike weight quantization, the quantization of
+activations requires online strategies to compute their low bit representations on the fly (Jacob et al.,
+2018).To deal with outliers in activations, (Xiao et al., 2023) propose to scale the weights, thus
+reducing the magnitude range of activations. (Ashkboos et al., 2024; Liu et al., 2024) propose to
+process weights and activations using Hadamard transform. More recently Zhang et al. (2024)
+propose to add low-rank correction terms in full precision in order to correct for quantization errors.
+Although these approaches has been shown to be effective at W4A8, they still struggle to deal with
+the case where activations are quantized in lower bit precision such as W4A4, leaving an opportunity
+to improve on current methods in these harder settings.
+
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Contributions.** In this work, we improve on current SoTA approaches for PTQ, and introduce
+LRC, a new method that leverages low-rank weight matrices in full precision to correct for activation
+quantization errors. By jointly optimizing for quantized representations of the original weights
+and full precision low-rank weights matrices correcting the errors of activation quantization, our
+method allows for quantizing weights, and activations (and KV caches) to 4 bits with minimal loss
+in accuracy. Our main contributions are summarized below.
+
+
+    - We introduce a general framework that aims at jointly optimizing for quantized representations of the original weights acting on the quantized activations, as well as full precision
+low-rank weights matrices operating on the _unquantized_ activations.
+
+
+    - We derive an alternative scheme to solve the joint optimization problem and obtain a simple
+algorithm easily compatible with recent quantization techniques, such as QuaRot (Ashkboos et al., 2024) and GPTQ (Frantar et al., 2022).
+
+
+    - Using our quantization scheme, LRC manages to reduce the accuracy gap with original
+models by more than 50% using only low-rank matrices with 10% of the original size, and
+outperform all current approaches at W4A4.
+
+
+1.1 R ELATED W ORK
+
+
+**Dealing with Outliers.** One major limitation of quantization techniques is the presence of outliers
+in both weights and activations that can deteriorate the quality of the approximations, and lead to a
+considerable drop in performance. A recent line of works (Ashkboos et al., 2024; Liu et al., 2024)
+proposed to apply specific rotations (and their inverses), on both weights and activations in order to
+remove outliers while preserving exactly the output of the original model. Such a pre-processing
+step, in combination with the GPTQ Algorithm (Frantar et al., 2022) enabling efficient quantization
+of the weights, and lead to SoTA performances in quantization at W4A8. In this work, we leverage
+this pre-processing step, and consider these methods as baselines for our approach where low-rank
+weight matrices in full precisions are added to the forward pass in order to correct for quantization
+errors on activations, enabling to quantize LLMs at W4A4 with a 50% gain.
+
+
+**Low-Rank** **Correction.** Recent works proposed to leverage low-rank matrices to reduce quantization errors in LLMs (Zhang et al., 2024; Ou et al., 2024; Saha et al., 2024). In (Zhang et al.,
+2024), the authors consider the case where both weights and activations are quantized, and propose
+to add well-chosen low-rank matrices in full precision in the forward pass to reduce the quantization errors. To deal with outliers, they first compute some rescaling matrices (Lin et al., 2024;
+Xiao et al., 2023) using a calibration dataset, and then propose to add low-rank approximation of
+the rescaled residual errors between the original and quantized weights using SVD. Although the
+rescaling process leverages statistical properties of the activations to remove outliers, Zhang et al.
+(2024) do not exploit them for computing their low-rank correction terms. In (Ou et al., 2024), the
+authors improve on the low-rank approach introduced in Zhang et al. (2024) and propose to apply
+a PCA on the output activation errors using a calibration dataset. In (Saha et al., 2024), the authors
+consider a joint formulation of the quantization problem to optimize for both the quantized weights
+and the low-rank terms. However, in these two works, the authors only focus on the quantization of
+the weights, leaving aside the quantization of activations. In this work, we also consider a joint formulation, however our main focus is on improving the quantization of activations. We improve on
+prior research by incorporating both the empirical distribution of activations and the errors induced
+by activation quantization into our analysis to optimize the low-rank weight matrices.
+
+
+2 B ACKGROUND ON P OST - TRAINING Q UANTIZATION
+
+
+
+**Weight** **Quantization.** Weight quantization aims at obtaining new weights with a lower bit precision, reducing the memory needed to store the model, while preserving the output of the original model. One standard approach is to perform layer-wise quantization, where quantized weights
+are obtained by solving a reconstruction problem on a calibration dataset. Given a small dataset
+of _n_ sampled activations _**X**_ _ℓ_ _∈_ R _[d]_ _ℓ_ [in] _[×][n]_ at a certain layer _ℓ_, �and the associated weight matrix
+
+_**W**_ _ℓ_ _∈_ R _[d]_ _ℓ_ [out] _[×][d]_ [in] _ℓ_, the goal is to find a matrix of quantized weights _**W**_ _ℓ_ which minimizes the quadratic
+
+
+
+
+[out] _ℓ_ _[×][d]_ [in] _ℓ_
+
+
+
+
+[in] _ℓ_, the goal is to find a matrix of quantized weights _**W**_ � _ℓ_ which minimizes the quadratic
+
+
+
+2
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+error over the dataset (Nagel et al., 2020):
+
+
+
+Figure 1: Computational
+scheme of our method, where
+both weights and activations
+are quantized, and a low-rank
+matrix in full precision is
+added and operates on the
+_unquantized_ activations.
+
+
+
+min
+_**W**_ � _ℓ_ _∈C_ ( _b_ ) _∩_ R _[d]_ _ℓ_ [out]
+
+
+
+
+[out] _ℓ_ _[×][d]_ [in] _ℓ_
+
+
+
+_L_ q ( _**W**_ [�] _ℓ_ ) := _∥_ _**W**_ _ℓ_ _**X**_ _ℓ_ _−_ _**W**_ [�] _ℓ_ _**X**_ _ℓ_ _∥_ 2 [2] _[,]_ (1)
+
+
+
+_ℓ_
+
+
+
+where _C_ ( _b_ ) is the constraint set of matrices admitting a certain bit per weight _b_ _>_ 0 precision. Due
+to the non-convexity of the constraints, finding the exact solution of the problem is hard, and many
+works have focused on designing algorithms to efficiently approximate a solution (Frantar et al.,
+2022; van Baalen et al., 2024; Lin et al., 2024; Egiazarian et al., 2024).
+
+
+**Activation** **Quantization.** While weight quantization enables to store large models at a lower
+memory cost, it still requires additional memory space at inference time to perform the forward operations in full precision, usually by de-quantizing weights to FP16. To reduce the memory footprint
+and FLOP cost further, it is desirable to quantize the activations during inference to compute matrix multiplications in lower precision, usually using specialized cuda kernels that perform GEMM
+in low bit precision (Wei et al., 2022; Yao et al., 2022; Wu et al., 2023; Xiao et al., 2023). The
+quantization step of activations generally happens at every layer of a model as one might want to
+preserve full precision activations to perform coordinate-wise non-linear transformations of the activations (Ashkboos et al., 2024; Xiao et al., 2023). Additionally, as quantizing activations require
+additional operations in the forward, this step must only incur a small overhead in time and memory.
+Due to this constraint, previous work consider simple, yet efficient techniques such as round-tonearest (RTN) (Ashkboos et al., 2024) to quantize activations on the fly at inference time.
+
+
+In our work we assume a simple on-the-fly quantization, rescaling each activation _**x**_ by _c_ _·_
+max(abs( _**x**_ )) and rounding to the nearest integer. We perform a simple hyper-parameter search
+for _c_ . Our main focus is deriving a low-rank correction to the weight matrix that accounts for some
+of the error incurred in activation quantization.
+
+
+3 L OW -R ANK C ORRECTION
+
+
+In this work, we propose to add full precision low-rank weight matrices in the forward pass that
+act on the _unquantized_ activations to correct for quantization errors of activations. In the following,
+we start by presenting the proposed framework to quantize a single weight matrix while correcting
+for quantization errors using additional low-rank weight matrices. Then we introduce our proposed
+algorithm that effectively computes the quantized representations of the original weights in low-bit
+precision and the low-rank weight matrices in full precision. We conclude this section by providing
+an overview of the approach when applied on a standard LLM.
+
+
+3.1 G ENERAL F RAMEWORK
+
+
+Before introducing our framework, we need to establish some clarifying notations.
+
+
+
+**Notations.** Given a calibration dataset _**X**_ _∈{_ 1 _, ..., D}_ _[n]_ of token
+ids where _D_ is the dictionary size, and a model _M_ with _L_ layers,
+we denote ( _**X**_ _ℓ_ ) 1 _≤ℓ≤L_ where _**X**_ _ℓ_ _∈_ R _[d]_ _ℓ_ [in] _[×][n]_, the sequence of acti
+
+
+
+[out] _ℓ_ _[×][d]_ [in] _ℓ_
+
+
+
+
+[in] _ℓ_ [)][,] [as] [in]
+
+
+
+we denote ( _**X**_ _ℓ_ ) 1 _≤ℓ≤L_ where _**X**_ _ℓ_ _∈_ R _ℓ_ _[×][n]_, the sequence of acti
+vations obtained along the forward pass of _M_ at each layer _ℓ_ when
+applied on _**X**_ . We also denote ( _**W**_ _ℓ_ ) 1 _≤ℓ≤L_ where _**W**_ _ℓ_ _∈_ R _[d]_ _ℓ_ [out] _[×][d]_ [in] _ℓ_,
+
+the sequence of weight matrices of _M_ which act on the activations
+( _**X**_ _ℓ_ ) 1 _≤ℓ≤L_ respectively along the forward pass. In the following,
+we always consider the case where _n_ _≥_ max _ℓ_ _[, d]_ _ℓ_ [in] [)][,] [as] [in]
+1 _≤ℓ≤L_ [(] _[d]_ [out]
+
+practice we use 128 sentences of 2048 tokens, giving _n_ _≃_ 200 _k_
+while in general _d_ _≃_ 10 _k_ . We also denote for _b_ _>_ 0, _C_ ( _b_ ) the
+constraint set of matrices admitting a certain bit per weight _b_ _>_ 0
+precision, and _Q_ _b_ ( _·_ ) any quantization operator, that given an input
+matrix _**Z**_ _∈_ R _[d][×][d]_ _[′]_ produces a matrix of same shape and satisfying
+_Q_ _b_ ( _**Z**_ ) _∈C_ ( _b_ ). Finally, we call two optimization problems equivalent if they have the same solutions.
+
+
+3
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**162**
+
+
+**163**
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+
+**168**
+
+**169**
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+
+**174**
+
+**175**
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+
+**180**
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+
+**186**
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+
+**191**
+
+**192**
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+
+**197**
+
+**198**
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+
+**203**
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+
+**209**
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+
+**214**
+
+**215**
+
+
+
+**On the Update of** _**W**_ [�] **.** To update _**W**_ [�], we rely on already existing solvers addressing equation 1.
+We show in the next Proposition that the optimization problem defined in equation 3 can be equivalently reformulated as a standard layer-wise quantization problem as defined in equation 1.
+
+**Proposition 3.1.** _Let us denote_ _**Y**_ := _Q_ _a_ ( _**X**_ ) _∈C_ ( _a_ ) _∩_ R _[d]_ _[in]_ _[×][n]_ _, and assume_ _**Y**_ _is full rank._ _Then,_
+_by denoting_ _**W**_ [�] [(] _[t]_ [)] := ( _**W**_ _−_ _**U**_ [(] _[t]_ [)] ( _**V**_ [(] _[t]_ [)] ) _[⊤]_ ) _**XY**_ _[⊤]_ ( _**Y Y**_ _[⊤]_ ) _[−]_ [1] _, we have that the optimization problem_
+_defined in equation 3 is equivalent to the following reconstruction problem:_
+
+_**W**_ � _∈C_ ( _b_ min ) _∩_ R _[d][out][×][d][in]_ _[ ∥]_ _**W**_ [�] [(] _[t]_ [)] _**Y**_ _−_ _**W Y**_ [�] _∥_ 2 [2] _[.]_ (5)
+
+
+Therefore, updating _**W**_ [�] according to equation 3, is equivalent to solving equation 5, which can be
+approximated by using any solvers designed for equation 1 such as (Frantar et al., 2022; Lin et al.,
+2024; Egiazarian et al., 2024). In practice, we use the GPTQ algorithm (Frantar et al., 2022) that
+only requires access to the target weight matrix _**W**_ [�] [(] _[t]_ [)] and the covariance matrix _**Y Y**_ _[⊤]_ . Algorithm 2
+presented in Appendix B summarizes this step.
+_Remark_ 3.2 _._ It is important to highlight that the choice of GPTQ (Frantar et al., 2022) to solve
+of equation 5 is arbitrary. Any alternative solver capable of efficiently addressing the problem formulated in equation 5 could be employed in its place.
+
+
+**On the Update of** _**U**_ _,_ _**V**_ **.** While solving exactly equations 1, or 5 is still an open question due to
+the non-convexity of the constraints, obtaining the update for _**U**_ _,_ _**V**_, that is solving equation 4, can
+be done in closed form, as shown in the following Proposition.
+
+
+4
+
+
+
+**Low-Rank Correction Problem.** We propose to extend the framework introduced in equation 1
+for layer-wise quantization of weight matrices only, by also accounting for the errors induced by
+the quantization of activations and by adding low-rank weight matrices to correct them. Given the
+original activations _**X**_ _ℓ_ obtained at layer _ℓ_, the associated weight matrix _**W**_ _ℓ_, a bit precision for the
+weights _b_ _ℓ_ _>_ 0, a bit precision for the activations _a_ _ℓ_ _>_ 0, a quantization operator _Q_ _a_ _ℓ_ ( _·_ ) acting on
+the activations at inference time, and a rank 1 _≤_ _k_ _ℓ_ _≤_ min( _d_ [in] _ℓ_ _[, d]_ [out] _ℓ_ [)][,] [we] [propose] [to] [consider] [the]
+
+following reconstruction problem:
+
+
+
+min
+_**W**_ � _ℓ_ _∈C_ ( _b_ _ℓ_ ) _∩_ R _[d]_ _ℓ_ [out]
+
+
+
+
+[out] _ℓ_ _[×][d]_ _ℓ_ [in]
+
+
+
+_L_ qlr ( _**W**_ [�] _ℓ_ _,_ _**U**_ _ℓ_ _,_ _**V**_ _ℓ_ ) := _∥_ _**W**_ _ℓ_ _**X**_ _ℓ_ _−_ _**W**_ [�] _ℓ_ _Q_ _a_ _ℓ_ ( _**X**_ _ℓ_ ) _−_ _**U**_ _ℓ_ _**V**_ _ℓ_ _[⊤]_
+
+
+
+_ℓ_ _[⊤]_ _**[X]**_ _[ℓ]_ _[∥]_ 2 [2]
+
+
+
+2 _[.]_ (2)
+
+
+
+_ℓ_ _,_
+
+
+
+
+[out] _ℓ_ _[×][kℓ]_ _,_ _**V**_ _ℓ_ _∈_ R _[d]_ _ℓ_ [in]
+
+
+
+_**U**_ _ℓ_ _∈_ R _[d]_ _ℓ_ [out]
+
+
+
+_ℓ_ _[×][kℓ]_
+
+
+
+Our goal here is to jointly optimize for both a quantized weight matrix _**W**_ [�] _ℓ_ acting on the quantized
+activations and full precision low-rank weight matrices _**U**_ _ℓ_, _**V**_ _ℓ_ acting on the unquantized activations
+in order to reconstruct the original output of the weight matrix _**W**_ _ℓ_ .
+
+
+**Comparison** **between** _L_ **qlr** **and** _L_ **q** **.** While similar in nature with the optimization problem introduced in equation 1, the reconstruction problem defined in equation 2 presents two major differences: (i) we propose to account for the quantization errors of activations by considering the
+quantized activation _Q_ _a_ _ℓ_ ( _**X**_ _ℓ_ ) as input to the quantized weight _**W**_ [�] _ℓ_, rather than the original activation _**X**_ _ℓ_ . (ii) Additionally, we propose to correct the quantization errors of activations using a
+low-rank correction matrix _**U**_ _ℓ_ _**V**_ _ℓ_ _[⊤]_ in full precision and applied on the _unquantized_ activations _**X**_ _ℓ_ .
+
+Figure 1 illustrates the computational scheme proposed in this work.
+
+
+3.2 LRC A LGORITHM
+
+
+Let us now present the proposed algorithm to solve equation 2. In the following we drop the dependency on _ℓ_ of our notations for better readability. Starting from initial low-rank weight matrices _**U**_ [(0)], _**V**_ [(0)], we propose to alternatively optimize for _**W**_ [�] and ( _**U**_ _,_ _**V**_ ) according to _L_ qlr . For
+_t_ = 1 _, . . ., T_, we propose to perform the following updates:
+
+_**W**_ � [(] _[t]_ [)] := _**W**_ � _∈C_ arg min ( _b_ ) _∩_ R _[d]_ [out] _[×][d]_ [in] _[ ∥]_ _**[W X]**_ _[−]_ _**W**_ [�] _Q_ _a_ ( _**X**_ ) _−_ _**U**_ [(] _[t][−]_ [1)] ( _**V**_ [(] _[t][−]_ [1)] ) _[⊤]_ _**X**_ _∥_ 2 [2] (3)
+
+
+
+_**U**_ [(] _[t]_ [)] _,_ _**V**_ [(] _[t]_ [)] := arg min
+_**U**_ _∈_ R _[d]_ [out] _[×][k]_ _,_ _**V**_ _∈_ R _[d]_ [in] _[×][k]_
+
+
+
+_∥_ _**W X**_ _−_ _**W**_ [�] [(] _[t]_ [)] _Q_ _a_ ( _**X**_ ) _−_ _**UV**_ _[⊤]_ _**X**_ _∥_ 2 [2] _[.]_ (4)
+
+
+**216**
+
+**217**
+
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+**222**
+
+**223**
+
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+**228**
+
+**229**
+
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+**234**
+
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+**240**
+
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+**245**
+
+**246**
+
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+**251**
+
+**252**
+
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+**257**
+
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+**263**
+
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+**268**
+
+**269**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Proposition 3.3.** _Assume that_ _**X**_ _is full rank and let us denote_ _**Y**_ := _Q_ _a_ ( _**X**_ ) _._ _Then the optimization_
+_problem defined in equation 4 is equivalent to the following optimization problem:_
+
+
+
+_where_ _O_ _is_ _the_ _set_ _of_ _matrices_ _with_ _orthnormal_ _columns,_ _and_ **Σ** _init_ := _**W X**_ [ _I_ _n_ _−_
+_**Y**_ _[⊤]_ ( _**Y Y**_ _[⊤]_ ) _[−]_ [1] _**Y**_ ] _**X**_ _[⊤]_ _**W**_ _[⊤]_ _._ _In_ _addition,_ _a_ _solution_ _can_ _be_ _obtained_ _by_ _defining_ _**U**_ _as_ _the_ _k_ _unit_
+_eigenvectors of_ **Σ** _init_ _corresponding to the k largest eigenvalues, and_ _**V**_ _and_ _**W**_ [�] _as in equation 8._
+
+
+Therefore we can initialize _**U**_ [(0)] and _**V**_ [(0)] according to equation 7 in closed form. We present the
+initialization step in Algorithm 4 of Appendix B. It is worth noting that the solution _**W**_ [�] obtained
+in equation 8 can be used to measure an oracle performance of our alternating minimization scheme,
+i.e. the effect of correcting for activation quantization, assuming a perfect weight quantizer.
+
+_Remark_ 3.5 _._ Observe that the update on _**W**_ [�] obtained in equation 5 aims at quantizing _**W**_ [�] [(] _[t]_ [)], which
+can be seen as the optimal unconstrained weight matrix when the low-rank correction matrices are
+fixed and set to _**U**_ [(] _[t]_ [)] _,_ _**V**_ [(] _[t]_ [)] .
+
+
+**Numerical** **Stability.** Let us now discuss the assumptions made in our previous results. In the
+proposed updates, we either need _**XX**_ _[⊤]_, or _**Y Y**_ _[⊤]_ to be full rank. To avoid the case where these
+matrices are singular, we add a regularization term to these matrices, and consider instead:
+
+
+**Σ** _x_ := _**XX**_ _[⊤]_ + _ϵ_ _x_ I _d_ in _,_ and **Σ** _y_ := _**Y Y**_ _[⊤]_ + _ϵ_ _y_ I _d_ in _,_
+
+
+where I _d_ denotes the identity matrix of size _d_ . In practice we set _ϵ_ _x_ := 1 _ed−_ [in] 2 [Tr][(] _**[XX]**_ _[⊤]_ [)][,] [and]
+similarly, _ϵ_ _y_ := [1] _[e]_ _d_ _[−]_ [in] [2] [Tr][(] _**[Y Y]**_ _[⊤]_ [)][.]
+
+
+5
+
+
+
+max **2** _[−]_ **[Σ]** [(] **3** _[t]_ [)] [)] _**[U]**_ [)]
+_**U**_ _∈_ R _[d][out][×][k]_ _∩O,_ _**V**_ _∈_ R _[d][in][×][k]_ _[ Tr]_ [(] _**[U]**_ _[ ⊤]_ [(] **[Σ]** **[1]** [ +] **[ Σ]** [(] _[t]_ [)]
+
+
+
+(6)
+
+
+
+_s.t._ _**V**_ =
+
+
+
+� _**W**_ _[⊤]_ _−_ ( _**XX**_ _[⊤]_ ) _[−]_ [1] _**XY**_ _[⊤]_ ( _**W**_ [�] [(] _[t]_ [)] ) _[⊤]_ [�]
+
+
+
+_**U**_ _,_
+
+
+
+_where O is the set of matrices with orthnormal columns,_
+
+
+**Σ** **1** := _**W XX**_ _[⊤]_ _**W**_ _[⊤]_ _,_ **Σ** [(] **2** _[t]_ [)] := _**W**_ [�] [(] _[t]_ [)] _**Y X**_ _[⊤]_ ( _**XX**_ _[⊤]_ ) _[−]_ [1] _**XY**_ _[⊤]_ ( _**W**_ [�] [(] _[t]_ [)] ) _[⊤]_ _,_ _and_
+
+**Σ** [(] **3** _[t]_ [)] := _**W**_ [�] [(] _[t]_ [)] _**Y X**_ _[⊤]_ _**W**_ _[⊤]_ + _**W XY**_ _[⊤]_ ( _**W**_ [�] [(] _[t]_ [)] ) _[⊤]_ _._
+
+
+_In addition,_ _a solution can be obtained by defining_ _**U**_ _as the k_ _unit eigenvectors of_ **Σ** [(] _[t]_ [)] := **Σ** **1** +
+**Σ** [(] **2** _[t]_ [)] _[−]_ **[Σ]** [(] **3** _[t]_ [)] _[associated to its][ k][ largest eigenvalues, and]_ _**[ V]**_ _[as in equation 6.]_
+
+
+To compute the updated _**U**_ [(] _[t]_ [)] _,_ _**V**_ [(] _[t]_ [)], we require an access to the original weight matrix _**W**_, the
+current quantized approximation _**W**_ [�] [(] _[t]_ [)], and the covariance and cross-covariance _**XX**_ _[⊤]_ and _**XY**_ _[⊤]_
+respectively. The pseudo-code of this step is detailed in Algorithm 3 in Appendix B.
+
+
+**Initialization.** To initialize our algorithm, that is to instantiate _**U**_ [(0)] and _**V**_ [(0)], we propose to
+consider a relaxed formulation of the original optimization problem defined in equation 2, where we
+remove the constraint on _**W**_ [�] . More formally we consider the following optimization problem:
+
+
+
+min
+_**W**_ � _∈_ R _[d]_ [out] _[×][d]_ [in] _,_
+
+_**U**_ _∈_ R _[d]_ [out] _[×][k]_ _,_ _**V**_ _∈_ R _[d]_ [in] _[×][k]_
+
+
+
+_L_ qlr ( _**W**_ [�] _,_ _**U**_ _,_ _**V**_ ) _._ (7)
+
+
+
+In fact, equation 7 can be solved in closed form as shown in the following Proposition.
+**Proposition 3.4.** _Let us denote_ _**Y**_ := _Q_ _a_ ( _**X**_ ) _and assume that_ _**Y**_ _is full rank._ _Then the optimization_
+_problem defined in equation 7 is equivalent to the following optimization problem:_
+
+
+
+max
+_**W**_ � _∈_ R _[d][out][×][d][in]_ _,_
+
+_**U**_ _∈_ R _[d][out][×][k]_ _∩O,_ _**V**_ _∈_ R _[d][in]_ _[×][k]_
+
+
+
+_Tr_ ( _**U**_ _[⊤]_ **Σ** _init_ _**U**_ )
+
+
+
+(8)
+
+
+
+_s.t._ _**V**_ = _**W**_ _[⊤]_ _**U**_ _and_ _**W**_ [�] =
+
+
+
+� _**W**_ _−_ _**UV**_ _[⊤]_ [�]
+
+
+
+_**XY**_ _[⊤]_ ( _**Y Y**_ _[⊤]_ ) _[−]_ [1] _,_
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**LRC** **Algorithm.** Finally, we present the full algorithm for LRC 1 that aims at approximating
+a solution of equation 2. Note that in practice, we accumulate batches of activations _**X**_ to avoid
+running out of memory, and update **Σ** _x_ _,_ **Σ** _y_ _,_ **Σ** _xy_, as defined in lines 3, 4, 5, in an online fashion
+before initializing _**U**_ _,_ _**V**_ in line 6.
+
+
+**Algorithm 1** LRC( _**W**_ _,_ _**X**_ _, b, a, k_ )
+
+
+1: **Input:** Original weight matrix _**W**_, activation _**X**_, the bit precision for weights _b_, the bit precision
+for activation _a_, the rank _k_, and number of iterations _T_ .
+2: **Output:** Quantized weight matrix _**W**_ [�], low-rank weight matrices _**U**_ _,_ _**V**_
+3: **Σ** _x_ _←_ _**XX**_ _[⊤]_ + _ϵ_ _x_ I _d_ in
+4: _**Y**_ _←_ _Q_ _a_ ( _**X**_ ), **Σ** _y_ _←_ _**Y Y**_ _[⊤]_ + _ϵ_ _y_ I _d_ in
+5: **Σ** _xy_ _←_ _**XY**_ _[⊤]_
+
+6: _**U**_ _,_ _**V**_ _←_ Init-LR( _**W**_ _,_ **Σ** _x_ _,_ **Σ** _y_ _,_ **Σ** _xy_ _, k_ ), using Alg. 4
+7: **for** � _t_ = 1 _, ..., T_ **do**
+8: _**W**_ _←_ Update-Quant( _**W**_ _,_ _**U**_ _,_ _**V**_ _,_ **Σ** _y_ _,_ **Σ** _xy_ _, b_ ), using Alg. 2
+
+9: _**U**_ _,_ _**V**_ _←_ Update-LR( _**W**_ _,_ _**W**_ [�] _,_ **Σ** _x_ _,_ **Σ** _xy_ _, k_ ), using Alg. 3
+10: **end for**
+11: **return** _**W**_ [�] _,_ _**U**_ _,_ _**V**_
+
+
+**Application of LRC on LLMs.** LRC consists of two stages: (1) the model is first pre-processed
+according to the QuaRot procedure (Ashkboos et al., 2024), where Hadamard rotation matrices are
+fused with the weights to reduce the incoherence of both weights and activations, while maintaining
+the outputs of the original model. (2) Then, the model is quantized using the LRC algorithm 1, where
+both weights and activations are quantized, and optimized low-rank matrices in FP16 precision are
+added to the forward pass of each weight matrix.
+
+
+To compute the Hessians ( **Σ** _xy_ _,_ **Σ** _x_ _,_ **Σ** _y_ ) we follow Frantar et al. (2022) in using calibration dataset
+taken from Wikitext-2: 128 randomly selected sequences of length 2048. We found that computation of these matrices required 64-bit precision for numerical accuracy. By default, our subroutine
+for quantization follows GPTQ (Frantar et al., 2022), (we study other subroutines in the following
+section). LRC works sequentially through the weight matrices of the model, computing activations
+for each weight matrix, obtaining the covariance and cross-covariances matrices needed to apply
+Algorithms 1 and solving the optimization problem 2 for each before moving to the next layer.
+
+
+4 E XPERIMENTS
+
+
+This section aims to achieve two primary objectives: (i) to demonstrate that LRC reduces the accuracy gap with the original models by more than 50% while utilizing low-rank matrices with only
+10% of the original size, and surpasses all existing methods under W4A4 settings; and (ii) to show
+that when ranks corresponding to 30% of the original weight matrix are used in LRC, the accuracy
+gap is fully eliminated. Furthermore, we establish that when activations remain unquantized and
+only weights are quantized, the inclusion of low-rank correction terms becomes unnecessary.
+
+
+In all our experiments, we build on top of the QuaRot (Ashkboos et al., 2024) codebase, extending
+the method to include our approach. All our experiments focus on 4-bit quantization. We experiment
+with quantization of Phi-3 (mini-4k-instruct), LLama-2 (7 and 13 B), Llama-3 (8B) and Mixtral
+(8x7B). All results in the table are simulated using Pytorch.
+
+
+4.1 B ENCHMARK
+
+
+We first present our main results. Our ambition is to close the gap between our main benchmark,
+QuaRot, and the original FP16 model by adding ranks equivalent to 10% of the original weight
+matrix size. To show the effect of the LRC algorithm relative to previous approaches (Zhang et al.,
+2024; Ou et al., 2024) we also consider a baseline of the QuaRot approach with SVD applied to the
+weight-matrix error (we denote this approach as SVD in tables 1, 2 and 3).
+
+
+6
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+We apply our LRC approach with a single iteration (denoted LRC (1)) and 5 iterations (LRC (5)).
+The runtime of our approach is comparable to the QuaRot method, though we require additional
+memory to store the statisitcs of the activations. Quantizing the Mixtral model on 4xA100 GPUs
+required 7 hours to complete 1 iteration, or 9 hours to complete 5. In general we see only modest
+accuracy improvements when running LRC for more iterations.
+
+
+Table 1 shows the wikitext-2 perplexity (PPL) and lm-eval (Gao et al., 2024) results for each method,
+on each model. The tasks we considered are PIQA (PQ), HellaSwag (HS), Arc-Easy (A-e), Arcchallenge (A-c), Winogrande (WG) and Lambada (LA ). We also show the average accuracy across
+tasks (Avg). We see that for the Phi-3 model, LRC (69.7%) recovers a substantial portion of the
+FP16 accuracy (72%) relative to QuaRot (64.8%). The simpler SVD approach does _not_ close the
+accuracy gap. For the larger models Llama-2 (7 and 13 B), Llama-3 (8B) and Mixtral, we also see
+significant improvements.
+
+
+To improve the accuracy of quantization, multiple approaches have considered use of groupsizing,
+where weight and activation matrices are divided into groups of size e.g. 128, and each group is
+scaled separately. This adds to the overall bitwidth, but improves accuracy. LRC can also be applied
+with groupsizing: we repeated the experiment in Table 1 in Table 2, this time applying a groups size
+of 128 (for activations only) to each method. Again, we see that LRC achieves multiple percentagepoint improvements relative to QuaRot that are not possible with simple SVD.
+
+
+**Weights** **only.** To examine the effects of loss due to activation quantization, we re-ran the experiements presented above without quantizing the activations. We used the same set up as above,
+but we do no apply any quantizer operator in the forward pass (i.e. _Q_ _a_ is set to be the identity map),
+such that no activation quantization is performed. Table 3 shows the performances. We see that all
+methods are able to recover (almost) perfectly the accuracy of the original models in the W4 regime.
+This experiment indicates that when only the weights are quantized, there is minimal error to correct
+for SoTA approaches, and as a result, low-rank terms do not provide any additional improvement.
+
+
+4.2 A BLATION S TUDIES
+
+
+Phi-3 Mixtral
+
+
+Figure 2: We show the effect of the rank, chosen as a percentage of the original weight matrices,
+on the performances of Phi-3 and Mixtral for lm-eval tasks when quantized at W4A4. We also
+show the effect of groupsizing activations. As baselines (dashed lines), we plot the performances of
+QuaRot with and without groupsizing, as well as the performance of the original models.
+
+
+We perform two ablations to study the performances of LRC in different settings. We investigate the
+effect of the rank _k_ and the choice of the quantizer used in line 5 of Algorithm 2.
+
+
+**On the effect of Rank.** In Figure 2, we show how the choice of the rank affects our proposed algorithm LRC 1 at W4A4. We compare the average accuracy obtained across all the tasks previously
+described when varying the rank, chosen as a percentage of the size of weight matrices. Note that
+this choice of rank is adaptive to the weight matrix, and ensures that the total overhead in memory
+
+
+7
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+is at most this percentage. We fix the LLM to be either Phi-3 or Mixtral and we compare the performances obtained with the QuaRot baseline where no low-rank additional matrices are added. First
+we observe that even with ranks equal to 10% of the original matrix size, LRC outperforms QuaRot:
+we also see that if we allow ranks equal to 30% of the weight-size, LRC enables close-to-lossless
+performance. These results hold irrespective of the use of groupsizing.
+
+
+
+We have studied low-rank corrections for LLM quantization. Our main innovation is to connect the
+low-rank matrix to the original, pre-quantized activations, whilst processing the quantized activations with a quantized weight matrix. Our method, LRC, solves jointly for the quantization of the
+original weights and low rank structure to correct for errors induced by the quantization of activations. We have shown that a straight-forward approach to constructing the ranks, using SVD is not
+effective. Our method has the added complexity of computing activation statistics **Σ**, but this allows us to significantly close the accuracy gap at W4A4 by incorporating low-rank weight matrices
+with ranks set to 10% of the original matrix sizes. To close the gap completely, we showed that
+we needed ranks equal to 30% of the model size. Finally, we showed that LRC is composable with
+other quantization techniques, including groupsizing.
+
+
+**Limitations.** In this work we have not studied the computational costs of adding low-rank computations to the forward pass. Some works have speculated that that the low-rank computation may
+be computable in parallel with the low-bitwidth computation: we leave such an implementation and
+a thorough study to future work.
+
+
+We found that running our LRC procedure for multiple iterations did not comprehensively improve
+the performance. We found that a single iteration was often sufficient, and anecdotally we found that
+convergence was dependent on the damping factors used in Cholesky computations. We speculate
+that larger calibration set may improve the condition of the Hessians.
+
+
+Finally, our work highlights that for W4A4, there is significant information lost in quantizing activations. We have followed previous works in using a scale-then-round scheme, with hyper-parameter
+search for the best scale. The need to perform activation quantization on-the-fly means that fast
+(simple!) schemes are needed. this appears to be a productive direction for future improvements.
+
+
+8
+
+
+
+Figure 3: We show the effect of applying LRC with two quantization schemes,
+namely GPTQ and RTN, on the performances of Phi-3 on lm-eval tasks at W4A4.
+
+
+5 C ONCLUSION & L IMITATIONS
+
+
+
+**On** **the** **effect** **of** **Quantizer.** In Figure 3 we show
+how the effect of applying LRC using different quantizer in the update of _**W**_ [�] at W4A4 on Phi-3 . In Algorithm 2, we only require to have access to a solver
+of the layer-wise quantization problem. By default,
+we use GPTQ Frantar et al. (2022) in our main experiments, but here we aim at investigating the effect of
+additional low-rank matrices when using other quantizers, such as simple round-to-neatest (RTN) strategies to quantize weights. We observe that, LRC is always able to improve on its baseline version where no
+additional low-rank matrices are added, and this gap is
+even more pronounced when using simpler quantization strategies like RTN.
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Method Model PPL PQ HS A-e A-c WG LA Avg.
+
+
+
+Table 1: Accuracy on LLM-EVAL with weight and activation quantization (W4A4) and no groupscaling. LRC and SVD methods use low-rank matrices with 10% of the orignal matrix ranks. We
+have highlighted in bold the best performances among the quantized models.
+
+
+9
+
+
+
+FP16 6 _._ 01 0 _._ 808 0 _._ 775 0 _._ 786 0 _._ 566 0 _._ 733 0 _._ 653 0 _._ 72
+
+
+QuaRot 7 _._ 81 0 _._ 77 0 _._ 695 0 _._ 74 0 _._ 479 0 _._ 635 0 _._ 568 0 _._ 648
+SVD Phi-3 7 _._ 72 0 _._ 751 0 _._ 701 0 _._ 734 0 _._ 501 0 _._ 622 0 _._ 573 0 _._ 647
+
+LRC (1) 7 _._ 26 **0** _**.**_ **786** 0 _._ 731 0 _._ 796 **0** _**.**_ **545** **0** _**.**_ **68** **0** _**.**_ **642** **0** _**.**_ **697**
+LRC (5) **7** _**.**_ **2** 0 _._ 77 **0** _**.**_ **734** **0** _**.**_ **799** **0** _**.**_ **545** 0 _._ 668 0 _._ 639 0 _._ 693
+
+
+
+FP16
+
+
+
+Phi-3
+
+
+
+FP16 6 _._ 13 0 _._ 807 0 _._ 792 0 _._ 778 0 _._ 533 0 _._ 726 0 _._ 76 0 _._ 733
+
+
+QuaRot 7 _._ 78 0 _._ 765 0 _._ 74 0 _._ 721 0 _._ 441 0 _._ 663 0 _._ 704 0 _._ 672
+SVD Llama-3 (8B) **7** _**.**_ **73** 0 _._ 769 **0** _**.**_ **746** 0 _._ 697 0 _._ 46 0 _._ 68 0 _._ 699 0 _._ 675
+LRC (1) 8 _._ 05 **0** _**.**_ **773** 0 _._ 736 0 _._ 749 0 _._ 476 **0** _**.**_ **707** 0 _._ 731 0 _._ 695
+LRC (5) 7 _._ 94 0 _._ 764 0 _._ 742 **0** _**.**_ **758** **0** _**.**_ **483** 0 _._ 705 **0** _**.**_ **739** **0** _**.**_ **698**
+
+
+
+FP16
+
+
+
+Llama-3 (8B)
+
+
+
+FP16 3 _._ 84 0 _._ 837 0 _._ 84 0 _._ 834 0 _._ 596 0 _._ 766 0 _._ 784 0 _._ 776
+
+
+QuaRot 4 _._ 55 0 _._ 813 **0** _**.**_ **814** 0 _._ 794 **0** _**.**_ **569** 0 _._ 726 0 _._ 746 0 _._ 744
+
+Mixtral
+
+SVD 4 _._ 51 **0** _**.**_ **817** **0** _**.**_ **814** 0 _._ 802 0 _._ 559 0 _._ 726 0 _._ 761 0 _._ 746
+
+LRC (1) 4 _._ 42 0 _._ 81 0 _._ 801 0 _._ 811 0 _._ 561 0 _._ 724 **0** _**.**_ **818** **0** _**.**_ **754**
+LRC (5) **4** _**.**_ **41** 0 _._ 801 0 _._ 8 **0** _**.**_ **813** 0 _._ 555 **0** _**.**_ **736** 0 _._ 814 0 _._ 753
+
+
+
+FP16
+
+
+
+Mixtral
+
+
+
+FP16 5.47 0.791 0.76 0.745 0.462 0.691 0.739 0.698
+
+QuaRot 6.13 0.77 0.728 0.703 0.417 0.663 0.712 0.665
+SVD Llama 2 (7B) 6.12 0.77 0.729 0.711 0.436 0.665 0.717 0.671
+LRC (1) 5.77 **0** _**.**_ **776** 0.731 0.726 0.424 **0** _**.**_ **676** 0.747 0.68
+LRC (5) **5** _**.**_ **75** 0 _._ 774 **0** _**.**_ **733** **0** _**.**_ **727** **0** _**.**_ **439** 0 _._ 669 **0** _**.**_ **748** **0** _**.**_ **682**
+
+
+
+FP16
+
+
+
+Llama 2 (7B)
+
+
+
+FP16 4.88 0.805 0.794 0.774 0.491 0.721 0.767 0.725
+
+QuaRot 5.34 0.784 0.767 0.755 0.481 0.709 0.747 0.707
+SVD Llama 2 (13B) 5.31 0.792 0.772 0.755 **0** _**.**_ **486** 0.699 0.747 0.709
+LRC (1) 5.09 **0** _**.**_ **788** 0.77 0.764 0.482 0.702 **0** _**.**_ **781** 0.715
+LRC (5) **5** _**.**_ **08** 0 _._ 786 **0** _**.**_ **774** **0** _**.**_ **769** 0 _._ 478 **0** _**.**_ **706** **0** _**.**_ **781** **0** _**.**_ **716**
+
+
+
+FP16
+
+
+
+Llama 2 (13B)
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Method Model PPL PQ HS A-e A-c WG LA Avg.
+
+
+
+Table 3: Accuracy on LLM-EVAL with weight only quantization. We have highlighted in bold the
+best performances among the quantized models. The size is given in GB.
+
+
+10
+
+
+
+FP16 6 _._ 01 0 _._ 808 0 _._ 775 0 _._ 786 0 _._ 566 0 _._ 733 0 _._ 653 0 _._ 72
+
+
+QuaRot 7 _._ 65 0 _._ 778 0 _._ 7 0 _._ 768 0 _._ 511 0 _._ 665 0 _._ 548 0 _._ 661
+SVD Phi-3 7 _._ 54 0 _._ 77 0 _._ 696 0 _._ 751 0 _._ 52 0 _._ 666 0 _._ 555 0 _._ 659
+
+LRC (1) 7 _._ 28 **0** _**.**_ **786** 0 _._ 722 **0** _**.**_ **815** **0** _**.**_ **567** 0 _._ 693 0 _._ 644 **0** _**.**_ **704**
+LRC (5) **7** _**.**_ **25** 0 _._ 776 **0** _**.**_ **728** 0 _._ 797 0 _._ 539 **0** _**.**_ **706** **0** _**.**_ **65** 0 _._ 699
+
+
+
+FP16
+
+
+
+Phi-3
+
+
+
+FP16 6 _._ 13 0 _._ 807 0 _._ 792 0 _._ 778 0 _._ 533 0 _._ 726 0 _._ 76 0 _._ 733
+
+
+QuaRot 7 _._ 42 0 _._ 782 0 _._ 747 0 _._ 75 0 _._ 469 0 _._ 712 0 _._ 731 0 _._ 699
+SVD Llama-3 (8B) 7 _._ 36 0 _._ 779 0 _._ 759 0 _._ 762 0 _._ 479 0 _._ 72 0 _._ 717 0 _._ 703
+LRC (1) 7 _._ 03 0 _._ 78 **0** _**.**_ **762** **0** _**.**_ **77** **0** _**.**_ **505** 0 _._ 715 0 _._ 764 0 _._ 716
+LRC (5) **7** _**.**_ **02** **0** _**.**_ **783** 0 _._ 761 0 _._ 766 0 _._ 494 **0** _**.**_ **735** **0** _**.**_ **765** **0** _**.**_ **717**
+
+
+
+FP16
+
+
+
+Llama-3 (8B)
+
+
+
+FP16 3 _._ 84 0 _._ 837 0 _._ 84 0 _._ 834 0 _._ 596 0 _._ 766 0 _._ 784 0 _._ 776
+
+
+QuaRot 4 _._ 44 **0** _**.**_ **822** 0 _._ 816 0 _._ 809 **0** _**.**_ **578** 0 _._ 736 0 _._ 763 0 _._ 754
+SVD Mixtral 4 _._ 41 0 _._ 821 **0** _**.**_ **821** 0 _._ 818 0 _._ 574 **0** _**.**_ **747** 0 _._ 765 0 _._ 758
+
+LRC (1) 4 _._ 26 0 _._ 816 0 _._ 811 0 _._ 815 0 _._ 567 0 _._ 729 **0** _**.**_ **821** 0 _._ 76
+LRC (5) **4** _**.**_ **25** 0 _._ 817 0 _._ 812 **0** _**.**_ **817** 0 _._ 572 0 _._ 738 0 _._ 815 **0** _**.**_ **762**
+
+
+
+FP16
+
+
+
+Mixtral
+
+
+
+FP16 5.47 0.791 0.76 0.745 0.462 0.691 0.739 0.698
+
+QuaRot 6.12 0.763 0.725 0.701 0.41 0.669 0.715 0.664
+SVD Llama 2 (7B) 6.11 0.778 0.725 0.694 0.416 0.657 0.718 0.665
+LRC (1) 5.69 0.779 **0** _**.**_ **734** **0** _**.**_ **736** **0** _**.**_ **444** 0.672 0.748 **0** _**.**_ **685**
+LRC (5) **5** _**.**_ **68** **0** _**.**_ **78** **0** _**.**_ **734** 0.727 0.434 **0** _**.**_ **677** **0** _**.**_ **747** 0.683
+
+
+
+FP16
+
+
+
+Llama 2 (7B)
+
+
+
+FP16 4.88 0.805 0.794 0.774 0.491 0.721 0.767 0.725
+
+QuaRot 5.35 0.782 0.762 0.758 0.472 0.702 0.75 0.705
+SVD Llama 2 (13B) 5.34 0.783 0.768 0.748 0.476 0.699 0.753 0.705
+LRC (1) 5.05 0.789 **0** _**.**_ **777** **0** _**.**_ **763** **0** _**.**_ **491** **0** _**.**_ **717** **0** _**.**_ **783** **0** _**.**_ **72**
+LRC (5) **5** _**.**_ **04** **0** _**.**_ **798** 0 _._ 776 0 _._ 762 **0** _**.**_ **491** 0 _._ 7 0 _._ 78 0 _._ 718
+
+
+
+FP16
+
+
+
+Llama 2 (13B)
+
+
+
+Table 2: Accuracy on LLM-EVAL with weight and activation quantization (W4A4). For each
+method we use a groupsize of 128 for activations. We have highlighted in bold the best performances among the quantized models.
+
+
+Method Model Size PPL PQ HS A-e A-c WG LA Avg.
+
+
+
+FP16 6.75 6 _._ 01 0 _._ 808 0 _._ 775 0 _._ 786 0 _._ 566 0 _._ 733 0 _._ 653 0 _._ 72
+
+QuaRot 1.69 6 _._ 3 0 _._ 804 0 _._ 756 **0** _**.**_ **781** 0 _._ 561 0 _._ 719 0 _._ 642 0 _._ 711
+
+Phi-3
+
+SVD 2.59 6 _._ 24 **0** _**.**_ **808** 0 _._ 759 0 _._ 779 **0** _**.**_ **567** **0** _**.**_ **727** **0** _**.**_ **646** **0** _**.**_ **714**
+
+LRC 2.59 **6** _**.**_ **21** 0 _._ 805 **0** _**.**_ **76** 0 _._ 772 0 _._ 558 0 _._ 723 0 _._ 641 0 _._ 71
+
+
+
+FP16
+
+
+
+Phi-3
+
+
+
+FP16 13 6 _._ 13 0 _._ 807 0 _._ 792 0 _._ 778 0 _._ 533 0 _._ 726 0 _._ 76 0 _._ 733
+
+QuaRot 3.25 6 _._ 55 **0** _**.**_ **805** 0 _._ 779 **0** _**.**_ **774** **0** _**.**_ **519** **0** _**.**_ **742** 0 _._ 74 **0** _**.**_ **727**
+
+Llama-3 (8B)
+
+SVD 4.95 6 _._ 49 0 _._ 799 **0** _**.**_ **783** 0 _._ 765 0 _._ 508 0 _._ 738 **0** _**.**_ **749** 0 _._ 724
+
+LRC 4.95 **6** _**.**_ **47** 0 _._ 8 0 _._ 78 0 _._ 761 0 _._ 51 0 _._ 731 0 _._ 747 0 _._ 722
+
+
+
+FP16
+
+
+
+Llama-3 (8B)
+
+
+
+FP16 86.5 3 _._ 84 0 _._ 837 0 _._ 84 0 _._ 834 0 _._ 596 0 _._ 766 0 _._ 784 0 _._ 776
+
+QuaRot 21.6 3 _._ 98 0 _._ 836 0 _._ 836 0 _._ 825 **0** _**.**_ **593** 0 _._ 757 0 _._ 781 0 _._ 771
+
+Mixtral
+
+SVD 32.1 3 _._ 96 0 _._ 835 0 _._ 837 0 _._ 832 **0** _**.**_ **593** **0** _**.**_ **766** **0** _**.**_ **787** **0** _**.**_ **775**
+
+LRC 32.1 **3** _**.**_ **95** **0** _**.**_ **84** **0** _**.**_ **839** **0** _**.**_ **825** **0** _**.**_ **593** 0 _._ 754 0 _._ 783 0 _._ 772
+
+
+
+FP16
+
+
+
+Mixtral
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+R EFERENCES
+
+
+Marah Abdin, Sam Ade Jacobs, Ammar Ahmad Awan, Jyoti Aneja, Ahmed Awadallah, Hany
+
+Awadalla, Nguyen Bach, Amit Bahree, Arash Bakhtiari, Harkirat Behl, et al. Phi-3 technical report: A highly capable language model locally on your phone. _arXiv preprint arXiv:2404.14219_,
+2024.
+
+
+Saleh Ashkboos, Ilia Markov, Elias Frantar, Tingxuan Zhong, Xincheng Wang, Jie Ren, Torsten
+
+Hoefler, and Dan Alistarh. Towards end-to-end 4-bit inference on generative large language models. _arXiv preprint arXiv:2310.09259_, 2023.
+
+
+Saleh Ashkboos, Amirkeivan Mohtashami, Maximilian L Croci, Bo Li, Martin Jaggi, Dan Alistarh,
+
+Torsten Hoefler, and James Hensman. Quarot: Outlier-free 4-bit inference in rotated llms. _arXiv_
+_preprint arXiv:2404.00456_, 2024.
+
+
+Jerry Chee, Yaohui Cai, Volodymyr Kuleshov, and Christopher M De Sa. Quip: 2-bit quantization
+
+of large language models with guarantees. _Advances in Neural Information Processing Systems_,
+36, 2024.
+
+
+Tim Dettmers, Mike Lewis, Younes Belkada, and Luke Zettlemoyer. Gpt3. int8 (): 8-bit matrix
+
+multiplication for transformers at scale. _Advances in Neural Information Processing Systems_, 35:
+30318–30332, 2022.
+
+
+Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and Luke Zettlemoyer. Qlora: efficient finetuning
+
+of quantized llms (2023). _arXiv preprint arXiv:2305.14314_, 52:3982–3992, 2023a.
+
+
+Tim Dettmers, Ruslan Svirschevski, Vage Egiazarian, Denis Kuznedelev, Elias Frantar, Saleh Ashk
+boos, Alexander Borzunov, Torsten Hoefler, and Dan Alistarh. Spqr: A sparse-quantized representation for near-lossless llm weight compression. _arXiv preprint arXiv:2306.03078_, 2023b.
+
+
+Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad Al-Dahle, Aiesha
+
+Letman, Akhil Mathur, Alan Schelten, Amy Yang, Angela Fan, et al. The llama 3 herd of models.
+_arXiv preprint arXiv:2407.21783_, 2024.
+
+
+Vage Egiazarian, Andrei Panferov, Denis Kuznedelev, Elias Frantar, Artem Babenko, and Dan Al
+istarh. Extreme compression of large language models via additive quantization. _arXiv preprint_
+_arXiv:2401.06118_, 2024.
+
+
+Elias Frantar and Dan Alistarh. Optimal brain compression: A framework for accurate post-training
+
+quantization and pruning. _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, 35:4475–4488,
+2022.
+
+
+Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. Gptq: Accurate post-training
+
+quantization for generative pre-trained transformers. _arXiv preprint arXiv:2210.17323_, 2022.
+
+
+Leo Gao, Jonathan Tow, Baber Abbasi, Stella Biderman, Sid Black, Anthony DiPofi, Charles Fos
+ter, Laurence Golding, Jeffrey Hsu, Alain Le Noac’h, Haonan Li, Kyle McDonell, Niklas Muennighoff, Chris Ociepa, Jason Phang, Laria Reynolds, Hailey Schoelkopf, Aviya Skowron, Lintang Sutawika, Eric Tang, Anish Thite, Ben Wang, Kevin Wang, and Andy Zou. A framework
+for few-shot language model evaluation, 07 2024. [URL https://zenodo.org/records/](https://zenodo.org/records/12608602)
+[12608602.](https://zenodo.org/records/12608602)
+
+
+Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+
+and Weizhu Chen. Lora: Low-rank adaptation of large language models. _arXiv_ _preprint_
+_arXiv:2106.09685_, 2021.
+
+
+Benoit Jacob, Skirmantas Kligys, Bo Chen, Menglong Zhu, Matthew Tang, Andrew Howard,
+
+Hartwig Adam, and Dmitry Kalenichenko. Quantization and training of neural networks for
+efficient integer-arithmetic-only inference. In _Proceedings of the IEEE conference on computer_
+_vision and pattern recognition_, pp. 2704–2713, 2018.
+
+
+Albert Q Jiang, Alexandre Sablayrolles, Antoine Roux, Arthur Mensch, Blanche Savary, Chris Bam
+ford, Devendra Singh Chaplot, Diego de las Casas, Emma Bou Hanna, Florian Bressand, et al.
+Mixtral of experts. _arXiv preprint arXiv:2401.04088_, 2024.
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Hao Kang, Qingru Zhang, Souvik Kundu, Geonhwa Jeong, Zaoxing Liu, Tushar Krishna, and Tuo
+
+Zhao. Gear: An efficient kv cache compression recipefor near-lossless generative inference of
+llm. _arXiv preprint arXiv:2403.05527_, 2024.
+
+
+Yann LeCun, John Denker, and Sara Solla. Optimal brain damage. _Advances in neural information_
+
+_processing systems_, 2, 1989.
+
+
+Ji Lin, Jiaming Tang, Haotian Tang, Shang Yang, Wei-Ming Chen, Wei-Chen Wang, Guangxuan
+
+Xiao, Xingyu Dang, Chuang Gan, and Song Han. Awq: Activation-aware weight quantization for
+on-device llm compression and acceleration. _Proceedings of Machine Learning and Systems_, 6:
+87–100, 2024.
+
+
+Zechun Liu, Changsheng Zhao, Igor Fedorov, Bilge Soran, Dhruv Choudhary, Raghuraman Krish
+namoorthi, Vikas Chandra, Yuandong Tian, and Tijmen Blankevoort. Spinquant–llm quantization
+with learned rotations. _arXiv preprint arXiv:2405.16406_, 2024.
+
+
+Markus Nagel, Rana Ali Amjad, Mart Van Baalen, Christos Louizos, and Tijmen Blankevoort. Up or
+
+down? adaptive rounding for post-training quantization. In _International Conference on Machine_
+_Learning_, pp. 7197–7206. PMLR, 2020.
+
+
+Lin Ou, Jinpeng Xia, Yuewei Zhang, Chuzhan Hao, and Hao Henry Wang. Adaptive quantization
+
+error reconstruction for llms with mixed precision. In _First Conference on Language Modeling_,
+2024.
+
+
+Rajarshi Saha, Naomi Sagan, Varun Srivastava, Andrea J Goldsmith, and Mert Pilanci. Compress
+ing large language models using low rank and low precision decomposition. _arXiv_ _preprint_
+_arXiv:2405.18886_, 2024.
+
+
+Wenqi Shao, Mengzhao Chen, Zhaoyang Zhang, Peng Xu, Lirui Zhao, Zhiqian Li, Kaipeng Zhang,
+
+Peng Gao, Yu Qiao, and Ping Luo. Omniquant: Omnidirectionally calibrated quantization for
+large language models. _arXiv preprint arXiv:2308.13137_, 2023.
+
+
+Albert Tseng, Jerry Chee, Qingyao Sun, Volodymyr Kuleshov, and Christopher De Sa. Quip#:
+
+Even better llm quantization with hadamard incoherence and lattice codebooks. _arXiv_ _preprint_
+_arXiv:2402.04396_, 2024.
+
+
+Mart van Baalen, Andrey Kuzmin, Markus Nagel, Peter Couperus, Cedric Bastoul, Eric Mahurin,
+
+Tijmen Blankevoort, and Paul Whatmough. Gptvq: The blessing of dimensionality for llm quantization. _arXiv preprint arXiv:2402.15319_, 2024.
+
+
+Xiuying Wei, Yunchen Zhang, Xiangguo Zhang, Ruihao Gong, Shanghang Zhang, Qi Zhang, Feng
+wei Yu, and Xianglong Liu. Outlier suppression: Pushing the limit of low-bit transformer language models. _Advances in Neural Information Processing Systems_, 35:17402–17414, 2022.
+
+
+Xiaoxia Wu, Cheng Li, Reza Yazdani Aminabadi, Zhewei Yao, and Yuxiong He. Understanding int4
+
+quantization for transformer models: Latency speedup, composability, and failure cases. _arXiv_
+_preprint arXiv:2301.12017_, 2023.
+
+
+Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao Wu, Julien Demouth, and Song Han. Smoothquant:
+
+Accurate and efficient post-training quantization for large language models. In _International_
+_Conference on Machine Learning_, pp. 38087–38099. PMLR, 2023.
+
+
+Zhewei Yao, Reza Yazdani Aminabadi, Minjia Zhang, Xiaoxia Wu, Conglong Li, and Yuxiong
+
+He. Zeroquant: Efficient and affordable post-training quantization for large-scale transformers.
+_Advances in Neural Information Processing Systems_, 35:27168–27183, 2022.
+
+
+Cheng Zhang, Jianyi Cheng, George A Constantinides, and Yiren Zhao. Lqer: Low-rank quantiza
+tion error reconstruction for llms. _arXiv preprint arXiv:2402.02446_, 2024.
+
+
+Yilong Zhao, Chien-Yu Lin, Kan Zhu, Zihao Ye, Lequn Chen, Size Zheng, Luis Ceze, Arvind
+
+Krishnamurthy, Tianqi Chen, and Baris Kasikci. Atom: Low-bit quantization for efficient and
+accurate llm serving. _Proceedings of Machine Learning and Systems_, 6:196–209, 2024.
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+A PPENDIX
+
+
+A A DDITIONAL B ACKGROUND
+
+
+**GPTQ** **Algorithm.** The GPTQ algorithm, introduced by Frantar et al. (2022), is a post-training
+quantization technique designed to efficiently reduce the precision of weights in large language
+models (LLMs) while maintaining their performance. To achieve this, the authors propose to approximate a solution of the layer-wise quadratic approximation problem defined as:
+
+_**W**_ � _∈C_ ( _b_ min ) _∩_ R _[d]_ [out] _[×][d]_ [in] _[ L]_ [q] [(] _**W**_ [�] ) := _∥_ _**W X**_ _−_ _**W X**_ [�] _∥_ 2 [2] _[,]_
+
+
+where _**W**_ is the original weight matrix, and _C_ ( _b_ ) is the constraint set of matrices admitting a certain
+bit per weight _b >_ 0 precision. The main difficulty of solving exactly this optimization problem resides in the constraint set _C_ ( _b_ ), making the problem non-convex. To approximate a solution, (Frantar
+et al., 2022) propose to improve the computational scheme of the greedy approach originally proposed by LeCun et al. (1989) for pruning, and then adapted for quantization in (Frantar & Alistarh,
+2022), by removing the ordering in the greedy quantization process, and applying the algorithm in
+parallel over multiple columns.
+
+
+**Cholesky Factorization.** Cholesky factorization is a numerical method used to decompose a symmetric positive-definite matrix (PD) into the product of a lower triangular matrix with positive diagonal coefficients and its transpose. This technique is particularly useful in solving systems of linear
+equations, performing matrix inversion, and computing the determinant of a matrix. More formally
+given **Σ** a symmetric PD matrix, there exists a unique lower triangular matrix _**L**_ such that
+
+
+**Σ** = _**LL**_ _[⊤]_ _._
+
+
+To compute the Cholesky factor _**L**_, one can rely on the Cholesky Algorithm which is a modified
+version of the Gaussian elimination and requires _O_ ( _n_ [3] ) FLOPs where _n_ is the size of **Σ** .
+
+
+B A LGORITHMS
+
+
+**On** **the** **Update** **of** _**W**_ [�] **.** According to Proposition 3.1, updating _**W**_ [�] according to equation 3, is
+equivalent to solving equation 5, which can be approximated by using any solvers designed for equation 1 such as (Frantar et al., 2022; Lin et al., 2024; Egiazarian et al., 2024). In practice, we use the
+GPTQ algorithm (Frantar et al., 2022) that only requires access to the target weight matrix _**W**_ [�] [(] _[t]_ [)]
+and the covariance matrix _**Y Y**_ _[⊤]_ .
+
+
+**Algorithm 2** Update-Quant( _**W**_ _,_ _**U**_ _,_ _**V**_ _,_ _**Y Y**_ _[⊤]_ _,_ _**XY**_ _[⊤]_ _, b_ )
+
+
+1: **Input:** Original weight matrix _**W**_, low-rank weight matrices _**U**_ _,_ _**V**_, covariance matrix _**Y Y**_ _[⊤]_,
+cross-covariance matrix _**XY**_ _[⊤]_, and the bit precision _b_ .
+2: **Output:** Quantized weight matrix _**W**_ [�] .
+3: _**L**_ _**Y**_ _←_ Cholesky( _**Y Y**_ _[⊤]_ )
+
+
+
+6: **return** _**W**_ [�]
+
+
+_Remark_ B.1 _._ In line 3 of Algorithm 2, we use the Cholesky decomposition of the covariance _**Y Y**_ _[⊤]_
+to compute ( _**W**_ _−_ _**UV**_ _[⊤]_ ) _**XY**_ _[⊤]_ ( _**Y Y**_ _[⊤]_ ) _[−]_ [1] for better numerical stability.
+
+
+**On the Update of** _**U**_ _,_ _**V**_ **.** While solving exactly equations 1, or 5 is still an open question due to
+the non-convexity of the constraints, obtaining the update for _**U**_ _,_ _**V**_, that is solving equation 4, can
+be done in closed form, as shown in the Proposition 3.3.
+
+
+Note that in line 8 of the Algorithm 3, we denote eig _k_ ( _·_ ) the operator that returns the _k_ first unit
+eigenvectors of a symmetric matrix ranked in the decreasing order w.r.t their eigenvalues.
+
+
+13
+
+
+
+4: _**W**_ [�] _←_ ( _**W**_ _−_ _**UV**_ _[⊤]_ ) _**XY**_ _[⊤]_ ( _**L**_ _[⊤]_ _**Y**_
+
+
+
+
+_[⊤]_ _**Y**_ [)] _[−]_ [1] _**[L]**_ _[−]_ _**Y**_ [1]
+
+
+
+_**Y**_ _**Y**_
+
+5: _**W**_ [�] _←_ GPTQ( _**W**_ [�] _,_ _**Y Y**_ _[⊤]_ _, b_ ) using Alg. of Frantar et al. (2022)
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Algorithm 3** Update-LR( _**W**_ _,_ _**W**_ [�] _,_ _**XX**_ _[⊤]_ _,_ _**XY**_ _[⊤]_ _, k_ )
+
+1: **Input:** Original weight matrix _**W**_, quantized weight matrix _**W**_ [�], covariance matrix _**XX**_ _[⊤]_,
+cross-covariance matrix _**XY**_ _[⊤]_, and the rank _k_ .
+2: **Output:** Low-rank weight matrices _**U**_ _,_ _**V**_ .
+3: **Σ** **1** _←_ _**W XX**_ _[⊤]_ _**W**_ _[⊤]_
+
+4: **Σ** **3** _←_ _**W Y X**_ [�] _[⊤]_ _**W**_ _[⊤]_ + _**W XY**_ _[⊤]_ _**W**_ [�] _[⊤]_
+
+
+
+**Initialization.** To initialize our algorithm, that is to instantiate _**U**_ [(0)] and _**V**_ [(0)], we propose to
+consider the optimization problem defined in equation 7, which can be solved in closed form as
+shown in the Proposition 3.4.
+
+
+**Algorithm 4** Init-LR( _**W**_ _,_ _**XX**_ _[⊤]_ _,_ _**Y Y**_ _[⊤]_ _,_ _**XY**_ _[⊤]_ _, k_ )
+
+
+1: **Input:** Original weight matrix _**W**_, covariance matrices _**XX**_ _[⊤]_, _**Y Y**_ _[⊤]_, cross-covariance matrix
+_**XY**_ _[⊤]_, and the rank _k_ .
+2: **Output:** Low-rank weight matrices _**U**_ _,_ _**V**_ .
+3: **Σ** **1** _←_ _**W XX**_ _[⊤]_ _**W**_ _[⊤]_
+
+4: _**L**_ _**Y**_ _←_ Cholesky( _**Y Y**_ _[⊤]_ ), _**S**_ _←_ _**L**_ _[−]_ _**Y**_ [1] _**[Y X]**_ _[⊤]_ _**[W]**_ _[ ⊤]_
+
+5: **Σ** **2** _←_ _**S**_ _[⊤]_ _**S**_
+6: **Σ** init _←_ **Σ** **1** _−_ **Σ** **2**
+7: _**U**_ _←_ eig _k_ ( **Σ** init ), _**V**_ _←_ _**W**_ _[⊤]_ _**U**_
+8: **return** _**U**_ _,_ _**V**_
+
+
+**LRC Algorithm.** We are now ready to present the full LRC algorithm, as presented in the main
+text in Alg. 1.
+
+
+**Algorithm 5** LRC( _**W**_ _,_ _**X**_ _, b, a, k_ )
+
+
+1: **Input:** Original weight matrix _**W**_, activation _**X**_, the bit precision for weights _b_, the bit precision
+for activation _a_, the rank _k_, and number of iterations _T_ .
+2: **Output:** Quantized weight matrix _**W**_ [�], low-rank weight matrices _**U**_ _,_ _**V**_
+3: **Σ** _x_ _←_ _**XX**_ _[⊤]_ + _ϵ_ _x_ I _d_ in
+4: _**Y**_ _←_ _Q_ _a_ ( _**X**_ ), **Σ** _y_ _←_ _**Y Y**_ _[⊤]_ + _ϵ_ _y_ I _d_ in
+5: **Σ** _xy_ _←_ _**XY**_ _[⊤]_
+
+6: _**U**_ _,_ _**V**_ _←_ Init-LR( _**W**_ _,_ **Σ** _x_ _,_ **Σ** _y_ _,_ **Σ** _xy_ _, k_ ), using Alg. 4
+7: **for** � _t_ = 1 _, ..., T_ **do**
+8: _**W**_ _←_ Update-Quant( _**W**_ _,_ _**U**_ _,_ _**V**_ _,_ **Σ** _y_ _,_ **Σ** _xy_ _, b_ ), using Alg. 2
+
+9: _**U**_ _,_ _**V**_ _←_ Update-LR( _**W**_ _,_ _**W**_ [�] _,_ **Σ** _x_ _,_ **Σ** _xy_ _, k_ ), using Alg. 3
+10: **end for**
+11: **return** _**W**_ [�] _,_ _**U**_ _,_ _**V**_
+
+
+C A DDITIONAL E XPERIMENTS
+
+
+C.1 E FFECT OF THE C ALIBRATION D ATASET
+
+
+In this section, we investigate the effect of the calibration dataset selection on the performance of
+LRC. Our observations indicate that the choice of the calibration dataset does not significantly affect
+
+
+14
+
+
+
+5: _**L**_ _**X**_ _←_ Cholesky( _**XX**_ _[⊤]_ ), _**S**_ _←_ _**L**_ _[−]_ _**X**_ [1] _**[XY]**_ _[⊤]_ _**W**_ [�] _[⊤]_
+
+6: **Σ** **2** _←_ _**S**_ _[⊤]_ _**S**_
+7: **Σ** _←_ **Σ** **1** + **Σ** **2** _−_ **Σ** **3**
+8: _**U**_ _←_ eig _k_ ( **Σ** ), _**V**_ _←_ _**W**_ _[⊤]_ _−_ ( _**XX**_ _[⊤]_ ) _[−]_ [1] _**XY**_ _[⊤]_ _**W**_ [�] _[⊤]_ [�]
+�
+
+9: **return** _**U**_ _,_ _**V**_
+
+
+
+_**U**_
+
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+the performance of the quantized models on downstream tasks. In tables 4, 5, we compare the LRC
+performance with a rank set to 10% of the original size on Phi-3 at W4A4.
+
+
+Dataset Avg. A-c A-e HS LA PQ WG
+
+
+Alpaca 0.7024 0.5478 0.7795 0.7234 0.6553 0.7884 0.7198
+
+
+wikitext2 0.7 0.5452 0.779 0.7264 0.6505 0.784 0.7151
+
+
+Table 4: Accuracy of LRC on downstram tasks when using either the Wikitext2 or Alpaca dataset
+with groupsizing (128) on activations.
+
+
+Dataset Avg. A-c A-e HS LA PQ WG
+
+
+Alpaca 0.6891 0.5273 0.7626 0.699 0.6588 0.7737 0.7135
+
+
+Wikitext2 0.6917 0.5341 0.7782 0.713 0.6511 0.7835 0.6906
+
+
+Table 5: Accuracy of LRC on downstram tasks when using either the Wikitext2 or Alpaca dataset
+without groupsizing.
+
+
+C.2 L ATENCY OF LRC
+
+
+In our experiments presented in Tables 2, 1, 3, we settled on setting the rank to 10% of the original
+size which incurs an additional memory 13% of the original model (see the sizes reported in Table 3).
+Therefore, we are effectively at 6.08 bits (4 + 0 _._ 13 _∗_ 16).
+
+
+In this section, we set up a simple timing experiment on an Nvidia A100 device to time the cost of a
+forward pass. We use a batch size of 32, sequence length of 2048, and matrix sizes from the Llama
+model series. We used Cutlass to implement a basic int4 kernel. We timed the cost of quantizing
+the activations, computing the int4 kernel, computing the low-rank matmul in fp16, and adding the
+results. Our pytorch module looks like this:
+
+
+baseline_mod = torch.nn.Linear(feature_dim_in, feature_dim_out, bias=
+
+False).cuda().to(torch.float16)
+
+class Int4Lowrank(torch.nn.Module):
+
+def __init__(self):
+
+super().__init__()
+self.quant = Quantizer(input_clip_ratio=1.0)
+self.U = torch.nn.Linear(feature_dim_in, ranks, bias=False).to(
+
+torch.float16)
+self.V = torch.nn.Linear(ranks, feature_dim_out, bias=False).to(
+
+torch.float16)
+self.lin_4bit = Linear4bit.from_float(baseline_mod, weight_scales
+
+=s_w)
+@torch.compile()
+def forward(self, x):
+
+return self.lin_4bit(self.quant(x)) + self.V(self.U(x))
+
+
+Listing 1: Python code snippet of a naive implementation of LRC.
+
+
+Here are the timings of this simple layer, with warmup, repeated 100x. Matrix sizes taken from the
+Llama family.
+
+
+We see that adding low-rank weight matrices does increase the latency of these operations as expected, though we still retain speedup relative to full FP16. In each row of each table, we have
+highlighted the choice of ranks that is above (next power 2) the 10% factor we used in the main
+experiments in the paper.
+
+
+We have included numbers from very small ranks to emphasize a limitation of this experiment: even
+with a very small number of ranks added (128) there is latency loss. This implies that data movement
+is important, and that a fused kernel could improve latency.
+
+
+15
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+|ranks|matrixdim|time(ms)|speedupoverfp16|
+|---|---|---|---|
+|0|11008x4096|13.89 +- 0.23|1.97|
+|128|11008x4096|18.04 +- 0.16|1.52|
+|256|11008x4096|19.019 +- 0.21|1.45|
+|**512**|11008x4096|21.284 +- 0.2|**1.29**|
+|1024|11008x4096|25.87 +- 0.26|1.06|
+
+
+
+Table 6: Performance metrics for matrix dimension 11008x4096
+
+|ranks|matrixdim|time(ms)|speedupoverfp16|
+|---|---|---|---|
+|0|13824x5120|20.15 +- 0.03|2.03|
+|128|13824x5120|25.15 +- 0.09|1.63|
+|256|13824x5120|26.25 +- 0.05|1.56|
+|**512**|13824x5120|29.140 +- 0.08|**1.40**|
+|1024|13824x5120|34.77 +- 0.15|1.18|
+
+
+
+Table 7: Performance metrics for matrix dimension 13824x5120
+
+
+This experiment is also limited in that it does not account from groupsizing, which would make
+the addition of low-rank matrices more appealing in terms of latency since int4 operations would
+themselves be reduced in speed.
+
+
+C.3 C LOSING THE A CCURACY G AP WITH LRC AT W4A4
+
+
+In addition to the experiment presented in Figure 2, we also investigate the effect of the rank in
+LRC on Llama-3 (8B). As previously observed for Phi-3 and Mixtral, we observe that when the
+rank is set to 30% of the original size, LRC is able to recover the performances of the original
+models. In Figure 4, we show how to choice of the rank impacts the performances of the LLM on
+the downstream tasks considered in this work. Additionally, we report in tables 9, 10 detailed scores
+obtained by quantized LLMs with LRC using 30% additional ranks.
+
+
+D P ROOFS
+
+
+D.1 P ROOF OF P ROPOSITION 3.1
+
+
+Let us first denote the objective function defined in equation 3:
+
+
+_L_ q ( _**W**_ [�] ) := _∥_ _**W X**_ _−_ _**W Y**_ [�] _−_ _**UV**_ _[⊤]_ _**X**_ _∥_ 2 [2]
+
+
+Figure 4: We show the effect of the rank, chosen as a percentage of the original weight matrices,
+on the performances of Llama-3 (8B) for lm-eval tasks when quantized at W4A4. We also show the
+effect of groupsizing activations. As baselines (dashed lines), we plot the performances of QuaRot
+with and without groupsizing, as well as the performance of the original model.
+
+
+16
+
+
+**864**
+
+**865**
+
+
+**866**
+
+**867**
+
+**868**
+
+**869**
+
+**870**
+
+**871**
+
+
+**872**
+
+**873**
+
+**874**
+
+**875**
+
+**876**
+
+**877**
+
+
+**878**
+
+**879**
+
+**880**
+
+**881**
+
+**882**
+
+
+**883**
+
+**884**
+
+**885**
+
+**886**
+
+**887**
+
+**888**
+
+
+**889**
+
+**890**
+
+**891**
+
+**892**
+
+**893**
+
+**894**
+
+
+**895**
+
+**896**
+
+**897**
+
+**898**
+
+**899**
+
+**900**
+
+
+**901**
+
+**902**
+
+**903**
+
+**904**
+
+**905**
+
+
+**906**
+
+**907**
+
+**908**
+
+**909**
+
+**910**
+
+**911**
+
+
+**912**
+
+**913**
+
+**914**
+
+**915**
+
+**916**
+
+**917**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+|ranks|matrixdim|time(ms)|speedupoverfp16|
+|---|---|---|---|
+|0|28672x8192|54.83 +- 0.71|2.44|
+|128|28672x8192|64.40 +- 0.17|2.07|
+|256|28672x8192|66.77 +- 0.18|2.0|
+|512|28672x8192|72.03 +- 0.2|1.86|
+|**1024**|28672x8192|82.98 +- 0.40|**1.62**|
+
+
+
+Table 8: Performance metrics for matrix dimension 28672x8192
+
+
+Method Model Size PPL PQ HS A-e A-c WG LA Avg.
+
+
+FP16 6 _._ 75 6 _._ 01 0 _._ 808 0 _._ 775 0 _._ 786 0 _._ 566 0 _._ 733 0 _._ 653 0 _._ 72
+Phi-3
+LRC 4 _._ 39 6 _._ 4 0 _._ 801 0 _._ 746 0 _._ 808 0 _._ 579 0 _._ 721 0 _._ 649 0 _._ 718
+
+
+FP16 13 6 _._ 13 0 _._ 807 0 _._ 792 0 _._ 778 0 _._ 533 0 _._ 726 0 _._ 76 0 _._ 733
+Llama-3 (8B)
+LRC 8 _._ 35 6 _._ 72 0 _._ 799 0 _._ 771 0 _._ 784 0 _._ 503 0 _._ 744 0 _._ 771 0 _._ 729
+
+
+FP16 86 _._ 5 3 _._ 84 0 _._ 837 0 _._ 84 0 _._ 834 0 _._ 596 0 _._ 766 0 _._ 784 0 _._ 776
+Mixtral
+LRC 53 4 _._ 12 0 _._ 821 0 _._ 825 0 _._ 827 0 _._ 584 0 _._ 759 0 _._ 818 0 _._ 772
+
+
+Table 9: Accuracy on LLM-EVAL with weight and activation quantization (W4A4) and no groupscaling. LRC method uses low-rank matrices with 30% of the orignal matrix ranks. The size is
+given in GB.
+
+
+where we omit the superscript _t_ of _**U**_ _,_ _**V**_ for simplicity. By simply developing the objective and discarding the constant term (i.e. those independent of _**W**_ [�] ), we can reformulate the objective function
+
+as:
+
+_⟨_ _**W**_ [�] _,_ _**W**_ [�] **Σ** _y_ _⟩−_ 2[ _⟨_ _**W**_ [�] _,_ ( _**W**_ _−_ _**UV**_ _[⊤]_ ) _**XY**_ _[⊤]_ _⟩_ ]
+
+= _⟨_ _**W**_ [�] _,_ _**W**_ [�] **Σ** _y_ _⟩−_ 2[ _⟨_ _**W**_ [�] _,_ ( _**W**_ _−_ _**UV**_ _[⊤]_ ) _**XY**_ _[⊤]_ **Σ** _y_ **Σ** _[−]_ _y_ [1] _[⟩]_ []]
+
+where **Σ** _y_ := _**Y Y**_ _[⊤]_, and the second equality holds under the the assumption that _**Y**_ is full rank
+with _n ≥_ _d_ in . Then by denoting
+
+
+�
+_**W**_ := ( _**W**_ _−_ _**UV**_ _[⊤]_ ) _**XY**_ _[⊤]_ **Σ** _[−]_ _y_ [1]
+
+we obtain that the objective, as function of _**W**_ [�] is equivalent to
+
+_⟨_ _**W**_ [�] _−_ _**W**_ [�] _,_ ( _**W**_ [�] _−_ _**W**_ [�] ) **Σ** _y_ _⟩_ = _∥_ _**W Y**_ [�] _−_ _**W Y**_ [�] _∥_ 2 [2]
+
+
+which conclude the proof.
+
+
+D.2 P ROOF OF P ROPOSITION 3.3
+
+
+Let us first denote the objective function defined in equation 4 as
+
+_L_ lr ( _**U**_ _,_ _**V**_ ) := _∥_ _**W X**_ _−_ _**W Y**_ [�] _−_ _**UV**_ _[⊤]_ _**X**_ _∥_ 2 [2]
+
+
+Method Model Size PPL PQ HS A-e A-c WG LA Avg.
+
+
+FP16 6 _._ 75 6 _._ 01 0 _._ 808 0 _._ 775 0 _._ 786 0 _._ 566 0 _._ 733 0 _._ 653 0 _._ 72
+Phi-3
+LRC 4 _._ 39 6 _._ 31 0 _._ 796 0 _._ 752 0 _._ 8 0 _._ 574 0 _._ 73 0 _._ 658 0 _._ 719
+
+
+FP16 13 6 _._ 13 0 _._ 807 0 _._ 792 0 _._ 778 0 _._ 533 0 _._ 726 0 _._ 76 0 _._ 733
+Llama-3 (8B)
+LRC 8 _._ 35 6 _._ 58 0 _._ 794 0 _._ 775 0 _._ 788 0 _._ 517 0 _._ 725 0 _._ 772 0 _._ 728
+
+
+FP16 86 _._ 5 3 _._ 84 0 _._ 837 0 _._ 84 0 _._ 834 0 _._ 596 0 _._ 766 0 _._ 784 0 _._ 776
+Mixtral
+LRC 53 4 _._ 04 0 _._ 831 0 _._ 826 0 _._ 835 0 _._ 596 0 _._ 762 0 _._ 811 0 _._ 777
+
+
+Table 10: Accuracy on LLM-EVAL with weight and activation quantization (W4A4). LRC method
+use low-rank matrices with 30% of the orignal matrix ranks and a groupsize of 128 for activations.
+The size is given in GB.
+
+
+17
+
+
+**918**
+
+**919**
+
+
+**920**
+
+**921**
+
+**922**
+
+**923**
+
+**924**
+
+**925**
+
+
+**926**
+
+**927**
+
+**928**
+
+**929**
+
+**930**
+
+**931**
+
+
+**932**
+
+**933**
+
+**934**
+
+**935**
+
+**936**
+
+
+**937**
+
+**938**
+
+**939**
+
+**940**
+
+**941**
+
+**942**
+
+
+**943**
+
+**944**
+
+**945**
+
+**946**
+
+**947**
+
+**948**
+
+
+**949**
+
+**950**
+
+**951**
+
+**952**
+
+**953**
+
+**954**
+
+
+**955**
+
+**956**
+
+**957**
+
+**958**
+
+**959**
+
+
+**960**
+
+**961**
+
+**962**
+
+**963**
+
+**964**
+
+**965**
+
+
+**966**
+
+**967**
+
+**968**
+
+**969**
+
+**970**
+
+**971**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+where we omit the superscript _t_ of _**W**_ [�] for simplicity. Let us now write the first order condition for
+_**V**_ . Indeed we obtain that:
+
+
+_∂L_ lr
+
+_∂_ _**V**_ [= 0] which gives _**U**_ _[⊤]_ _**UV**_ _[⊤]_ **Σ** _x_ = _**U**_ _[⊤]_ [ _**W**_ **Σ** _x_ _−_ _**W Y X**_ [�] _[⊤]_ ]
+
+
+where **Σ** _x_ := _**XX**_ _[⊤]_ Under the assumption that _**X**_ is full rank with _n ≥_ _d_ in, we deduce that
+
+
+_**U**_ _[⊤]_ _**UV**_ _[⊤]_ = _**U**_ _[⊤]_ [ _**W**_ _−_ _**W Y X**_ [�] _[⊤]_ **Σ** _[−]_ _x_ [1] []]
+
+
+which always admits a solution. Then by denoting ( _**U**_ _[⊤]_ _**U**_ ) _[−]_ [1] the Moore–Penrose inverse of _**U**_ _[⊤]_ _**U**_,
+we obtain that:
+
+
+_**V**_ _[⊤]_ = ( _**U**_ _[⊤]_ _**U**_ ) _[−]_ [1] _**U**_ _[⊤]_ [ _**W**_ _−_ _**W Y X**_ [�] _[⊤]_ **Σ** _[−]_ _x_ [1] []]
+
+
+Then by plugging this expression into the original objective, we obtain the following equivalent
+optimization problem:
+
+
+
+where **Σ** _y_ := _**Y Y**_ _[⊤]_ . Now under the assumption that _**Y**_ _∈_ R _[d]_ [in] _[×][n]_ is full rank where _n_ _≥_ _d_ in, we
+obtain that
+
+
+18
+
+
+
+min _**W Y**_ _−_ _**U**_ ( _**U**_ _[⊤]_ _**U**_ ) _[−]_ [1] _**U**_ _[⊤]_ [ _**W**_ _−_ _**W Y X**_ [�] _[⊤]_ **Σ** _[−]_ _x_ [1]
+_**U**_ _∈_ R _[d]_ [out] _[×][k]_ _[ ∥]_ _**[W X]**_ _[ −]_ [�]
+
+
+
+
+_[−]_ _x_ [1] []] _**[X]**_ _[∥]_ [2] _F_
+
+
+
+_F_
+
+
+
+and as _{_ _**U**_ ( _**U**_ _[⊤]_ _**U**_ ) _[−]_ [1] _**U**_ _[⊤]_ : _**U**_ _∈_ R _[d]_ [out] _[×][k]_ _}_ spans the space of orthogonal projection onto subspaces
+of dimension at most _k_, we can reparameterize the optimization problem as:
+
+
+
+min
+_**U**_ _∈_ R _[d]_ [out] _[×][k]_ _∩O_
+
+
+
+_∥_ _**W X**_ _−_ _**W Y**_ [�] _−_ _**UU**_ _[⊤]_ [ _**W**_ _−_ _**W Y X**_ [�] _[⊤]_ **Σ** _[−]_ _x_ [1]
+
+
+
+
+_[−]_ _x_ [1] []] _**[X]**_ _[∥]_ 2 [2]
+
+
+
+2
+
+
+
+Then by developing the objective and discarding the constant terms (i.e. those independent of _**U**_ ),
+we obtain the following equivalent objective:
+
+
+Tr( _**U**_ _[⊤]_ [ _**W Y X**_ [�] _[⊤]_ _**W**_ _[⊤]_ + _**W XY**_ _[⊤]_ _**W**_ [�] _[⊤]_ ] _**U**_ ) _−_ Tr( _**U**_ _[⊤]_ _**W**_ **Σ** _x_ _**W**_ _[⊤]_ _**U**_ ) _−_ Tr( _**U**_ _[⊤]_ _**W Y X**_ [�] _[⊤]_ **Σ** _[−]_ _x_ [1] _**[XY]**_ _[⊤]_ _**W**_ [�] _[⊤]_ _**U**_ )
+
+
+Therefore minimizing the above objective w.r.t _**U**_ _∈_ R _[d]_ [out] _[×][k]_ _∩O_, is equivalent to maximize w.r.t
+_**U**_ _∈_ R _[d]_ [out] _[×][k]_ _∩O_ the following objective:
+
+
+Tr( _**U**_ _[⊤]_ ( **Σ** **1** + **Σ** **2** _−_ **Σ** **3** ) _**U**_ )
+
+
+where
+
+
+**Σ** **1** := _**W XX**_ _[⊤]_ _**W**_ _[⊤]_ _,_ **Σ** **2** := _**W Y X**_ [�] _[⊤]_ ( _**XX**_ _[⊤]_ ) _[−]_ [1] _**XY**_ _[⊤]_ _**W**_ [�] _[⊤]_ _,_ and
+
+**Σ** **3** := _**W Y X**_ [�] _[⊤]_ _**W**_ _[⊤]_ + _**W XY**_ _[⊤]_ _**W**_ [�] _[⊤]_ _._
+
+
+which is exactly the optimization problem defined in Proposition 3.3. Finally observe **Σ** := **Σ** **1** +
+**Σ** **2** _−_ **Σ** **3** is symmetric but not necessarily positive semi-definite. However, observe that for any
+symmetric matrix **Σ** _∈_ R _[d][×][d]_, _**U**_ _∈_ R _[d][×][k]_ _∩O_ and _α >_ 0, we have:
+
+
+Tr( _**U**_ _[⊤]_ **Σ** _**U**_ ) = Tr( _**U**_ _[⊤]_ ( **Σ** + _α_ I _d_ ) _**U**_ ) _−_ _α_ Tr( _**U**_ _[⊤]_ _**U**_ ) = Tr( _**U**_ _[⊤]_ ( **Σ** + _α_ I _d_ ) _**U**_ ) + _kα_
+
+
+So by taking _α_ sufficiently large such that **Σ** + _α_ I _d_ is P.D., we deduces that _**U**_ can be chosen to be
+the _k_ first unit eigenvectors of **Σ** + _α_ I _d_, which are the same as **Σ**, and that concludes the proof.
+
+
+D.3 P ROOF OF P ROPOSITION 3.4
+
+
+Observe that we can rewrite the optimization problem as:
+
+_**U**_ _∈_ R _[d]_ [out] _[×]_ min _[k]_ _,_ _**V**_ _∈_ R _[d]_ [in] _[×][k]_ _**W**_ � _∈_ min R _[d]_ [out] _[×][d]_ [in] _[ L]_ [qlr] [(] _**W**_ [�] _,_ _**U**_ _,_ _**V**_ ) _._
+
+
+Now given _**U**_ _∈_ R _[d]_ [out] _[×][k]_ _,_ _**V**_ _∈_ R _[d]_ [in] _[×][k]_, we can derive the first order condition of the inner optimization problem, that is:
+
+
+
+_∂L_ qlr
+
+_∂_ _**W**_ [�]
+
+
+
+�
+= 0 which gives _**W**_ **Σ** _y_ = [ _**W**_ _−_ _**UV**_ _[⊤]_ ] _**XY**_ _[⊤]_
+
+
+**972**
+
+**973**
+
+
+**974**
+
+**975**
+
+**976**
+
+**977**
+
+**978**
+
+**979**
+
+
+**980**
+
+**981**
+
+**982**
+
+**983**
+
+**984**
+
+**985**
+
+
+**986**
+
+**987**
+
+**988**
+
+**989**
+
+**990**
+
+
+**991**
+
+**992**
+
+**993**
+
+**994**
+
+**995**
+
+**996**
+
+
+**997**
+
+**998**
+
+**999**
+
+**1000**
+
+**1001**
+
+**1002**
+
+
+**1003**
+
+**1004**
+
+**1005**
+
+**1006**
+
+**1007**
+
+**1008**
+
+
+**1009**
+
+**1010**
+
+**1011**
+
+**1012**
+
+**1013**
+
+
+**1014**
+
+**1015**
+
+**1016**
+
+**1017**
+
+**1018**
+
+**1019**
+
+
+**1020**
+
+**1021**
+
+**1022**
+
+**1023**
+
+**1024**
+
+**1025**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+�
+_**W**_ = [ _**W**_ _−_ _**UV**_ _[T]_ ] _**XY**_ _[T]_ **Σ** _[−]_ _y_ [1]
+
+
+from which we deduce the equivalent optimization problem:
+
+
+min _[−]_ _**[UV]**_ _[⊤]_ [)] _**X**_ [˜] _∥_ 2 [2]
+_**U**_ _∈_ R _[d]_ [out] _[×][k]_ _,_ _**V**_ _∈_ R _[d]_ [in] _[×][k]_ _[ ∥]_ [(] _**[W]**_
+
+
+where _**X**_ [˜] := _**X**_ _−_ _**XY**_ _[⊤]_ **Σ** _[−]_ _y_ [1] _**[Y]**_ [ .] [Again,] [by fixing] _**[ U]**_ [and by deriving the first order condition for]
+
+_**V**_, we obtain that:
+
+
+_**U**_ _[⊤]_ _**UV**_ _[⊤]_ _**X**_ [˜] _**X**_ [˜] _[⊤]_ = _**U**_ _[⊤]_ _**W**_ _**X**_ [˜] _**X**_ [˜] _[⊤]_
+
+
+Assuming that _**X**_ [˜] is full rank, we recover the normal equation
+
+
+_**U**_ _[⊤]_ _**UV**_ _[⊤]_ = _**U**_ _[⊤]_ _**W**_
+
+
+which always admit a solution. Then by denoting ( _**U**_ _[⊤]_ _**U**_ ) _[−]_ [1] the Moore–Penrose inverse of _**U**_ _[⊤]_ _**U**_,
+we obtain that:
+
+
+_**V**_ _[⊤]_ = ( _**U**_ _[⊤]_ _**U**_ ) _[−]_ [1] _**U**_ _[⊤]_ _**W**_
+
+
+Plugging back this expression to the previous objective leads to the following optimization problem:
+
+
+min _**X**_ [˜] _∥_ 2 [2]
+_**U**_ _∈_ R _[d]_ [out] _[×][k]_ _[ ∥]_ [(] _**[I]**_ _[d]_ _[ −]_ _**[U]**_ [(] _**[U]**_ _[ ⊤]_ _**[U]**_ [)] _[−]_ [1] _**[U]**_ _[ ⊤]_ [)] _**[W]**_
+
+
+and by denoting _**O**_ := _**W**_ _**X**_ [˜], we recover the PCA of _**O**_, that is:
+
+
+min 2
+_**U**_ _∈_ R _[d]_ [out] _[×][k]_ _[ ∥]_ [(] _**[I]**_ _[d]_ _[ −]_ _**[U]**_ [(] _**[U]**_ _[ ⊤]_ _**[U]**_ [)] _[−]_ [1] _**[U]**_ _[ ⊤]_ [)] _**[O]**_ _[∥]_ [2]
+
+
+as _{_ _**U**_ ( _**U**_ _[⊤]_ _**U**_ ) _[−]_ [1] _**U**_ _[⊤]_ : _**U**_ _∈_ R _[d]_ [out] _[×][k]_ _}_ spans the space of orthogonal projection onto subspaces of
+dimension at most _k_ . Now observe that
+
+
+_**OO**_ _[⊤]_ = _**W X**_ [ _I_ _n_ _−_ _**Y**_ _[⊤]_ ( _**Y Y**_ _[⊤]_ ) _[−]_ [1] _**Y**_ ] _**X**_ _[⊤]_ _**W**_ _[⊤]_ = **Σ** init
+
+
+which conclude the proof.
+
+
+19
+
+

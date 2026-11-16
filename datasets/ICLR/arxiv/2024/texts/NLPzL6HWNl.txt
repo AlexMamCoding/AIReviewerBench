@@ -1,0 +1,1786 @@
+Published as a conference paper at ICLR 2024
+
+# - - I MPROVING L O RA IN P RIVACY PRESERVING F EDER ATED L EARNING
+
+
+
+**Youbang Sun** _[∗]_
+Dept. of Mechanical & Industrial Engineering
+Northeastern University
+_{_ sun.youb _}_ @northeastern.edu
+
+
+
+**Zitao Li, Yaliang Li & Bolin Ding**
+Alibaba Group
+_{_ zitao.l, yaliang.li,
+
+bolin.ding _}_ @alibaba-inc.com
+
+
+
+A BSTRACT
+
+
+Low-rank adaptation (LoRA) is one of the most popular task-specific parameterefficient fine-tuning (PEFT) methods on pre-trained language models for its good
+performance and computational efficiency. LoRA injects a product of two trainable rank decomposition matrices over the top of each frozen pre-trained model
+module. However, when applied in the setting of privacy-preserving federated
+learning (FL), LoRA may become unstable due to the following facts: 1) the effects of data heterogeneity and multi-step local updates are non-negligible, 2) additive noise enforced on updating gradients to guarantee differential privacy (DP)
+can be amplified and 3) the final performance is susceptible to hyper-parameters.
+A key factor leading to these phenomena is the discordance between jointly optimizing the two low-rank matrices by local clients and separately aggregating them
+by the central server. Thus, this paper proposes an efficient and effective version
+of LoRA, **F** ederated **F** reeze **A LoRA** (FFA-LoRA), to alleviate these challenges
+and further halve the communication cost of federated fine-tuning LLMs. The
+core idea of FFA-LoRA is to fix the randomly initialized non-zero matrices and
+only fine-tune the zero-initialized matrices. Compared to LoRA, FFA-LoRA is
+motivated by practical and theoretical benefits in privacy-preserved FL. Our experiments demonstrate that FFA-LoRA provides more consistent performance with
+better computational efficiency over vanilla LoRA in various FL tasks.
+
+
+1 I NTRODUCTION
+
+
+Recent years have witnessed tremendous success in the development of large language models
+(LLMs) (Touvron et al., 2023; OpenAI, 2023; Zhang et al., 2022a; Zeng et al., 2022). The applications of LLMs range from a versatile chatbot for different writing tasks (OpenAI) to multi-modal
+systems (Driess et al., 2023; Wu et al., 2023; Bommasani et al., 2021). Besides the commercialized products based on general-purpose LLMs, people can also build their customized LLMs by
+utilizing their task-specific data to fine-tune pre-trained LLMs (Howard & Ruder, 2018). Since
+modern LLMs usually contain billions of parameters, fine-tuning on all parameters has prohibitively
+high computational costs. As a remedy, parameter efficient fine-tuning (PEFT) approaches (Ding
+et al., 2023), such as Low-Rank Adaptation (LoRA) (Hu et al., 2021) have been developed and
+commonly adapted in many downstream tasks. PEFT methods freeze the majority of parameters in
+pre-trained LLMs, and perform update on a small subset of parameters. Compared to full model
+fine-tuning, these approaches usually offer on-par or even better performance while significantly
+improving computational efficiency.
+
+
+In this paper, we focus on LoRA for its good performance and versatility for a wide spectrum of tasks
+with many variations. However, LoRA still requires sufficient training data to achieve significant
+improvement over the raw model. The data-limited parties can unite with others and adopt federated
+learning (FL) (Li et al., 2020) as the computation framework to fine-tune the model collaboratively.
+The parameter-efficient nature of LoRA is welcomed in FL due to its low communication costs and
+relatively low local computational burdens. Furthermore, if the data parties in FL (usually known
+as _clients_ in FL) want to provably prevent local data leaking from their shared information in FL,
+
+
+_∗_ Work was done while the first author Youbang Sun was an intern at Alibaba Group.
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+differential privacy (DP) (Dwork et al., 2006) techniques can be further employed to provide privacy
+guarantees.
+
+
+While there are many existing research results exploring (privacy-preserved) PEFT in the central
+setting, the exploration on how to conduct (privacy-preserved) LoRA in the FL setting is still a premature. Directly migrating LoRA methods from the central setting and combining it with FedAvg
+may not achieve the best performance since other sources of interference in the (privacy-preserving)
+FL setting, such as noisy gradients and non-iid distribution of data in the cross-silo setting, can
+play important roles in the optimization process. In real-world LLM applications with privacy concerns, such as federated fine-tuning (Babakniya et al., 2023) or fine-tuning under differential privacy
+guarantees (Li et al., 2022), the performance of LoRA often suffers deterioration.
+
+
+**Contributions.** In this paper, we identify three discordances in applying LoRA in the privacypreserved FL setting. The first is presented as a mismatched term brought by the joint local updates
+and separate global aggregations on the two sets of low-rank matrices of LoRA. The second discordance is that if we employ DP-SGD as the differentially private optimizer for training, the injected
+noise can be amplified by the locally “semi-quadratic” nature of LoRA. Lastly, the choice of one
+hyper-parameter of LoRA, the scaling factor _α_, can significantly affect the convergence and performance of the final model, no matter enforcing DP or not.
+
+
+To resolve these discordances, we propose our solution named **F** ederated **F** reeze **A** **LoRA**
+(FFA-LoRA). FFA-LoRA freezes the non-zero initialized low-rank matrices and only perform update and aggregation on the zero-initialized matrices, only half as many parameters as LoRA. Beside
+FFA-LoRA’s obvious effect of saving half of the communication and computational cost in FL, we
+also provide intuitions on why it can alleviate the three aforementioned discordances. We conduct
+comprehensive experiments to demonstrate the advantages of FFA-LoRA over LoRA in privacypreserving FL, across different tasks, hyper-parameters and privacy protection levels.
+
+
+We summarize our contributions as follows:
+
+
+_•_ We explore the conditions in privacy-preserved FL that are discordant with LoRA, and provide
+explanations on the potential reasons of this performance degradation.
+
+
+_•_ We propose a new method, FFA-LoRA, which tailors LoRA to increase its performance in these
+undesirable but unavoidable conditions in privacy-preserved FL.
+
+
+_•_ We conduct extensive experiments to verify that FFA-LoRA can consistently outperform LoRA.
+
+
+2 B ACKGROUND AND R ELATED W ORKS
+
+
+**Parameter** **efficient** **fine-tuning.** The ever-increasing network size of LLMs makes them prohibitively expensive, if possible at all, to fine-tune directly. To mitigate this problem, parameterefficient fine-tuning (PEFT) methods have been proposed. These methods introduce a small number
+of additional trainable parameters **Θ** to improve model performance and keep most of the pre-trained
+parameters **Φ** frozen. The task-specific increment ∆ **Φ** is then encoded into ∆ **Θ** with much smaller
+dimensions. Houlsby et al. (2019) added additional trainable neural modules named _adapters_ to
+each layer of the network. Alternatively, prefix-tuning(Li & Liang, 2021) and prompt-tuning(Lester
+et al., 2021) modify the network by concatenating additional trainable dimensions to input or hidden
+layers of the network. Another series of works (Hu et al., 2021; Yu et al., 2021b) proposed LoRA
+and RGP, using low-rank matrices to approximate or re-parameterize the pre-trained weight matrices. LoRA is arguably the most popular approach among PEFT methods, it only requires tuning less
+than 1% of the parameters in the full fine-tune approach but achieves comparable performance in a
+wide range of downstream tasks. There are also works (He et al., 2021; Chavan et al., 2023) that
+seek to provide a generalized method that unifies these PEFT methods.
+
+
+**Federated fine-tuning with LLM.** Although fine-tuned LLMs can become backbones for applications in different areas, the fine-tuning process still favors large-scale, domain-specific data. However, such domain-specific data is typically possessed by multiple parties, with each party’s dataset
+only containing inadequate data to fine-tune models by itself. Furthermore, these parties are often
+prohibited from sharing such data directly with other entities. A common solution for this dilemma is
+federated learning (Kairouz et al., 2021), which allows a set of agents to fine-tune LLMs efficiently
+by sharing their local model updates without explicitly sharing their respective data. Tian et al.
+(2022) proposed FedBERT and performed federated pre-training on the BERT model. Different
+from traditional machine learning models, LLM’s tremendous model size can consume significant
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+amount of resources for cross-party communication and require immense computation resources
+for local training. Many research solutions rely on the combination of PEFT with FL. There have
+been multiple studies of PEFT in FL in the recent years, Zhang et al. (2022b) considers PEFT in
+the federated setting. Recently, (Kuang et al., 2023) proposed FS-LLM, a federated framework for
+federated fine-tuning LLMs. It has been pointed out that data heterogeneity in FL is a challenge for
+PEFT algorithm (Kairouz et al., 2021; Babakniya et al., 2023).
+
+
+**PEFT with differential privacy.** Although LLMs are powerful tools and offer great performance
+thanks to their ability to extract rich features with the transformer structure and large number of
+parameters, it is also well known that LLMs with large number of parameters can leak critical
+information contained in the training dataset (Carlini et al., 2021; Huang et al., 2022). A popular
+privacy notion that can provide theoretical guarantees against training data leakage from the model
+is differential privacy (DP) (Dwork et al., 2006).
+
+
+**Definition** **1** (( _ϵ, δ_ )-DP ) **.** _A_ _randomized_ _algorithm_ _A_ _is_ ( _ϵ, δ_ ) _-differentially_ _private_ _if_ _for_ _any_ _two_
+_neighboring datasets_ D _and_ D _[′]_ _, which differ in exactly a single record, and for all possible subsets_
+S _⊂O of possible outputs of A:_ _Pr_ [ _A_ (D) _∈_ S] _≤_ _e_ _[ϵ]_ _Pr_ [ _A_ (D _[′]_ ) _∈_ S] + _δ._
+
+
+Intuitively, DP ensures that any single record cannot significantly affect the distribution of the output.
+With such indistinguishable output distributions, any adversary can only gain limited additional
+knowledge about whether a specific record is in the input data. The level of privacy is denoted by the
+privacy parameters ( _ϵ, δ_ ), a smaller choice of ( _ϵ, δ_ ) means a stronger privacy protection guarantee.
+
+
+_Machine_ _learning_ _with_ _DP:_ _DP-SGD._ A classic mechanism used to ensure the published model
+differentially private is DP-SGD (Song et al., 2013; Abadi et al., 2016; Bassily et al., 2014). It
+requires a DP optimizer to privatize gradients before using them to update the model. Compared
+with the vanilla stochastic gradient descent (SGD) algorithm, DP-SGD has two additional operations
+in each iteration. It first clips per-sample gradients with a norm constraint _C_ to limit the maximum
+influence of any sample. Then, it adds a Gaussian noise _z_ _∼N_ (0 _, C_ [2] _σ_ [2] _I_ _p_ ) to the sum of clipped
+gradients in a batch _B_ . Namely, _g_ ¯ = �� _i_ [Clip][(] _[∇][f]_ _[i]_ _[, C]_ [) +] _[ z]_ � _/|B|_ . Finally, this noisy sum of
+
+
+
+gradientsclipped gradientsin a batch _g_ ¯ is _B_ .usedNamely,to update _g_ ¯ =the��model. _i∈B_ [Clip] The [(] _[∇][f]_ scalar _[i]_ _[, C]_ [) +] _σ_ _[ z]_ is� _/_ decided _|B|_ . Finally,by privacythis noisycompositionsum of
+
+rules (Abadi et al., 2016) given privacy parameter _ϵ, δ_, total number of iteration _T_ and sampling rate
+_q_ = _|B|/N_, where _N_ is the total number of samples in the training set.
+
+
+In the central setting, where a single trainer possesses all data, existing studies on fine-tuning LLM
+with DP guarantees mainly adopt DP-SGD as the optimization algorithm. Yu et al. (2021a) studied the effect of parameter-efficient algorithms in private fine-tuning. Li et al. (2021a; 2022) found
+that although the number of trainable parameters has been significantly reduced for PEFT, the performance of private fine-tuning is not significantly better, which might be contrary to traditional
+beliefs (Bassily et al., 2014).
+
+
+**Different** **DP** **settings** **in** **FL.** Generally, there are two different levels of differential privacy protection in federated learning, depending on whether the federated aggregation server is trusted by
+the clients or not. The first setting assumes that the server is trusted, the model updates are shared
+to the server without privacy concerns; this privacy guarantee is on the final output model achieved
+by randomization in the global aggregated update on the server side (McMahan et al., 2017b). A
+stronger privacy setting is to forgo the trustworthy server assumption and ensure the shared update
+from each client is already differentially private (Li et al., 2021b; Wu et al., 2020; Qu et al., 2021).
+
+
+In this paper, we adopt the _stronger_ _privacy_ _setting_, ensuring that any shared information (i.e.,
+updates of model parameters) from local clients to server satisfies DP. By DP’s properties, including
+parallel composition, sequential composition and resistance to post-processing (Dwork et al., 2006;
+Abadi et al., 2016; Li et al., 2021b), the final model automatically satisfies DP globally.
+
+
+3 L O RA IN PRIVACY - PRESERVING FL
+
+
+In this paper, we focus on LoRA, one of the most promising PEFT methods in the central setting,
+LoRA has been shown to exhibit better performance than other PEFT methods in the federated
+setting Kuang et al. (2023). The core idea of LoRA is to constrain the weight update on the model
+by a low rank decomposition,
+
+
+_**W**_ 0 + ∆ _**W**_ = _**W**_ 0 + _**BA**_ _._ (1)
+
+
+3
+
+
+
+��
+
+
+
+_i∈B_ [Clip][(] _[∇][f]_ _[i]_ _[, C]_ [) +] _[ z]_
+
+
+Published as a conference paper at ICLR 2024
+
+
+Instead of training the entire weight matrix _**W**_ 0 _∈_ R _[d][×][k]_ composing **Φ**, the updates are performed
+on _**A**_ _∈_ R _[r][×][k]_ and _**B**_ _∈_ R _[d][×][r]_ composing **Θ** . With _r_ _<<_ min( _d, k_ ), the number of trainable
+parameters _|_ **Θ** _|_ is reduced by an order of _O_ ( _r/_ min( _d, k_ )) compared to full fine-tune with size _|_ **Φ** _|_ .
+
+
+In order to recover the performance of raw model at the start of training, and keep the weights
+trainable through back-propagation, _**A**_ uses random Gaussian initialization, while _**B**_ is set to zero.
+The product matrix is additionally scaled by a factor _α/r_ . _α_ also has influence on the performance
+of LoRA and is required to be tuned.
+
+
+**Discordance 1:** **Data heterogeneity and model-averaging introduce interference to LoRA.** The
+performance of vanilla LoRA is negatively affected when faced with cross-silo FL tasks with data
+heterogeneity (Babakniya et al., 2023). Notice that the loss for back-propagation is computed on
+the composition of raw model parameters and the product of _**A**_ and _**B**_ (as Equation 1), and LoRA
+performs optimization over _**A**_ and _**B**_ jointly on client side. This implies that the problem is approximately optimized as a locally semi-quadratic problem (suppose the model is locally linear when
+learning rate is small). However, when the server performs aggregation on the server side, _**A**_ and
+_**B**_ are averaged separately following vanilla FedAvg McMahan et al. (2017a). The product of the
+averaged _**A**_ and _**B**_ involves additional terms that may neither benefit the optimization on the clients’
+loss or FL global loss.
+
+
+For example, consider a FL task involving two clients with datasets of a same size. If clients locally
+fine-tune on full parameters and the server aggregates with FedAvg, the new model parameters can
+be represented as the following:
+
+_**W**_ [+] = 2 [1] [(] _**[W]**_ [1] [ +] _**[ W]**_ [2] [) =] _**[ W]**_ [0] [ +] 2 [1] [(∆] _**[W]**_ [1] [ + ∆] _**[W]**_ [2] [)] _[,]_ [where] _**[ W]**_ _[i]_ [=] _**[ W]**_ [0] [ + ∆] _**[W]**_ _[i]_ _[, i]_ [ = 1] _[,]_ [ 2] _[.]_ (2)
+
+
+An implicit assumption ensuring the global convergence of FL algorithms is ∆ _**W**_ _global_ _≈_ 2 [1] [(∆] _**[W]**_ [1] [+]
+
+∆ _**W**_ 2 ), where ∆ _**W**_ _global_ is the update assuming the server can access all clients’ dataset directly.
+When the clients use LoRA locally, we can also consider ∆ _**W**_ _i_ _≈_ _**B**_ _i_ _**A**_ _i_ . However, after using
+FedAvg to aggregate the trainable low-rank matrices, the server produces
+
+
+_̸_
+
+
+
+˜
+_**W**_ [+] = _**W**_ 0 + [1] [1]
+
+2 [(] _**[B]**_ [1] [ +] _**[ B]**_ [2] [)] _[ ×]_ 2 [(] _**[A]**_ [1] [ +] _**[ A]**_ [2] [)]
+� �� �
+Parameters after aggregation with LoRA + FedAvg
+
+
+_̸_
+
+
+
+= _**W**_ 0 + [1]
+
+2 [(] _**[B]**_ [1] _**[A]**_ [1] [ +] _**[ B]**_ [2] _**[A]**_ [2] [) =] _**[ W]**_ [ +]
+
+� �� �
+Ideal parameters following model-averaging
+
+
+_̸_
+
+
+
+_._ (3)
+
+
+_̸_
+
+
+
+Thus, it is possible for two clients in FL to converge to two different combinations of adaptation
+matrices _**B**_ _i_ _,_ _**A**_ _i_, yet when an aggregation such as FedAvg is applied in server, a linear combination
+does not necessarily provide good performance for the specific task. The difference between [1] 2 [(] _**[B]**_ [1] [+]
+
+_**B**_ 2 ) _×_ [1] [(] _**[A]**_ [1] [ +] _**[ A]**_ [2] [)][ and] [1] [(∆] _**[W]**_ [1] [ + ∆] _**[W]**_ [2] [)][ may become more significant when i) number of local]
+
+
+_̸_
+
+
+
+_**B**_ 2 ) _×_ [1] 2 [(] _**[A]**_ [1] [ +] _**[ A]**_ [2] [)][ and] [1] 2 [(∆] _**[W]**_ [1] [ + ∆] _**[W]**_ [2] [)][ may become more significant when i) number of local]
+
+update steps between aggregations is large and ii) the local datasets are different across clients.
+
+
+This echoes with the “client-drift” phenomenon discussed by Karimireddy et al. (2020). “Clientdrift” happens in heterogeneous FL when there is a difference between the average of local loss
+optima of clients and the optimum of the global loss, i.e. [�] _i_ **[Θ]** _i_ _[∗]_ _̸_ [=] **[ Θ]** _[∗]_ _global_ _[.]_ [ It is caused by the local]
+
+gradient dissimilarity among clients and slows down convergence. Since the parameters in LoRA
+are locally quadratic in construction, they are more prone to “client-drift” than a locally linear task
+such as full-fine-tuning.
+
+
+**Discordance 2:** **The noise with DP-SGD can be amplified with LoRA.** Although LoRA and DPSGD are the most popular methods in PEFT and privacy-preserved machine learning respectively,
+directly combining them together may not be the optimal choice. The discordance again comes from
+the semi-quadratic structure of LoRA. Consider the parameters after a single DP-SGD update. Even
+if no norm clipping operation is triggered, the parameters are updated as
+
+
+_**W**_ 0 + ( _**B**_ + _**ξ**_ _B_ )( _**A**_ + _**ξ**_ _A_ ) = _**W**_ 0 + _**BA**_ + _**ξ**_ _B_ _**A**_ + _**Bξ**_ _A_ + _**ξ**_ _B_ _**ξ**_ _A_ _,_
+
+
+where _**ξ**_ _A_ and _**ξ**_ _B_ consist of the Gaussian noises from DP-SGD. Three terms contain noise and the
+third term, _**ξ**_ _B_ _**ξ**_ _A_, no longer follows a Gaussian distribution. This shows that noise is cascaded after
+the multiplication in LoRA, introducing additional difficulties for convergence in fine-tuning.
+
+We provide synthetic verification with Figure 1. In this example, _**W**_ _∈_ R [1024] _[×]_ [1024] and rank _r_ = 8.
+We plot the Frobenius norm of the noise matrices _**ξ**_ _B_ _**ξ**_ _A_ and _**ξ**_ _W_ for LoRA and full fine-tuning
+respectively. Due to the multiplication in LoRA by construction, the norm of noise scales quadraticly
+with _σ_, and is significantly worse that full fine-tune when _σ_ exceeds 0.5.
+
+
+4
+
+
+
+_i_ **[Θ]** _i_ _[∗]_ _̸_
+
+
+
+
+_[∗]_ _i_ _̸_ [=] **[ Θ]** _[∗]_
+
+
+Published as a conference paper at ICLR 2024
+
+
+For an FL algorithm with 1000 communication rounds, 10 local update steps and a dataset such as
+SST-2, using batch-size _**B**_ = 200, a DP guarantee with _ϵ_ = 6 _, δ_ = 1 _e −_ 5 will require a noise factor
+of _σ_ = 0 _._ 99. In this case, LoRA will produce approximately 3 times more noise compared to full
+model fine-tuning This could be an explanation to why LoRA does not significantly outperform full
+fine-tuning despite having less parameters, as reported in (Yu et al., 2021a; Li et al., 2022; Babakniya
+et al., 2023).
+
+
+
+**Discordance** **3:** **LoRA** **requires** **careful** **tuning** **on** _α_ **.**
+In terms of the optimal scaling factor _α_, empirical results (Kuang et al., 2023) have demonstrated that in
+many more complex tasks, a larger _α_ shows higher performance after fine-tuning, yet as _α_ increases, the algorithm becomes more and more unstable with much
+higher variance across different runs. According to Zhou
+& Cong (2017), the convergence speed for FedAvg-like
+algorithms is closely related to the objective function’s
+smoothness factor _L_ . As the scaling factor _α_ increases,
+the problem becomes less smooth by construction, slowing down convergence.
+
+
+
+3000
+
+
+2500
+
+
+2000
+
+
+1500
+
+
+1000
+
+
+500
+
+
+0
+
+
+
+||||B A||F|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+|~~||~~|W~~||~~F|W~~||~~F|||||
+||||||||
+||||||||
+||||||||
+||||||||
+||||||||
+||||||||
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+
+
+
+Furthermore, with increase of the scaling factor _α_, the
+impact of noise on the model performance gets worse.
+This could be explained by the fact that as _α_ increases, Figure 1: Frobenius norm of noise terms
+the update ∆ _**A**_ becomes less significant compared to within a single update.
+_**A**_ 0 . Since _**B**_ is initialized at 0, the gradient information in ∆ _**B**_ becomes more important in comparison. Yet
+the gradient clipping and privacy engine sees the update on both _**A**_ and _**B**_ equally. Due to the imbalanced distribution of information in gradients, the algorithm suffers from either excessive information loss or excessive noise, a trade-off between increasing _α_ for better performance and decreasing
+_α_ to prevent noise-induced performance deterioration.
+
+
+While searching for a good hyper-parameter _α_ is important, hyper-parameter optimization (HPO)
+is usually costly (Khodak et al., 2021). Adding in _α_ for HPO means extra communication and
+computation costs proportional to the search space size of the _α_ .
+
+
+4 A S IMPLE R ECEIPT : FFA-L O RA
+
+
+In the previous section, we discussed the discordance between LoRA and privacy-preserved FL.
+Motivated by theory, we propose a simple modification to LoRA, Federated Freeze-A Low Rank
+Adapters, or FFA-LoRA for short. FFA-LoRA modifies the training process of LoRA by setting
+matrix _**A**_ to fixed after initialization. That is, for a weight matrix _**W**_ _∈_ R _[d][×][k]_, we consider the
+model update to be projected to a low-rank matrix such that
+
+_**W**_ = _**W**_ 0 + ∆ _**W**_ = _**W**_ 0 + _**BA**_ 0 _,_ with _**B**_ _∈_ R _[d][×][r]_ _,_ _**A**_ 0 _∈_ R _[r][×][k]_ _._
+_**W**_ 0 is initialized as the pre-trained weight, and _**A**_ 0 follows a random Gaussian initialization. Following vanilla LoRA, we start with _**B**_ 0 = 0 so that the pre-trained model is recovered at the start of
+fine-tuning. The key difference is that we consider _**B**_ trainable and keep both _**W**_ 0 and _**A**_ 0 frozen.
+
+
+We note that our approach is somewhat similar to the works regarding the intrinsic dimension of deep
+models by (Li et al., 2018; Aghajanyan et al., 2020), however these works emphasis on the existence
+of low intrinsic dimensions in deep models and the generalization properties. We summarize the
+advantages of FFA-LoRA as the following.
+
+
+**FFA-LoRA** **has** **no** **extra** **interference** **with** **data** **heterogeneity** **and** **model-averaging.** We reconsider the federated aggregation example in Section 3. In the heterogeneous setting, each client
+will generate a different ∆ _**W**_ _i_ . Since ∆ _**W**_ _i_ _≈_ _**B**_ _i_ _**A**_ 0 in FFA-LoRA, the update is more compatible
+with FedAvg and DP-SGD than LoRA. Similar to Equation 3, we write the the aggregation step of
+a two-client system for FFA-LoRA:
+
+
+
+˜
+_**W**_ [+] = _**W**_ 0 + [1] [=] _**[ W]**_ [0] [ +] [1] (4)
+
+2 [(] _**[B]**_ [1] [ +] _**[ B]**_ [2] [)] _[ ×]_ _**[ A]**_ [0] 2 [(] _**[B]**_ [1] _**[A]**_ [0] [ +] _**[ B]**_ [2] _**[A]**_ [0] [) =] _**[ W]**_ [ +] _[.]_
+
+
+
+Unlike LoRA in Equation 3, FFA-LoRA does not have the aggregation error term caused by low
+rank adaptation.
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+**FFA-LoRA works better with noise from DP-SGD.** Because FFA-LoRA no longer employs the
+locally semi-quadratic structure as LoRA, the noise in DP would not be amplified. When no norm
+clipping operation is triggered, the parameters are updated as _**W**_ 0 + ( _**B**_ + _**ξ**_ _B_ ) _**A**_ 0 = _**W**_ 0 + _**BA**_ +
+_**ξ**_ _B_ _**A**_ . This is because the trainable parameters are only the zero-initialized matrices _**B**_ . The noise
+introduced by DP-SGD is only in the term _**ξ**_ _B_ _**A**_ but without the _**ξ**_ _B_ _**ξ**_ _B_ term, making FFA-LoRA
+less susceptible to noise than LoRA.
+
+
+In addition, from an analytical perspective, if the model is Lipschitz smooth with respect to _**W**_, similar smoothness can be obtained for FFA-LoRA, but not for LoRA. We state our formal theorem and
+proof on the smoothness conditions of the two algorithm in the appendix. Convergence properties
+similar to (Zhou & Cong, 2017) can be derived from this theorem.
+
+
+**FFA-LoRA** **does** **not** **rely** **on** _α_ **,** **and** **is** **equivalent** **to** **LoRA** **with** _α_ = _∞_ **.** In our previous
+discussion of LoRA’s reliance on _α_ in some tasks, this reliance on _α_ is circumvented in FFA-LoRA.
+We can view the set of trainable parameters **Θ** as a dynamical system, a time-dependent series
+_{_ **Θ** _t_ _}_ _t∈_ [ _T_ ] generated by the the FFA-LoRA algorithm. We present the following theorem to illustrate
+the connection between _α_ and _η_ in FFA-LoRA.
+
+**Theorem** **1.** _For_ _local_ _updates_ _with_ _the_ _same_ _initial_ _condition_ _on_ **W** _,_ _vanilla_ _LoRA_ _update_ _with_
+_scaling_ _factor_ _α_ _LoRA_ _produces_ _trajectory_ _{W_ _α_ _[k]_ _LoRA_ _[}]_ _k∈_ [ _K_ ] _[,]_ _[and]_ _[FFA-LoRA]_ _[with]_ _[scaling]_ _[α]_ _[F F A]_
+
+_produces trajectory {W_ _α_ _[k]_ _F F A_ _[}]_ _k∈_ [ _K_ ] _[.]_ _[Then we have]_
+
+
+
+lim _α_
+_α_ _LoRA_ _→∞_ _[W]_ _[ k]_
+
+
+
+
+_[ k]_ _α_ _LoRA_ [=] _[ W]_ _[ k]_ _α_
+
+
+
+_α_ _F F A_ _[,]_ _[for all][ k, α]_ _[F F A]_ _[.]_ (5)
+
+
+
+We refer to the appendix for proof of Thm. 1. It is evident that introducing the scaling factor when
+fine-tuning with FFA-LoRA is unnecessary. However, the same does not apply to LoRA. For the
+case of LoRA, both _**A**_ and _**B**_ are trainable by construction, however, _**A**_ 0 is initialized with Gaussian
+distribution, away from 0. For LoRA, when _α_ is different, the initialization point is different, if we
+want two selection of _α_ to have the same performance, we need to also change the variance of A’s
+initialization.
+
+
+For vanilla LoRA, as discussed in Section 3, as _α_ increases and _η_ decreases, the update on _**A**_
+become less significant compared to _**A**_ 0 . As _α →∞_, there is almost zero change to be made on _**A**_,
+i.e. _**A**_ _∼_ _**A**_ 0 . Yet the update on B is just as significant, making the dynamics of LoRA infinitely
+close to FFA-LoRA when _α_ approaches infinity.
+
+
+**FFA-LoRA** **saves** **computation** **and** **communication.** Since _**A**_ 0 is fixed after initialization in
+FFA-LoRA, the total number of trainable parameters in the model is effectively halved compared
+to LoRA. This leads to the most straightforward advantage in the efficiency of computation and
+communication. Meanwhile, since we get same performance for a wide range of _α_ in FFA-LoRA
+as long as the learning rate is scaled accordingly, we can fix _α_ and only search for other hyperparameters such as learning rate in HPO.
+
+
+We note that subsequent to the submission of this paper, multiple new studies (Zhang et al., 2023;
+Zhu et al., 2024; Hao et al., 2024) have also considered similar approaches. While this paper distinctly considers the federated and privacy related properties, the succeeding papers can serve as
+verification of the effectiveness of FFA-LoRA. Another intuitive approach towards the problem at
+hand is to alternatively update the two LoRA weights. While this update method exhibit similar
+properties, it is empirically shown to be slow to converge.
+
+
+In general, not only does FFA-LoRA provide higher efficiency compared to LoRA, FFA-LoRA
+is also able to preserve all the benefits of LoRA, while avoiding the shortcomings of LoRA as
+mentioned previously in Section 3.
+
+
+5 E XPERIMENTS
+
+
+In this section, we evaluate and compare the performance of FFA-LoRA with LoRA on two LMs,
+RoBERTa (Liu et al., 2019) and LLaMA (Touvron et al., 2023). We show that our approach consistently perform better for different types of tasks. We first evaluate the language understanding tasks
+from the GLUE benchmark(Wang et al., 2018) including MNLI, SST2, QNLI and QQP using the
+RoBERTa model. For language generation tasks, we use the LLaMA model with experiment settings provided by (Kuang et al., 2023) as benchmark and use the GSM-8K dataset for evaluation. All
+experiments were run using NVIDIA Tesla A100 GPUs with half-precision enabled for efficiency.
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+Our experiments are organized as follows: We provide the overall performance comparison of
+FFA-LoRA and LoRA in Section 5.1 (Table 1, 3). Questions regarding the critical factors of convergence are answered in Section 5.2 (Table 2, 4, 7). The evaluation on language generation tasks
+are provided in Section 5.3.
+
+
+We note that our results do not exactly match the centralized PEFT results presented in (Hu
+et al., 2021) and (Yu et al., 2021a) due to the additional introduction of federated communication/aggregation and data heterogeneity in our setup. Our experiments with LoRA is able to match
+LoRA’s performance reported in (Hu et al., 2021) in the centralized setting.
+
+
+5.1 P ERFORMANCE OF FFA-L O RA AND L O RA IN L ANGUAGE U NDERSTANDING T ASKS
+
+
+Our experiments on language understanding tasks are based on RoBERTa-Large (355M) (Liu et al.,
+2019), a popular choice that has been widely adopted in many research studies for its robustness and
+versatility. We start from a pre-trained model available from the HuggingFace library.
+
+
+All our experiments with LoRA and FFA-LoRA are run in a 3-client cross-silo federated setting. Data on clients are randomly split among all clients sampled to fit certain proportions
+to ensure strong data heterogeneity. For the heterogeneous setting, we split data based on
+their labels, we use [0 _._ 1 _,_ 0 _._ 9] _,_ [0 _._ 9 _,_ 0 _._ 1] _,_ [0 _._ 5 _,_ 0 _._ 5] data split for binary classification tasks and
+
+[0 _._ 9 _,_ 0 _._ 05 _,_ 0 _._ 05] _,_ [0 _._ 05 _,_ 0 _._ 9 _,_ 0 _._ 05] _,_ [0 _._ 05 _,_ 0 _._ 05 _,_ 0 _._ 9] for three-class classification tasks. In order to
+make a fair comparison, we keep the batch-size _B_ = 200 and total communication round to 1000,
+the local update steps to 10, the same across all experiments. All experiments use the same SGD
+(DP-SGD for the experiments with privacy guarantees) optimizer, all the transformer-related hyperparameters such as sequence length _l_ _seq_ = 128, are kept to be consistent with previous studies (Hu
+et al., 2021). The classification head of the LM is frozen after initialization, and we add adapters to
+both the attention layers and the feed-forward layers and choose a scaling factor _α_ = 8 for LoRA.
+The same scaling factor _α_ is applied to FFA-LoRA for the sake of consistency, although it is not
+needed as stated in Section 4.
+
+
+**Experiments** **with** **differential** **privacy** **guarantees.** We report the best result from a set of experiments run with learning rate _η_ _∈{_ 0 _._ 01 _,_ 0 _._ 02 _,_ 0 _._ 05 _,_ 0 _._ 1 _}_ for LoRA and _η_ _∈{_ 0 _._ 1 _,_ 0 _._ 2 _,_ 0 _._ 5 _,_ 1 _}_
+for FFA-LoRA. The batch-size and total number of update steps are kept to be the same across
+different tasks. We fix the rank _r_ = 8 for both algorithms. In terms of privacy parameters, we use
+_δ_ = 1 _e_ _−_ 5 and three different choices of privacy budget _ϵ ∈{_ 6 _,_ 3 _,_ 1 _}._ Given the sampling rate, total
+step number and privacy requirement _ϵ, δ_, we use the privacy accountant from Opacus (Yousefpour
+et al., 2021) to calculate the noise scale _σ_ for all our experiments. The optimal clipping threshold is
+determined from a grid search of _C_ _∈{_ 2 _,_ 5 _,_ 10 _}_ . The results are presented in Table 1. To ensure the
+privacy guarantees have been met in our experiments, we refer to Section A.5 in the appendix for
+technical analysis.
+
+
+The introduction of DP significantly degrades algorithm performance across every task for both
+FFA-LoRA and LoRA, yet FFA-LoRA offers better performance with and without privacy. We note
+that the biggest performance gap occurs in the MNLI task, which is a three-class classification task
+with the strongest level of data heterogeneity across agents. This performance gap demonstrates that
+FFA-LoRA is more suitable for tasks where heterogeneity is strong.
+
+
+
+
+
+
+
+|Priv Budget<br>.|Method|MNLI<br>(matched)|MNLI<br>(mismatched)|SST2<br>-|QQP|QNLI|
+|---|---|---|---|---|---|---|
+|Non Private|LoRA|82_._03_±_10_._7|82_._50_±_10_._9|94_._32_±_2_._1|83_._51_±_3_._3|88_._95_±_6_._7|
+|Non Private|FFA-LoRA|85_._05_±_1_._1|85_._62_±_1_._0|94_._32_±_1_._7|84_._35_±_0_._6|90_._35_±_1_._9|
+|_ϵ_ = 6|LoRA|39_._46_±_14_._3|39_._69_±_14_._8|93_._70_±_0_._5|82_._11_±_1_._0|84_._99_±_1_._1|
+|_ϵ_ = 6|FFA-LoRA|78_._81_±_0_._8|80_._00_±_0_._7|93_._73_±_0_._3|83_._31_±_0_._4|87_._27_±_1_._0|
+|_ϵ_ = 3|LoRA|35_._82_±_8_._9|35_._85_±_9_._1|93_._32_±_0_._5|82_._08_±_0_._7|83_._94_±_0_._6|
+|_ϵ_ = 3|FFA-LoRA|77_._42_±_0_._8|78_._69_±_0_._8|93_._59_±_0_._3|83_._03_±_0_._4|86_._18_±_1_._7|
+|_ϵ_ = 1|LoRA|33_._80_±_1_._6|33_._80_±_1_._5|92_._14_±_0_._6|81_._28_±_0_._7|78_._93_±_6_._8|
+|_ϵ_ = 1|FFA-LoRA|75_._05_±_1_._3|76_._50_±_1_._3|92_._46_±_0_._5|82_._50_±_0_._4|81_._53_±_1_._4|
+
+
+Table 1: Experiments of FFA-LoRA and LoRA with differential privacy guarantees, accuracy (%)
+evaluated across 20 runs with mean and standard deviation.
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+5.2 A BLATION S TUDY
+
+
+Although FFA-LoRA is shown to be effective under federated settings and with private guarantees,
+previous works have also provided studies on the impact of the other hyper-parameters in LoRA
+algorithm. In order to provide a more comprehensive evaluation of the three discordances discussed
+in Section 3, we still need to answer the following questions:
+
+
+    - How does data heterogeneity affect performance of FFA-LoRA and LoRA?
+
+    - What is the impact of adapter parameter budget ( _r_ ) for FFA-LoRA and the relationship
+between adapter parameter budget ( _r_ ) and privacy budget ( _ϵ_ ) of DP-SGD?
+
+    - How do FFA-LoRA and LoRA behave when we choose different _α_ for scaling?
+
+    - How does different initialization on _**A**_ affect performance?
+
+
+We answer the questions above with the following experiments.
+
+
+**How does data heterogeneity affect performance of FFA-LoRA and LoRA?** Our discussion in
+Section 3 stated that LoRA is not compatible with FedAvg when there is strong heterogeneity among
+clients. For verification, we consider the four tasks with both homogeneous and heterogeneous data,
+and provide the experiment results below. The severe heterogeneity case corresponds to the data
+distribution provided in Section 5.1, while data is split with [0 _._ 15 _,_ 0 _._ 85] _,_ [0 _._ 85 _,_ 0 _._ 15] _,_ [0 _._ 5 _,_ 0 _._ 5] and
+
+[0 _._ 6 _,_ 0 _._ 2 _,_ 0 _._ 2] _,_ [0 _._ 2 _,_ 0 _._ 6 _,_ 0 _._ 2] _,_ [0 _._ 2 _,_ 0 _._ 2 _,_ 0 _._ 6] respectively in the mild heterogeneity configuration.
+
+
+
+
+
+
+
+|DataDist<br>.|Method|MNLI<br>(matched)|MNLI<br>(mismatched)|SST2|QQP|QNLI|
+|---|---|---|---|---|---|---|
+|i.i.d.|LoRA|86.90|87.15|94.42|84.47|91.38|
+|i.i.d.|FFA-LoRA|87.13|87.21|95.14|86.31|92.64|
+|mild het.|LoRA|87.01|87.33|93.55|84.41|91.36|
+|mild het.|FFA-LoRA|87.04|87.36|94.10|85.33|91.62|
+|severe het.|LoRA|82.03|82.50|94.32|83.51|88.95|
+|severe het.|FFA-LoRA|85.05|85.62|94.32|84.35|90.35|
+
+
+Table 2: Prediction accuracy (%) comparison between i.i.d. and non-i.i.d. data distribution.
+
+
+It is evident that FFA-LoRA behaves better than LoRA in both i.i.d. and non-i.i.d. settings, but the
+performance is similar in the privacy-free setting.
+
+
+**What** **is the** **impact of** **adapter** **parameter budget (** _r_ **) for FFA-LoRA and the relationship be-**
+**tween adapter parameter budget (** _r_ **) and privacy budget (** _ϵ_ **) of DP-SGD?**
+
+
+We first evaluate the performance of FFA-LoRA and LoRA without the consideration of privacy, we
+use the _mild heterogeneity_ data distribution and keep the batch-size and total number of update steps
+to be the same across different tasks. We experiment with rank _r_ _∈{_ 2 _,_ 4 _,_ 8 _,_ 16 _}_ on four tasks, and
+report the best accuracy.
+
+
+The results are shown in Table 3. From the _subspace similarity_ discussions in LoRA, we note that
+increasing rank does not necessarily increase information from the gradients, similar observations
+can be found in our experiments. Based on the results, we can see that FFA-LoRA has better
+performance in the majority of tasks, regardless of the trainable parameter number. In fact, due to
+the reduction of trainable parameters in FFA-LoRA, we should compare between FFA-LoRA and
+LoRA with the same parameter budget (i.e. compare FFA-LoRA _r_ = 16 with LoRA _r_ = 8). In this
+case, the advantage of FFA-LoRA over LoRA becomes more apparent.
+
+
+Although there have been multiple studies on the performance of LoRA with DP, the relationship
+between rank _r_ and privacy budget _ϵ_ is unclear. We present the experiments below and compare
+the impact of rank _r_ on FFA-LoRA versus LoRA on the _QNLI_ dataset. We use a privacy budget of
+_ϵ ∈{_ 6 _,_ 3 _,_ 1 _}_ with rank _r_ _∈{_ 2 _,_ 4 _,_ 8 _,_ 16 _}_ . The results are shown in Table 4.
+
+
+In our experiments, we find that as the privacy requirements gets stronger, the performance difference of LoRA between different rank _r_ becomes more and more apparent, yet for FFA-LoRA, the
+algorithm is still able to output relatively stable performance on a wide range of rank selections.
+
+
+**How do FFA-LoRA and LoRA behave when we choose different** _α_ **for scaling?** As mentioned
+previously, LoRA requires a good scaling factor _α_ in order to achieve a good performance. It has
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+|Method|#ofparams<br>(million)|MNLI<br>(matched)|MNLI<br>(mismatched)|SST2<br>-|QQP|QNLI|
+|---|---|---|---|---|---|---|
+|LoRA(rank 16)|3.15(0.877%)|87.43|87.47|93.98|84.79|91.92|
+|LoRA(rank 8)|1.57(0.440%)|87.01|87.33|93.55|84.41|91.36|
+|LoRA(rank 4)|0.79(0.220%)|86.07|86.41|93.89|83.71|91.51|
+|LoRA(rank 2)|0.39(0.110%)|85.83|86.52|93.58|83.00|91.76|
+|FFA-LoRA (rank 16)|1.57(0.440%)|85.82|86.38|95.30|84.89|91.65|
+|FFA-LoRA (rank 8)|0.79(0.220%)|87.04|87.36|94.10|85.33|91.62|
+|FFA-LoRA (rank 4)|0.39(0.110%)|85.61|86.11|94.47|84.64|91.38|
+|FFA-LoRA (rank 2)|0.20(0.055%)|84.89|85.75|94.18|84.92|90.98|
+
+
+Table 3: Prediction accuracy (%) comparison on FFA-LoRA and LoRA with different ranks.
+
+|privacybudget|Method|r =16|r =8|r =4|r =2|
+|---|---|---|---|---|---|
+|Non-Private|LoRA|91.92|91.36|91.51|91.76|
+|Non-Private|FFA-LoRA|91.65|91.62|91.38|88.56|
+|_ϵ_ = 6|LoRA|86.87|86.45|85.24|83.54|
+|_ϵ_ = 6|FFA-LoRA|87.33|87.57|86.74|86.31|
+|_ϵ_ = 3|LoRA|86.23|86.05|85.35|85.57|
+|_ϵ_ = 3|FFA-LoRA|86.36|86.98|86.22|85.08|
+|_ϵ_ = 1|LoRA|80.54|81.45|58.30|58.15|
+|_ϵ_ = 1|FFA-LoRA|81.87|83.01|82.06|82.64|
+
+
+
+Table 4: Prediction accuracy (%) of FFA-LoRA and LoRA across privacy and parameter budgets.
+
+
+been shown in proof of Thm. 1 that the scaling factor does not affect the overall performance of
+the algorithm. We conducted experiments with a selection of different _α_, and refer to A.6 in the
+appendix for the details and discussion.
+
+
+**How does different initialization on** _**A**_ **affect performance?** Since our proposed FFA-LoRA sets
+_**A**_ as fixed throughout the fine-tuning process, a natural question would be regarding the initialization
+of _**A**_ .We provide a discussion in Appendix A.8.
+
+
+5.3 E XTENDING B EYOND L ANGUAGE C LASSIFICATION
+
+
+We next consider the task of Natural Language Generation (NLG) with LLaMA-7B, a more sophisticated model with significantly more parameters.
+
+
+Our method has achieved an accuracy of 17 _._ 12% on the task of GSM-8K, significantly better than
+the best performance of LoRA at 15 _._ 68% (15 _._ 31% reported in (Kuang et al., 2023)). It is also the
+best results on fine-tuning LLaMA with GSM-8K to the best of our knowledge.
+
+
+For an additional dataset on the computer vision task. We use the pre-trained vision transformer
+(Dosovitskiy et al., 2020) and consider the task of fine-tuning on the Food-101 dataset Bossard et al.
+(2014). In short, the algorithms performs similarly compared to the language classification tasks.
+
+
+We report the details of the two experiments above in Appendix A.3 and A.7 respectively.
+
+
+6 C ONCLUSION
+
+
+In this paper, we discussed how to improve LoRA in the context of privacy-preserving federated
+learning. An in-depth analysis was provided on LoRA’s deficient performance in FL and with
+DP guarantees. We proposed a modification to LoRA named FFA-LoRA, which is theoretically
+motivated, empirically verified and computationally more efficient. Beyond the scope of this paper,
+FFA-LoRA could motivate more interesting problems related to PEFT for future study. For instance,
+we provide some preliminary results in Appendix A.4 to motivate future studies on algorithms that
+are even more parameter-efficient for federated LLM fine-tuning, one potential future direction is alternative initialization methods for matrices such as the orthogonal initialization. From a theoretical
+perspective, FFA-LoRA could be related to random kernel methods due to its pseudo-linear nature.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Martin Abadi, Andy Chu, Ian Goodfellow, H Brendan McMahan, Ilya Mironov, Kunal Talwar, and
+
+Li Zhang. Deep learning with differential privacy. In _Proceedings_ _of_ _the_ _2016_ _ACM_ _SIGSAC_
+_conference on computer and communications security_, pp. 308–318, 2016.
+
+
+Armen Aghajanyan, Luke Zettlemoyer, and Sonal Gupta. Intrinsic dimensionality explains the ef
+fectiveness of language model fine-tuning. _arXiv preprint arXiv:2012.13255_, 2020.
+
+
+Sara Babakniya, Ahmed Roushdy Elkordy, Yahya H Ezzeldin, Qingfeng Liu, Kee-Bong Song,
+
+Mostafa El-Khamy, and Salman Avestimehr. Slora: Federated parameter efficient fine-tuning
+of language models. _arXiv preprint arXiv:2308.06522_, 2023.
+
+
+Raef Bassily, Adam Smith, and Abhradeep Thakurta. Private empirical risk minimization: Efficient
+
+algorithms and tight error bounds. In _2014_ _IEEE_ _55th_ _annual_ _symposium_ _on_ _foundations_ _of_
+_computer science_, pp. 464–473. IEEE, 2014.
+
+
+Rishi Bommasani, Drew A Hudson, Ehsan Adeli, Russ Altman, Simran Arora, Sydney von Arx,
+
+Michael S Bernstein, Jeannette Bohg, Antoine Bosselut, Emma Brunskill, et al. On the opportunities and risks of foundation models. _arXiv preprint arXiv:2108.07258_, 2021.
+
+
+Lukas Bossard, Matthieu Guillaumin, and Luc Van Gool. Food-101–mining discriminative compo
+nents with random forests. In _Computer Vision–ECCV 2014:_ _13th European Conference, Zurich,_
+_Switzerland, September 6-12, 2014, Proceedings, Part VI 13_, pp. 446–461. Springer, 2014.
+
+
+Nicholas Carlini, Florian Tramer, Eric Wallace, Matthew Jagielski, Ariel Herbert-Voss, Katherine
+
+Lee, Adam Roberts, Tom Brown, Dawn Song, Ulfar Erlingsson, et al. Extracting training data
+from large language models. In _30th_ _USENIX_ _Security_ _Symposium_ _(USENIX_ _Security_ _21)_, pp.
+2633–2650, 2021.
+
+
+Arnav Chavan, Zhuang Liu, Deepak Gupta, Eric Xing, and Zhiqiang Shen. One-for-all: Generalized
+
+lora for parameter-efficient fine-tuning. _arXiv preprint arXiv:2306.07967_, 2023.
+
+
+Ning Ding, Yujia Qin, Guang Yang, Fuchao Wei, Zonghan Yang, Yusheng Su, Shengding Hu, Yulin
+
+Chen, Chi-Min Chan, Weize Chen, et al. Parameter-efficient fine-tuning of large-scale pre-trained
+language models. _Nature Machine Intelligence_, 5(3):220–235, 2023.
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, et al. An
+image is worth 16x16 words: Transformers for image recognition at scale. _arXiv_ _preprint_
+_arXiv:2010.11929_, 2020.
+
+
+Danny Driess, Fei Xia, Mehdi SM Sajjadi, Corey Lynch, Aakanksha Chowdhery, Brian Ichter,
+
+Ayzaan Wahid, Jonathan Tompson, Quan Vuong, Tianhe Yu, et al. Palm-e: An embodied multimodal language model. _arXiv preprint arXiv:2303.03378_, 2023.
+
+
+Cynthia Dwork, Frank McSherry, Kobbi Nissim, and Adam Smith. Calibrating noise to sensitivity
+
+in private data analysis. In _Theory of Cryptography:_ _Third Theory of Cryptography Conference,_
+_TCC 2006, New York, NY, USA, March 4-7, 2006. Proceedings 3_, pp. 265–284. Springer, 2006.
+
+
+Yongchang Hao, Yanshuai Cao, and Lili Mou. Flora: Low-rank adapters are secretly gradient
+compressors. _arXiv preprint arXiv:2402.03293_, 2024.
+
+
+Junxian He, Chunting Zhou, Xuezhe Ma, Taylor Berg-Kirkpatrick, and Graham Neubig. Towards a
+
+unified view of parameter-efficient transfer learning. _arXiv preprint arXiv:2110.04366_, 2021.
+
+
+Neil Houlsby, Andrei Giurgiu, Stanislaw Jastrzebski, Bruna Morrone, Quentin De Laroussilhe, An
+drea Gesmundo, Mona Attariyan, and Sylvain Gelly. Parameter-efficient transfer learning for nlp.
+In _International Conference on Machine Learning_, pp. 2790–2799. PMLR, 2019.
+
+
+Jeremy Howard and Sebastian Ruder. Universal language model fine-tuning for text classification.
+
+_arXiv preprint arXiv:1801.06146_, 2018.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+
+and Weizhu Chen. Lora: Low-rank adaptation of large language models. _arXiv_ _preprint_
+_arXiv:2106.09685_, 2021.
+
+
+Jie Huang, Hanyin Shao, and Kevin Chen-Chuan Chang. Are large pre-trained language models
+
+leaking your personal information? In _Findings of the Association for Computational Linguistics:_
+_EMNLP 2022_, pp. 2038–2047, 2022.
+
+
+Peter Kairouz, H Brendan McMahan, Brendan Avent, Aur´elien Bellet, Mehdi Bennis, Arjun Nitin
+
+Bhagoji, Kallista Bonawitz, Zachary Charles, Graham Cormode, Rachel Cummings, et al. Advances and open problems in federated learning. _Foundations and Trends® in Machine Learning_,
+14(1–2):1–210, 2021.
+
+
+Sai Praneeth Karimireddy, Satyen Kale, Mehryar Mohri, Sashank Reddi, Sebastian Stich, and
+
+Ananda Theertha Suresh. Scaffold: Stochastic controlled averaging for federated learning. In
+_International conference on machine learning_, pp. 5132–5143. PMLR, 2020.
+
+
+Mikhail Khodak, Renbo Tu, Tian Li, Liam Li, Maria-Florina F Balcan, Virginia Smith, and Ameet
+
+Talwalkar. Federated hyperparameter tuning: Challenges, baselines, and connections to weightsharing. _Advances in Neural Information Processing Systems_, 34:19184–19197, 2021.
+
+
+Weirui Kuang, Bingchen Qian, Zitao Li, Daoyuan Chen, Dawei Gao, Xuchen Pan, Yuexiang Xie,
+
+Yaliang Li, Bolin Ding, and Jingren Zhou. Federatedscope-llm: A comprehensive package for
+fine-tuning large language models in federated learning. _arXiv preprint arXiv:2309.00363_, 2023.
+
+
+Brian Lester, Rami Al-Rfou, and Noah Constant. The power of scale for parameter-efficient prompt
+
+tuning. _arXiv preprint arXiv:2104.08691_, 2021.
+
+
+Chunyuan Li, Heerad Farkhoor, Rosanne Liu, and Jason Yosinski. Measuring the intrinsic dimension
+
+of objective landscapes. _arXiv preprint arXiv:1804.08838_, 2018.
+
+
+Tian Li, Anit Kumar Sahu, Ameet Talwalkar, and Virginia Smith. Federated learning: Challenges,
+
+methods, and future directions. _IEEE signal processing magazine_, 37(3):50–60, 2020.
+
+
+Xiang Lisa Li and Percy Liang. Prefix-tuning: Optimizing continuous prompts for generation. _arXiv_
+
+_preprint arXiv:2101.00190_, 2021.
+
+
+Xuechen Li, Florian Tramer, Percy Liang, and Tatsunori Hashimoto. Large language models can be
+
+strong differentially private learners. _arXiv preprint arXiv:2110.05679_, 2021a.
+
+
+Xuechen Li, Daogao Liu, Tatsunori B Hashimoto, Huseyin A Inan, Janardhan Kulkarni, Yin-Tat
+
+Lee, and Abhradeep Guha Thakurta. When does differentially private learning not suffer in high
+dimensions? _Advances in Neural Information Processing Systems_, 35:28616–28630, 2022.
+
+
+Zitao Li, Bolin Ding, Ce Zhang, Ninghui Li, and Jingren Zhou. Federated matrix factorization with
+
+privacy guarantee. _Proceedings of the VLDB Endowment_, 15(4), 2021b.
+
+
+Yinhan Liu, Myle Ott, Naman Goyal, Jingfei Du, Mandar Joshi, Danqi Chen, Omer Levy, Mike
+
+Lewis, Luke Zettlemoyer, and Veselin Stoyanov. Roberta: A robustly optimized bert pretraining
+approach. _arXiv preprint arXiv:1907.11692_, 2019.
+
+
+Brendan McMahan, Eider Moore, Daniel Ramage, Seth Hampson, and Blaise Aguera y Arcas.
+
+Communication-efficient learning of deep networks from decentralized data. In _Artificial intelli-_
+_gence and statistics_, pp. 1273–1282. PMLR, 2017a.
+
+
+H Brendan McMahan, Daniel Ramage, Kunal Talwar, and Li Zhang. Learning differentially private
+
+recurrent language models. _arXiv preprint arXiv:1710.06963_, 2017b.
+
+
+OpenAI. Introducing chatgpt. [https://openai.com/blog/chatgpt.](https://openai.com/blog/chatgpt) Accessed: 2023-09
+21.
+
+
+OpenAI. Gpt-4 technical report. _arXiv_, pp. 2303–08774, 2023.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Chen Qu, Weize Kong, Liu Yang, Mingyang Zhang, Michael Bendersky, and Marc Najork. Natural
+
+language understanding with privacy-preserving bert. In _Proceedings of the 30th ACM Interna-_
+_tional Conference on Information & Knowledge Management_, pp. 1488–1497, 2021.
+
+
+Shuang Song, Kamalika Chaudhuri, and Anand D Sarwate. Stochastic gradient descent with differ
+entially private updates. In _2013 IEEE global conference on signal and information processing_,
+pp. 245–248. IEEE, 2013.
+
+
+Yuanyishu Tian, Yao Wan, Lingjuan Lyu, Dezhong Yao, Hai Jin, and Lichao Sun. Fedbert: When
+
+federated learning meets pre-training. _ACM Transactions on Intelligent Systems and Technology_
+_(TIST)_, 13(4):1–26, 2022.
+
+
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timoth´ee
+
+Lacroix, Baptiste Rozi`ere, Naman Goyal, Eric Hambro, Faisal Azhar, et al. Llama: Open and
+efficient foundation language models. _arXiv preprint arXiv:2302.13971_, 2023.
+
+
+Alex Wang, Amanpreet Singh, Julian Michael, Felix Hill, Omer Levy, and Samuel R Bowman.
+
+Glue: A multi-task benchmark and analysis platform for natural language understanding. _arXiv_
+_preprint arXiv:1804.07461_, 2018.
+
+
+Chenfei Wu, Shengming Yin, Weizhen Qi, Xiaodong Wang, Zecheng Tang, and Nan Duan. Vi
+sual chatgpt: Talking, drawing and editing with visual foundation models. _arXiv_ _preprint_
+_arXiv:2303.04671_, 2023.
+
+
+Nan Wu, Farhad Farokhi, David Smith, and Mohamed Ali Kaafar. The value of collaboration in
+
+convex machine learning with differential privacy. In _2020_ _IEEE_ _Symposium_ _on_ _Security_ _and_
+_Privacy (SP)_, pp. 304–317. IEEE, 2020.
+
+
+Ashkan Yousefpour, Igor Shilov, Alexandre Sablayrolles, Davide Testuggine, Karthik Prasad, Mani
+
+Malek, John Nguyen, Sayan Ghosh, Akash Bharadwaj, Jessica Zhao, et al. Opacus: User-friendly
+differential privacy library in pytorch. _arXiv preprint arXiv:2109.12298_, 2021.
+
+
+Da Yu, Saurabh Naik, Arturs Backurs, Sivakanth Gopi, Huseyin A Inan, Gautam Kamath, Janardhan
+
+Kulkarni, Yin Tat Lee, Andre Manoel, Lukas Wutschitz, et al. Differentially private fine-tuning
+of language models. _arXiv preprint arXiv:2110.06500_, 2021a.
+
+
+Da Yu, Huishuai Zhang, Wei Chen, Jian Yin, and Tie-Yan Liu. Large scale private learning via low
+rank reparametrization. In _International_ _Conference_ _on_ _Machine_ _Learning_, pp. 12208–12218.
+PMLR, 2021b.
+
+
+Aohan Zeng, Xiao Liu, Zhengxiao Du, Zihan Wang, Hanyu Lai, Ming Ding, Zhuoyi Yang, Yifan
+
+Xu, Wendi Zheng, Xiao Xia, et al. Glm-130b: An open bilingual pre-trained model. In _The_
+_Eleventh International Conference on Learning Representations_, 2022.
+
+
+Longteng Zhang, Lin Zhang, Shaohuai Shi, Xiaowen Chu, and Bo Li. Lora-fa: Memory-efficient
+
+low-rank adaptation for large language models fine-tuning. _arXiv_ _preprint_ _arXiv:2308.03303_,
+2023.
+
+
+Susan Zhang, Stephen Roller, Naman Goyal, Mikel Artetxe, Moya Chen, Shuohui Chen, Christo
+pher Dewan, Mona Diab, Xian Li, Xi Victoria Lin, et al. Opt: Open pre-trained transformer
+language models. _arXiv preprint arXiv:2205.01068_, 2022a.
+
+
+Zhuo Zhang, Yuanhang Yang, Yong Dai, Lizhen Qu, and Zenglin Xu. When federated learning meets pre-trained language models’ parameter-efficient tuning methods. _arXiv_ _preprint_
+_arXiv:2212.10025_, 2022b.
+
+
+Fan Zhou and Guojing Cong. On the convergence properties of a _k_ -step averaging stochastic gradi
+ent descent algorithm for nonconvex optimization. _arXiv preprint arXiv:1708.01012_, 2017.
+
+
+Jiacheng Zhu, Kristjan Greenewald, Kimia Nadjahi, Haitz S´aez de Oc´ariz Borde, Rickard Br¨uel
+
+Gabrielsson, Leshem Choshen, Marzyeh Ghassemi, Mikhail Yurochkin, and Justin Solomon.
+Asymmetry in low-rank adapters of foundation models. _arXiv preprint arXiv:2402.16842_, 2024.
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+A A PPENDIX
+
+
+A.1 S MOOTHNESS A NALYSIS
+
+
+**Theorem** **2** (Smoothness conditions) **.** _Assume_ _that_ _the_ _loss_ _function_ _give_ _weight_ _and_ _dataset_ _is_
+_denoted F_ ( **W** _, D_ ) _._ _For a low-rank decomposition on model parameter_ **W** _such that_ **W** ( **A** _,_ **B** ) =
+**W** 0 + **BA** _satisfying Equation (1)._ _We have the following properties._
+
+
+_1._ _If_ **B** _is trainable,_ **A** _is fixed with ∥_ **A** _∥≤_ _C_ _and F_ ( **W** _, D_ ) _is Lipschitz smooth with factor_
+_L._ _The loss function F_ ( **W** ( **A** _,_ **B** )) _is Lipschitz smooth with respect to_ **B** _with factor LC_ [2] _._
+
+
+_2._ _If_ _both_ **A** _and_ **B** _are_ _trainable_ _and_ _F_ ( **W** _, D_ ) _is_ _Lipschitz_ _smooth_ _with_ _factor_ _L,_ _the_ _loss_
+_function F_ ( **W** ( **A** _,_ **B** )) _has no Lipschitz smoothness guarantees._
+
+
+_All smoothness notions are defined with respect to matrix Frobenius norm, denoted as ∥· ∥._
+
+
+_Proof._ First we show that, given **W** ( **A** _,_ **B** ) = **W** 0 + **BA**, and the gradient on **W** is denoted as
+_∇_ _W_ _F_, then we can write the gradients on matrix **B** as _∇_ _B_ _F_ = _∇_ _W_ _F_ **A** _[T]_, since
+
+
+_⟨_ **B** 1 _−_ **B** 2 _, ∇_ _B_ _F_ _⟩_ = _⟨_ **W** ( **A** _,_ **B** 1 ) _−_ **W** ( **A** _,_ **B** 2 ) _, ∇_ _W_ _F_ _⟩_
+
+= _⟨_ **B** 1 **A** _−_ **B** 2 **A** _, ∇_ _W_ _F_ _⟩_
+
+= _⟨_ **B** 1 _−_ **B** 2 _, ∇_ _W_ _F_ **A** _[T]_ _⟩_
+
+
+Similarly, we have _∇_ _A_ _F_ = **B** _[T]_ _∇_ _W_ _F_ . Using the gradients on **A** and **B**, we provide the proof for
+all the properties.
+
+
+1. For property 1, we know that for any given **B** 1 _,_ **B** 2,
+
+
+_∥∇_ _B_ _F_ ( **W** ( **A** _,_ **B** 1 )) _−∇_ _B_ _F_ ( **W** ( **A** _,_ **B** 2 )) _∥_
+
+= _∥∇_ _W_ _F_ ( **W** ( **A** _,_ **B** 1 )) **A** _[T]_ _−∇_ _W_ _F_ ( **W** ( **A** _,_ **B** 2 )) **A** _[T]_ _∥_
+_≤L∥_ **W** ( **A** _,_ **B** 1 ) _−_ **W** ( **A** _,_ **B** 2 ) _∥∥_ **A** _∥_
+
+_≤L∥_ **B** 1 _−_ **B** 2 _∥∥_ **A** _∥_ [2]
+
+_≤LC_ [2] _∥_ **B** 1 _−_ **B** 2 _∥_
+
+
+2. For the second property, for the ease of notation, we introduce the stacked variable **x** :=
+
+[ **A** _,_ **B** ]. We construct a counter-example such that the function is not Lipschitz smooth with
+respect to **x** .
+
+We consider **W** _,_ **A** _,_ **B** _∈_ R _[d][×][d]_ _, F_ ( **W** ) = [1] 2 _[∥]_ **[W]** _[∥]_ [2] [with] **[W]** [0] [=] [0][.] [Then] [we] [consider] [a]
+
+sequence _{_ **x** _k_ _}_ _k∈_ N such that **x** _k_ = [ **A** _k_ _,_ **B** _k_ ] = [ _k_ **I** _d_ _, k_ **I** _d_ ], then
+
+
+
+lim
+_k→∞_
+
+
+= lim
+
+_k→∞_
+
+
+
+_∥∇_ _x_ **W** ( **A** _k_ _,_ **B** _k_ ) _−∇_ _x_ **W** ( **A** 0 _,_ **B** 0 ) _∥_
+
+_∥_ **x** **k** _−_ **x** **0** _∥_
+
+_∥∇_ _A_ **W** ( **A** _k_ _,_ **B** _k_ ) _−∇_ _A_ **W** ( **A** 0 _,_ **B** 0 ) _∥_ + _∥∇_ _B_ **W** ( **A** _k_ _,_ **B** _k_ ) _−∇_ _B_ **W** ( **A** 0 _,_ **B** 0 ) _∥_
+
+_∥_ **A** _k_ _−_ **A** 0 _∥_ + _∥_ **B** _k_ _−_ **B** 0 _∥_
+
+_∥k_ [3] **I** _d_ _∥_ + _∥k_ [3] **I** _d_ _∥_
+
+
+
+= lim
+
+
+
+_k→∞_ _∥k_ **I** _d_ _∥_ + _∥k_ **I** _d_ _∥_
+
+
+= _∞_
+
+
+
+_k→∞_
+
+
+
+From the existence of the above counter-example, we can see that although _F_ ( **W** ) is 1Lipschitz smooth, the function is not smooth with respect to **x** .
+
+
+A.2 P ROOF FOR T HEOREM 1
+
+
+_Proof._ The theorem starts with initial condition on **W**, since **W** = **W** 0 + _α_ **B** _α_ **A** _α_ and that the
+initialization of **A** is non-zero, this condition implies that **A** _α_ = **A** 1 = **A**, and **B** _α_ = _α_ [1] **[B]** [1] [.] [Now]
+
+we compare the update of the two algorithms given the same initial conditions.
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+From Theorem 1 we know that for FFA-LoRA, different _α_ _F F A_ does not affect its dynamics, without
+loss of generality, we consider the case where _α_ _F F A_ = 1.
+
+
+The FFA-LoRA update is as follows, the only update is on _B_ :
+
+
+_W_ _F F A_ _[k]_ [+1] [=] _[ W]_ [0] [ + 1] _[ ×][ B]_ _[k]_ [+1] _[A]_ _[k]_ [=] _[ W]_ [0] [ + (] _[B]_ _[k]_ _[ −]_ _[η][∇][B]_ _[k]_ [)] _[A]_ _[k]_ [=] _[ W]_ _[ k]_ _[ −]_ _[η][∇][B]_ _[k]_ _[A]_ _[k]_
+
+
+The rest of the proof is given by induction, as long as the limit holds for the _k_ + 1-th local iteration
+given that the _k_ -th iteration holds.
+
+
+Without the loss of generality, we first consider when _α_ _LoRA_ = 1, then for iteration _k_, we denote the
+learning rate as _η_ 1, denote the matrices and their gradient as **A** _[k]_ 1 _[,]_ **[ B]** _[k]_ 1 [and] _[ ∇]_ **[A]** _[k]_ 1 _[,][ ∇]_ **[B]** _[k]_ 1 [, respectively.]
+
+And by definition, we have the update that
+
+
+
+**A** _[k]_ [+1]
+
+
+
+**A** _[k]_ 1 [+1] _←_ **A** _[k]_ 1 _[−]_ _[η]_ [1] _[∇]_ **[A]** _[k]_ 1
+
+**B** _[k]_ [+1] _←_ **B** _[k]_ _[−]_ _[∇]_ **[B]** _[k]_
+
+
+
+
+_[k]_ 1 [+1] _←_ **A** _[k]_ 1
+
+1 _[k]_ [+1] _←_ **B** _[k]_ 1
+
+
+
+
+_[k]_ 1 _[−]_ _[η]_ [1] _[∇]_ **[B]** _[k]_ 1
+
+
+
+And the update of the original weight matrix _W_ becomes
+
+
+
+_W_ _[k]_ [+1]
+
+
+
+1 _[k]_ [+1] = _W_ 0 + ∆ _W_ 1 _[k]_ [+1]
+
+
+
+1 _[k]_ [+1] = _W_ 0 + ( **B** _[k]_ 1
+
+
+
+
+_[k]_ 1 _[−]_ _[η]_ [1] _[∇]_ **[B]** _[k]_ 1 [)(] **[A]** _[k]_ 1 _[−]_ _[η]_ [1] _[∇]_ **[A]** _[k]_ 1 [)]
+
+
+
+= _W_ 1 _[k]_ _[−]_ _[η]_ [1] � _∇_ **B** _[k]_ 1 **[A]** 1 _[k]_ [+] **[ B]** 1 _[k]_ _[∇]_ **[A]** 1 _[k]_ � + _η_ [2] _∇_ **B** _[k]_ 1 _[∇]_ **[A]** 1 _[k]_
+
+
+Since LoRA do not satisfy the conditions provided in Theorem 1, changing _α_ _LoRA_ will affect its
+updates. When we choose a different _α_ _LoRA_ = _α_ and corresponding _η_ _α_ = _αη_ 1 [2] [,] [we] [can] [write] [the]
+update of LoRA as
+
+
+
+1 _[k]_ _[−]_ _[η]_ [1] � _∇_ **B** _[k]_ 1
+
+
+
+= _W_ _[k]_
+
+
+
+
+_[k]_ 1 **[A]** 1 _[k]_ [+] **[ B]** 1 _[k]_ _[∇]_ **[A]** 1 _[k]_ � + _η_ [2] _∇_ **B** _[k]_ 1
+
+
+
+
+_[k]_ _α_ [=] **[ A]** 1 _[k]_
+
+
+
+
+_[k]_ _α_ [+1] _←_ **A** _[k]_ _α_
+
+
+
+**A** _[k]_ [+1]
+
+
+
+
+_[k]_ _α_ _[−]_ _[η]_ _[α]_ _[∇]_ **[A]** _[k]_ _α_
+
+
+
+
+_[k]_ _α_ [=] **[ A]** _[k]_ _α_
+
+
+
+1
+
+_α_ **[B]** _[k]_
+
+
+
+
+_[k]_ 1 _[−]_ _[η]_ [1] 1
+
+_α_ _[∇]_ **[A]** _[k]_
+
+
+
+1
+
+
+
+
+[1]
+
+
+_α_
+
+_α_ _[∇]_ **[A]** _[k]_
+
+
+[1]
+
+
+_α_
+
+_α_ _[∇]_ **[B]** _[k]_
+
+
+
+
+_[k]_ _α_ _[−]_ _[η]_ [1]
+
+
+
+
+_[k]_ 1 _[−]_ _[η]_ [1] 1
+
+_α_ _[∇]_ **[B]** _[k]_
+
+
+
+
+_[k]_ _α_ [=] [1]
+
+
+
+
+_[k]_ _α_ _[−]_ _[η]_ [1]
+
+
+
+
+_[k]_ _α_ [+1] _←_ **B** _[k]_ _α_
+
+
+
+
+_[k]_ _α_ [=] **[ B]** _[k]_ _α_
+
+
+
+**B** _[k]_ [+1]
+
+
+
+
+_[k]_ _α_ _[−]_ _[η]_ _[α]_ _[∇]_ **[B]** _[k]_ _α_
+
+
+
+1
+
+
+
+_α_ _[k]_ [+1] = _W_ 0 + _α_ ( [1]
+
+
+
+
+_[k]_ 1 _[−]_ _[η]_ [1] 1
+
+_α_ _[∇]_ **[B]** _[k]_
+
+
+
+_W_ _[k]_ [+1]
+
+
+
+1
+
+_α_ **[B]** _[k]_
+
+
+
+1 [)]
+
+
+
+
+_[k]_ 1 [)(] **[A]** 1 _[k]_ _[−]_ _[η]_ [1] 1
+
+_α_ _[∇]_ **[A]** _[k]_
+
+
+
+
+_[k]_ 1 **[A]** 1 _[k]_ _[−]_ _[η]_ [1] _[∇]_ **[B]** 1 _[k]_ **[A]** 1 _[k]_ _[−]_ _[η]_ [1] 1
+
+_α_ **[B]** _[k]_
+
+
+
+= _W_ 0 + **B** _[k]_ 1
+
+
+
+
+_[k]_ 1 _[∇]_ **[A]** 1 _[k]_ _[−]_ _[η]_ 1 [2] 1
+
+_α_ _[∇]_ **[B]** _[k]_
+
+
+
+
+_[k]_ 1 _[∇]_ **[A]** 1 _[k]_
+
+
+
+Therefore we have
+
+
+
+lim _α_
+_α_ _LoRA_ _→∞_ _[W]_ _[ k]_ [+1]
+
+
+
+
+[lim] 1
+
+_α→∞_ _[W]_ [0] [ +] **[ B]** _[k]_
+
+
+
+
+_[k]_ 1 _[∇]_ **[A]** 1 _[k]_ _[−]_ _[η]_ 1 [2] 1
+
+_α_ _[∇]_ **[B]** _[k]_
+
+
+
+_α_ _LoRA_ [=] [lim]
+
+
+
+
+_[k]_ 1 **[A]** 1 _[k]_ _[−]_ _[η]_ [1] _[∇]_ **[B]** 1 _[k]_ **[A]** 1 _[k]_ _[−]_ _[η]_ [1] 1
+
+_α_ **[B]** _[k]_
+
+
+
+
+_[k]_ 1 _[∇]_ **[A]** 1 _[k]_
+
+
+
+= _W_ 1 _[k]_ _[−]_ _[η]_ [1] _[∇]_ **[B]** 1 _[k]_ **[A]** 1 _[k]_
+
+
+= _W_ _[k]_ [+1]
+
+
+
+= _W_ _[k]_
+
+
+
+_F F A_
+
+Which completes our proof.
+
+
+
+A.3 LL A MA E XPERIMENTS AND D ETAILS
+
+
+Similar to RoBERTa, LLaMA is also widely used and offers competitive results for its network size.
+We evaluate both LoRA and FFA-LoRA with the GSM-8K dataset using the same set of hyperparameters listed by (Kuang et al., 2023). Our method has achieved an accuracy of 17 _._ 12% on
+the task of GSM-8K, significantly better than the best performance of LoRA at 15 _._ 68% (15 _._ 31%
+reported in (Kuang et al., 2023)). It is also the best results on fine-tuning LLaMA with GSM-8K
+to the best of our knowledge. We sample some generated answers of LoRA and FFA-LoRA in
+Table 5. The answers generated by FFA-LoRA demonstrate better performance on longer questions
+with more complex contexts.
+
+
+A.4 A MOTIVATION FOR FURTHER REDUCING TRAINABLE PARAMETERS
+
+
+Our approach named FFA-LoRA in Section 4 exhibits a number of theoretical benefits compared to
+LoRA, additionally, it also performs better and is more consistent as shown in Section 5. We can
+conclude that for PEFT with adapters, by freezing randomly initialized parameters and only train on
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+Question: A new program had 60 downloads in the first month. The number of downloads
+in the second month was three times as many as the downloads in the first month,
+but then reduced by 30% in the third month. How many downloads did the
+program have total over the three months?
+
+
+FFA-LoRA: The number of downloads in the first month was 60. The number of downloads
+in the second month was 3 times as many as the first month, so that is 3 * 60 =
+180. The number of downloads in the third month was 180 - 30% = 180 - 54 =
+
+126. The total number of downloads over the three months is 60 + 180 + 126 =
+
+366. The answer is 366.
+
+
+LoRA: The number of downloads in the first month was 60. The number of downloads
+in the second month was 60 x 3 = 180. The number of downloads in the third
+
+month was 180 - 30 = 150. The answer is 150.
+
+
+Question: John decides to get a loan by mortgaging his home. His house is worth
+$250,000. He gets a loan worth 40% of that. He uses 60% of that to pay off his
+debts. How much money did he have leftover after paying debt?
+
+
+FFA-LoRA: John’s house is worth 250,000 dollars. He gets a loan worth 250,000 x 40% =
+100,000 dollars. He uses 100,000 x 60% = 60,000 dollars to pay off his debts.
+100,000 - 60,000 = 40,000 dollars. The answer is 40,000.
+
+
+LoRA: John’s house is worth 250,000 dollars. 40% of that is 250,000 x 0.4 = 100,000
+dollars. 100,000 dollars is the amount of the loan. 100,000 / 0.6 = 166,666
+dollars. 166,666 - 100,000 = 66,666 dollars. 66,666 dollars is the amount of
+money he has left.
+
+
+Question: Octavia wants to make a quilt for her sister. She is going to build it from small,
+medium, and large t-shirts that her family is done with. A small t-shirt is 3
+square feet of fabric. A medium one is 4 square feet. A large one is 6 square feet.
+If she uses 11 small shirts, 8 medium, and 6 large shirts, how many square feet is
+the quilt?
+
+
+FFA-LoRA: A small shirt is 3 square feet. A medium shirt is 4 square feet. A large shirt is 6
+square feet. 11 small shirts is 11 x 3 = 33 square feet. 8 medium shirts is 8 x 4 =
+32 square feet. 6 large shirts is 6 x 6 = 36 square feet. 33 + 32 + 36 = 101 square
+feet. The answer is 101.
+
+
+LoRA: Octavia is going to use 11 small shirts, 8 medium, and 6 large shirts. 11 + 8 + 6 =
+25. 3 square feet is 12 square feet. 25 * 12 = 300 square feet. The answer is 300
+square feet.
+
+
+Table 5: Example of generated answer for GSM8K datasets
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+|Method|#ofparams|accw/oDP|acc@ϵ=6|acc@ϵ=3|
+|---|---|---|---|---|
+|LoRA(rank 16)|3145728(0.877%)|92.49%|86.87%|86.23%|
+|LoRA(rank 4)|786432(0.220%)|91.40%|85.2%|85.35%|
+|FFA-LoRA (rank 16)|1572864(0.440%)|92.49%|87.33 %|86.36%|
+|FFA-LoRA (rank 4)|393216(0.110%)|92.20%|86.75%|86.22%|
+|QVP(rank 128)|1572864(0.412%)|90.46%|84.23%|83.16%|
+|QVP(rank 64)|393216(0.107%)|90.17%|86.41%|84.44%|
+|QVP(rank 32)|98304(0.0272%)|87.31%|85.69%|84.31%|
+|QVP(rank 16)|24576(0.00685%)|83.40%|84.44%|83.67%|
+
+
+
+Table 6: Comparison between LoRA, FFA-LoRA and QVP adapters, including number of trainable
+parameters.
+
+
+the set of parameters that were initialized at 0 is a valid and practical approach. This guided us to get
+an even more aggressive construction of adapters, which we refer to as QVP Adapters, formulated
+as below.
+
+
+For a weight matrix _**W**_ _∈_ R _[d][×][k]_, we consider the model update to be projected to a low-rank matrix
+such that
+
+_**W**_ = _**W**_ 0 + ∆ _**W**_ = _**W**_ 0 + _**Q**_ 0 _**V P**_ 0 _,_
+
+where _**Q**_ 0 _∈_ R _[d][×][r]_ _,_ _**V**_ _∈_ R _[r][×][r]_ _,_ _**P**_ 0 _∈_ R _[r][×][k]_ . Similar to FFA-LoRA, _**W**_ 0 is the pre-trained weight,
+and _**P**_ 0 _,_ _**Q**_ 0 follows a random Gaussian initialization. We consider _**V**_ trainable and start with _**V**_ 0 =
+0, _**W**_ 0 _,_ _**Q**_ 0 _,_ _**P**_ 0 are kept frozen throughout the training process. We provide the performance of QVP
+adapters below in Table 6, and compare with LoRA and FFA-LoRA.
+
+
+For the experiments where these algorithms have the same parameter budget ( _r_ = 64 for QVP versus
+_r_ = 4 for FFA-LoRA, etc.), QVP do not perform as good as the previously mentioned algorithms.
+But a unique advantage offered by QVP adapters is that it is possible to even further reduce the
+number of trainable parameters, and the algorithm is still able to learn meaningful features from
+data. The same is impossible for LoRA and FFA-LoRA since the rank _r_ can not be smaller than 1
+for these methods. Therefore, QVP is potentially useful in the case where the parameter budget is
+extremely constrained, such as local private training in mobile devices.
+
+
+A.5 D IFFERENTIAL P RIVACY G UARANTEE
+
+
+We present the following corollary regarding the privacy guarantees in our experiments.
+
+
+**Corollary** **2.1** (Privacy Guarantee) **.** _Given_ _Theorem_ _1_ _with_ _moments_ _accountant_ _in_ _(Abadi_ _et_ _al.,_
+_2016),_ _the_ _parallel_ _composition_ _and_ _resistance_ _to_ _post-processing_ _of_ _DP,_ _the_ _mechanism_ _updating_
+_FFS-LoRA_ _with_ _locally_ _ran_ _DP-SGD_ _and_ _FedAvg_ _can_ _satisfy_ ( _ϵ, δ_ ) _-DP_ _given_ _∀i, q_ = _||NB_ _ii_ _||_ _[,]_ _[the]_
+
+_number of total local updates T_ _of each client and σ_ = _O_ ( _q_ _[√]_ _T_ log _ϵ_ (1 _/δ_ ) ) _._ _(The exact σ is computed_
+
+_by the Pytorch’s Opacus package (Yousefpour et al., 2021) numerically given q, T, ϵ, δ)._
+
+
+
+_number of total local updates T_ _of each client and σ_ = _O_ (
+
+
+
+_q_ _[√]_
+
+
+
+_T_ log(1 _/δ_ )
+
+
+
+_Proof._ Firstly, we consider the local datasets _{D_ _i_ _}_ _i∈_ [ _n_ ] for the FL network to be disjoint chunks
+of the global dataset. The DP-SGD with FedAvg used in our paper to train LoRA or FFA-LoRA
+can be considered as (A) locally updating trainable parameters with DP-SGD, (B) averaging the
+trainable parameters from clients on the server, and (C) repeating the above two steps for some
+iterations. The privacy loss of (A) can be composed by moment accountants used in (Abadi et al.,
+2016). The privacy loss of all clients performing local updates can be composed by the parallel
+composition property of DP. The averaging on the server in (B) is a post-processing operation that
+does not introduce privacy loss. Privacy loss of multiple FL rounds of (C) can again be composed
+with moment accountants used in (Abadi et al., 2016). Eventually, we can convert the moment
+accountants to ( _ϵ, δ_ )-DP as Theorem 1 in (Abadi et al., 2016).
+
+
+A.6 E XPERIMENTS WITH DIFFERENT SCALING FACTOR _α_
+
+
+We conducted experiments with a selection of different _α_, we use _α_ = 8 _, r_ = 8 as baseline, and
+choose learning rate _η_ according to the learning rate scaling discussed above. Our results are shown
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+in Table 7. For FFA-LoRA, the performance using _η_ that scales with _α_ is consistent across the
+wide range of _α_ . However for LoRA, the same relationship does not hold, and the performance of
+LoRA degrades drastically when _α_ changes. Additional grid-search shows that LoRA still is able to
+converge with high accuracy with adequate learning rate, but finding an optimal learning rate given
+_α_ is in general arduous. We note that the optimal _η_ for _α_ = 256 is the same for both FFA-LoRA
+and LoRA, consistent with our discussion in Section 4.
+
+|Method|α=2|α=8|α=16|α=64|α=256|
+|---|---|---|---|---|---|
+|LoRA(best LR)|91.78%|91.36%|92.11%|91.50%|91.23%|
+|LoRA(LR scaling)|71.88%|91.36%|92.11%|50.96%|49.46%|
+|FFA-LoRA (LR scaling)|91.31%|91.62%|91.9%|91.17%|92.46%|
+
+
+
+Table 7: Experiment with different scaling factor _α_ .
+
+
+A.7 C OMPUTER V ISION E XPERIMENTS
+
+
+For context, we provide performance reported on huggingface as baseline. A centralized, fine-tuned
+model has an accuracy of 0.8539.
+
+
+We first report the results in our centralized experimental setting in the table below.In this case
+there is no significant performance discrepancy between the two methods, implying that FFA-LoRA
+and vanilla has similar performance without consideration of DP and FL. This also aligns with our
+observations in previous experiments.
+
+
+In terms of the federated case, we first report the iid setting. It can be seen that compared to LoRA,
+FFA-LoRA has both (a) better convergence and (b) less fluctuations in training. The findings align
+with our findings in language-related tasks, showing that the properties of LoRA being discussed in
+our paper are not limited to language tasks only.
+
+|Method|Baseline|Cen LoRA<br>.|Cen FFA -LoRA<br>.|FLiidLoRA|FL non-iid FFA -LoRA|
+|---|---|---|---|---|---|
+|Accuracy|85.39%|86.18%|85.83%|81.33%|82.10%|
+
+
+
+Table 8: Performance of FFA-LoRA in vision transformer evaluated on Food-101 dataset.
+
+
+A.8 D IFFERENT M ATRIX I NITIALIZATION FOR A
+
+
+Since our proposed FFA-LoRA sets _**A**_ as fixed throughout the fine-tuning process, a natural question
+would be regarding the initialization of _**A**_ . We know that for a zero-initialized A matrix, neither
+LoRA nor FFA-LoRA are able to train any meaningful results. However, suppose that we have A to
+be full rank (which is also satisfied for any random initialization in general), there are a number of
+different initialization that we could utilize.
+
+
+In the majority of this paper, we consider the same initialization as LoRA. Apart from Kaiming
+initialization, we consider orthogonal random initialization and using the top _r_ singular vectors of
+_**W**_ 0 as matrix A. We provide some initial results in Table 9, it can be seen from the plot that matrix
+with orthogonal initialization seems to perform slightly better than the existing approach. However,
+the performance gap is not significant enough for a definitive answer.
+
+|Method|QNLImean|QNLIvariance|
+|---|---|---|
+|Kaiming Init.|91.84%|0.38%|
+|Orthogonal Init.|92.16%|0.83%|
+|SVD Init.|91.50%|0.59%|
+
+
+
+Table 9: Performance of algorithm under similar conditions and different initialization on matrix _A_ .
+
+
+17
+
+

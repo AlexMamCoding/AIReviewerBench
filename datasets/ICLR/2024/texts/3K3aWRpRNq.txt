@@ -1,0 +1,2401 @@
+Under review as a conference paper at ICLR 2024
+
+# - R EDUCING A TOMIC C LASHES IN G EOMETRIC D IFFU - SION M ODELS FOR 3D S TRUCTURE -B ASED D RUG D E
+
+## SIGN
+
+
+**Anonymous authors**
+
+
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+In the domain of Three-dimensional Structure-Based Drug Design (3D SBDD),
+the 3D spatial structures of target pockets serve as inputs for the generation of
+molecular geometric graphs. The Geometric Diffusion Model (GDM) has been
+recognized as the state-of-the-art (SOTA) method in 3D SBDD, attributed to its
+exceptional generation capabilities on geometric graphs. However, the inherent
+data-driven nature of GDM occasionally neglects critical inter-molecular interactions, such as Van der Waals force and Hydrogen Bonding. Such omissions
+could produce molecules that violate established physical principles. Particular
+evidence is that GDMs exhibit atomic clashes during generation due to the overly
+close proximity of generated molecules to protein structures. To address this, our
+paper introduces a novel constrained sampling process designed to obviate such
+undesirable collisions. By integrating a non-convex constraint within the current
+Langevin Dynamics (LD) of GDM and utilizing the proximal regularization techniques, we force molecular coordinates to obey the imposed physical constraints.
+Notably, the proposed method requires no modifications to the training process of
+GDMs. Empirical evaluations show a significant reduction in atomic clashes via
+the proposed method compared to the original LD process of GDMs.
+
+
+1 I NTRODUCTION
+
+
+Structure-based drug design plays a crucial role in the drug development process because it enables
+scientists to predict how different drugs will interact with their target proteins at the molecular level
+(Anderson, 2003). It utilizes the knowledge of the three-dimensional (3D) structures of biological
+targets, allowing for the generation and optimization of compounds with high affinity and specificity. With the recent advancements in deep learning, researchers are continuously exploring how
+to use deep learning to design structure-based generative models. Unlike models that generate small
+molecules from scratch (Luo & Ji, 2022), without considering protein information, structure-based
+generative models integrate the intricate details of protein structures to create more informed and
+contextually relevant molecules. Clearly, such models have the potential to greatly accelerate the
+discovery of new drugs against known specific targets (Dara et al., 2022).
+
+
+The incorporation of 3D structure information significantly enhances the process of drug design
+(Adcock & McCammon, 2006; Hollingsworth & Dror, 2018; Yuriev & Ramsland, 2013). There is
+a prevalent set of approaches that incorporate 3D structure information into the autoregressive flow
+model (Rezende & Mohamed, 2015; Dinh et al., 2014; Gebauer et al., 2019). For instance, The
+GraphBP (Liu et al., 2022) and the cG-SchNet (Gebauer et al., 2022), both of which are autoregressive flow models, employ an atom-by-atom method to generate molecules designed to bind to
+specific proteins. However, this atom-by-atom method may not always be optimal when generating
+molecules based on the pocket, as it has the potential to produce chemically invalid intermediates.
+
+
+Due to the limitations associated with the autoregressive model, Hoogeboom et al. (2022) pioneered
+the use of the diffusion model for the task of molecule generation. This model holds an advantage
+as it generates molecules in their entirety all at once, avoiding the creation of invalid chemical intermediates like the autoregressive models. Building on this success, several other structure-based
+molecular diffusion models such as Targetdiff (Guan et al., 2023a), DiffSBDD (Schneuing et al.,
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+2022), and PMDM (Huang, 2023) have been proposed. Each of these models possesses a distinctive
+design. In Targetdiff, uniform noise is added to the atom types. DiffSBDD introduces an inpainting
+method to generate molecules during inference time. PMDM, on the other hand, employs a dual
+equivariant score kernel network based on the distance between atoms. According to experimental
+results, all these models have demonstrated the capability to generate molecules with lower docking
+scores (indicating higher affinity) compared to reference molecules. However, these methods predominantly rely on data-driven approaches to simulate the spatial relationship between molecules
+and proteins, thereby overlooking certain physical rules.
+
+
+To illustrate this point, for instance, in the sample results of Targetdiff, a phenomenon that we
+defined as ”atomic clash” is observed, indicating that some generated molecules maintain an inappropriate spatial relationship with the corresponding pocket. This observation is grounded on the
+assumption (Hooft et al., 1996) that atoms being overly proximate in protein structure constitute an
+error, coupled with the common bond length (Lide et al., 2005). We postulate that any distance less
+than 2 A [˚] between the atoms of generated molecules and the amino acid atoms is incorrect and could
+potentially be construed as a bond (See Figure 1.a). We conducted an analysis of the distribution of
+the atomic gap between the ligand and protein within the CrossDock2020 dataset. The results of the
+statistical analysis reveal that gap distances of less than 2 A are virtually non-existent in the database [˚]
+(See Figure 1.b). We also provide the statistic results of the PDBbind dataset (see Appendix C.1).
+Additionally, Harris et al. (2023) believe that the non-clash distance is based on the bond length plus
+a 0.5 A [˚] threshold, which is closely aligned with our definition. For instance, the typical C-C bond
+length is around 1.5 A, [˚] and adding 0.5 A [˚] results in 2.0 A [˚] . To address the atomic clash issue, Guan
+et al. (2023b) attempts to refine the sampling process by utilizing the gradient of clash constraints,
+but the direct application of the gradient algorithm may potentially induce errors, especially when
+dealing with non-smooth constraints.
+
+
+In this paper, we formulate the issue of the spatial clash between the molecule and protein as a constrained optimization problem, conceptualizing it based on the observed ”atomic clash” phenomena
+in models like Targetdiff. We enhance the original sampling process based on Langevin Algorithm
+(LA) by integrating a proximal operator to ascertain the optimal solution under such constraints.
+Concurrently, in comparison to the previously mentioned method, we conducted a theoretical exploration to elucidate the reasons behind its incremental improvement. The key contributions of our
+study are outlined as follows:
+
+
+    - We employ the proximal operator to tackle the non-smooth distance constraints, subsequently diminishing the frequency of atomic clashes.
+
+    - Our methods avoid the necessity for any training process specific to the structure-based
+diffusion model.
+
+    - We conduct a theoretical validation to confirm the convergence of our approach.
+
+
+In Section 3, we present the foundational knowledge necessary for understanding our research. In
+Section 4, we provide a detailed explanation of our proposed method. In Section 5, we first compare
+our method with existing models, wherein the comparative results demonstrate that our approach
+achieves a lower clash ratio. Subsequently, we investigate the influence of the parameters of our
+method on the final outcome through an ablation study. Finally, we evaluate the impact of our
+method on the chemical properties of the generated molecules.
+
+
+2 R ELATED WORK
+
+
+**Molecule Generation** The advancement of the generative model has led to the application of various models such as Variational Autoencoders (VAE), Generative Adversarial Networks (GAN),
+Flow, and Denoising Diffusion Probabilistic Models (DDPM) in diverse molecule generation methods. Xu et al. (2021) proposed a SMILES generation model based on the conditional RNN (Lipton
+et al., 2015) framework, wherein protein information was treated as conditional input. In a different
+approach, the DeepTarget model (Chen et al., 2023) generates SMILES of molecules from protein
+target sequences. One notable approach is the JT-VAE (Jin et al., 2018), which generates molecules
+fragment-by-fragment. This process involves two phases: the generation of coarse and valid chemical substructure, followed by assembling these fragments into a complete molecule. In contrast,
+the GF-VAE (Ma & Zhang, 2021) and Two-step Graph VAE (Bresson & Laurent, 2019) generate
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 1: a. Two distance situations between amino acids and molecules are depicted: the upper
+half represents an inappropriate spatial distance ( _<_ 2A), while the lower half portrays an appropri- [˚]
+ate spatial distance ( _>_ 2A). [˚] b. Statistical distribution of pairwise distances between proteins and
+molecules within 6 Ain the Crossdocked2020 Dataset. [˚]
+
+
+molecules by incrementally adding atoms and bonds. Training GAN models for molecule generation
+is challenging compared to VAE models. One attempt of GAN models calls LatentGAN (Prykhodko
+et al., 2019) which is a molecule generation model that generates molecules in SIMILES notation.
+Building upon this, Bai et al. (2021) proposed MolGAN, a GAN-based architecture capable of generating more meaningful drug-like molecules. MoFlow (Zang & Wang, 2020), GraphAF (Shi et al.,
+2020), GraphBP (Liu et al., 2022), and GraphDF (Luo et al., 2021b) take a different approach by
+generating molecules through the sequential addition of bonds and then atoms, contrasting with the
+aforementioned VAE models’ methods. Furthermore, both MDM (Huang et al., 2023), MolDiff
+(Peng et al., 2023) and MiDi (Vignac et al., 2023) are end-to-end molecular generation models that
+have been trained using analogous diffusion frameworks. Specifically, MolDiff and MiDi construct
+bonds directly from the trained model through a bond diffusion process, unlike MDM.
+
+
+**Structure-based Drug Design** The primary objective of structure-based drug design is to identify
+potential molecules that can specifically target a protein, thereby inducing effective conformation
+changes in the protein. In a recent study, Kang et al. (2022) utilized a conditional variational autoencoder model (VAE) for the generation of molecular graphs. However, Their model did not account
+for the inherent spatial relationship within the ligand-protein complex. In contrast, Ragoza et al.
+(2022) proposed a cVAE model trained on an atomic density grid representation of a protein-ligand
+complex. They utilized an atom fitting algorithm and a bond inference procedure to transform the
+atomic density grids into a discrete 3D molecular structure. Building on the assumption that a drug’s
+shape undergoes minimal changes upon binding to a pocket, Long et al. (2022) developed a model
+that generates molecules conditioned on sketching reasonable shapes from protein pockets. This
+innovative approach provides a new perspective on drug design. Furthermore, considering the interaction between the functional groups of molecules and protein residues, the FLAG model (Zhang
+et al., 2022) can generate the molecules motif-by-motif in a 3D perspective. These methods offer a
+more detailed and comprehensive view of molecule generation based on the pocket.
+
+
+3 P RELIMILARIES
+
+
+3.1 S CORE MATCHING MODEL
+
+
+Directly modeling the data distribution _p_ data ( _x_ ) using a neural network _p_ _θ_ ( _x_ ) is challenging (Song
+& Ermon, 2019). To avoid this, they learn the gradients of the perturbed data distribution and obtain
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+samples via Langevin dynamics. From an energy perspective, the _p_ _θ_ ( _x_ ) can be expressed as
+
+
+
+_p_ _θ_ ( _x_ ) = [1]
+
+_Z_ _θ_
+
+
+
+_e_ _[−][U]_ [(] _[x]_ [)] _._ (1)
+
+
+
+where _U_ ( _x_ ) := _f_ _θ_ ( _x_ ), an arbitrarily flexible and parameterizable energy function often modeled by
+a neural network. _Z_ _θ_ serves as a normalizing constant to guarantee that � _p_ _θ_ ( _x_ ) _dx_ = 1. Computing
+
+the normalizing constant is intractable, so both the frameworks of the denoising score matching
+model and the denoising diffusion probabilistic model aim to learn a network _s_ _θ_ (˜ _x, t_ ) that accurately
+represents the gradient of the perturbed data distribution _∇_ _x_ ˜ log _p_ (˜ _x|x_ ) (Song et al., 2020).
+
+
+
+**Perturbing Data** As same to the diffusion model, the aim of the score-matching model is to establish a diffusion process _{x_ _t_ _}_ _[T]_ _t_ =0 [,] [which] [is] [indexed] [by] [a] [continuous] [time] [variable] _[t]_ _[∈]_ [[0] _[, T]_ []][.] [This]
+
+process ensures that _x_ 0 and _x_ _T_ correspond to the data distribution, _v_, and a tractable form (prior
+distribution) for efficiently generating samples, respectively. The diffusion process can be modeled
+by the following SDE:
+
+_d_ **x** = **f** ( _x, t_ ) _dt_ + _η_ ( _t_ ) _d_ **w** _,_ (2)
+where **w** symbolizes the Brownian motion, **f** ( _·, t_ ) denotes the drift coefficient of _x_ _t_, and _η_ ( _·_ ) is
+the diffusion coefficient of _x_ _t_ . Let _v_ _t_ := Law( _x_ _t_ ) be the measures along the process above. The
+forward process can be interpreted as a transformation of samples from the data distribution _v_ into
+noises.
+
+
+**Reverse** **SDEs** Interestingly, Anderson (1982) posits that the reverse of a diffusion process also
+constitutes a diffusion process, which generates samples by running backward in time and is characterized by the reverse-time Stochastic Differential Equation (SDE)::
+
+
+_d_ **x** = [ **f** ( _x, t_ ) _−_ _η_ ( _t_ ) [2] _∇_ **x** log _p_ _t_ ( _x_ )] _dt_ + _η_ ( _t_ ) _d_ **w** ¯ _,_ (3)
+
+
+where **w** ¯ represents the Brownian motion when time flows backward from _T_ to 0. Notably, from
+Eq.3, if we can obtain _∇_ **x** log _p_ _t_ ( _x_ ) for all _t_, we can derive the reverse diffusion process and simulate
+it to acquire _p_ 0 from _p_ _T_ .
+
+
+**Traing** **and** **Sampling** According to the Eq.3, a score neural network _s_ _θ_ is required to model the
+_∇_ **x** log _p_ _t_ ( _x_ ). A direct and efficient approach is to calculate the Mean Squared Error (MSE) loss
+between them, as previously mentioned. The continuous generalization can be expressed as:
+
+
+
+� _∥s_ _θ_ ( _x_ _t_ _, t_ ) _−∇_ _x_ _t_ log _p_ ( _x_ _t_ _|x_ 0 ) _∥_ 2 [2] � _},_ (4)
+
+
+
+_θ_ _[∗]_ = argmin
+
+_θ_
+
+
+
+E _t_ _{φ_ ( _t_ )E _x_ 0 E _x_ _t_ _|x_ 0
+
+
+
+where _θ_ _[∗]_ is the optimal parameter of the trained model. The _φ_ ( _t_ ) is a weight function depending
+on the time step _t_ . Given sufficient data and model capacity, the score-matching is trained by Eq.3,
+denoted as _s_ _θ_ _∗_ ( _x, t_ ), which approximates _∇_ **x** log _p_ _t_ ( _x_ ) for nearly all _x_ and _t_ . For sampling purposes,
+once the trained score-matching network is obtained, the standard Langevin Dynamics Sampling
+method (Song & Ermon, 2019; Pierzchlewicz, 2022) can be employed to generate the target sample,
+which can be sequentially executed in preset steps using this sample equation:
+
+
+
+2 _ϵ_ _t_ **z** _, t_ = 1 _,_ 2 _, . . ., T,_ (5)
+
+
+
+_x_ _t−_ 1 = _x_ _t_ + _ϵ_ _t_ _∇_ **x** log _p_ _t_ ( _x_ ) +
+
+
+
+_√_
+
+
+
+where _z_ _∼N_ (0 _,_ 1) and _ϵ_ _t_ represents a step size, which serves as a hyper-parameter depending on
+time _T_ . After iterating T times, the final sample _x_ _T_ is obtained from its distribution _p_ ( _x_ _T_ ), and this
+distribution is approximately equal to the data distribution _p_ _data_ ( _x_ ).
+
+
+3.2 P ROXIMAL R EGULARIZATION
+
+
+For the task of unconstrained minimization of a continuously differentiable function (denoted _f_ ( _x_ )),
+the gradient descent algorithm is often used. This method seeks to minimize the function _f_ ( _x_ ) by
+iteratively applying:
+
+_x_ _k_ = _x_ _k−_ 1 _−_ _t_ _k_ _∇f_ ( _x_ _k−_ 1 ) _, x_ 0 _∈_ R _,_ (6)
+Considering the regularized problem, a function _g_ ( _x_ ) is incorporated into the equation 6. As a
+result, the general formulation can be expressed as min _F_ ( _x_ ) _≡_ _f_ ( _x_ ) + _g_ ( _x_ ) : _x ∈_ R _[n]_ _._ Given a
+point _x_ _k−_ 1, a quadratic approximation of _F_ ( _x_ ) (Beck & Teboulle, 2009) can be obtained:
+
+
+
+:= _f_ ( _x_ _k−_ 1 ) + _⟨x_ _k_ _−_ _x_ _k−_ 1 _, ∇f_ ( _x_ _k−_ 1 ) _⟩_ + [1]
+_x_ 2
+
+
+
+argmin
+
+
+
+(7)
+2 _λ_ _[∥][x]_ _[k]_ _[ −]_ _[x]_ _[k][−]_ [1] _[∥]_ [2] [ +] _[ g]_ [(] _[x]_ _[k]_ [)] _[.]_
+
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 2: Simplified schematic of the sampling process with the incorporation of the constraint formula. The dotted line denotes the surface of the protein pocket, while _G_ [˜] _t_ denotes the information of
+the generated molecule after incorporating constraints. _G_ _t_ represents the information on molecules
+normally generated by the model.
+
+
+By disregarding constant terms in _x_ _k−_ 1 :
+
+
+
+_{g_ ( _x_ ) + [1]
+_x_ 2
+
+
+
+prox _g_ ( _y_ ) = argmin
+
+
+
+(8)
+2 _λ_ _[∥][x][ −]_ _[y][∥]_ [2] _[}][.]_
+
+
+
+where the 1 [Clearly, in accordance with the proximal mapping Eq.8,]
+2 _λ_ [plays the role of a step size.]
+the value of _x_ _k_ can be computed via prox _g_ ( _x_ _k−_ 1 ).
+
+
+4 M ETHOD
+
+
+**Notation** Let _G_ _l_ = ( _x_ _l_ _, v_ _l_ ) denote the 3D generated molecular geometric structure, where _x_ _l_ represents the atomic positions and _v_ _l_ encompasses the atomic features (e.g. atom type, atom charge).
+Similarly, we employ _G_ _p_ = ( _x_ _p_ _, v_ _p_ ) to represent the geometric structure of the protein pocket. Here,
+_x_ _p_ and _v_ _p_ correspond to the positions and types of protein atoms, respectively.
+
+
+4.1 E NERGY C ONSTRAINT
+
+
+Recalling Eq.1 and considering the position _x_ _l_ of molecules, we introduce a constraint function
+_g_ ( _x_ _l_ ) as:
+
+
+min _U_ ( _x_ _l_ ) := _f_ _θ_ ( _x_ _l_ ) (9)
+
+_x_ _l_
+
+
+s.t. _g_ ( _x_ _l_ ) _≤_ 0 _._ (10)
+
+
+In order to tackle the atomic clash problem, we define _g_ ( _x_ _l_ ) as a function that return larger values
+when the distance between the _x_ _l_ and _x_ _p_ is too close. Additionally, when the distance between them
+exceeds 2 A, [˚] _g_ ( _x_ _l_ ) should no longer impose a constraining effect. Therefore, to satisfy the above
+conditions, we design _g_ ( _x_ _l_ ) as a piece-wise function:
+
+
+
+_g_ ( _x_ _l_ ) =
+
+
+
+_K_
+_k_ =1 _[e]_ _[−]_ [(] _[x]_ _[l]_ _[−][x]_ _p_ _[k]_ [)] [2] _[/σ]_ _,_ if _d ≤_ 2
+
+0 _,_ if _d >_ 2 _,_
+
+��
+
+
+
+where _d_ = _min_ ( _norm_ ( _x_ _l_ _−_ _x_ _p_ )) refers to the closed paired distance of the molecule’s and protein’s
+atoms. _k_ represents the _k_ nearest protein atoms surrounding the molecular atom. If _g_ ( _x_ _l_ ) satisfies the
+constraint in Eq. 10, it indicates that all distances between the atoms in _x_ _l_ and _x_ _p_ are larger than 2 A. [˚]
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Then, we utilize the Lagrange Multiplier to incorporate the constraint _g_ ( _x_ _l_ ) into the optimization
+object:
+
+_U_ ( _x_ _l_ ) := _f_ _θ_ ( _x_ _l_ ) + _g_ ( _x_ _l_ ) _._ (11)
+According Eq.5 and Eq.10, we can rewrite the Eq.5 as:
+
+_x_ _[t]_ _l_ _[−]_ [1] = _x_ _[t]_ _l_ _[−]_ _[ϵ]_ _[t]_ _[∇]_ **[x]** [(] _[f]_ _[θ]_ [(] _[x]_ _[t]_ _l_ [) +] _[ g]_ [(] _[x]_ _[t]_ _l_ [)) +] _√_ 2 _ϵ_ _t_ **z** _, t_ = 1 _,_ 2 _, . . ., T._ (12)
+
+Here, _−∇_ **x** **l** ( _f_ _θ_ ( _x_ _l_ )) _≈_ _s_ _θ_ ( _x_ _l_ ) is approximated by the trained diffusion model. However, the designed _g_ ( _x_ _l_ ) is a piece-wise function, which is non-smooth and non-convex, making the computation
+of _∇g_ ( _x_ _l_ ) challenging. Consequently, to avoid this, we adapt the prox _g_ to determine the optimal
+solution:
+
+
+
+_x_ _[t][−]_ [1]
+
+
+
+
+_[t]_ _l_ _[−]_ _[ϵ]_ _[t]_ _[∇]_ **[x]** [(] _[f]_ _[θ]_ [(] _[x]_ _[t]_ _l_
+
+
+
+
+_[t]_ _l_ _[−]_ [1] = _x_ _[t]_ _l_
+
+
+
+
+_[t]_ _l_ [) +] _[ g]_ [(] _[x]_ _[t]_ _l_
+
+
+
+_l_ [)) +]
+
+
+
+_√_
+
+
+
+prox _g_ ( _x_ _[t]_ _l_
+
+
+
+_x_ ˜ _[t]_ _l_
+
+
+
+_{g_ (˜ _x_ _[t]_ _l_
+
+
+
+2 _λ_ _[∥][x]_ [˜] _l_ _[t]_ _[−]_ _[x]_ _[t]_ _l_
+
+
+
+
+_[t]_ _l_ _[∥]_ [2] _[}][,]_ (13)
+
+
+
+_l_ [) = argmin]
+
+
+
+
+_[t]_ _l_ [) +] [1]
+
+
+
+where _x_ _[t]_
+
+
+
+where _x_ _l_ [is] [derived] [from] [the] [Eq.12,] _[λ]_ [determines] [the] [impact] [of] [the] [proximal] [terms] [on] [the] [gradi-]
+
+ent of this equation during optimization. Alternatively, we find that the proximal formula can be
+interpreted as two parts: one conceptualized as **protein** **coordinates** **constrained** which evaluates
+the relationship between the updated molecule positions and the protein positions. This effectively
+directs the ligand towards a more optimal position and mitigates excessive attraction to the protein
+atoms; the other is conceptualized as **molecular** **coordinates** **constrained**, which is employed to
+penalize significant deviations in the molecule’s position during optimization. By maintaining the
+proximity of ˜ _x_ _[t]_ _l_ [to] _[ x]_ _[t]_ _l_ [, this term ensures the molecule remains relatively consistent with its preceding]
+
+position. Figure 2 visually illustrates the significant impact of our constrained formula in addressing
+clash issues encountered throughout the Langevin Dynamic (LD) sampling procedure.
+
+
+
+
+_[t]_ _l_ [to] _[ x]_ _[t]_ _l_
+
+
+
+4.2 P ROXIMAL S AMPLING
+
+
+At each sample time step _t_, we adjust the position of each atom within the molecule to ensure
+that they maintain an adequate distance from the protein surface. This modified structure is then
+utilized as the input for the structure-based diffusion model to generate the subsequent sample at
+time step _t −_ 1. Regardless of whether the distance of the next step may still be improper (less
+than 2 A) or not, our constrained formula consistently remains effective in rectifying such situations. [˚]
+To implement the process described above, and drawing inspiration from the Stochastic Proximal
+Langevin Algorithm (Salim et al., 2019), we divide the solution process (sampling procedure) into
+three distinct stages, delineated as follows:
+
+
+
+_h_ _[t]_ _l_ _[−]_ [1]
+
+_x_ _[t][−]_ [1]
+
+
+
+_l_ +
+
+
+
+
+_[t]_ _l_ _[−]_ [1] = _x_ _[t]_ _l_
+
+
+
+_l_ [+] _[ ϵ]_ _[t]_ _[s]_ _[θ]_ [(] _[G]_ _[t]_ _[,][ G]_ _[p]_ _[, t]_ [)]
+
+
+
+
+_[t]_ _h_ _[−]_ [1] = _h_ _[t]_ _l_ _[−]_ [1]
+
+
+
+_x_ _[t]_ _h_ _[−]_ [1] = _h_ _[t]_ _l_ _[−]_ [1] + _√_ 2 _ϵ_ _t_ _z_ _l_ _[t][−]_ [1]
+
+_x_ ˜ _[t][−]_ [1] _x_ _[t][−]_ [1]
+
+
+
+_√_
+
+
+
+
+_[t]_ _l_ _[−]_ [1] = prox _g_ ( _x_ _[t]_ _h_ _[−]_ [1]
+
+
+
+_h_ _[−]_ )
+
+
+
+_x_ _[t][−]_ [1]
+
+
+
+
+_[t]_ _l_ _[−]_ [1] = _x_ ˜ _[t]_ _l_ _[−]_ [1]
+
+
+
+_l_ _,_
+
+
+
+where prox _g_ is our designed proximal function, _z_ _l_ _[t][−]_ [1]
+
+
+
+where prox _g_ is our designed proximal function, _z_ _l_ _[−]_ represents standard Gaussian random vari
+ables. Following the above sequence of equations, we initially obtain the _h_ _[t]_ _l_ _[−]_ [1] and subsequently
+
+incorporate noise to derive _x_ _h_ _[t][−]_ [1] . Ultimately, we address the proximal function to acquire _x_ ˜ _[t]_ _l_ _[−]_ [1],
+
+which corresponds to the final _x_ _[t]_ _l_ _[−]_ [1] . The algorithm details of employing our constrained formula
+
+are summarized in Appendix A.
+
+
+
+_h_ _[t][−]_ [1] . Ultimately, we address the proximal function to acquire _x_ ˜ _[t]_ _l_ _[−]_ [1],
+
+
+
+4.3 C ONVERGENCE ANALYSIS
+
+
+We consider our sampling process as a novel Proximal Inexact Langevin Algorithm (PILA), where
+if the target distribution _υ_ := _p_ _θ_ ( _x_ ) satisfies _α_ -LSI and then along the Langevin dynamics (Eq. 2),
+KL divergence is decreasing exponentially fast. As they proved (Yingxi Yang & Wibisono, 2022)
+when _s_ is an approximation of score function _s_ _υ_ and it has bounded MGF error, We show similar
+convergence rates accompanied by an additional bias term caused by the score estimation error.
+**Theorem 1** (Convergence of KL divergence for PILA) **.** _Assume υ_ _is α-LSI, f_ _θ_ _is L-smooth,_ 21 _λ_ _[is]_
+_the_ _proximal_ _step_ _size,_ _and_ _score_ _estimator_ _s_ _is_ _L_ _s_ _-Lipschitz_ _and_ _has_ _bounded_ _MGF_ _error_ _(ϵ_ _mgf_
+_assumption) with r_ = _α_ [9] _[.]_ _[if]_ [ 0] _[<]_ _[h]_ _[<]_ [min(] 12( _L_ _s_ + _λ_ _[−]_ _α_ [1] )( _L_ + _λ_ _[−]_ [1] ) _[,]_ 2 [1] _α_ [)] _[, then after][ k]_ _[iterations of PILA]_
+
+_(Eq. 12):_
+
+_H_ _υ_ ( _ρ_ _k_ ) _≤_ _e_ _[−]_ 4 [1] _[αhk]_ _H_ _υ_ ( _ρ_ 0 ) + _C_ 1 _dh_ + _C_ 2 _ϵ_ [2] _mgf_
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_where C_ 1 = 128( _L_ _s_ + _λ_ _[−]_ [1] )( _L_ _s_ + _L_ + 2 _λ_ _[−]_ [1] ) _/α and C_ 2 = 8 _/_ (3 _α_ ) _._
+
+
+We provide the proof of Theorem 1 as well as related notations and assumptions in Appendix B.
+
+
+5 E XPERIMENT
+
+
+In this section, we thoroughly assess our proposed approach by examining it from three distinct
+perspectives. Firstly, we apply our constrained formula to the TargetDiff (Guan et al., 2023a) model
+and subsequently compare its performance with three alternative models. The experimental results
+demonstrate that our approach achieves a lower mean clash ratio. Secondly, we conduct ablation
+studies to investigate the impact of our method on the overall performance. Lastly, we evaluate the
+chemical properties of the samples generated by our method, with the findings suggesting that our
+approach does not affect the original performance.
+
+
+5.1 S ETUP
+
+
+**Data** All models were trained on the CrossDocked2020 (Francoeur et al., 2020) dataset. and their
+overall data preprocessing approach closely aligns with the methodology employed by Luo et al.
+(2021a). For convenience, we utilize a pre-divided test dataset for validation purposes. The predivided test dataset consists of 100 test protein samples.
+
+
+**Evaluation** Following previous works (Hoogeboom et al., 2022), we employ a selection of metrics
+to effectively evaluate the influence of our proposed approach on the generated sampling outcomes.:
+(1) **Validity** refers to the proportion of generated molecules that adhere to the valence rules of the
+RDkit (Bento et al., 2020); (2) **Novelty** measures the proportion of generated molecules specific to a
+protein that are dissimilar to the reference ligand; (3) **Uniqueness** is the percentage of the unique and
+connected molecule among all generated molecules; (4) **Diversity** assesses the variety of generated
+molecules for a specific pocket. In addition, we construct three **new metrics** to evaluate our method
+comprehensively: (1) **Connectivity** denotes the percentage of all generated molecules that do not
+contain any fragment; (2) **Mean** **Clash** **Ratio** calculates the percentage of clash molecules in all
+generated molecules. A clash is detected when at least one pair of atomic distances between the
+molecule’s and protein’s atoms is less than the 2 A threshold. [˚] ; (3) **Stability** represents the proportion
+of connected and not-clashing molecules in all the generated molecules, which can be calculated by
+_Connectivity ∗_ (1 _−_ _MeanClashRatio_ ).
+
+
+Table 1: Displays the performance of two types of models based on sampling evaluation criteria:
+PMDM and DiffSBDD, which do not account for the clash situation, and Decompdiff and Targetdiff
+models, which consider the clash situation. _↑_ : represents that a larger value signifies better performance. _↓_ : indicates that a smaller value corresponds to superior performance.
+
+|Model|Validity↑ Novelty↑ Uniqueness↑ Diversity↑|Connectivity↑ MeanCR↓ Stability↑|
+|---|---|---|
+|PMDM<br>DiffSBDD|100%<br>100%<br>99.31%<br>0.7505<br>100%<br>100%<br>97.44%<br>0.8246|82.13%<br>43.44%<br>46.45%<br>54.78%<br>17.17%<br>45.37%|
+|Decompdiff<br>Targetdiff(ours)|97.33%<br>100%<br>93.89%<br>0.7984<br>98.31%<br>100%<br>98.77%<br>0.7107|76.13%<br>9.87%<br>68.61%<br>**84.31%**<br>**4.38%**<br>**80.62%**|
+
+
+
+5.2 M ODEL C LASH R ESULT C OMPARISON
+
+
+We evaluated each model using the test set containing an equal number of proteins for every model.
+For each protein, we generated one hundred molecules separately. Subsequently, we calculated the
+clash probability between the one hundred molecules and their corresponding proteins. Finally, we
+selected the proteins with a probability greater than 5% in each model to construct their respective
+clash data sets. As shown in Table 1, the PMDM (Huang, 2023) model and the DiffSBDD (Schneuing et al., 2022) model do not consider potential clash problem between molecules and proteins
+during the molecule generation process, resulting in a relatively high overall collision probability.
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 2: Compare the sampling results of the constrained formula with the original sampling results
+without constraints under different constraint times, different k values, and different coefficients.
+
+|Time|Inful enceFactor|Validity↑ Diversity↑ Novelty↑ Uniqueness↑ Connectivity↑ MeanCR↓ Stability↑|
+|---|---|---|
+||No constrained|98.31%<br>0.7107<br>100%<br>98.77%<br>85.38%<br>12.31%<br>74.86%|
+|150-0|_K_ = 1_, λ_ = 10<br>_K_ = 3_, λ_ = 10<br>_K_ = 5_, λ_ = 10|98.15%<br>0.7117<br>100%<br>98.69%<br>84.31%<br>4.38%<br>**80.62%**<br>98.15%<br>0.7109<br>100%<br>98.77%<br>85.38%<br>7.08%<br>79.34%<br>98.15%<br>0.7102<br>100%<br>98.77%<br>85.38%<br>9.00%<br>77.70%|
+|300-0|_K_ = 1_, λ_ = 10<br>_K_ = 3_, λ_ = 10<br>_K_ = 5_, λ_ = 10|97.69%<br>0.7109<br>100%<br>98.69%<br>82.15%<br>4.31%<br>78.61%<br>98.31%<br>0.7111<br>100%<br>98.77%<br>84.92%<br>7.69%<br>78.39%<br>98.31%<br>0.7112<br>100%<br>98.77%<br>**86.00%**<br>8.00%<br>79.12%|
+|500-0|_K_ = 1_, λ_ = 10<br>_K_ = 3_, λ_ = 10<br>_K_ = 5_, λ_ = 10|98.15%<br>0.7062<br>100%<br>98.77%<br>79.38%<br>**3.23%**<br>76.82%<br>98.00%<br>0.7099<br>100%<br>98.54%<br>82.46%<br>6.38%<br>77.19%<br>98.31%<br>0.7076<br>100%<br>98.54%<br>83.23%<br>7.77%<br>76.76%|
+
+
+
+Therefore, their final performance in stability evaluations is suboptimal. In contrast, the Decompdiff (Guan et al., 2023b) model and Targetdiff (Guan et al., 2023a) model adopt our constraint
+formula, which fully considers the clash between proteins and molecules during the sampling process. Therefore, the mean clash ratio of these two models is significantly lower than the previously
+mentioned model. We compare the Decompdiff model with the Targetdiff model using our method,
+which only significantly reduces the average clash ratio by 4.38% but also minimally impacts the
+connectivity of the molecules generated by the model, resulting in a sample stability of 80.62%. We
+have also applied our method to the DiffSBDD model, and the experimental results (see Appendix
+C.3) indicate that our approach can reduce the clash rate in other models. Additionally, we visualize
+the two scenarios of clash and non-clash between molecules and proteins (see Appendix C.4).
+
+
+5.3 A BLATION S TUDY
+
+
+Our sampling process algorithm basically consists of three adjustable parameters. In this
+main text, we mainly analyze the parameter _k_ .
+The impact of restricted sampling time steps
+and weight parameters _λ_ is further clarified in
+the Appendix C.2. As illustrated in Figure 3,
+the sequence from the innermost to the outermost dashed line represents the spatial proximity of the single closest protein atom, the three
+closest protein atoms, and the five closest protein atoms to the ligand atom, respectively. As Figure 3: Dotted lines of different colors denote
+shown in table 2, we observe that different _k_ various spatial relationships between molecular
+values do have different effects on the mean
+
+atoms and protein atoms.
+
+clash ratio. Regardless of the time step, the
+mean clash ratio decreases most significantly
+when k=1. This observation suggests that the protein atoms closest to the ligand atoms play a crucial
+role in reducing the clash ratio. We find that when _k_ = 5 and the constrained time step starts from
+300, the connectivity even exceeds the connectivity of the unconstrained sample, reaching 86.00%.
+This observation suggests that our approach may have the potential to improve connectivity. Taking into account both connectivity and the mean clash ratio, we conclude that the optimal sampling
+results are achieved when _k_ = 1 and the sampling time step begins at 150.
+
+
+5.4 T HE P ROPERTIES A NALYSIS
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 4: Comparative analysis of the differences between the sampling outcomes for various constraint time steps and the original sampling results of the model. _↑_ indicates that a higher value is
+
+
+|preferable, while ↓s|signifies that a lower value is more desirable.|
+|---|---|
+|Different Time step|SA_ ↑_<br>QED_ ↑_<br>LogP<br>Lipinski_ ↑_<br>Vina Score_ ↓_<br>High Affnity_ ↑_|
+|No constraint<br>150-0<br>300-0<br>500-0|0.597_±_0.11<br>0.463_±_0.20<br>1.915_±_2.84<br>4.450_±_0.85<br>-7.591_±_2.43<br>53.69%<br>0.597_±_0.11<br>0.464_±_0.20<br>1.884_±_2.84<br>4.455_±_0.84<br>-7.604_±_2.43<br>54.23%<br>0.599_±_0.11<br>0.464_±_0.20<br>1.874_±_2.88<br>4.448_±_0.85<br>-7.633_±_2.40<br>54.08%<br>0.598_±_0.11<br>0.466_±_0.20<br>1.959_±_2.85<br>4.459_±_0.85<br>-7.628_±_2.62<br>54.23%|
+
+
+
+**Metrics** We employ widely-used metrics from previous studies (Polykovskiy et al., 2020) to evalu- Table 3: Jensen-Shannon divergence comate the impact of our constrained formula on the paring bond distributions for generated
+chemical properties of the generated molecules. molecules and reference molecules.
+(1) **SA** estimates the likelihood that the generated
+molecules can be synthesized by a chemist (Ertl Bond Raw 150-0 300-0 500-0
+& Schuffenhauer, 2009). (2) **QED** measures the
+drug-likeness of the generated molecules (Bicker- C-C 0.3316 0.3285 0.3271 0.3279
+ton et al., 2012). (3) **LogP** not only measures how C=C 0.2018 0.2089 0.2106 0.2040
+well a drug will be absorbed, transported, and dis
+C-N 0.2494 0.2560 0.2542 0.2505
+
+tributed in the body but also informs how a drug
+should be formulated and dosed. (4) **Lipinski** indi- C=N 0.1820 0.1886 0.1865 0.2033
+cates whether a generated molecule adheres to Lip- C-O 0.3155 0.3152 0.3105 0.3070
+inski’s 5 rules or not, which is a summary of the
+experience gained from the existing effective drugs. C=O 0.4101 0.4182 0.4168 0.4204
+(5) **Vina** **score** estimates the binding affinity be- C:C 0.2314 0.2308 0.2283 0.2191
+tween the generated molecules and the specific pro
+C:N 0.1695 0.1314 0.1359 0.1344
+
+tein. (6) **High affinity** is the percentage of the generated molecules with a Vina score lower than the
+original bound ligand of the protein. The SA, QED, LogP, and Lipinski are calculated by the RDkit
+(Landrum et al., 2022), and the Vina score was calculated by the QVina2 (Alhossary et al., 2015).
+
+
+**Result** **Analysis** We added constraint formulas at different sampling steps and generated corresponding 100 molecules for each protein pocket. The experimental results are shown in Table 4. The
+chemical properties of sampled molecules under different constraint steps are not affected compared
+to the original sampling results. These experimental results indicate that our constrained formula
+does not harm the inherent performance of the pre-trained model. Subsequently, we calculated the
+Jensen-Shannon divergence between the bond length distribution of the generated molecules with
+different constrained time steps and the bond length distribution of the reference molecules respectively. As shown in Table 3, our method did not destroy the distribution of bonds sampled by the
+original model. In summary, the whole experimental results demonstrate that our method can solve
+the clash problem without sacrificing the original performance of the model.
+
+
+6 C ONCLUSION
+
+
+In this study, we introduce a constrained situation aimed at solving the atomic clash issues encountered during the sampling process in SBDD generative diffusion model. We compare the effect with
+a model that considers clash problems, and the comparison results show that our method can reduce
+the average clash ratio and improve sampling stability. For future work, we believe that focus on a
+deeper understanding of the modeling of the diffusion model Spatial relationship between ligands
+and pockets. This may further improve model stability and efficiency in structure-based drug design.
+
+
+R EFERENCES
+
+
+Stewart A Adcock and J Andrew McCammon. Molecular dynamics: survey of methods for simu
+lating the activity of proteins. _Chemical reviews_, 106(5):1589–1615, 2006.
+
+
+9
+
+
+
+Table 3: Jensen-Shannon divergence comparing bond distributions for generated
+molecules and reference molecules.
+
+
+
+Bond Raw 150-0 300-0 500-0
+
+
+
+C-C 0.3316 0.3285 0.3271 0.3279
+
+
+C=C 0.2018 0.2089 0.2106 0.2040
+
+
+C-N 0.2494 0.2560 0.2542 0.2505
+
+
+C=N 0.1820 0.1886 0.1865 0.2033
+
+
+C-O 0.3155 0.3152 0.3105 0.3070
+
+
+C=O 0.4101 0.4182 0.4168 0.4204
+
+
+C:C 0.2314 0.2308 0.2283 0.2191
+
+
+C:N 0.1695 0.1314 0.1359 0.1344
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Amr Alhossary, Stephanus Daniel Handoko, Yuguang Mu, and Chee-Keong Kwoh. Fast, accurate,
+
+and reliable molecular docking with quickvina 2. _Bioinformatics_, 31(13):2214–2216, 2015.
+
+
+Amy C Anderson. The process of structure-based drug design. _Chemistry_ _&_ _biology_, 10(9):787–
+
+797, 2003.
+
+
+Brian DO Anderson. Reverse-time diffusion equation models. _Stochastic Processes and their Ap-_
+
+_plications_, 12(3):313–326, 1982.
+
+
+Qifeng Bai, Shuoyan Tan, Tingyang Xu, Huanxiang Liu, Junzhou Huang, and Xiaojun Yao. Mo
+laical: a soft tool for 3d drug design of protein targets by artificial intelligence and classical
+algorithm. _Briefings in bioinformatics_, 22(3):bbaa161, 2021.
+
+
+Amir Beck and Marc Teboulle. A fast iterative shrinkage-thresholding algorithm for linear inverse
+
+problems. _SIAM journal on imaging sciences_, 2(1):183–202, 2009.
+
+
+A Patr´ıcia Bento, Anne Hersey, Eloy F´elix, Greg Landrum, Anna Gaulton, Francis Atkinson,
+
+Louisa J Bellis, Marleen De Veij, and Andrew R Leach. An open source chemical structure
+curation pipeline using rdkit. _Journal of Cheminformatics_, 12:1–16, 2020.
+
+
+G Richard Bickerton, Gaia V Paolini, J´er´emy Besnard, Sorel Muresan, and Andrew L Hopkins.
+
+Quantifying the chemical beauty of drugs. _Nature chemistry_, 4(2):90–98, 2012.
+
+
+Xavier Bresson and Thomas Laurent. A two-step graph convolutional decoder for molecule gener
+ation. _arXiv preprint arXiv:1906.03412_, 2019.
+
+
+Yangyang Chen, Zixu Wang, Lei Wang, Jianmin Wang, Pengyong Li, Dongsheng Cao, Xiangxiang
+
+Zeng, Xiucai Ye, and Tetsuya Sakurai. Deep generative model for drug design from protein target
+sequence. _Journal of Cheminformatics_, 15(1):38, 2023.
+
+
+Suresh Dara, Swetha Dhamercherla, Surender Singh Jadav, CH Madhu Babu, and Mohamed Jawed
+
+Ahsan. Machine learning in drug discovery: a review. _Artificial_ _Intelligence_ _Review_, 55(3):
+1947–1999, 2022.
+
+
+Laurent Dinh, David Krueger, and Yoshua Bengio. Nice: Non-linear independent components esti
+mation. _arXiv preprint arXiv:1410.8516_, 2014.
+
+
+Peter Ertl and Ansgar Schuffenhauer. Estimation of synthetic accessibility score of drug-like
+molecules based on molecular complexity and fragment contributions. _Journal_ _of_ _cheminfor-_
+_matics_, 1:1–11, 2009.
+
+
+Paul G Francoeur, Tomohide Masuda, Jocelyn Sunseri, Andrew Jia, Richard B Iovanisci, Ian Snyder,
+
+and David R Koes. Three-dimensional convolutional neural networks and a cross-docked data set
+for structure-based drug design. _Journal_ _of_ _chemical_ _information_ _and_ _modeling_, 60(9):4200–
+4215, 2020.
+
+
+Niklas Gebauer, Michael Gastegger, and Kristof Sch¨utt. Symmetry-adapted generation of 3d point
+
+sets for the targeted discovery of molecules. _Advances in neural information processing systems_,
+32, 2019.
+
+
+Niklas WA Gebauer, Michael Gastegger, Stefaan SP Hessmann, Klaus-Robert M¨uller, and Kristof T
+
+Sch¨utt. Inverse design of 3d molecular structures with conditional generative neural networks.
+_Nature communications_, 13(1):973, 2022.
+
+
+Jiaqi Guan, Wesley Wei Qian, Xingang Peng, Yufeng Su, Jian Peng, and Jianzhu Ma. 3d equiv
+ariant diffusion for target-aware molecule generation and affinity prediction. _arXiv_ _preprint_
+_arXiv:2303.03543_, 2023a.
+
+
+Jiaqi Guan, Xiangxin Zhou, Yuwei Yang, Yu Bao, Jian Peng, Jianzhu Ma, Qiang Liu, Liang Wang,
+
+and Quanquan Gu. Decompdiff: Diffusion models with decomposed priors for structure-based
+drug design. 2023b.
+
+
+Charles Harris, Kieran Didi, Arian R Jamasb, Chaitanya K Joshi, Simon V Mathis, Pietro Lio, and
+
+Tom Blundell. Benchmarking generated poses: How rational is structure-based drug design with
+generative models? _arXiv preprint arXiv:2308.07413_, 2023.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Scott A Hollingsworth and Ron O Dror. Molecular dynamics simulation for all. _Neuron_, 99(6):
+
+1129–1143, 2018.
+
+
+Rob WW Hooft, Gert Vriend, Chris Sander, and Enrique E Abola. Errors in protein structures.
+
+_Nature_, 381(6580):272–272, 1996.
+
+
+Emiel Hoogeboom, Vıctor Garcia Satorras, Cl´ement Vignac, and Max Welling. Equivariant diffu
+sion for molecule generation in 3d. In _International conference on machine learning_, pp. 8867–
+8887. PMLR, 2022.
+
+
+Lei Huang. A dual diffusion model enables 3d binding bioactive molecule generation and lead
+
+optimization given target pockets. _bioRxiv_, pp. 2023–01, 2023.
+
+
+Lei Huang, Hengtong Zhang, Tingyang Xu, and Ka-Chun Wong. Mdm: Molecular diffusion model
+
+for 3d molecule generation. In _Proceedings_ _of_ _the_ _AAAI_ _Conference_ _on_ _Artificial_ _Intelligence_,
+volume 37, pp. 5105–5112, 2023.
+
+
+Wengong Jin, Regina Barzilay, and Tommi Jaakkola. Junction tree variational autoencoder for
+molecular graph generation. In _International_ _conference_ _on_ _machine_ _learning_, pp. 2323–2332.
+PMLR, 2018.
+
+
+Seung-gu Kang, Jeffrey K Weber, Joseph A Morrone, Leili Zhang, Tien Huynh, and Wendy D
+
+Cornell. In-pocket 3d graphs enhance ligand-target compatibility in generative small-molecule
+creation. _arXiv preprint arXiv:2204.02513_, 2022.
+
+
+G Landrum, P Tosco, B Kelley, P Vianello, E Kawashima, and A Dalke. rdkit/rdkit: 2022 ~~0~~ 3 ~~2~~ (q1
+
+2022) release. _Zenodo_, 2022.
+
+
+David R Lide et al. Physical constants of organic compounds. _CRC_ _handbook_ _of_ _chemistry_ _and_
+
+_physics_, 89:3–1, 2005.
+
+
+Zachary C Lipton, John Berkowitz, and Charles Elkan. A critical review of recurrent neural networks
+
+for sequence learning. _arXiv preprint arXiv:1506.00019_, 2015.
+
+
+Meng Liu, Youzhi Luo, Kanji Uchino, Koji Maruhashi, and Shuiwang Ji. Generating 3d molecules
+
+for target protein binding. _arXiv preprint arXiv:2204.09410_, 2022.
+
+
+Siyu Long, Yi Zhou, Xinyu Dai, and Hao Zhou. Zero-shot 3d drug design by sketching and gener
+ating. _Advances in Neural Information Processing Systems_, 35:23894–23907, 2022.
+
+
+Shitong Luo, Jiaqi Guan, Jianzhu Ma, and Jian Peng. A 3d generative model for structure-based
+
+drug design. _Advances in Neural Information Processing Systems_, 34:6229–6239, 2021a.
+
+
+Youzhi Luo and Shuiwang Ji. An autoregressive flow model for 3d molecular geometry generation
+
+from scratch. In _International Conference on Learning Representations (ICLR)_, 2022.
+
+
+Youzhi Luo, Keqiang Yan, and Shuiwang Ji. Graphdf: A discrete flow model for molecular graph
+
+generation. In _International Conference on Machine Learning_, pp. 7192–7203. PMLR, 2021b.
+
+
+Changsheng Ma and Xiangliang Zhang. Gf-vae: a flow-based variational autoencoder for molecule
+
+generation. In _Proceedings_ _of_ _the_ _30th_ _ACM_ _international_ _conference_ _on_ _information_ _&_ _knowl-_
+_edge management_, pp. 1181–1190, 2021.
+
+
+Xingang Peng, Jiaqi Guan, Qiang Liu, and Jianzhu Ma. Moldiff: Addressing the atom-bond incon
+sistency problem in 3d molecule diffusion generation. _arXiv preprint arXiv:2305.07508_, 2023.
+
+
+Paweł A. Pierzchlewicz. Langevin monte carlo: Sampling using langevin dynamics. _Percep-_
+_tron.blog_, Jul 2022. [URL https://perceptron.blog/langevin-dynamics/.](https://perceptron.blog/langevin-dynamics/)
+
+
+Daniil Polykovskiy, Alexander Zhebrak, Benjamin Sanchez-Lengeling, Sergey Golovanov, Oktai
+
+Tatanov, Stanislav Belyaev, Rauf Kurbanov, Aleksey Artamonov, Vladimir Aladinskiy, Mark
+Veselov, et al. Molecular sets (moses): a benchmarking platform for molecular generation models.
+_Frontiers in pharmacology_, 11:565644, 2020.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Oleksii Prykhodko, Simon Viet Johansson, Panagiotis-Christos Kotsias, Josep Ar´us-Pous, Es
+ben Jannik Bjerrum, Ola Engkvist, and Hongming Chen. A de novo molecular generation method
+using latent vector based generative adversarial network. _Journal of Cheminformatics_, 11(1):1–
+13, 2019.
+
+
+Matthew Ragoza, Tomohide Masuda, and David Ryan Koes. Generating 3d molecules conditional
+
+on receptor binding sites with deep generative models. _Chemical science_, 13(9):2701–2713, 2022.
+
+
+Danilo Rezende and Shakir Mohamed. Variational inference with normalizing flows. In _Interna-_
+
+_tional conference on machine learning_, pp. 1530–1538. PMLR, 2015.
+
+
+Adil Salim, Dmitry Kovalev, and Peter Richt´arik. Stochastic proximal langevin algorithm: Potential
+
+splitting and nonasymptotic rates. _Advances in Neural Information Processing Systems_, 32, 2019.
+
+
+Arne Schneuing, Yuanqi Du, Charles Harris, Arian Jamasb, Ilia Igashov, Weitao Du, Tom Blun
+dell, Pietro Li´o, Carla Gomes, Max Welling, et al. Structure-based drug design with equivariant
+diffusion models. _arXiv preprint arXiv:2210.13695_, 2022.
+
+
+Chence Shi, Minkai Xu, Zhaocheng Zhu, Weinan Zhang, Ming Zhang, and Jian Tang.
+
+Graphaf: a flow-based autoregressive model for molecular graph generation. _arXiv_ _preprint_
+_arXiv:2001.09382_, 2020.
+
+
+Yang Song and Stefano Ermon. Generative modeling by estimating gradients of the data distribution.
+
+_Advances in neural information processing systems_, 32, 2019.
+
+
+Yang Song, Jascha Sohl-Dickstein, Diederik P Kingma, Abhishek Kumar, Stefano Ermon, and Ben
+
+Poole. Score-based generative modeling through stochastic differential equations. _arXiv preprint_
+_arXiv:2011.13456_, 2020.
+
+
+Clement Vignac, Nagham Osman, Laura Toni, and Pascal Frossard. Midi: Mixed graph and 3d
+
+denoising diffusion for molecule generation. _arXiv preprint arXiv:2302.09048_, 2023.
+
+
+Mingyuan Xu, Ting Ran, and Hongming Chen. De novo molecule design through the molecular
+
+generative model conditioned by 3d information of protein binding sites. _Journal_ _of_ _Chemical_
+_Information and Modeling_, 61(7):3240–3254, 2021.
+
+
+Kaylee Yingxi Yang and Andre Wibisono. Convergence of the inexact langevin algorithm and score
+based generative models in kl divergence. _arXiv e-prints_, pp. arXiv–2211, 2022.
+
+
+Elizabeth Yuriev and Paul A Ramsland. Latest developments in molecular docking: 2010–2011 in
+
+review. _Journal of Molecular Recognition_, 26(5):215–239, 2013.
+
+
+Chengxi Zang and Fei Wang. Moflow: an invertible flow model for generating molecular graphs. In
+
+_Proceedings of the 26th ACM SIGKDD international conference on knowledge discovery & data_
+_mining_, pp. 617–626, 2020.
+
+
+Zaixi Zhang, Yaosen Min, Shuxin Zheng, and Qi Liu. Molecule generation for target protein binding
+
+with structural motifs. In _The_ _Eleventh_ _International_ _Conference_ _on_ _Learning_ _Representations_,
+2022.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A S AMPLING A LGORITHM
+
+
+**Algorithm 1** Sampling Process of PILA
+**Input:** Sample _G_ _t_, _G_ _p_, equivariant model _q_ _θ_
+
+Pre-train a structure-based molecular diffusion model by optimizing.
+Initial _G_ _T_ from Gaussian Noise
+Set the limit time step _T_ _l_
+**for** _t_ = _T_ to 0 **do**
+
+
+
+Predict the _s_ _θ_ ( _G_ _t_ _, G_ _p_ _, t_ )
+Calculate the _h_ _[t][−]_ [1] = _x_ _[t]_
+
+
+
+_l_ _[t][−]_ [1] = _x_ _[t]_ _l_
+
+
+
+Calculate the _h_ _l_ _[−]_ = _x_ _[t]_ _l_ [+] _[ ϵ]_ _[t]_ _[s]_ _[θ]_ [(] _[G]_ _[t]_ _[,][ G]_ _[p]_ _[, t]_ [)] _[,][ ∀][t]_ [ =] _[ T, ...,]_ [ 1] _[.]_
+
+Sample random noise _ϵ_
+_x_ _[t][−]_ [1] = _h_ _[t][−]_ [1] + _[√]_ 2 _ϵ_ _z_ _−_
+
+
+
+_h_ _[t][−]_ [1] = _h_ _[t]_ _l_ _[−]_ [1]
+
+
+
+_x_ _h_ _[t][−]_ = _h_ _[t]_ _l_ _[−]_ + _[√]_ 2 _ϵ_ _t_ _z_ _t−_ 1
+
+**if** 0 _< t < T_ _l_ **then**
+
+
+
+_x_ ˜ _[t][−]_ [1]
+
+
+
+
+_[t]_ _h_ _[−]_ [1] = prox _g_ ( _x_ _[t]_ _h_ _[−]_ [1]
+
+
+
+_x_ ˜ _h_ _[−]_ = prox _g_ ( _x_ _h_ _[−]_ )
+
+_x_ _[t][−]_ [1] = _x_ ˜ _[t][−]_ [1]
+
+
+
+
+_[t]_ _l_ _[−]_ [1] = _x_ ˜ _[t]_ _h_ _[−]_ [1]
+
+
+_[t]_ _l_ _[−]_ [1] = _x_ _[t]_ _h_ _[−]_ [1]
+
+
+
+_l_ _h_
+
+**else**
+
+_x_ _[t]_ _l_ _[−]_ [1] = _x_ _[t]_ _h_
+
+**end if**
+_G_ _t−_ 1 = [ _x_ _[t]_ _l_ _[−]_ [1]
+
+
+
+_x_ _[t][−]_ [1]
+
+
+
+
+_[t]_ _l_ _[−]_ [1] _, v_ _l_ _[t][−]_ [1]
+
+
+
+
+_[−]_ _[−]_
+_G_ _t−_ 1 = [ _x_ _l_ _, v_ _l_ ]
+
+Modified the input of _s_ _θ_ as _s_ _θ_ ( _G_ _t−_ 1 _, G_ _p_ _, t −_ 1)
+**end for**
+
+
+
+**Algorithm 2** The Solution Process of Proximal
+
+
+
+**Input:** _x_ _[t][−]_ [1]
+
+
+
+_x_ _h_ _[−]_, _x_ _p_, _λ_, _k_
+
+**Procedure:**
+Set the require grad attribute of _x_ _[t]_ _h_ _[−]_ [1]
+
+
+
+Set the require grad attribute of _x_ _h_ _[−]_ to True.
+
+Clone a new reference _x_ _[t][−]_ [1] from _x_ _[t][−]_ [1] .
+
+
+
+
+_[t]_ _f_ _[−]_ [1] from _x_ _[t]_ _h_ _[−]_ [1]
+
+
+
+_f_ _h_ .
+
+Identify the _k_ protein atoms, denoted as _x_ _[k]_
+
+
+
+Identify the _k_ protein atoms, denoted as _x_ _p_ [, that are closest to the ligand atoms.]
+
+Define the optimization function _f_ = ( _x_ _[t]_ _h_ _[−]_ [1] _−_ _x_ _[t][−]_ [1] ) [2] + _λg_ ( _x_ _[t]_ _h_ _[−]_ [1] ).
+
+
+
+
+_[t]_ _h_ _[−]_ [1] _−_ _x_ _[t][−]_ [1]
+
+
+
+
+_[t]_ _f_ _[−]_ [1] ) [2] + _λg_ ( _x_ _[t]_ _h_ _[−]_ [1]
+
+
+
+Define the optimization function _f_ = ( _x_ _h_ _[−]_ _−_ _x_ _f_ _[−]_ ) [2] + _λg_ ( _x_ _h_ _[−]_ ).
+
+Define the optimizer as LBFGS.
+Perform an optimizer step.
+**return** _x_ _[t][−]_ [1]
+
+
+
+_h_
+
+
+
+B P ROOF OF T HEOREM 1
+
+
+B.1 A SSUMPTIONS AND D EFINITIONS
+
+
+**Assumption** **1** (LSI) **.** _The_ _target_ _probability_ _distribution_ _υ_ _is_ _supported_ _on_ R _[d]_ _and_ _satisfies_ _LSI_
+_with constant α >_ 0 _, which means for any probability distribution ρ on_ R _[d]_ _:_
+
+_H_ _υ_ ( _ρ_ ) _≤_ [1]
+
+2 _α_ _[J]_ _[υ]_ [(] _[ρ]_ [)]
+
+
+**Assumption 2** (MGF error assumption) **.** _The error of s_ ( _x_ ) _has a finite moment generating function_
+_of some order r_ _>_ 0 _under υ:_
+
+
+
+_ϵ_ [2]
+
+
+
+
+[2] _mgf_ [=] _[ ϵ]_ [2]
+
+
+
+
+[2] [1]
+
+_mgf_ [(] _[r, s, υ]_ [) =]
+
+
+
+_r_ [log][ E] _[υ]_ [[exp] _[ r][∥][s]_ [(] _[x]_ [)] _[ −]_ _[s]_ _[υ]_ [(] _[x]_ [)] _[∥]_ [2] []] _[ <][ ∞]_
+
+
+
+**Assumption** **3** ( _L_ _f_ -smoothness) **.** _If_ _f_ _is_ _L-smooth_ _for_ _some_ 0 _≤_ _L_ _f_ _<_ _∞._ _Thus_
+_∥∇f_ ( _x_ ) _−∇f_ ( _y_ ) _∥≤_ _L_ _f_ _∥x −_ _y∥_ _for all x, y_ _∈_ R _[d]_
+
+**Assumption** **4** ( _L_ _s_ -Lipschitz) **.** _The_ _score_ _estimator_ _s_ _is_ _L_ _s_ _-Lipschitz_ _for_ _some_ 0 _≤_ _L_ _s_ _<_ _∞:_
+_∥s_ ( _x_ ) _−_ _s_ ( _y_ ) _∥≤_ _L_ _s_ _∥x −_ _y∥_
+
+
+1
+
+**Definition 5** (Proximal regularization) **.** _We define g_ _[L]_ _[g]_ ( _x_ ) := _prox_ _g_ _λ_ _as the proximal regularization_
+
+_of non-smooth function g_ ( _x_ ) _._ _Since g_ _[L]_ _[g]_ ( _x_ ) _is a proximal regularization, it is gradient Lipschitz with_
+_at least L_ _g_ _-Lipschitz, where L_ _g_ := _λ_ _[−]_ [1] _._
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+**Definition** **6.** _We_ _define_ _three_ _constants_ _related_ _to_ _L_ _f_ _,_ _L_ _s_ _,_ _and_ _L_ _g_ _as_ _L_ [2] _s_
+
+
+
+
+[2] _s_ + _g_ [=] _[L]_ [2] _s_
+
+
+
+
+[2] _s_ [+] _[ L]_ [2]
+
+
+
+
+[2] _[L]_ [2]
+
+_g_ _[,]_ _f_
+
+
+
+_f_ _,_ _s_ _,_ _g_ _as_ _s_ + _g_ [=] _s_ _g_ _[,]_ _f_ + _g_ [=]
+
+_L_ [2] [+] _[ L]_ [2] _[ L]_ [=] _[ L]_ [+] _[ L]_ _[, and][ L]_ [=] _[ L]_ [+] _[ L]_ _[.]_
+
+
+
+
+[2] _f_ [+] _[ L]_ [2] _g_
+
+
+
+_g_ _[,][ L]_ _[s]_ [+] _[g]_ [=] _[ L]_ _[s]_ [+] _[ L]_ _[g]_ _[, and][ L]_ _[f]_ [+] _[g]_ [=] _[ L]_ _[f]_ [+] _[ L]_ _[g]_ _[.]_
+
+
+
+B.2 L EMMAS
+
+
+**Lemma 2.** _Suppose the assumptions in Theorem 1 hold._ _Let ρ_ _t_ := Law( _x_ _t_ ) _where x_ _t_ _follows the_
+_SDE Eq. 2._ _Recall Eq. 10 and g_ _[L]_ _[g]_ ( _x_ ) _, we use ρ to replace the p_ _θ_ ( _x_ ) _, which means ρ_ = _Z_ 1 _θ_ _[e]_ _[−][U]_ [(] _[x]_ [)] _[.]_
+_then we have the following bound for the time derivative of KL divergence:_
+
+
+_∂_
+_∂t_ _[H]_ _[υ]_ [(] _[ρ]_ _[t]_ [)] _[ ≤−]_ 4 [3] _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) +][ E] _[ρ]_ [0] _[t]_ [[] _[∥][s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[ −∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] []] _[,]_
+
+**Lemma 3.** _if the score estimator s_ ( _x_ _t_ ) _≈−∇f_ ( _x_ _t_ ) _is L_ _s_ _-Lipschitz and t ≤_ 3 _L_ 1 _s_ _[, then:]_
+
+
+_∥_ ( _s_ ( _x_ _t_ ) _−∇g_ _[L]_ _[g]_ ( _x_ _t_ )) _−_ ( _s_ ( _x_ 0 ) _−∇g_ _[L]_ _[g]_ ( _x_ 0 )) _∥_ [2]
+
+
+
+_≤_ 18 _L_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥][s]_ [(] _[x]_ _[t]_ [) +] _[ ∇][f]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [ + 18] _[L]_ _s_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [ + 6] _[L]_ _s_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t][∥][z]_ [0] _[∥]_ [2]
+
+
+
+**Lemma 4.** _Suppose the assumptions in Theorem 1 hold, then along each step of the sampling algo-_
+_rithm,_
+
+
+
+_H_ _υ_ ( _ρ_ _k_ +1 ) _≤_ _e_ _[−]_ [1] 4
+
+
+
+
+[2] _s_ + _g_ _[h]_ [2] [ +] [9]
+
+
+
+4 _[αh]_ _H_ _υ_ ( _ρ_ _k_ ) + 144 _dL_ [2] _s_ + _g_ _[L]_ _[f]_ [+] _[g]_ _[h]_ [3] [ + 24] _[dL]_ _s_ [2]
+
+
+
+2 _[ϵ]_ _mgf_ [2] _[h.]_
+
+
+
+B.3 P ROOFS
+
+
+_Proof._ Proof of Lemma 2. The continuity equation corresponding to Eq.2 is
+
+_∂ρ∂t_ _t_ ( _x_ ) = _−∇·_ ( _ρ_ _t_ ( _x_ )E _ρ_ 0 _|t_ [ _s_ ( _x_ 0 ) _−∇g_ _[L]_ _[g]_ ( _x_ 0 ) _|x_ _t_ = _x_ ]) + _∇ρ_ _t_ ( _x_ )
+
+
+
+Therefore.
+
+
+_∂_
+_∂t_ _[H]_ _[υ]_ [(] _[ρ]_ _[t]_ [) =]
+
+
+=
+
+
+
+�
+
+�
+
+
+
+
+_[ρ]_ _[t]_
+R _[d]_ [(] _[∇·]_ [ (] _[ρ]_ _[t]_ [(] _[∇]_ [log] _υ_
+
+
+
+
+_[t]_ [=] _[ x]_ [] +] _[ ∇]_ [log] _[ υ]_ [))) log] _[ρ]_ _[t]_
+
+_υ_ _[−]_ [E] _[ρ]_ [0] _[|][t]_ [[] _[s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[|][x]_ _[t]_ _υ_
+
+
+
+_υ_ _[dx]_
+
+
+
+
+[=] _[ x]_ []) +] _[ ∇·]_ [ (] _[ρ]_ _[t]_ _[∇]_ [log] _[ρ]_ _[t]_
+R _[d]_ [(] _[−∇·]_ [ (] _[ρ]_ _[t]_ [(] _[x]_ [)][E] _[ρ]_ [0] _[|][t]_ [[] _[s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[|][x]_ _[t]_ _υ_
+
+
+
+_υ_ _[t]_ [) +] _[ ∇·]_ [ (] _[ρ]_ _[t]_ _[∇]_ [log] _[ υ]_ [)) log] _[ρ]_ _υ_ _[t]_
+
+
+
+_υ_ _[dx]_
+
+
+
+= _−_
+
+
+= _−_
+
+
+
+�
+
+�
+
+
+
+
+_[ρ]_ _[t]_
+R _[d]_ _[ ρ]_ _[t]_ _[⟨]_ [log] _υ_
+
+
+
+
+_[ρ]_ _[t]_
+R _[d]_ _[ ρ]_ _[t]_ _[∥∇]_ [log] _υ_
+
+
+
+
+_[ρ]_ _[t]_ [=] _[ x]_ [] +] _[ ∇]_ [log] _[ υ,]_ [ log] _[ρ]_ _[t]_
+
+_υ_ _[−]_ [E] _[ρ]_ [0] _[|][t]_ [[] _[s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[|][x]_ _[t]_ _υ_
+
+
+
+_υ_ _[t]_ _[∥]_ [2] _[dx]_ [ +]
+
+
+
+_υ_ _[⟩][dx]_
+
+
+
+�
+
+
+
+
+[=] _[ x]_ []] _[ −∇]_ [log] _[ υ,]_ [ log] _[ρ]_ _[t]_
+R _[d]_ _[ ρ]_ _[t]_ _[⟨]_ [E] _[ρ]_ [0] _[|][t]_ [[] _[s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[|][x]_ _[t]_ _υ_
+
+
+
+_υ_ _[⟩][dx]_
+
+
+
+= _−J_ _υ_ ( _ρ_ _t_ ) +
+
+
+
+�
+
+
+
+
+[=] _[ x]_ []] _[ −∇]_ [log] _[ υ,]_ [ log] _[ρ]_ _[t]_
+R _[d]_ _[ ρ]_ _[t]_ _[⟨]_ [E] _[ρ]_ [0] _[|][t]_ [[] _[s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[|][x]_ _[t]_ _υ_
+
+
+
+_υ_ _[⟩][dx]_
+
+
+
+= _−J_ _υ_ ( _ρ_ _t_ ) + E _ρ_ 0 _t_ [ _⟨s_ ( _x_ 0 ) _−∇g_ _[L]_ _[g]_ ( _x_ 0 ) _−∇_ log _υ_ ( _x_ _t_ ) _, ∇_ log _[ρ]_ _[t]_ [(] _[x]_ _[t]_ [)]
+
+_υ_ ( _x_ _t_ ) _[⟩]_ []]
+
+
+
+_≤−J_ _υ_ ( _ρ_ _t_ ) + E _ρ_ 0 _t_ [ _∥s_ ( _x_ 0 ) _−∇g_ _[L]_ _[g]_ ( _x_ 0 ) _−∇_ log _υ_ ( _x_ _t_ ) _∥_ [2] ] + [1] 4 [E] _[ρ]_ [0] _[t]_ [[] _[∥∇]_ [log] _[ρ]_ _υ_ _[t]_ ( [(] _x_ _[x]_ _t_ _[t]_ ) [)] _[∥]_ [2] []]
+
+
+
+= _−J_ _υ_ ( _ρ_ _t_ ) + E _ρ_ 0 _t_ [ _∥s_ ( _x_ 0 ) _−∇g_ _[L]_ _[g]_ ( _x_ 0 ) _−∇_ log _υ_ ( _x_ _t_ ) _∥_ [2] ] + [1] 4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [)]
+
+
+
+= _−_ [3]
+
+4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) +][ E] _[ρ]_ [0] _[t]_ [[] _[∥][s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[ −∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] []]
+
+
+
+_Proof._ Proof of Lemma 3. By _L_ _s_ -Lipschitzness of _s_ and _L_ _g_ -smoothness of _g_ _[L]_ _[g]_, where
+
+
+_∥s_ ( _x_ _t_ ) _−_ _s_ ( _x_ 0 ) _∥_ [2] _≤_ _L_ [2] _s_ _[∥][x]_ _[t]_ _[−]_ _[x]_ [0] _[∥]_ [2] _[,]_
+
+_∥∇g_ _[L]_ _[g]_ ( _x_ _t_ ) _−∇g_ _[L]_ _[g]_ ( _x_ 0 ) _∥_ [2] _≤_ _L_ [2] _g_ _[∥][x]_ _[t]_ _[−]_ _[x]_ [0] _[∥]_ [2]
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+and then
+
+
+_∥_ ( _s_ ( _x_ _t_ ) _−∇g_ _[L]_ _[g]_ ( _x_ _t_ )) _−_ ( _s_ ( _x_ 0 ) _−∇g_ _[L]_ _[g]_ ( _x_ 0 )) _∥_ [2] _≤∥s_ ( _x_ _t_ ) _−_ _s_ ( _x_ 0 ) _∥_ [2] + _∥∇g_ _[L]_ _[g]_ ( _x_ _t_ ) _−∇g_ _[L]_ _[g]_ ( _x_ 0 ) _∥_ [2]
+
+
+
+_≤_ ( _L_ [2] _s_
+
+
+
+
+[2] _s_ [+] _[ L]_ [2]
+
+
+
+
+[2] _g_ [)] _[∥][x]_ _[t]_ _[−]_ _[x]_ [0] _[∥]_ [2]
+
+
+
+2 _tz_ 0 _∥_ [2]
+
+
+
+_≤_ _L_ [2] _s_ + _g_ _[∥][ts]_ [(] _[x]_ [0] [)] _[ −]_ _[t][∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [) +]
+
+
+
+_√_
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥][s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[∥]_ [2] [ + 4] _[L]_ _s_ [2]
+
+
+
+_≤_ 2 _L_ [2] _s_ + _g_ _[t]_ [2] _[∥][s]_ [(] _[x]_ [0] [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ [0] [)] _[∥]_ [2] [ + 4] _[L]_ _s_ [2] + _g_ _[t][∥][z]_ [0] _[∥]_ [2] _[.]_
+
+Let _U_ ( _x_ ) := _s_ ( _x_ ) _−∇g_ _[L]_ _[g]_ ( _x_ ) for the sake of our subsequent analysis, we use a bound in terms of
+_U_ ( _x_ _t_ ) rather than _U_ ( _x_ 0 ), Therefore, we opt to utilize
+
+
+
+_≤_ 2 _L_ [2]
+
+
+
+_L_ _s_ + _g_ _∥x_ _t_ _−_ _x_ 0 _∥≥∥U_ ( _x_ _t_ ) _−U_ ( _x_ 0 ) _∥≥∥U_ ( _x_ 0 ) _∥−∥U_ ( _x_ _t_ ) _∥_
+Rearranging it gives
+
+_∥U_ ( _x_ 0 ) _∥≤_ _L_ _s_ + _g_ _∥x_ _t_ _−_ _x_ 0 _∥_ + _∥U_ ( _x_ _t_ ) _∥_
+
+
+
+_√_
+
+
+
+= _L_ _s_ + _g_ _∥ts_ ( _x_ 0 ) _−_ _t∇g_ _[L]_ _[g]_ ( _x_ 0 ) +
+
+
+
+2 _tz_ 0 _∥_ + _∥U_ ( _x_ _t_ ) _∥_
+
+
+
+1
+
+_≤_ [1] _√_ 2 _t∥z_ 0 _∥_ + _∥U_ ( _x_ _t_ ) _∥_ since _t ≤_
+
+3 _[∥U]_ [(] _[x]_ [0] [)] _[∥]_ [+] _[ L]_ _[s]_ [+] _[g]_ 3 _L_ _s_ + _g_
+
+
+It follows that
+
+
+
+_≤_ [1]
+
+
+
+_√_
+3 _[∥U]_ [(] _[x]_ [0] [)] _[∥]_ [+] _[ L]_ _[s]_ [+] _[g]_
+
+
+
+
+[3] [3]
+
+2 _[∥U]_ [(] _[x]_ _[t]_ [)] _[∥]_ [+] ~~_√_~~
+
+
+
+_∥U_ ( _x_ 0 ) _∥≤_ [3]
+
+
+
+_√_
+2 _[L]_ _[s]_ [+] _[g]_
+
+
+
+_t∥z_ 0 _∥→∥U_ ( _x_ 0 ) _∥_ [2] _≤_ [9] 2 _[∥U]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [ + 9] _[L]_ _s_ [2] + _g_ _[t][∥][z]_ [0] _[∥]_ [2]
+
+
+
+So we can bound _∥U_ ( _x_ _t_ ) _−U_ ( _x_ 0 ) _∥_ [2] as follows:
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥U]_ [(] _[x]_ [0] [)] _[∥]_ [2] [ + 4] _[L]_ _s_ [2]
+
+
+
+_∥U_ ( _x_ _t_ ) _−U_ ( _x_ 0 ) _∥_ [2] _≤_ 2 _L_ [2] _s_
+
+
+
+
+[2] _s_ + _g_ _[t][∥][z]_ [0] _[∥]_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] [(9]
+
+
+
+
+[2] _s_ + _g_ _[t][∥][z]_ [0] _[∥]_ [2]
+
+
+
+_≤_ 2 _L_ [2] _s_
+
+
+= 9 _L_ [2] _s_
+
+_≤_ 9 _L_ [2] _s_
+
+
+= 9 _L_ [2]
+
+
+
+2 _[∥U]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [ + 9] _[L]_ _s_ [2] + _g_ _[t][∥][z]_ [0] _[∥]_ [2] [) + 4] _[L]_ _s_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t][∥][z]_ [0] _[∥]_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥U]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [ + (18] _[L]_ _s_ [4]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [)] _[∥][z]_ [0] _[∥]_ [2]
+
+
+
+
+[4] _s_ + _g_ _[t]_ [3] [ + 4] _[L]_ _s_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t][∥][z]_ [0] _[∥]_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥U]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [ + 6] _[L]_ _s_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥][s]_ [(] _[x]_ _[t]_ [)] _[ −∇][g]_ _[L]_ _[g]_ [(] _[x]_ _[t]_ [)] _[ −∇][f]_ [(] _[x]_ _[t]_ [) +] _[ ∇][f]_ [(] _[x]_ _[t]_ [))] _[∥]_ [+ 6] _[L]_ _s_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥][s]_ [(] _[x]_ _[t]_ [) +] _[ ∇][f]_ [(] _[x]_ _[t]_ [)] _[∥]_ [+ 18] _[L]_ _s_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t][∥][z]_ [0] _[∥]_ [2] _[,]_
+
+
+
+_≤_ 18 _L_ [2]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[∥∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [+ 6] _[L]_ _s_ [2]
+
+
+
+where _∇_ log _υ_ ( _x_ _t_ ) = _−_ ( _∇f_ ( _x_ _t_ ) + _∇g_ _[L]_ _[g]_ ( _x_ _t_ )).
+
+
+_Proof._ (Proof of Lemma 4). Let _M_ ( _x_ ) = _∥s_ ( _x_ _t_ ) + _∇f_ ( _x_ _t_ ) _∥_ [2], By Lemma 2,
+
+
+_∂_
+_∂t_ _[H]_ _[υ]_ [(] _[ρ]_ _[t]_ [)] _[ ≤−]_ 4 [3] _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) +][ E] _[ρ]_ [0] _[t]_ [[] _[∥U]_ [(] _[x]_ [0] [)] _[ −∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] []]
+
+_≤−_ [3]
+
+4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) + 2][E] _[ρ]_ [0] _[t]_ [[] _[∥U]_ [(] _[x]_ [0] [)] _[ −U]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [] + 2][E] _[ρ]_ [0] _[t]_ [[] _[∥U]_ [(] _[x]_ _[t]_ [)] _[ −∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] []]
+
+
+
+_≤−_ [3]
+
+4
+
+= _−_ [3]
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] [E] _[ρ]_ _t_ [[] _[∥∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [] + 12] _[dL]_ _s_ [2]
+
+
+
+_s_ + _g_ _[t]_
+
+
+
+4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) + 2][E] _[ρ]_ [0] _[t]_ [[18] _[M]_ [ (] _[x]_ [)] _[∥]_ [+ 18] _[L]_ _s_ [2] + _g_ _[t]_ [2] _[∥∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [+ 6] _[L]_ _s_ [2]
+
+
+
+
+[2] _s_ _[t][∥][z]_ [0] _[∥]_ [2] [] + 2][E] _[ρ]_ _t_ [[] _[M]_ [(] _[x]_ [)]]
+
+
+
+4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) + (36] _[L]_ _s_ [2] + _g_ _[t]_ [2] [ + 2)][E] _[ρ]_ _t_ [[] _[M]_ [(] _[x]_ [)] + 36] _[L]_ _s_ [2]
+
+
+
+_≤−_ [3]
+
+
+
+
+[3] [9] _s_ _[t]_ [2] [E] _[ρ]_ _t_ [[] _[∥∇]_ [log] _[ υ]_ [(] _[x]_ _[t]_ [)] _[∥]_ [2] [] + 12] _[dL]_ _s_ [2]
+
+4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) +] 4 [E] _[ρ]_ _[t]_ [[] _[M]_ [(] _[x]_ [)] + 36] _[L]_ [2]
+
+
+
+_s_ + _g_ _[t]_
+
+
+
+_α_ [2]
+since _t_ [2] _≤_ _h_ [2] _≤_
+
+
+
+144 _L_ [2] _s_ + _g_ _[L]_ [2] _f_
+
+
+
+_f_ + _g_
+
+
+
+1
+_≤_
+144 _L_ _f_ + _g_
+
+
+
+
+[3] 4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) +] [9] 4 [E] _[ρ]_ _[t]_ [[] _[M]_ [(] _[x]_ [)] + 36] _[L]_ _s_ [2] + _g_ _[t]_ [2] [(4] _α_ _[L]_ [2]
+
+
+
+_≤−_ [3]
+
+
+
+_s_
+
+_α_ _[H]_ _[υ]_ [(] _[ρ]_ _[t]_ [) + 2] _[dL]_ _[f]_ [+] _[g]_ [) + 12] _[dL]_ [2]
+
+
+
+_s_ + _g_ _[t]_
+
+
+
+
+[3] [9] [144] _[L]_ _s_ [2] + _g_ _[t]_ [2] _[L]_ [2]
+
+4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) +] 4 [E] _[ρ]_ _[t]_ [[] _[M]_ [(] _[x]_ [)] +] _H_
+
+
+
+= _−_ [3]
+
+
+
+_H_ _υs_ + ( _ρ_ _gt_ ) + 72 _dL_ [2] _s_
+
+
+
+
+[2] _s_ + _g_ _[t]_ [2] _[L]_ _[f]_ [+] _[g]_ [+ 12] _[dL]_ [2] _s_
+
+
+
+_s_ + _g_ _[t]_
+
+
+
+_≤−_ [3]
+
+
+
+
+[3] 4 _[J]_ _[υ]_ [(] _[ρ]_ _[t]_ [) +] [9] 4 [E] _[ρ]_ _[t]_ [[] _[M]_ [(] _[x]_ [)] +] _[ αH]_ _[υ]_ [(] _[ρ]_ _[t]_ [) + 72] _[dL]_ _s_ [2] + _g_ _[t]_ [2] _[L]_ _[f]_ [+] _[g]_ [+ 12] _[dL]_ [2] _s_
+
+
+
+_α_ [2]
+
+[2] _s_ + _g_ _[t]_ since _t_ [2] _≤_ _h_ [2] _≤_ [2]
+
+
+
+144 _L_ [2] _s_ + _g_ _[L]_ [2] _f_
+
+
+
+_f_ + _g_
+
+
+
+_≤−_ [1]
+
+
+
+2 [1] _[αH]_ _[υ]_ [(] _[ρ]_ _[t]_ [) +] [9] 4 [E] _[ρ]_ _[t]_ [[] _[M]_ [(] _[x]_ [)] + 72] _[dL]_ _s_ [2] + _g_ _[t]_ [2] _[L]_ _[f]_ [+] _[g]_ [+ 12] _[dL]_ [2] _s_
+
+
+
+_s_ + _g_ _[t]_ by _α_ -LSI
+
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+where the second term can be bounded as follows:
+
+
+
+
+[2] _mgf_ [+] _[α]_
+
+
+
+E _ρ_ _t_ [ _M_ ( _x_ )] _≤_ _ϵ_ [2]
+
+
+
+9 _[H]_ _[υ]_ [(] _[ρ]_ _[t]_ [)]
+
+
+
+so we have:
+
+
+
+_∂_
+_∂t_ _[H]_ _[υ]_ [(] _[ρ]_ _[t]_ [)] _[ ≤−]_ [1] 4
+
+
+
+
+[2] _s_ + _g_ _[t]_ [ +] [9]
+
+
+
+4 _[αH]_ _[υ]_ [(] _[ρ]_ _[t]_ [) + 72] _[dL]_ _s_ [2] + _g_ _[t]_ [2] _[L]_ _[f]_ [+] _[g]_ [+ 12] _[dL]_ [2] _s_
+
+[1] 4 _[αH]_ _[υ]_ [(] _[ρ]_ _[t]_ [) + 72] _[dL]_ _s_ [2] + _g_ _[h]_ [2] _[L]_ _[f]_ [+] _[g]_ [+ 12] _[dL]_ [2] _s_
+
+
+
+4 _[ϵ]_ _mgf_ [2]
+
+
+
+4 _[ϵ]_ _mgf_ [2] since _t ∈_ (0 _, h_ ) _._
+
+
+
+_≤−_ [1]
+
+
+
+
+[2] _s_ + _g_ _[h]_ [ +] [9]
+
+
+
+This is equivalent to:
+
+
+
+_∂_
+
+4
+
+_∂t_ _[e]_ _[−]_ [1]
+
+
+
+
+[2] _s_ + _g_ _[h]_ [ +] [9]
+
+
+
+
+[1]
+
+4 _[αt]_ _H_ _υ_ ( _ρ_ _t_ ) _≤_ _e_ _[−]_ [1] 4 _[αt]_ (72 _dL_ [2] _s_ + _g_ _[h]_ [2] _[L]_ _[f]_ [+] _[g]_ [+ 12] _[dL]_ [2] _s_
+
+
+
+4 _[ϵ]_ _mgf_ [2] [)]
+
+
+
+Therefore,
+
+
+
+1
+
+[1] 1 4 _[αh]_ _−_ 1
+
+4 _[αh]_ _H_ _υ_ ( _ρ_ 0 ) + _e_ 4 _[αh]_ [ 4] _[e]_ (72 _dL_ [2] _s_
+_α_
+
+
+
+_H_ _υ_ ( _ρ_ _h_ ) _≤_ _e_ _[−]_ 4 [1]
+
+
+
+
+[2] _s_ + _g_ _[h]_ [2] _[L]_ _[f]_ [+] _[g]_ [+ 12] _[dL]_ [2] _s_
+
+
+
+
+[2] _s_ + _g_ _[h]_ [ +] [9]
+
+
+
+4 _[ϵ]_ _mgf_ [2] [)]
+
+
+
+_≤_ _e_ _[−]_ 4 [1]
+
+
+
+
+[2] _s_ + _g_ _[h]_ [ +] [9]
+
+
+
+4 _[αh]_ _H_ _υ_ ( _ρ_ 0 ) + 2 _h_ (72 _dL_ [2] _s_ + _g_ _[h]_ [2] _[L]_ _[f]_ [+] _[g]_ [+ 12] _[dL]_ [2] _s_
+
+
+
+4 _[ϵ]_ _mgf_ [2] [)]
+
+
+
+1
+
+where the _e_ 4 _[αh]_ _≤_ 1 and _e_ _[c]_ _−_ 1 _≤_ 2 _c_ for _c_ = [1] 4 _[αh][ ∈]_ [(0] _[,]_ [ 1)][.] [Substitute the] _[ ρ]_ [0] [ as] _[ ρ]_ _[k]_ [and] _[ ρ]_ _[h]_ [ as] _[ ρ]_ _[k]_ [+1] [,]
+
+we can get the desired bound:
+
+
+
+_H_ _υ_ ( _ρ_ _k_ +1 ) _≤_ _e_ _[−]_ [1] 4
+
+
+
+
+[2] _s_ + _g_ _[h]_ [2] [ +] [9]
+
+
+
+4 _[αh]_ _H_ _υ_ ( _ρ_ _k_ ) + 144 _dL_ [2] _s_ + _g_ _[h]_ [3] _[L]_ _[f]_ [+] _[g]_ [+ 24] _[dL]_ [2] _s_
+
+
+
+2 _[ϵ]_ _mgf_ [2]
+
+
+
+_Proof of Theorem 1._ Applying the recursion contraction in Lemma 4 _k_ times, we have
+
+
+
+_H_ _υ_ ( _ρ_ _k_ +1 ) _≤_ _e_ _[−]_ 4 [1] _[αhk]_ _H_ _υ_ ( _ρ_ 0 ) +
+
+
+
+_k_
+�
+
+
+_i_ =0
+
+
+
+_e_ _[−]_ [1] 4
+
+
+
+
+[1]
+
+4 _[αhi]_ 144 _dL_ [2] _s_ + _g_ _[h]_ [3] _[L]_ _[f]_ [+] _[g]_ [+ 24] _[dL]_ [2] _s_
+�
+
+
+
+
+[2] _s_ + _g_ _[h]_ [2] [ +] [9]
+
+
+
+2 _[ϵ]_ _mgf_ [2]
+
+
+
+�
+
+
+
+( _i_ )
+
+_≤_ _e_
+
+
+
+1 1
+4 _[αhk]_ _H_ _υ_ ( _ρ_ 0 ) +
+
+1 _−_ _e_ _[−]_ 4 [1] _[αh]_
+
+
+
+1 1
+4 _[αhk]_ _H_ _υ_ ( _ρ_ 0 ) +
+
+
+
+144 _dL_ [2] _s_ + _g_ _[h]_ [3] _[L]_ _[f]_ [+] _[g]_ [+ 24] _[dL]_ [2] _s_
+�
+
+
+
+
+[2] _s_ + _g_ _[h]_ [2] [ +] [9]
+
+
+
+2 _[ϵ]_ _mgf_ [2]
+
+
+
+�
+
+
+
+�
+
+
+
+1
+4 _[αhk]_ _H_ _υ_ ( _ρ_ 0 ) + [16]
+3 _αh_
+
+
+
+144 _dL_ [2] _s_ + _g_ _[h]_ [3] _[L]_ _[f]_ [+] _[g]_ [+ 24] _[dL]_ [2] _s_
+�
+
+
+
+
+[2] _s_ + _g_ _[h]_ [2] [ +] [9]
+
+
+
+_≤_ _e_
+
+
+_≤_ _e_
+
+
+_≤_ _e_
+
+
+
+2 _[ϵ]_ _mgf_ [2]
+
+
+
+1
+4 _[αhk]_ _H_ _υ_ ( _ρ_ 0 ) + [768] _[d]_ [(] _[L]_ _[s]_ [+] _[g]_ [)] [2] _[L]_ _[f]_ [+] _[g]_ _h_ [2] + [128] _[d]_ [(] _[L]_ _[s]_ [+] _[g]_ [)] [2]
+_α_ _α_
+
+
+
+_mgf_ since _L_ [2] _s_
+3 _α_ _[ϵ]_ [2]
+
+
+
+
+_[L]_ _[s]_ [+] _[g]_ [)] _h_ + [8]
+
+_α_ 3
+
+
+
+
+[2] _s_ + _g_ _[≤]_ [(] _[L]_ _[s]_ [+] _[g]_ [)] [2]
+
+
+
+1 _α_ 1
+4 _[αhk]_ _H_ _υ_ ( _ρ_ 0 ) + [128] _[d]_ [(] _α_ _[L]_ _[s]_ [+] _[g]_ [)] ( _L_ _s_ + _g_ + _L_ _f_ + _g_ ) _dh_ + 3 [8] _α_ _[ϵ]_ _mgf_ [2] since _h <_ 12 _L_ _s_ + _g_ _L_ _f_ + _g_ _≤_ 12 _L_ _s_ + _g_ _,_
+
+
+
+1
+4 _[αhk]_ _H_ _υ_ ( _ρ_ 0 ) + [128] _[d]_ [(] _[L]_ _[s]_ [+] _[g]_ [)] ( _L_ _s_ + _g_ + _L_ _f_ + _g_ ) _dh_ + [8]
+_α_ 3
+
+
+
+where ( _i_ ) employs the inequality 1 _−_ _e_ _[−][c]_ _≥_ 43 _[c]_ [for] [0] _[<]_ _[c]_ [=] 14 _[αh]_ _[≤]_ 14 [,] [which] [holdes] [since]
+_h ≤_ [1] 2 _[α]_ [.]
+
+
+B.4 P ROBLEM OF D ECOMP D IFF
+
+
+As we mentioned in the paper, DecompDiff (Guan et al., 2023b) employ an maximum in the gradient
+of constraints which make the function to be non-smooth. Moreover, when we resolve _S_ ( _x_ ) back
+into _p_ _θ_ ( _x_ ), the tractable distribution _p_ _θ_ ( _x_ ) becomes:
+
+
+_p_ _[′]_ _θ_ [(] _[x]_ [) =] _[ e]_ [max(0] _[,γ][−][S]_ [(] _[x]_ [))] _[p]_ _[θ]_ [(] _[x]_ [)] _[,]_
+
+
+
+which requires both � _e_ [max(0] _[,γ][−][S]_ [(] _[x]_ [))] = 1 and � _p_ _θ_ ( _x_ ) = 1. However, the truncated function
+
+� _e_ [max(0] _[,γ][−][S]_ [(] _[x]_ [))] does not satisfy the requirement although � _e_ _[−][S]_ [(] _[x]_ [)] = 1 stands. we have incorpo
+
+
+which requires both
+
+
+
+� _e_ [max(0] _[,γ][−][S]_ [(] _[x]_ [))] = 1 and
+
+
+
+� _e_ [max(0] _[,γ][−][S]_ [(] _[x]_ [))] does not satisfy the requirement although � _e_ _[−][S]_ [(] _[x]_ [)] = 1 stands. we have incorpo
+rated the gradient guidance method (Decompdiff) into the targetdiff model and evaluated its performance. As depicted in Table 5, this method also succeeds in reducing the clash ratio. Moreover, our
+method demonstrates superior stability compared to Decompdiff, given the nearly equal mean clash
+ratios.
+
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 5: The comparsion between Gradient guidance (Decompdiff) and Proximal (ours).
+
+|Method|Validity↑ Diversity↑ Novelty↑ Uniqueness↑ Connectivity↑ MeanCR↓ Stability↑|
+|---|---|
+|Raw|98.31%<br>0.7107<br>100%<br>98.77%<br>85.38%<br>12.31%<br>74.86%|
+|Gradient<br>Proximal|94.31%<br>0.6504<br>100%<br>99.39%<br>74.46%<br>1.86%<br>73.08%<br>98.15%<br>0.7093<br>100%<br>99.77%<br>76.62%<br>1.92%<br>**75.15%**|
+
+
+
+C E XPERIMENTS
+
+
+C.1 2 A [˚] M OTIVATION
+
+
+The threshold we set at 2 A [˚] is not arbitrary. Firstly, from a chemical standpoint, when two atoms
+are sufficiently close, a bond forms between them. Secondly, the statistical pair distribution analysis
+reveals that there are virtually no pair distances smaller than 2 A in the crossdocked training dataset. [˚]
+Thirdly, the statistical results of the real dataset PDBbind (as shown in Figure 4) indicate that most
+pairing distances are indeed less than 2 A. [˚] Lastly, PoseCheck also tackles the steric clash issue,
+defining pairwise distances between molecular atoms and protein atoms in a manner similar to our
+definition. Their definition slightly deviates from ours, as they set a threshold of 0.5 A based on bond [˚]
+lengths. In summary, considering the factors mentioned above, we establish the threshold at 2 A.. [˚]
+
+
+Figure 4: Statistical distribution of pairwise distances between proteins and molecules within 6 Ain [˚]
+the PDBbind Dataset.
+
+
+C.2 A NALYSIS OF CONSTRAINED TIME STEPS AND WEIGHT PARAMETERS
+
+
+To identify the optimal combination of sampling time steps and weight, we conducted multiple
+ablation experiments. As illustrated in Table 6, a very low clash rate can be obtained when the weight
+is generally 10, given the same time step and k value. Simultaneously, under the same time step and
+coefficient, a larger _k_ value results in a more significant impact on the clash rate. It can be observed
+that the best clash results are achieved when _k_ = 5 and _λ_ = 100. Under the same _k_ value and
+weight, the later the time constraint step, the higher the stability value. Consequently, considering
+the overall sampling stability, the optimal results were obtained when k=1, _λ_ = 10, and the sampling
+constraint time step ranged from 150 to 0. We assess the average time (as shown in Table 7) needed
+to sample an individual molecule at different constrained time steps. The time consumption related
+to this procedure indicates that our approach is suitable for large-scale sampling.
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 6: The impact of different parameters on the final sampling results.
+
+|Time|InfluenceFactor|Validity↑ Diversity↑ Novelty↑ Uniqueness↑ Connectivity↑ MeanCR↓ Stability↑|
+|---|---|---|
+|150-0|_K_ = 1_,λ_ = 1<br>_K_ = 1_,λ_ = 10<br>_K_ = 1_,λ_ = 100<br>_K_ = 3_,λ_ = 100<br>_K_ = 5_,λ_ = 100|98.15%<br>0.7114<br>100%<br>98.69%<br>85.54%<br>8.69%<br>78.10%<br>98.15%<br>0.7117<br>100%<br>98.69%<br>84.31%<br>4.38%<br>80.62%<br>97.85%<br>0.7124<br>100%<br>98.85%<br>80.31%<br>5.38%<br>75.99%<br>98.00%<br>0.7115<br>100%<br>98.69%<br>80.00%<br>4.46%<br>76.43%<br>97.69%<br>0.7116<br>100%<br>98.69%<br>80.31%<br>3.15%<br>77.78%|
+|300-0|_K_ = 1_,λ_ = 10<br>_K_ = 1_,λ_ = 100<br>_K_ = 3_,λ_ = 100<br>_K_ = 5_,λ_ = 100|97.69%<br>0.7109<br>100%<br>98.69%<br>82.15%<br>4.31%<br>78.61%<br>98.31%<br>0.7082<br>100%<br>99.08%<br>81.08%<br>3.54%<br>78.20%<br>98.15%<br>0.7112<br>100%<br>99.15%<br>80.62%<br>3.85%<br>77.51%<br>98.00%<br>0.7106<br>100%<br>99.08%<br>79.85%<br>2.23%<br>78.07%|
+|500-0|_K_ = 1_,λ_ = 10<br>_K_ = 1_,λ_ = 100<br>_K_ = 3_,λ_ = 100<br>_K_ = 5_,λ_ = 100|98.15%<br>0.7062<br>100%<br>98.77%<br>79.38%<br>3.23%<br>76.82%<br>97.54%<br>0.7105<br>100%<br>99.08%<br>71.69%<br>4.46%<br>68.49%<br>98.31%<br>0.7081<br>100%<br>98.92%<br>74.77%<br>2.00%<br>73.27%<br>98.15%<br>0.7093<br>100%<br>99.77%<br>76.62%<br>1.92%<br>75.15%|
+
+
+
+Table 7: The comparison of time consumption across various constrained time steps.
+
+|Col1|Raw sample 500 -0 300 -0 150 -0|
+|---|---|
+|Time(_s_)|17.30<br>22.28<br>18.03<br>18.40|
+
+
+
+C.3 T HE EXPERIMENTAL RESULTS OF THE D IFF SBDD
+
+
+We apply our method to the DiffSBDD model, and the outcomes (as shown in Table 8) indicate the
+effectiveness of our approach in reducing the clash ratio across various models.
+
+
+Table 8: The experimental results of the DiffSBDD mdoel.
+
+|Time|InfluenceFactor|Validity↑ Diversity↑ Novelty↑ Uniqueness↑ MeanCR↓|
+|---|---|---|
+||No constrained|100%<br>0.8246<br>100%<br>97.44%<br>17.17%|
+|500-0<br>300-0<br>150-0|_K_ = 1_, λ_ = 10<br>_K_ = 1_, λ_ = 10<br>_K_ = 1_, λ_ = 10|99.78%<br>0.8277<br>100%<br>96.88%<br>9.64%<br>100%<br>0.8284<br>100%<br>96.88%<br>9.95%<br>100%<br>0.8263<br>100%<br>96.76%<br>10.37%|
+
+
+
+C.4 T HE VISUALIZATION RESULTS OF ADDING CONSTRAINED FORMULA
+
+
+we select three proteins that have the clash situation, and then we sample the molecules for each of
+the proteins. we design a dual-sample process, the model can generate the clash molecules and no
+clash molecules at the same time. As shown in Figure 5, before constrained we can observe that
+those atoms pair between molecular atoms and residue atoms are too close, and after adding the
+constrained the atoms of molecules are pushed away from the residues atoms.
+
+
+18
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 5: **3D** **structure** shows the coexistence of constrained and unconstrained molecules in a
+protein pocket. **2D structure** and **Constrained 2D structure** display the 2D structures of generated
+molecules and generated constrained molecules respectively.
+
+
+19
+
+

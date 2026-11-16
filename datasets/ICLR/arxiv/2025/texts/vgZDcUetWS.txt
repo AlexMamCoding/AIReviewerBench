@@ -1,0 +1,2731 @@
+Published as a conference paper at ICLR 2025
+
+# N EURAL A PPROXIMATE M IRROR M APS FOR C ONSTRAINED D IFFUSION M ODELS
+
+
+
+**Berthy T. Feng**
+California Institute of Technology
+bfeng@caltech.edu
+
+
+**Katherine L. Bouman**
+California Institute of Technology
+klbouman@caltech.edu
+
+
+
+**Ricardo Baptista**
+California Institute of Technology
+rsb@caltech.edu
+
+
+
+A BSTRACT
+
+
+Diffusion models excel at creating visually-convincing images, but they often
+struggle to meet subtle constraints inherent in the training data. Such constraints
+could be physics-based (e.g., satisfying a PDE), geometric (e.g., respecting symmetry), or semantic (e.g., including a particular number of objects). When the
+training data all satisfy a certain constraint, enforcing this constraint on a diffusion
+model makes it more reliable for generating valid synthetic data and solving constrained inverse problems. However, existing methods for constrained diffusion
+models are restricted in the constraints they can handle. For instance, recent work
+proposed to learn mirror diffusion models (MDMs), but analytical mirror maps
+only exist for convex constraints and can be challenging to derive. We propose
+_neural approximate mirror maps_ (NAMMs) for general, possibly non-convex constraints. Our approach only requires a differentiable distance function from the
+constraint set. We learn an approximate mirror map that transforms data into an
+unconstrained space and a corresponding approximate inverse that maps data back
+to the constraint set. A generative model, such as an MDM, can then be trained in
+the learned mirror space and its samples restored to the constraint set by the inverse
+map. We validate our approach on a variety of constraints, showing that compared to an unconstrained diffusion model, a NAMM-based MDM substantially
+improves constraint satisfaction. We also demonstrate how existing diffusion-based
+inverse-problem solvers can be easily applied in the learned mirror space to solve
+constrained inverse problems.
+
+
+1 I NTRODUCTION
+
+
+Many data distributions follow a rule that is not visually obvious. For example, videos of fluid flow
+obey a partial differential equation (PDE), but a human may find it difficult to discern whether a video
+agrees with the prescribed PDE. We can characterize such distributions as constrained distributions.
+Theoretically, a generative model trained on a constrained image distribution should satisfy the
+constraint, but in practice due to learning and sampling errors (Daras et al., 2024), it may generate
+visually-convincing images that break the rules. Ensuring constraint satisfaction in spite of such
+errors would make generative models more reliable for applications such as solving inverse problems.
+
+
+Diffusion models are popular generative models, but existing approaches for incorporating constraints
+either restrict the type of constraint or do not scale well. Equivariant (Niu et al., 2020), Riemannian
+(De Bortoli et al., 2022; Huang et al., 2022), reflected (Lou & Ermon, 2023; Fishman et al., 2023a),
+log-barrier (Fishman et al., 2023a), and mirror (Liu et al., 2024) diffusion models are all restricted
+to certain types of constraints, such as symmetry groups (Niu et al., 2020), Riemannian manifolds
+(De Bortoli et al., 2022; Huang et al., 2022), or convex sets (Fishman et al., 2023a; Liu et al.,
+2024). Generally speaking, these restrictions are in the service of guaranteeing a hard constraint,
+whereas a soft constraint offers flexibility and may be sufficient in many scenarios. One could, for
+example, introduce a guidance term to encourage constraint satisfaction during sampling (Graikos
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+_M_ _M_
+
+
+= data sample
+
+
+= DM sample (valid)
+
+
+
+
+
+
+
+= data sample
+
+
+= MDM sample
+
+
+
+= DM sample (invalid)
+
+
+
+= DM sample (invalid) = inverted MDM sample
+
+R _[d]_ R _[d]_ R _[d]_ (valid through 𝐟 ! )
+
+(a) Regular diffusion model (b) Mirror diffusion model with NAMM
+
+
+
+R _[d]_ R _[d]_
+
+
+
+R _[d]_
+
+
+
+Figure 1: Conceptual illustration. (a) Despite being trained on a data distribution constrained to _M_, a
+regular diffusion model (DM) may generate samples that violate the constraint. (b) We propose to
+learn a neural approximate mirror map (NAMM) that entails a forward map **g** _ϕ_ and inverse map **f** _ψ_ .
+The forward map transforms the constrained space into an unconstrained (“mirror”) space. Once **g** _ϕ_
+and **f** _ψ_ are learned, a mirror diffusion model (MDM) can be trained on the pushforward of the data
+distribution through **g** _ϕ_ and its samples mapped back to the constrained space through **f** _ψ_ .
+
+
+et al., 2022; Bansal et al., 2023; Zhang et al., 2023), but so far there does not exist a principled
+framework to do so. Previous work suggested imposing a soft constraint during training (Daras
+et al., 2024; Upadhyay et al., 2023) by estimating the clean image at every noisy diffusion step and
+evaluating its constraint satisfaction. However, approximation (Efron, 2011) of the clean image from
+the intermediate noisy image is crude at high noise levels and thus unsuitable for constraints that
+are sensitive to approximation error and noise, such as a PDE constraint. Of course it is possible to
+penalize invalid generated samples during or after training (Huang et al., 2024), but this approach
+relies on computationally-expensive simulation steps. Instead, we aim for a flexible approach to
+impose general constraints by construction.
+
+
+Our goal is to find an invertible function that maps constrained images into an unconstrained space so
+that a regular generative model can be trained in the unconstrained space and automatically satisfy
+the constraint through the inverse function. We propose _neural approximate mirror maps_ (NAMMs) [1],
+which bring the flexibility of soft constraints into the principled framework of mirror diffusion models
+(Liu et al., 2024). A mirror diffusion model (MDM) allows for training a completely unconstrained
+diffusion model in a “mirror” space defined by a mirror map. Unconstrained samples from the
+diffusion model are mapped back to the constrained space via an inverse mirror map. However,
+invertible mirror maps are challenging or impossible to derive in closed form for general constraints.
+We address this by jointly optimizing two networks to approximate a mirror map and its inverse.
+
+
+A NAMM encompasses a (forward) mirror map **g** _ϕ_ and its approximate inverse map **f** _ψ_ . They are
+trained so that **f** _ψ_ _≈_ **g** _ϕ_ _[−]_ [1] [, and] **[ f]** _[ψ]_ [maps unconstrained points to the constrained space (see Figure 1]
+
+for a conceptual illustration). Our method works for any constraint that has a differentiable function
+to quantify the distance from an image to the constraint set. We parameterize **g** _ϕ_ as the gradient
+of a strongly input-convex neural network (ICNN) (Amos et al., 2017) to satisfy invertibility. We
+train the NAMM with a cycle-consistency loss (Zhu et al., 2017) to ensure inverse map with a constraint loss to ensure **f** _ψ_ (˜ **x** ) is close to the constraint set for all **f** _ψ_ _≈_ **g** _ϕ_ _[−]_ [1] **x** ˜ and train the that we are
+interested in (we define this formally in Section 3.1). An MDM can be trained on the pushforward of
+the data distribution through **g** _ϕ_, and its generated samples can be mapped to the constraint set via **f** _ψ_ .
+Although not inherently restricted to diffusion models, our approach maintains the many advantages
+of diffusion models, including expressive generation, simulation-free training (Song et al., 2021b),
+and tractable computation of probability densities (Liu et al., 2024). One can also adapt existing
+diffusion-based inverse solvers for the mirror space and enforce constraints with the inverse map.
+
+
+Our experiments show improved constraint satisfaction for various physics-based, geometric, and
+semantic constraints. We also discuss ablation studies and adapt a popular diffusion-based inverse
+solver to solve constrained inverse problems, in particular data assimilation with PDE constraints.
+
+
+1
+[Code can be found at https://github.com/berthyf96/namm.](https://github.com/berthyf96/namm)
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+2 B ACKGROUND
+
+
+2.1 C ONSTRAINED GENERATIVE MODELS
+
+
+Explicitly incorporating a known constraint into a generative model poses benefits such as data
+efficiency (Ganchev et al., 2010; Batzner et al., 2022), generalization capabilities (Köhler et al.,
+2020), and feasibility of samples (Giannone et al., 2023). Some methods leverage equivariant neural
+networks (Satorras et al., 2021; Geiger & Smidt, 2022; Thomas et al., 2018) for symmetry (Allingham
+et al., 2022; Niu et al., 2020; Klein et al., 2024; Song et al., 2024; Boyda et al., 2021; Rezende et al.,
+2019; Garcia Satorras et al., 2021; Köhler et al., 2020; Midgley et al., 2024; Dey et al., 2020; Xu et al.,
+2022; Hoogeboom et al., 2022; Yim et al., 2023) but do not generalize to other types of constraints or
+generative models (Klein et al., 2024; Song et al., 2024; Boyda et al., 2021; Rezende et al., 2019;
+Garcia Satorras et al., 2021; Köhler et al., 2020; Midgley et al., 2024; Niu et al., 2020; Xu et al.,
+2022; Hoogeboom et al., 2022; Yim et al., 2023; Dey et al., 2020; Allingham et al., 2022). Previous
+methods for constrained diffusion models (De Bortoli et al., 2022; Huang et al., 2022; Fishman
+et al., 2023a; Lou & Ermon, 2023; Liu et al., 2024) make strong assumptions about the constraint,
+such as being characterized as a Riemannian manifold (De Bortoli et al., 2022; Huang et al., 2022),
+having a well-defined reflection operator (Lou & Ermon, 2023) or projection operator (Christopher
+et al., 2024), or corresponding to a convex constraint set (Fishman et al., 2023a; Liu et al., 2024).
+Fishman et al. (2023b) proposed a diffusion model that incorporates Metropolis-Hastings steps to
+work with general constraints, but impractically high rejection rates may occur with constraints that
+are challenging to satisfy, such as a PDE constraint.
+
+
+An alternative approach is to introduce a soft constraint penalty when training the generative model
+(Ganchev et al., 2010; Mann & McCallum, 2007; Chang et al., 2007; Giannone et al., 2023; Daras
+et al., 2024; Upadhyay et al., 2023). However, evaluating the constraint loss of generated samples
+during training may be prohibitively expensive. Instead, one could add constraint-violating training
+examples (Giannone et al., 2023), but it is often difficult to procure useful negative examples. In
+contrast, our approach does not alter the training objective of the generative model.
+
+
+2.2 M IRROR MAPS
+
+For any convex constraint set _C_ _⊆_ R _[d]_, one can define a _mirror map_ that maps from _C_ to R _[d]_ . This is
+done by defining a _mirror potential_ _ϕ_ : _C_ _→_ R that is continuously-differentiable and strongly-convex
+(Bubeck et al., 2015; Tan et al., 2023). The mirror map is the gradient _∇ϕ_ : _C_ _→_ R _[d]_ (Liu et al.,
+2024). Every mirror map has an inverse ( _∇ϕ_ ) _[−]_ [1] : R _[d]_ _→C_, which, unlike the forward mirror map,
+is not necessarily the gradient of a strongly-convex function (Zhou, 2018; Tan et al., 2023). Mirror
+maps have been used for constrained optimization (Beck & Teboulle, 2003) and sampling (Hsieh
+et al., 2018; Li et al., 2022; Liu et al., 2024). Although true mirror maps exist only for convex
+constraints, we seek to generalize the concept to learn approximate mirror maps to handle non-convex
+constraints. Recent work suggested learned mirror maps for convex optimization (Tan et al., 2023)
+and reinforcement learning (Alfano et al., 2024) but did not tackle constrained generative modeling.
+Our work proposes a novel training objective for learning mirror maps with the goal of constraining
+generative models to satisfy arbitrary constraints.
+
+
+2.3 D IFFUSION MODELS
+
+A diffusion model learns to generate new data samples through a gradual denoising process (SohlDickstein et al., 2015; Ho et al., 2020; Song & Ermon, 2019; Song et al., 2021b; Kingma et al.,
+2021). The diffusion, or noising, process can be modeled as a stochastic differential equation (SDE)
+(Song et al., 2021b) that induces a time-dependent distribution _p_ _t_, where _p_ 0 = _p_ data (the target data
+distribution) and _p_ _T_ _≈N_ ( **0** _,_ **I** ) . The diffusion model learns to reverse the denoising process by
+modeling the _score function_ of _p_ _t_, defined as _∇_ **x** log _p_ _t_ ( **x** ) . In the context of imaging problems, the
+score function is often parameterized using a convolutional neural network (CNN) with parameters
+_θ_, which we denote by **s** _θ_ . The score model is trained with a denoising-based objective (Hyvärinen
+& Dayan, 2005; Vincent, 2011; Song et al., 2021b) that allows for simulation-free training (i.e.,
+simulating the forward noising process is not necessary during training). The score function appears
+in a reverse-time SDE (Song et al., 2021b; Anderson, 1982) that can be used to sample from the clean
+image distribution _p_ 0 by first sampling a noise image from _N_ ( **0** _,_ **I** ) and then gradually denoising
+it. Our work addresses the problem that diffusion models are often not sensitive to visually-subtle
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+|Col1|Col2|
+|---|---|
+|||
+
+
+
+Figure 2: NAMM training illustration. Given data that lie on a constraint manifold _M_ (e.g., the
+hyperplane of images with the same total brightness), we jointly train an approximate mirror map
+**g** _ϕ_ and its approximate inverse **f** _ψ_ . After mapping data **x** _∼_ _p_ data to the mirror space as **g** _ϕ_ ( **x** ), we
+perturb them with additive Gaussian noise whose standard deviation can be anywhere between 0 and
+_σ_ max . The inverse map **f** _ψ_ is trained to map these perturbed samples back onto _M_ .
+
+
+constraints on the data. Our proposed NAMM allows for a diffusion model to be trained in an
+unconstrained space yet satisfy the desired constraint by construction.
+
+
+3 M ETHOD
+
+We now describe neural approximate mirror maps (NAMMs). We focus on diffusion models, but any
+generative model can be trained in the learned mirror space (see Appendix A for results with a VAE).
+We denote the constrained image distribution by by _M ⊆_ R _[d]_ . Images in the constrained and mirror spaces are denoted by _p_ data and the (not necessarily convex) constraint set **x** and **x** ˜, respectively. The
+pushforward of the data distribution _p_ data through a mirror map **g** _ϕ_ is denoted by ( **g** _ϕ_ ) _♯_ _p_ data .
+
+
+3.1 L EARNING THE FORWARD AND INVERSE MIRROR MAPS
+
+
+Let **g** _ϕ_ and **f** _ψ_ be the neural networks modeling the forward and inverse mirror maps, respectively,
+where _ϕ_ and _ψ_ are their parameters. We formulate the following learning problem:
+
+
+
+_ϕ_ _[∗]_ _, ψ_ _[∗]_ _∈_ arg min _L_ cycle ( **g** _ϕ_ _,_ **f** _ψ_ ) + _λ_ constr _L_ constr ( **g** _ϕ_ _,_ **f** _ψ_ ) + _λ_ reg _R_ ( **g** _ϕ_ ) _,_ (1)
+
+_ϕ,ψ_ � �
+
+
+
+where _L_ cycle encourages **g** _ϕ_ and **f** _ψ_ to be inverses of each other; _L_ constr encourages **f** _ψ_ to map
+unconstrained points back to the constraint set; and _R_ is a regularization term to ensure there is a
+unique solution for the maps. Here _λ_ constr _, λ_ reg _∈_ R _>_ 0 are scalar hyperparameters.
+
+
+A true inverse mirror map satisfies cycle consistency and constraint satisfaction on all of R _[d]_, so
+ideally **f** _ψ_ (˜ **x** ) = **g** _ϕ_ _[−]_ [1] [(˜] **[x]** [)] [ and] **[ f]** _[ψ]_ [(˜] **[x]** [)] _[∈M]_ [ for all] **[x]** [˜] _[∈]_ [R] _[d]_ [.] [But since it would be computationally]
+
+infeasible to optimize **f** _ψ_ over all possible points in R _[d]_, we instead optimize it over distributions that
+we would expect the inverse map to face in practice in the context of generative models. That is,
+we only need **f** _ψ_ to be valid for samples from an MDM trained on ( **g** _ϕ_ ) _♯_ _p_ data, which we refer to as
+the _mirror distribution_ . To make **f** _ψ_ robust to learning/sampling error of the MDM, we consider a
+sequence of noisy distributions in the mirror space, each corresponding to adding Gaussian noise to
+samples from ( **g** _ϕ_ ) _♯_ _p_ data, which, for a maximum perturbation level _σ_ max, we denote by
+
+
+
+�( **g** _ϕ_ ) _♯_ _p_ data _∗N_ ( **0** _, σ_ [2] **I** )�
+
+
+
+(2)
+_σ∈_ [0 _,σ_ max ] _[.]_
+
+
+
+We train **f** _ψ_ to be a valid inverse mirror map only for points from these noisy mirror distributions.
+Since we do not know _a priori_ how much noise the MDM samples will contain, we consider all
+possible noise levels up to _σ_ max for robustness (see Appendix D.2 for an ablation study of this choice).
+
+
+We define a **cycle-consistency loss** (Zhu et al., 2017) that covers the forward and inverse directions
+and evaluates the inverse direction for the entire sequence of distributions defined in Equation 2:
+
+
+
+_L_ cycle ( **g** _ϕ_ _,_ **f** _ψ_ ) := E **x** _∼p_ data
+
+
+
+_∥_ **x** _−_ **f** _ψ_ ( **g** _ϕ_ ( **x** )) _∥_ 1
+�
+
+
+
+� _∥_ **g** _ϕ_ ( **x** ) + _σ_ **z** _−_ **g** _ϕ_ ( **f** _ψ_ ( **g** _ϕ_ ( **x** ) + _σ_ **z** )) _∥_ 1
+
+
+4
+
+
+
+� [�] _._ (3)
+
+
+
++
+
+
+
+_σ_ max
+
+E **z** _∼N_ ( **0** _,_ **I** )
+
+� 0
+
+
+Published as a conference paper at ICLR 2025
+
+
+Let _ℓ_ constr : R _[d]_ _→_ R _≥_ 0 be a differentiable _constraint distance_ that measures the distance from an
+input image to the constraint set. We define the following **constraint loss** to encourage **f** _ψ_ to map
+points from the noisy mirror distributions (Equation 2) to the constraint set:
+
+
+
+_._ (4)
+�
+
+
+
+_L_ constr ( **g** _ϕ_ _,_ **f** _ψ_ ) := E **x** _∼p_ data
+
+
+
+_σ_ max
+
+E **z** _∼N_ ( **0** _,_ **I** ) [ _ℓ_ constr ( **f** _ψ_ ( **g** _ϕ_ ( **x** ) + _σ_ **z** ))] d _σ_
+
+�� 0
+
+
+
+To ensure a unique solution, we **regularize g** _ϕ_ to be close to the identity function:
+
+
+
+� _._ (5)
+
+
+
+_R_ ( **g** _ϕ_ ) := E **x** _∼p_ data
+
+
+
+� _∥_ **x** _−_ **g** _ϕ_ ( **x** ) _∥_ 1
+
+
+
+We use Monte-Carlo to approximate the expectations in the objective over the noisy mirror distributions with _σ_ _∼U_ ([0 _, σ_ max ]) and approximately solve Equation 1 with stochastic gradient descent.
+
+
+**Architecture** We parameterize **g** _ϕ_ as the gradient of an input-convex neural network (ICNN)
+following the implementation of Tan et al. (2023). For convex constraints, this satisfies the theoretical
+requirement that **g** _ϕ_ be the gradient of a strongly-convex function. Even for non-convex constraints,
+this choice brings practical benefits, as we discuss in Section 4.3. We note that **g** _ϕ_ is not a true mirror
+map since _M_ is not assumed to be convex, and **g** _ϕ_ is defined on all of R _[d]_ instead of just on _M_ . We
+parameterize **f** _ψ_ as a ResNet-based CNN similar to the one used in CycleGAN (Zhu et al., 2017).
+
+
+3.2 L EARNING THE MIRROR DIFFUSION MODEL
+
+
+Similarly to Liu et al. (2024), we train an MDM on the mirror distribution ( **g** _ϕ_ ) _♯_ _p_ data and map its
+samples to the constrained space through **f** _ψ_ . In particular, we train a score model **s** _θ_ with the
+following denoising score matching objective in the learned mirror space (defined as the range of **g** _ϕ_ ):
+
+
+
+˜ ˜ 2
+��� **s** _θ_ (˜ **x** ( _t_ ) _, t_ ) _−∇_ **x** ˜( _t_ ) log _p_ 0 _t_ (˜ **x** ( _t_ ) _|_ **x** (0))�� 2 �� _,_ (6)
+
+
+
+_θ_ _[∗]_ _∈_ arg min
+
+_θ_
+
+
+
+E _t_
+
+
+
+� _λ_ ( _t_ )E **x** ˜(0) _∼_ ( **g** _ϕ_ ) _♯_ _p_ data E **x** ˜( _t_ ) _|_ **x** ˜(0)
+
+
+
+˜ ˜
+wheretransition kernel from **x** (0) _∼_ ( **g** _ϕ_ ) _♯_ _p_ data **x** ˜(0) is obtained as to **x** ˜( _t_ ) under the diffusion SDE, and **x** (0) := **g** _ϕ_ ( **x** (0)) for **x** (0) _λ_ ( _t∼_ ) _∈p_ data R _>_ . 0 Hereis a time-dependent _p_ 0 _t_ denotes the
+weight. and map the resulting To sample new images, we sample **x** ˜(0) to the constrained space via ˜ **x** ( _T_ ) _∼N_ ( **0 f** _,_ **I** _ψ_ )., run reverse diffusion in the mirror space,
+
+
+3.3 F INETUNING THE INVERSE MIRROR MAP
+
+
+The inverse map **f** _ψ_ is trained with samples from the noisy mirror distributions in Equation 2, but
+we ultimately wish to evaluate may be helpful to finetune **f** _ψ_ with MDM samples. **f** _ψ_ with samples from the MDM. To reduce the distribution shift, it We generate a training dataset of samples **x** ˜ from
+the MDM and then finetune the inverse map to deal with such samples specifically. finetuning objective, we replace **x** ˜ _∼_ ( **g** _ϕ_ ) _♯_ _p_ data with **x** ˜ _∼_ _p_ _θ_, where _p_ _θ_ is the distribution of MDM In the following
+samples in the mirror space:
+
+
+
+_ψ_ _[∗]_ = arg min
+
+_ψ_
+
+
+
+E **x** _∼p_ data _∥_ **x** _−_ **f** _ψ_ ( **g** _ϕ_ ( **x** )) _∥_ 1
+
+�
+
+
+
+d _σ_
+�
+
+
+
+_._ (7)
+
+��
+
+
+
+��
+
+
+
++ E **x** ˜ _∼p_ _θ_
+
+
+
+_σ_ max
+
+E **z** _∼N_ ( **0** _,_ **I** )
+
+�� 0
+
+
+
+� _∥_ **x** ˜ + _σ_ **z** _−_ **g** _ϕ_ ( **f** _ψ_ (˜ **x** + _σ_ **z** )) _∥_ 1 + _λ_ constr _ℓ_ constr ( **f** _ψ_ (˜ **x** + _σ_ **z** ))
+
+
+
+Finetuning essentially tailors **f** _ψ_ to the MDM. The original objective assumes that the MDM will
+sample Gaussian-perturbed images from the mirror distribution, but in reality it samples from a
+slightly different distribution. As the ablation study in Section 4.3 shows, finetuning is not an essential
+component of the method; we suggest it as an optional step for when it is critical to optimize the
+constraint distance metric.
+
+
+4 R ESULTS
+
+
+We present experiments with constraints ranging from physics-based to semantic. For the considered
+examples, our method achieves from 38% to as much as 96% improvement in constraint satisfaction
+upon a vanilla DM trained on the same data (see Table 1). Appendices D.1 and F provide implementation and constraint details, respectively. The following paragraphs introduce the demonstrated
+constraints _ℓ_ . For each we consider an image dataset for which the constraint is physically meaningful.
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+Total Brightness 1D Burgers’ Divergence-free Periodic Count
+
+
+
+
+
+
+
+_`_ ¯ = 0.174
+
+
+_`_ ¯ = 0.934
+
+
+
+_x_
+
+
+
+¯ _t_
+
+
+
+0 _._ 00 0 _._ 25 0 _._ 50 0 _._ 0 0 _._ 5 _°_ 10 0 10 0 _._ 0 0 _._ 5 1 _._ 0 0 _._ 0 0 _._ 5 1 _._ 0
+
+
+
+
+
+0 _._ 0 0 _._ 5 1 _._ 0
+Norm. Constr. Dist. ( _`_ [¯] )
+
+
+
+0 _._ 5 1 _._ 0
+
+
+
+0 _._ 5 1 _._ 0
+
+
+
+0 _._ 0 0 _._ 5 1 _._ 0
+
+
+
+0 _._ 0 0 _._ 5 1 _._ 0
+
+
+
+Figure 3: Improved constraint satisfaction. Samples from our approach are nearly indistinguishable
+from baseline samples, yet there is a significant difference in their distances from the constraint set.
+The baseline is a DM trained on the original constrained dataset. Our approach is to train a NAMM
+and then an MDM in the mirror space induced by **g** _ϕ_ . Samples are obtained by sampling from the
+MDM and then passing samples through _ℓ_ ¯ of 128 samples (normalized so that each constraint has a maximum of **f** _ψ_ . The histograms show normalized constraint distances 1 across the samples from
+
+both methods). Our results are from the finetuned NAMM. For each constraint, we made sure that
+the DM was trained for at least as long as the NAMM, MDM, and finetuned NAMM combined.
+
+
+**Total brightness** In astronomical imaging, even if a source’s structure is unknown _a priori_, its total
+brightness, or total flux, is often well constrained (EHTC, 2019). We define _ℓ_ flux ( **x** ) as the absolute
+difference between [�] _[d]_ _i_ =1 **[x]** _[i]_ [and the true total brightness.] [We demonstrate with a dataset of] [ 64] _[ ×]_ [ 64]
+
+images of black-hole simulations (Wong et al., 2022) whose pixel values sum to 120 . While this
+constraint is a simple warmup example, generic diffusion models perform surprisingly poorly on it.
+
+
+**1D Burgers’** We consider Burgers’ equation (Bateman, 1915; Burgers, 1948) for a 1D viscous fluid,
+representing the discretized solution as an _n_ _x_ _× n_ _t_ image **x**, where _n_ _x_ and _n_ _t_ are the numbers of grid
+points in space and time, respectively. The distance _ℓ_ burgers ( **x** ) compares each 1D state in the image to
+the PDE solver’s output given the previous state (based on Crank-Nicolson time-discretization (Crank
+& Nicolson, 1947; Kidger, 2022)). The dataset consists of 64 _×_ 64 images of Crank-Nicolson
+solutions with Gaussian random fields as initial conditions.
+
+
+**Divergence-free** A time-dependent 2D velocity field **u** = **u** ( _x, y, t_ ) is called _divergence-free_ or
+_incompressible_ if _∇·_ **u** = 0. We define the constraint distance _ℓ_ div as the _ℓ_ [1] -norm of the divergence
+and demonstrate this constraint with 2D Kolmogorov flows (Chandler & Kerswell, 2013; Boffetta
+& Ecke, 2012; Rozet & Louppe, 2024). We represent the trajectory of the 2D velocity, discretized
+in space-time, as a two-channel (for both velocity components) image **x** with the states appended
+sequentially. We used jax-cfd (Kochkov et al., 2021) to generate trajectories of eight 64 _×_ 64
+states and appended them in a 2 _×_ 4 pattern to create 128 _×_ 256 images.
+
+
+**Periodic** We consider images **x** that are periodic tilings of a unit cell. This type of symmetry
+appears in materials science, such as when constructing metamaterials out of unit cells (Ogren et al.,
+2024). We use a distance function _ℓ_ periodic that compares all pairs of tiles in the image and computes
+the average _ℓ_ [1] -norm of their differences. We created a dataset of 64 _×_ 64 images (composed of
+32 _×_ 32 unit cells tiled in a 2 _×_ 2 fashion) using code from Ogren et al. (2024).
+
+
+**Count** Generative models can sometimes generate an incorrect number of objects (Paiss et al.,
+2023). We formulate a differentiable count constraint by relying on a CNN to estimate the count of a
+particular object in an image **x** . Note that using a neural network leads to a non-analytical and highly
+non-convex constraint. Letting _f_ CNN : R _[d]_ _→_ R be the trained counting CNN, we use the distance
+function _ℓ_ count ( **x** ) := _|f_ CNN ( **x** ) _−_ _c_ ¯ _|_ for a target count ¯ _c_ . The dataset consists of 128 _×_ 128 simulated
+images of exactly eight (8) radio galaxies with background noise (Connor et al., 2022).
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+|Total Brightness 1D Burgers’ Di<br>0.005 0.2<br>0.1<br>00 .0|vergence-free Periodic Count<br>Ours w/o FT<br>Ours 0.01 1<br>Baseline<br>00<br>0|
+|---|---|
+|||
+
+
+2 _._ 5 5 _._ 0 7 _._ 5
+
+
+
+5 10
+Time [hr]
+
+
+
+1 2 3
+
+
+
+0 10 20
+
+
+
+2 _._ 5 5 _._ 0 7 _._ 5
+
+
+
+
+
+Figure 4: Training efficiency. For each method, we clocked the total compute time during training
+(ignoring validation and I/O operations) and here plot the mean _±_ std. dev. of the constraint distances
+_ℓ_ of 128 generated samples at each checkpoint. The MDM training curve (“Ours w/o FT”) is offset by
+the time it took to train the NAMM. The finetuning curve (“Ours”) is offset by the time it took to train
+the NAMM and MDM and generate finetuning data. For most constraints, the DM has consistently
+higher constraint distance without any sign of converging to the same performance as that of the
+MDM. For the count constraint, the MDM performs on par with the DM, but finetuning noticeably
+accelerates constraint satisfaction. Each run was done on the same hardware (4 _×_ A100 GPUs).
+
+
+4.1 I MPROVED CONSTRAINT SATISFACTION AND TRAINING EFFICIENCY
+
+
+First and foremost, we verify that our approach leads to better constraint satisfaction than a vanilla
+diffusion model (DM). We evaluate constraint satisfaction by computing the average constraint
+distance of generated samples. Since the constraint distance is non-negative, an average constraint
+distance of 0 implies that the constraint is satisfied almost surely.
+
+
+For each constraint, we trained a NAMM on the corresponding dataset and then trained an MDM on
+the pushforward of the dataset through the learned **g** _ϕ_ . We show results from a finetuned NAMM,
+but as shown in Section 4.3, finetuning is often not necessary. The baseline DM was trained on the
+original dataset. Figure 3 highlights that MDM samples inverted through **f** _ψ_ are much closer to the
+constraint set than DM samples despite being visually indistinguishable. For the total brightness, 1D
+Burgers’, divergence-free, and periodic constraints, there is a significant gap between our distribution
+of constraint distances and the baseline’s. The gap is smaller for the count constraint, which may be
+due to difficulties in identifying and learning the mirror map for a highly non-convex constraint.
+
+
+Furthermore, our approach achieves better constraint satisfaction in less training time. In Figure 4, we
+plot constraint satisfaction as a function of compute time, comparing our approach (with and without
+finetuning) to the DM. Accounting for the time it takes to train the NAMM, our MDM achieves
+much lower constraint distances than the DM for the three physics-based constraints and the periodic
+constraint, often reaching a level that the DM struggles to achieve. For the count constraint, we
+find that finetuning is essential for improving constraint satisfaction, and it is more time-efficient to
+finetune the inverse map than to continue training the MDM.
+
+
+4.2 S OLVING CONSTRAINED INVERSE PROBLEMS WITH MIRROR DPS
+
+
+Many methods have been proposed to use a pretrained diffusion model to sample images from the
+posterior distribution _p_ ( **x** _|_ **y** ) _∝_ _p_ ( **y** _|_ **x** ) _p_ ( **x** ) (Choi et al., 2021; Graikos et al., 2022; Song et al.,
+2022; Jalal et al., 2021; Kawar et al., 2022; Song et al., 2023), given measurements **y** _∈_ R _[m]_ and
+a diffusion-model prior _p_ ( **x** ) . One of the most popular methods is diffusion posterior sampling
+(DPS) (Chung et al., 2022). To adapt DPS for the mirror space, we simply evaluate the measurement
+likelihood on inverted mirror images **f** _ψ_ (˜ **x** ) instead of on images **x** in the original space.
+
+
+We demonstrate mirror DPS on data assimilation, an inverse problem that aims to recover the hidden
+state of a dynamical system given imperfect observations of the state. In Figure 5, we show results for
+data assimilation of a 1D Burgers’ system and a divergence-free Kolmogorov flow given a few noisy
+state observations, which can be essentially formulated as a denoise-and-inpaint problem. For each
+case, we used mirror DPS with the corresponding NAMM-based MDM. We include two baselines:
+(1) vanilla DPS with the DM and (2) constraint-guided DPS (CG-DPS) with the DM. The latter
+incorporates the constraint distance as an additional likelihood term. As Figure 5 shows, our approach
+leads to notably less constraint violation (i.e., less deviation from the PDE or less divergence) than
+both baselines. Appendix D.3 shows that our method consistently outperforms the baselines for
+different measurement-likelihood and constraint-guidance weights used in DPS and CG-DPS.
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+_t_ _t_
+
+
+
+
+
+_`_ = 0.001
+
+
+_`_ = 0.008
+
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 05
+
+
+0 _._ 00
+
+
+_°_ 0 _._ 05
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 05
+
+
+0 _._ 00
+
+
+_°_ 0 _._ 05
+
+
+
+_`_ = 0.025
+
+
+_`_ = 0.142
+
+
+
+10
+
+
+0
+
+
+_°_ 10
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+_°_ 0 _._ 5
+
+
+10
+
+
+0
+
+
+_°_ 10
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+_°_ 0 _._ 5
+
+
+
+(a) 1D Burgers’ (b) Kolmogorov flow (divergence-free)
+
+
+Figure 5: Data assimilation. We used the same finetuned NAMM, MDM, and DM checkpoints as in
+Fig. 3. (a) Given noisy observations of the first eight states, we sampled possible full trajectories of a
+1D Burgers’ system. Our solutions have smaller deviation from the PDE than samples obtained with
+DPS, even those of constraint-guided DPS (CG-DPS). (b) The task is to infer the full Kolmogorov
+flow from noisy observations of the first and last states. Our solution has significantly less divergence.
+
+
+4.3 A BLATION STUDIES
+
+
+**Finetuning** Table 1 shows the improvement in constraint satisfaction after finetuning **f** _ψ_ while also
+verifying that the generated distribution stays close to the true data distribution. We use maximum
+mean discrepancy (MMD) (Gretton et al., 2012) and Kernel Inception Distance (KID) (Bi´nkowski
+et al., 2018) as measures of distance between distributions. MMD evaluates distance in a feature
+space defined by a Gaussian kernel, and KID uses Inception v3 (Szegedy et al., 2015) features (see
+Appendix E for details). Finetuning does not notably change the distribution-matching accuracy of
+the MDM and in some cases improves it while improving constraint satisfaction. Compared to a
+vanilla DM, our approach before and after finetuning does not lead to significantly different MMD
+and even gives better KID while significantly improving constraint distance.
+
+
+Total Brightness 1D Burgers’ Divergence-free Periodic Count
+
+
+CD ( _↓_ ) 0 _._ 57 _±_ 0 _._ 48 0 _._ 09 _±_ 0 _._ 01 2 _._ 51 _±_ 0 _._ 21 0 _._ 04 _±_ 0 _._ 05 0 _._ 71 _±_ 0 _._ 53
+MMD ( _↓_ ) 0 _._ 0957 _±_ 0 _._ 0130 0 _._ 1225 _±_ 0 _._ 0096 0 _._ 0664 _±_ 0 _._ 0027 0 _._ 0760 _±_ 0 _._ 0058 0 _._ 1716 _±_ 0 _._ 0062
+KID ( _↓_ ) **0** _._ **0026** _±_ 0 _._ 0007 0 _._ 0040 _±_ 0 _._ 0004 **0** _._ **0035** _±_ 0 _._ 0004 0 _._ 0018 _±_ 0 _._ 0005 **0** _._ **0367** _±_ 0 _._ 0010
+
+
+CD ( _↓_ ) **0** _._ **49** _±_ 0 _._ 35 **0** _._ **04** _±_ 0 _._ 01 **1** _._ **57** _±_ 0 _._ 31 **0** _._ **04** _±_ 0 _._ 06 **0** _._ **35** _±_ 0 _._ 27
+MMD ( _↓_ ) 0 _._ 1023 _±_ 0 _._ 0131 0 _._ 1291 _±_ 0 _._ 0096 0 _._ 0781 _±_ 0 _._ 0023 0 _._ 0758 _±_ 0 _._ 0058 0 _._ 1978 _±_ 0 _._ 0062
+KID ( _↓_ ) 0 _._ 0027 _±_ 0 _._ 0008 **0** _._ **0022** _±_ 0 _._ 0004 0 _._ 0058 _±_ 0 _._ 0006 **0** _._ **0014** _±_ 0 _._ 0005 0 _._ 0570 _±_ 0 _._ 0014
+
+
+CD ( _↓_ ) 2 _._ 20 _±_ 1 _._ 61 0 _._ 45 _±_ 0 _._ 03 6 _._ 96 _±_ 0 _._ 27 1 _._ 04 _±_ 0 _._ 08 0 _._ 56 _±_ 0 _._ 44
+MMD ( _↓_ ) **0** _._ **0956** _±_ 0 _._ 0099 **0** _._ **0621** _±_ 0 _._ 0091 **0** _._ **0595** _±_ 0 _._ 0026 **0** _._ **0533** _±_ 0 _._ 0043 **0** _._ **1276** _±_ 0 _._ 0066
+KID ( _↓_ ) 0 _._ 0462 _±_ 0 _._ 0016 0 _._ 2308 _±_ 0 _._ 0028 0 _._ 0053 _±_ 0 _._ 0007 0 _._ 0064 _±_ 0 _._ 0004 0 _._ 1084 _±_ 0 _._ 0015
+
+
+Table 1: Effect of finetuning. Constr. dist. (CD) = 100 _λ_ constr _ℓ_ . The improvements in mean CD are
+(left to right, comparing “Ours” to “Baseline”): 78%, 91%, 77%, 96%, 38% for five problems. For
+all metrics, mean _±_ std. dev. is estimated with 10000 samples. In terms of MMD/KID, finetuning
+does not significantly impact distribution-matching accuracy but improves constraint distance. DM
+baseline results are shown for comparison. According to MMD, the baseline gives better distributionmatching accuracy; according to KID, our approach captures the true data distribution better.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Constraint loss** There are two hyperparameters for the constraint loss in Equation 1: _σ_ max determines how much noise to add to samples from the mirror distribution, and _λ_ constr is the weight of
+the constraint loss. Intuitively, a higher _σ_ max means that the inverse map **f** _ψ_ must map larger regions
+of R _[d]_ back to the constraint set, making its learning objective more challenging. We would expect
+**g** _ϕ_ to cooperate by maintaining a reasonable SNR in the noisy mirror distributions. Figure 6 shows
+how increasing _σ_ max causes **g** _ϕ_ ( **x** ) for **x** _∼_ _p_ data to have larger magnitudes so that the added noise
+will not hide the signal. However, setting _σ_ max too high can worsen constraint satisfaction, perhaps
+due to the challenge of mapping a larger region of R _[d]_ back to the constraint set. On the flip side,
+setting _σ_ max too low can worsen constraint satisfaction because of poor robustness of **f** _ψ_ . Meanwhile,
+increasing _λ_ constr for the same _σ_ max leads to lower constraint distance, although there is a tradeoff
+between constraint distance and cycle-consistency inherent in the NAMM objective (Equation 1).
+
+
+
+_æ_ max = 0.001
+
+
+**g** _¡_ ( **x** )
+
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+_°_ 0 _._ 5
+
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+_°_ 0 _._ 5
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+_°_ 0 _._ 5
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+
+
+
+_æ_ max = 0.5
+
+
+**g** _¡_ ( **x** )
+
+
+_∏_ constr = 1.0
+
+**g** _¡_ ( **x** )
+
+
+
+~~0~~
+0 _._ 4 0 _._ 6 0 _._ 8 1 _._ 0
+
+
+
+
+
+_∏_ constr = 0.01
+
+
+
+_æ_ max = 0.1
+
+
+**g** _¡_ ( **x** )
+
+
+_∏_ constr = 0.1
+
+**g** _¡_ ( **x** )
+
+
+
+**g** _¡_ ( **x** )
+
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+
+0 _._ 25 0 _._ 50 0 _._ 75 1 _._ 00
+
+Norm. Constraint Distance
+
+
+Figure 6: Effect of _σ_ max and _λ_ constr, demonstrated with 1D Burgers’. **First row:** as _σ_ max increases
+(keeping _λ_ constr = 1 _._ 0 ), the mirror image **g** _ϕ_ ( **x** ) for **x** _∼_ _p_ data increases in magnitude to maintain
+a similar SNR. Histograms show constraint distances of 128 inverted MDM samples, normalized
+to have a maximum of 1 across samples from all three settings. Decreasing _σ_ max from 0 _._ 5 to 0 _._ 1
+improves the constraint distances, but further lowering _σ_ max to 0 _._ 001 causes them to go back up. This
+indicates a tradeoff between robustness and performance of **f** _ψ_ . **Second row:** as _λ_ constr increases
+(keeping _σ_ max = 0 _._ 1 ), **g** _ϕ_ ( **x** ) does not change as much as when increasing _σ_ max, but the constraint
+distances decrease (with a tradeoff in cycle consistency). For all three settings, the same number of
+NAMM and MDM epochs was used as in Fig. 3 but without finetuning.
+
+
+**Mirror map parameterization** Figure 7 compares parameterizing **g** _ϕ_ as the gradient of an ICNN
+versus as a ResNet-based CNN. We demonstrate how the mirror space changes when parameterizing
+the forward map as a ResNet-based CNN. The mirror space becomes less regularized, leading to worse
+constraint satisfaction of the MDM, perhaps because the MDM struggles to learn a less-regularized
+mirror space. Thus, even when the constraint is non-convex and there are no theoretical reasons to
+use an ICNN, it may still be practically favorable.
+
+
+
+Gradient of ICNN ResNet
+
+**g** _¡_ ( **x** ) **g** _¡_ ( **x** )
+
+
+
+30
+
+
+20
+
+
+10
+
+
+
+
+
+0 _._ 25 0 _._ 50
+
+
+
+
+
+
+
+
+
+
+
+
+
+75
+
+
+50
+
+
+25
+
+
+0
+
+
+
+_°_ 10 0 10 _°_ 10 0 10
+
+
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|**g**_¡_(**x**)|**g**_¡_(**x**)|**g**_¡_(**x**)|**g**_¡_(**x**)|**g**_¡_(**x**)|
+||||||
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|**g**_¡_(**x**)|**g**_¡_(**x**)|**g**_¡_(**x**)|**g**_¡_(**x**)|**g**_¡_(**x**)|
+||||||
+
+
+|Col1|Col2|30<br>20<br>10|
+|---|---|---|
+|0_._150<br>0_._175<br>0_._2<br>|0_._150<br>0_._175<br>0_._2<br>|0_._25<br>0_._50<br>0_._75<br>1_._00<br>0<br>1_._0<br>1_._5<br>~~N~~ormConstraintDistance(¯_`_)<br>0<br>25<br>~~50~~<br>75<br>00<br><br>nce(¯~~_`_)~~<br>ICNN (Ours w/o FT)<br>ResNet (w/o FT)<br>DM Baseline|
+||||
+|1_._0<br>1_._5<br>NormConstraint~~Dis~~ta<br>|1_._0<br>1_._5<br>NormConstraint~~Dis~~ta<br>|1_._0<br>1_._5<br>NormConstraint~~Dis~~ta<br>|
+
+
+
+Figure 7: Architecture of **g** _ϕ_ : gradient of ICNN vs. ResNet-based CNN. Both approaches preserve
+visual structure in the mirror space, but the ResNet causes irregularities, such as the patch circled in
+yellow. The histograms show the normalized constraint distances _ℓ_ [¯] of 128 inverted MDM samples
+(without finetuning). DM histograms from Fig. 3 are shown for comparison. An ICNN leads to better
+constraint satisfaction with fewer outliers. We trained the NAMM and MDM for the same number of
+epochs as in Fig. 3 without finetuning. We found that even with finetuning, a ResNet-based forward
+map leads to worse constraint satisfaction or noticeably worse visual quality of generated samples.
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+5 C ONCLUSION
+
+We have proposed a method for constrained diffusion models that minimally restricts the generative
+model and constraint. A NAMM consists of a mirror map **g** _ϕ_ and its approximate inverse **f** _ψ_, which is
+robust to noise added to samples in the mirror space induced by **g** _ϕ_ . One can train a mirror diffusion
+model in this mirror space to generate samples that are constrained by construction via the inverse
+map. We have validated that our method provides significantly better constraint satisfaction than a
+vanilla diffusion model on physics-based, geometric, and semantic constraints and have shown its
+utility for solving constrained inverse problems. Our work establishes that NAMMs effectively rein
+in generative models according to visually-subtle yet physically-meaningful constraints.
+
+
+A CKNOWLEDGMENTS
+
+
+The authors would like to thank Rob Webber, Jamie Smith, Dmitrii Kochkov, Alex Ogren, and Florian
+Schäfer for their helpful discussions. BTF and KLB acknowledge support from the NSF GRFP, NSF
+Award 2048237, NSF Award 2034306, the Pritzker Award, and the Amazon AI4Science Partnership
+Discovery Grant. RB acknowledges support from the US Department of Energy AEOLUS center
+(award DE-SC0019303), the Air Force Office of Scientific Research MURI on “Machine Learning
+and Physics-Based Modeling and Simulation” (award FA9550-20-1-0358), and a Department of
+Defense (DoD) Vannevar Bush Faculty Fellowship (award N00014-22-1-2790).
+
+
+R EFERENCES
+
+
+8bitmp3. Jax-flax-tutorial-image-classification-with-linen. [https://github.com/8bitmp3/](https://github.com/8bitmp3/JAX-Flax-Tutorial-Image-Classification-with-Linen)
+[JAX-Flax-Tutorial-Image-Classification-with-Linen, 2023.](https://github.com/8bitmp3/JAX-Flax-Tutorial-Image-Classification-with-Linen)
+
+
+Carlo Alfano, Sebastian Towers, Silvia Sapora, Chris Lu, and Patrick Rebeschini. Meta-learning the
+
+mirror map in policy mirror descent. _arXiv preprint arXiv:2402.05187_, 2024.
+
+
+James Urquhart Allingham, Javier Antoran, Shreyas Padhy, Eric Nalisnick, and José Miguel
+
+Hernández-Lobato. Learning generative models with invariance to symmetries. In _NeurIPS_
+_2022 Workshop on Symmetry and Geometry in Neural Representations_, 2022.
+
+
+Brandon Amos, Lei Xu, and J Zico Kolter. Input convex neural networks. In _International Conference_
+
+_on Machine Learning_, pp. 146–155. PMLR, 2017.
+
+
+Brian DO Anderson. Reverse-time diffusion equation models. _Stochastic_ _Processes_ _and_ _their_
+
+_Applications_, 12(3):313–326, 1982.
+
+
+Arpit Bansal, Hong-Min Chu, Avi Schwarzschild, Soumyadip Sengupta, Micah Goldblum, Jonas
+
+Geiping, and Tom Goldstein. Universal guidance for diffusion models. In _Proceedings of the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 843–852, 2023.
+
+
+Harry Bateman. Some recent researches on the motion of fluids. _Monthly Weather Review_, 43(4):
+
+163–170, 1915.
+
+
+Simon Batzner, Albert Musaelian, Lixin Sun, Mario Geiger, Jonathan P Mailoa, Mordechai Kornbluth,
+
+Nicola Molinari, Tess E Smidt, and Boris Kozinsky. E (3)-equivariant graph neural networks for
+data-efficient and accurate interatomic potentials. _Nature communications_, 13(1):2453, 2022.
+
+
+Amir Beck and Marc Teboulle. Mirror descent and nonlinear projected subgradient methods for
+
+convex optimization. _Operations Research Letters_, 31(3):167–175, 2003.
+
+
+Mikołaj Bi´nkowski, Danica J Sutherland, Michael Arbel, and Arthur Gretton. Demystifying mmd
+
+gans. _arXiv preprint arXiv:1801.01401_, 2018.
+
+
+Guido Boffetta and Robert E Ecke. Two-dimensional turbulence. _Annual review of fluid mechanics_,
+
+44:427–451, 2012.
+
+
+Denis Boyda, Gurtej Kanwar, Sébastien Racanière, Danilo Jimenez Rezende, Michael S Albergo,
+
+Kyle Cranmer, Daniel C Hackett, and Phiala E Shanahan. Sampling using su (n) gauge equivariant
+flows. _Physical Review D_, 103(7):074504, 2021.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+Francois-Xavier Briol, Alessandro Barp, Andrew B Duncan, and Mark Girolami. Statistical inference
+
+for generative models with maximum mean discrepancy. _arXiv preprint arXiv:1906.05944_, 2019.
+
+
+Sébastien Bubeck et al. Convex optimization: Algorithms and complexity. _Foundations and Trends®_
+
+_in Machine Learning_, 8(3-4):231–357, 2015.
+
+
+Johannes Martinus Burgers. A mathematical model illustrating the theory of turbulence. _Advances in_
+
+_applied mechanics_, 1:171–199, 1948.
+
+
+Gary J Chandler and Rich R Kerswell. Invariant recurrent solutions embedded in a turbulent two
+dimensional kolmogorov flow. _Journal of Fluid Mechanics_, 722:554–595, 2013.
+
+
+Ming-Wei Chang, Lev Ratinov, and Dan Roth. Guiding semi-supervision with constraint-driven
+
+learning. In _Proceedings of the 45th annual meeting of the association of computational linguistics_,
+pp. 280–287, 2007.
+
+
+Jooyoung Choi, Sungwon Kim, Yonghyun Jeong, Youngjune Gwon, and Sungroh Yoon. Ilvr:
+
+Conditioning method for denoising diffusion probabilistic models. In _ICCV_ . IEEE, 2021.
+
+
+Jacob K Christopher, Stephen Baek, and Ferdinando Fioretto. Projected generative diffusion models
+
+for constraint satisfaction. _arXiv preprint arXiv:2402.03559_, 2024.
+
+
+Hyungjin Chung, Jeongsol Kim, Michael T Mccann, Marc L Klasky, and Jong Chul Ye. Diffusion
+
+posterior sampling for general noisy inverse problems. _arXiv preprint arXiv:2209.14687_, 2022.
+
+
+Liam Connor, Katherine L Bouman, Vikram Ravi, and Gregg Hallinan. Deep radio-interferometric
+
+imaging with polish: Dsa-2000 and weak lensing. _Monthly Notices of the Royal Astronomical_
+_Society_, 514(2):2614–2626, 2022.
+
+
+John Crank and Phyllis Nicolson. A practical method for numerical evaluation of solutions of partial
+
+differential equations of the heat-conduction type. In _Mathematical proceedings of the Cambridge_
+_philosophical society_, volume 43, pp. 50–67. Cambridge University Press, 1947.
+
+
+Giannis Daras, Yuval Dagan, Alex Dimakis, and Constantinos Daskalakis. Consistent diffusion
+
+models: Mitigating sampling drift by learning to be consistent. _Advances in Neural Information_
+_Processing Systems_, 36, 2024.
+
+
+Valentin De Bortoli, Emile Mathieu, Michael Hutchinson, James Thornton, Yee Whye Teh, and
+
+Arnaud Doucet. Riemannian score-based generative modelling. _Advances in Neural Information_
+_Processing Systems_, 35:2406–2422, 2022.
+
+
+Neel Dey, Antong Chen, and Soheil Ghafurian. Group equivariant generative adversarial networks.
+
+_arXiv preprint arXiv:2005.01683_, 2020.
+
+
+Bradley Efron. Tweedie’s formula and selection bias. _Journal of the American Statistical Association_,
+
+106(496):1602–1614, 2011.
+
+
+EHTC. First m87 event horizon telescope results. iv. imaging the central supermassive black hole.
+
+_The Astrophysical Journal Letters_, 875(1):L4, apr 2019. doi: 10.3847/2041-8213/ab0e85. URL
+
+[https://dx.doi.org/10.3847/2041-8213/ab0e85.](https://dx.doi.org/10.3847/2041-8213/ab0e85)
+
+
+Abdul Fatir. Metrics for Evaluating GANs (Pytorch). [https://github.com/abdulfatir/](https://github.com/abdulfatir/gan-metrics-pytorch)
+
+[gan-metrics-pytorch, March 2021.](https://github.com/abdulfatir/gan-metrics-pytorch)
+
+
+Nic Fishman, Leo Klarner, Valentin De Bortoli, Emile Mathieu, and Michael Hutchinson. Diffusion
+
+models for constrained domains. _arXiv preprint arXiv:2304.05364_, 2023a.
+
+
+Nic Fishman, Leo Klarner, Emile Mathieu, Michael Hutchinson, and Valentin De Bortoli. Metropolis
+
+sampling for constrained diffusion models. _Advances in Neural Information Processing Systems_,
+36, 2023b.
+
+
+Kuzman Ganchev, Joao Graça, Jennifer Gillenwater, and Ben Taskar. Posterior regularization for
+
+structured latent variable models. _The Journal of Machine Learning Research_, 11:2001–2049,
+2010.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Victor Garcia Satorras, Emiel Hoogeboom, Fabian Fuchs, Ingmar Posner, and Max Welling. E (n)
+
+equivariant normalizing flows. _Advances in Neural Information Processing Systems_, 34:4181–4192,
+2021.
+
+
+Damien Garreau, Wittawat Jitkrittum, and Motonobu Kanagawa. Large sample analysis of the median
+
+heuristic. _arXiv preprint arXiv:1707.07269_, 2017.
+
+
+Mario Geiger and Tess Smidt. e3nn: Euclidean neural networks. _arXiv preprint arXiv:2207.09453_,
+
+2022.
+
+
+Giorgio Giannone, Lyle Regenwetter, Akash Srivastava, Dan Gutfreund, and Faez Ahmed. Learning
+
+from invalid data: On constraint satisfaction in generative models. _arXiv preprint arXiv:2306.15166_,
+2023.
+
+
+Alexandros Graikos, Nikolay Malkin, Nebojsa Jojic, and Dimitris Samaras. Diffusion models as
+
+plug-and-play priors. _Advances in Neural Information Processing Systems_, 35:14715–14728, 2022.
+
+
+Arthur Gretton, Karsten M Borgwardt, Malte J Rasch, Bernhard Schölkopf, and Alexander Smola. A
+
+kernel two-sample test. _The Journal of Machine Learning Research_, 13(1):723–773, 2012.
+
+
+Martin Heusel, Hubert Ramsauer, Thomas Unterthiner, Bernhard Nessler, and Sepp Hochreiter. Gans
+
+trained by a two time-scale update rule converge to a local nash equilibrium. _Advances in neural_
+_information processing systems_, 30, 2017.
+
+
+Irina Higgins, Loic Matthey, Arka Pal, Christopher Burgess, Xavier Glorot, Matthew Botvinick,
+
+Shakir Mohamed, and Alexander Lerchner. beta-VAE: Learning basic visual concepts with a
+constrained variational framework. In _International_ _Conference_ _on_ _Learning_ _Representations_,
+2017. [URL https://openreview.net/forum?id=Sy2fzU9gl.](https://openreview.net/forum?id=Sy2fzU9gl)
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. _Advances in_
+
+_Neural Information Processing Systems_, 33:6840–6851, 2020.
+
+
+Emiel Hoogeboom, Vıctor Garcia Satorras, Clément Vignac, and Max Welling. Equivariant diffusion
+
+for molecule generation in 3d. In _International conference on machine learning_, pp. 8867–8887.
+PMLR, 2022.
+
+
+Ya-Ping Hsieh, Ali Kavis, Paul Rolland, and Volkan Cevher. Mirrored langevin dynamics. _Advances_
+
+_in Neural Information Processing Systems_, 31, 2018.
+
+
+Chin-Wei Huang, Milad Aghajohari, Joey Bose, Prakash Panangaden, and Aaron C Courville.
+
+Riemannian diffusion models. _Advances in Neural Information Processing Systems_, 35:2750–2761,
+2022.
+
+
+Yujia Huang, Adishree Ghatare, Yuanzhe Liu, Ziniu Hu, Qinsheng Zhang, Chandramouli S Sastry, Sid
+dharth Gururani, Sageev Oore, and Yisong Yue. Symbolic music generation with non-differentiable
+rule guided diffusion. _arXiv preprint arXiv:2402.14285_, 2024.
+
+
+Aapo Hyvärinen and Peter Dayan. Estimation of non-normalized statistical models by score matching.
+
+_Journal of Machine Learning Research_, 6(4), 2005.
+
+
+Ajil Jalal, Marius Arvinte, Giannis Daras, Eric Price, Alexandros G Dimakis, and Jonathan I Tamir.
+
+Robust compressed sensing mri with deep generative priors. _NeurIPS_, 2021.
+
+
+Bahjat Kawar, Michael Elad, Stefano Ermon, and Jiaming Song. Denoising diffusion restoration
+
+models. In _Advances in Neural Information Processing Systems_, 2022.
+
+
+Patrick Kidger. On neural differential equations. _arXiv preprint arXiv:2202.02435_, 2022.
+
+
+Diederik P. Kingma, Tim Salimans, Ben Poole, and Jonathan Ho. Variational diffusion models. _arXiv_
+
+_preprint arXiv:2107.00630_, 2021.
+
+
+Leon Klein, Andreas Krämer, and Frank Noé. Equivariant flow matching. _Advances_ _in_ _Neural_
+
+_Information Processing Systems_, 36, 2024.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Dmitrii Kochkov, Jamie A Smith, Ayya Alieva, Qing Wang, Michael P Brenner, and Stephan Hoyer.
+
+Machine learning–accelerated computational fluid dynamics. _Proceedings of the National Academy_
+_of Sciences_, 118(21):e2101784118, 2021.
+
+
+Jonas Köhler, Leon Klein, and Frank Noé. Equivariant flows: exact likelihood generative learning for
+
+symmetric densities. In _International conference on machine learning_, pp. 5361–5370. PMLR,
+2020.
+
+
+Ruilin Li, Molei Tao, Santosh S Vempala, and Andre Wibisono. The mirror langevin algorithm
+
+converges with vanishing bias. In _International Conference on Algorithmic Learning Theory_, pp.
+718–742. PMLR, 2022.
+
+
+Phillip Lippe. UvA Deep Learning Tutorials. [https://uvadlc-notebooks.readthedocs.](https://uvadlc-notebooks.readthedocs.io/en/latest/)
+
+[io/en/latest/, 2024.](https://uvadlc-notebooks.readthedocs.io/en/latest/)
+
+
+Guan-Horng Liu, Tianrong Chen, Evangelos Theodorou, and Molei Tao. Mirror diffusion models for
+
+constrained and watermarked generation. _Advances in Neural Information Processing Systems_, 36,
+2024.
+
+
+Aaron Lou and Stefano Ermon. Reflected diffusion models. _ICML_, 2023.
+
+
+Gideon S Mann and Andrew McCallum. Simple, robust, scalable semi-supervised learning via
+
+expectation regularization. In _Proceedings_ _of_ _the_ _24th_ _international_ _conference_ _on_ _Machine_
+_learning_, pp. 593–600, 2007.
+
+
+Laurence Midgley, Vincent Stimper, Javier Antorán, Emile Mathieu, Bernhard Schölkopf, and
+
+José Miguel Hernández-Lobato. Se (3) equivariant augmented coupling flows. _Advances in Neural_
+_Information Processing Systems_, 36, 2024.
+
+
+Chenhao Niu, Yang Song, Jiaming Song, Shengjia Zhao, Aditya Grover, and Stefano Ermon. Permu
+tation invariant graph generation via score-based generative modeling. In _International Conference_
+_on Artificial Intelligence and Statistics_, pp. 4474–4484. PMLR, 2020.
+
+
+Alexander C Ogren, Berthy T Feng, Katherine L Bouman, and Chiara Daraio. Gaussian process
+
+regression as a surrogate model for the computation of dispersion relations. _Computer Methods in_
+_Applied Mechanics and Engineering_, 420:116661, 2024.
+
+
+Roni Paiss, Ariel Ephrat, Omer Tov, Shiran Zada, Inbar Mosseri, Michal Irani, and Tali Dekel.
+
+Teaching clip to count to ten. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _International_ _Conference_ _on_
+_Computer Vision_, pp. 3170–3180, 2023.
+
+
+Maziar Raissi, Paris Perdikaris, and George E Karniadakis. Physics-informed neural networks: A
+
+deep learning framework for solving forward and inverse problems involving nonlinear partial
+differential equations. _Journal of Computational Physics_, 378:686–707, 2019.
+
+
+Danilo Jimenez Rezende, Sébastien Racanière, Irina Higgins, and Peter Toth. Equivariant hamiltonian
+
+flows. _arXiv preprint arXiv:1909.13739_, 2019.
+
+
+François Rozet and Gilles Louppe. Score-based data assimilation. _Advances in Neural Information_
+
+_Processing Systems_, 36, 2024.
+
+
+Vıctor Garcia Satorras, Emiel Hoogeboom, and Max Welling. E (n) equivariant graph neural networks.
+
+In _International conference on machine learning_, pp. 9323–9332. PMLR, 2021.
+
+
+Maximilian Seitzer. pytorch-fid: FID Score for PyTorch. [https://github.com/mseitzer/](https://github.com/mseitzer/pytorch-fid)
+
+[pytorch-fid, August 2020.](https://github.com/mseitzer/pytorch-fid) Version 0.3.0.
+
+
+Jascha Sohl-Dickstein, Eric Weiss, Niru Maheswaranathan, and Surya Ganguli. Deep unsupervised
+
+learning using nonequilibrium thermodynamics. In _Int. Conf. Machine Learning_, pp. 2256–2265.
+PMLR, 2015.
+
+
+Jiaming Song, Arash Vahdat, Morteza Mardani, and Jan Kautz. Pseudoinverse-guided diffusion
+
+models for inverse problems. In _International Conference on Learning Representations_, 2023.
+[URL https://openreview.net/forum?id=9_gsMA8MRKQ.](https://openreview.net/forum?id=9_gsMA8MRKQ)
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Yang Song and Stefano Ermon. Generative modeling by estimating gradients of the data distribution.
+
+In _NeurIPS_, pp. 11895–11907, 2019.
+
+
+Yang Song, Conor Durkan, Iain Murray, and Stefano Ermon. Maximum likelihood training of
+
+score-based diffusion models. _Advances in neural information processing systems_, 34:1415–1428,
+2021a.
+
+
+Yang Song, Jascha Sohl-Dickstein, Diederik P Kingma, Abhishek Kumar, Stefano Ermon, and Ben
+
+Poole. Score-based generative modeling through stochastic differential equations. In _ICLR_, 2021b.
+[URL https://openreview.net/forum?id=PxTIG12RRHS.](https://openreview.net/forum?id=PxTIG12RRHS)
+
+
+Yang Song, Liyue Shen, Lei Xing, and Stefano Ermon. Solving inverse problems in medical imaging
+
+with score-based generative models. In _ICLR_, 2022. URL [https://openreview.net/](https://openreview.net/forum?id=vaRCHVj0uGI)
+[forum?id=vaRCHVj0uGI.](https://openreview.net/forum?id=vaRCHVj0uGI)
+
+
+Yuxuan Song, Jingjing Gong, Minkai Xu, Ziyao Cao, Yanyan Lan, Stefano Ermon, Hao Zhou,
+
+and Wei-Ying Ma. Equivariant flow matching with hybrid probability transport for 3d molecule
+generation. _Advances in Neural Information Processing Systems_, 36, 2024.
+
+
+Danica J Sutherland. opt-mmd. [https://github.com/djsutherland/opt-mmd/blob/](https://github.com/djsutherland/opt-mmd/blob/master/two_sample/mmd.py)
+
+[master/two_sample/mmd.py, 2018.](https://github.com/djsutherland/opt-mmd/blob/master/two_sample/mmd.py)
+
+
+Danica J Sutherland, Hsiao-Yu Tung, Heiko Strathmann, Soumyajit De, Aaditya Ramdas, Alex
+
+Smola, and Arthur Gretton. Generative models and model criticism via optimized maximum mean
+discrepancy. _arXiv preprint arXiv:1611.04488_, 2016.
+
+
+Christian Szegedy, Wei Liu, Yangqing Jia, Pierre Sermanet, Scott Reed, Dragomir Anguelov, Du
+mitru Erhan, Vincent Vanhoucke, and Andrew Rabinovich. Going deeper with convolutions. In
+_Proceedings of the IEEE conference on computer vision and pattern recognition_, pp. 1–9, 2015.
+
+
+Hong Ye Tan, Subhadip Mukherjee, Junqi Tang, and Carola-Bibiane Schönlieb. Data-driven mirror
+
+descent with input-convex neural networks. _SIAM Journal on Mathematics of Data Science_, 5(2):
+558–587, 2023.
+
+
+Nathaniel Thomas, Tess Smidt, Steven Kearnes, Lusann Yang, Li Li, Kai Kohlhoff, and Patrick Riley.
+
+Tensor field networks: Rotation-and translation-equivariant neural networks for 3d point clouds.
+_arXiv preprint arXiv:1802.08219_, 2018.
+
+
+Rishi Upadhyay, Howard Zhang, Yunhao Ba, Ethan Yang, Blake Gella, Sicheng Jiang, Alex Wong,
+
+and Achuta Kadambi. Enhancing diffusion models with 3d perspective geometry constraints. _ACM_
+_Transactions on Graphics (TOG)_, 42(6):1–15, 2023.
+
+
+Pascal Vincent. A connection between score matching and denoising autoencoders. _Neural computa-_
+
+_tion_, 23(7):1661–1674, 2011.
+
+
+George N Wong, Ben S Prather, Vedant Dhruv, Benjamin R Ryan, Monika Mo´scibrodzka, Chi
+kwan Chan, Abhishek V Joshi, Ricardo Yarza, Angelo Ricarte, Hotaka Shiokawa, et al. Patoka:
+Simulating electromagnetic observables of black hole accretion. _The_ _Astrophysical_ _Journal_
+_Supplement Series_, 259(2):64, 2022.
+
+
+Minkai Xu, Lantao Yu, Yang Song, Chence Shi, Stefano Ermon, and Jian Tang. Geodiff: A geometric
+
+diffusion model for molecular conformation generation. _arXiv preprint arXiv:2203.02923_, 2022.
+
+
+Jason Yim, Brian L Trippe, Valentin De Bortoli, Emile Mathieu, Arnaud Doucet, Regina Barzilay,
+
+and Tommi Jaakkola. Se (3) diffusion model with application to protein backbone generation.
+_arXiv preprint arXiv:2302.02277_, 2023.
+
+
+Lvmin Zhang, Anyi Rao, and Maneesh Agrawala. Adding conditional control to text-to-image
+
+diffusion models. In _Proceedings of the IEEE/CVF International Conference on Computer Vision_,
+pp. 3836–3847, 2023.
+
+
+Xingyu Zhou. On the fenchel duality between strong convexity and lipschitz continuous gradient.
+
+_arXiv preprint arXiv:1803.06573_, 2018.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+Jun-Yan Zhu, Taesung Park, Phillip Isola, and Alexei A Efros. Unpaired image-to-image translation
+
+using cycle-consistent adversarial networks. In _Proceedings of the IEEE international conference_
+_on computer vision_, pp. 2223–2232, 2017.
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+Ours w/o FT (MVAE) Samples Baseline (VAE) Samples
+
+Vorticity Divergence Vorticity Divergence
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+0 _._ 25 0 _._ 50 0 _._ 75 1 _._ 00
+Norm. Constr. Dist. ( _`_ [¯] )
+
+
+
+_°_ 20 0 20 _°_ 1 0 1 _°_ 20 0 20 _°_ 1 0 1
+
+`CD (` ↓ `):` **`5.33`** `± 0.53` `CD (` ↓ `): 33.20 ± 3.66`
+`MMD (` ↓ `):` **`0.0692`** `± 0.002` `MMD (` ↓ `): 0.0696 ± 0.0016`
+`KID (` ↓ `):` **`0.1334`** `± 0.0022` `KID (` ↓ `): 0.1575 ± 0.0025`
+
+
+
+
+
+Figure 8: Mirror VAE (MVAE) vs. VAE, demonstrated on the divergence-free constraint. Baseline
+samples are obtained from a VAE trained in the original s pa ce, while MVAE samples are obtained
+
+|Col1|20 °1 0 1<br>.3 1. 52 70 ± ±3 0. .6 06<br>. 0 6 9 6 ± 0 . 0 0 01 26<br>5 5<br>nstratedonthedivergen<br>eoriginalspace while<br>,|
+|---|---|
+|20<br>0<br>` (`↓`): 3`<br>` (`↓`): 0`<br>` (`↓`): 0`<br> , demo<br>   d in th|20<br>0<br>` (`↓`): 3`<br>` (`↓`): 0`<br>` (`↓`): 0`<br> , demo<br>   d in th|
+
+
+|Col1|d<br>,|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+||d<br>,|iv<br> w|iv<br> w|iv<br> w|iv<br> w|
+|e<br>e|e<br>e|e<br>e|e<br>e|e<br>e|e<br>e|
+|e<br>e|e<br>e|e<br>e|e<br> h|e<br> h|e<br> h|
+|e<br>e|e<br>e|e<br>e|e<br> h|<br> i|<br> i|
+|e<br>e|e<br>e|e<br>e|e<br> h|<br> i|l|
+
+by sampling from a VAE trained in the mirror space and then mapping those samples back to the
+original space via the learned inverse mirror map. Three samples are shown (vorticity on the left and
+divergence on the right) for each method. (Recall that each image consists of eight state snapshots;
+here we have labeled the number of each snapshot.) The vorticity fields show that the visual statistics
+of both generated distributions are extremely similar, but the corresponding divergence fields are
+drastically different. The MVAE samples are much closer to satisfying 0 -divergence everywhere.
+As further evidence, the histograms show that normalized constraint distances of MVAE samples
+are significantly lower. We also report the mean _±_ std. dev. constraint distance (CD), computed as
+100 _λ_ constr _ℓ_, as well as the MMD and KID. All three metrics were estimated with 10000 generated
+and true samples. The MVAE leads to improved constraint satisfaction and distribution-matching
+accuracy compared to a vanilla VAE. This experiment demonstrates how a NAMM can be used to
+constrain generative models besides diffusion models.
+
+
+A NAMM S FOR CONSTRAINED VAE S
+
+
+Our approach is compatible with any generative model, not just diffusion models. Once a NAMM is
+trained, any generative model can be trained in the learned mirror space and its samples mapped back
+to the constrained space via the learned inverse mirror map. In this appendix, we apply our approach
+to training a variational autoencoder (VAE) that satisfies the divergence-free constraint, comparing a
+VAE trained in the learned mirror space (“MVAE”) to a VAE trained in the original data space.
+
+
+A.1 I MPROVED CONSTRAINT SATISFACTION WITH A MIRROR VAE
+
+
+For this experiment, we trained a VAE in the mirror space induced by the learned mirror map that
+was trained for the divergence-free constraint (without finetuning). We call this the “mirror VAE,” or
+MVAE, approach. As a baseline, we trained the same VAE architecture on the original divergence-free
+data without transformation. We note that the same data are used to train both the MVAE and VAE;
+the only difference is that the MVAE is trained in the mirror space, while the VAE is trained in the
+original space. The training procedure was otherwise the same for both the MVAE and VAE.
+
+
+Figure 8 shows samples from the MVAE and VAE. We ensured that the total training time of the
+MVAE did not exceed that of the VAE (on the same hardware, 4 _×_ A100 GPUs). The VAE was
+trained for 3500 epochs, and the MVAE was trained for 600 epochs (following 100 epochs of NAMM
+training). Both approaches produce visually similar samples, yet the images of the divergence field
+and histograms for this constraint distance show that the MVAE leads to overall better constraint
+satisfaction. Furthermore, in terms of MMD and KID, the MVAE distribution is even closer to the
+true data distribution.
+
+
+A.2 VAE IMPLEMENTATION DETAILS
+
+
+We used a convolutional autoencoder architecture consisting of five convolutional layers with GELU
+activation functions in the encoder and decoder. Our implementation is borrowed from the autoencoder
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+Total Brightness 1D Burgers’ Divergence-free Periodic Count
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+0 _._ 0 0 _._ 5 1 _._ 0 0 _._ 0 0 _._ 5 1 _._ 0 _°_ 20 0 20 0 _._ 0 0 _._ 5 1 _._ 0 0 _._ 0 0 _._ 5 1 _._ 0
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+`CD (` ↓ `):` **`0.49`** `± 0.35`
+`MMD (` ↓ `): 0.1023 ± 0.0131`
+`KID (` ↓ `):` **`0.0027`** `± 0.0008`
+
+
+`CD (` ↓ `): 2.20 ± 1.61`
+`MMD (` ↓ `):` **`0.0956`** `± 0.0099`
+`KID (` ↓ `): 0.0462 ± 0.0016`
+
+
+
+`CD (` ↓ `):` **`0.04`** `± 0.01`
+`MMD (` ↓ `): 0.1291 ± 0.0096`
+`KID (` ↓ `):` **`0.0022`** `± 0.0004`
+
+
+`CD (` ↓ `): 0.45 ± 0.03`
+`MMD (` ↓ `):` **`0.0621`** `± 0.0091`
+`KID (` ↓ `): 0.2308 ± 0.0028`
+
+
+
+`CD (` ↓ `):` **`1.57`** `± 0.31`
+`MMD (` ↓ `): 0.0781 ± 0.0023`
+`KID (` ↓ `): 0.0058 ± 0.0006`
+
+
+
+`CD (` ↓ `): 6.96 ± 0.27`
+`MMD (` ↓ `):` **`0.0595`** `± 0.0026`
+`KID (` ↓ `):` **`0.0053`** `± 0.0007`
+
+
+
+`CD (` ↓ `):` **`0.35`** `± 0.27`
+`MMD (` ↓ `): 0.1978 ± 0.0062`
+`KID (` ↓ `):` **`0.0570`** `± 0.0014`
+
+
+`CD (` ↓ `): 0.56 ± 0.44`
+`MMD (` ↓ `):` **`0.1276`** `± 0.0066`
+`KID (` ↓ `): 0.1084 ± 0.0015`
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+1 2 3 4
+
+
+5 6 7 8
+
+
+
+`CD (` ↓ `):` **`0.04`** `± 0.06`
+`MMD (` ↓ `): 0.0758 ± 0.0058`
+`KID (` ↓ `):` **`0.0014`** `± 0.0005`
+
+
+`CD (` ↓ `): 1.04 ± 0.08`
+`MMD (` ↓ `):` **`0.0533`** `± 0.0043`
+`KID (` ↓ `): 0.0064 ± 0.0004`
+
+
+
+Figure 9: Comparisons of generated distributions. Nine (six for the divergence-free constraint)
+samples are shown for each distribution. The constraint distance (CD), MMD, and KID values are
+repeated here from Tab. 1 for ease of comparison. Qualitatively, our approach gives samples that are
+visually very similar to real samples and baseline samples.
+
+
+tutorial of Lippe (2024). We set the number of latent dimensions to 128 and the number of features in
+the first layer of the encoder to 64 . For training, we followed the _β_ -VAE training objective (Higgins
+et al., 2017), which consists of two terms: one to increase the likelihood of training data under the
+VAE probabilistic model and one to minimize the KL divergence from the latent distribution to a
+Gaussian prior. The latter is weighted by a scalar _β_ _>_ 0 . For our purposes, the maximum-likelihood
+term corresponds to a mean-squared-error (MSE) reconstruction loss, and we set _β_ = 0 _._ 001 . We
+used the Adam optimizer with a learning rate of 0 _._ 0002.
+
+
+B S AMPLE COMPARISONS
+
+
+Figure 9 shows random samples from our approach and the baseline DM approach, corresponding to
+the results shown in Figure 3. We show more samples in this appendix to give a sense of the visual
+similarity between the samples generated with our approach and those generated with the baseline
+approach. We emphasize again that our samples are much closer to the constraint set despite being
+visually indistinguishable from baseline samples.
+
+
+C C ONSTRAINT HYPERPARAMETERS
+
+
+Here we provide an ablation study of the constraint hyperparameters, _λ_ constr and _σ_ max, for all the
+demonstrated constraints. We performed a hyperparameter sweep across all combinations of _λ_ constr _∈_
+
+[0 _._ 01 _,_ 0 _._ 1 _,_ 1 _._ 0] and _σ_ max _∈_ [0 _._ 001 _,_ 0 _._ 1 _,_ 0 _._ 5] . For each setting, we trained a NAMM and then an MDM,
+and then we evaluated the constraint satisfaction and distribution-matching accuracy of the MDM
+samples. Table 2 reports the constraint distance, MMD, and KID metrics for all hyperparameter
+settings and constraints.
+
+
+These results illustrate how performance changes with respect to _λ_ constr and _σ_ max . We observe that
+increasing _λ_ constr generally leads to lower constraint distances for any constraint. For some constraints,
+there is also an improvement in MMD/KID as _λ_ constr increases (e.g., 1D Burgers’), whereas in other
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+cases, there seems to be a tradeoff between constraint satisfaction and distribution-matching accuracy
+(e.g., Count). We observe that the metrics change non-monotonically as a function of _σ_ max . This
+may be attributed to the fact that the training objective has a nonlinear dependence on _σ_ max . When
+applying our method to a new constraint, one can run a similar hyperparameter sweep to choose
+values that lead to the best combination of constraint satisfaction and distribution-matching accuracy.
+
+
+_σ_ max = 0 _._ 001 _σ_ max = 0 _._ 1 _σ_ max = 0 _._ 5
+
+
+
+_λ_ constr = 0 _._ 01
+
+
+_λ_ constr = 0 _._ 1
+
+
+_λ_ constr = 1 _._ 0
+
+
+_λ_ constr = 0 _._ 01
+
+
+_λ_ constr = 0 _._ 1
+
+
+_λ_ constr = 1 _._ 0
+
+
+_λ_ constr = 0 _._ 01
+
+
+_λ_ constr = 0 _._ 1
+
+
+_λ_ constr = 1 _._ 0
+
+
+_λ_ constr = 0 _._ 01
+
+
+_λ_ constr = 0 _._ 1
+
+
+_λ_ constr = 1 _._ 0
+
+
+_λ_ constr = 0 _._ 01
+
+
+_λ_ constr = 0 _._ 1
+
+
+_λ_ constr = 1 _._ 0
+
+
+
+CD ( _↓_ ) 0 _._ 66 _±_ 0 _._ 38 0 _._ 55 _±_ 0 _._ 45 0 _._ 66 _±_ 0 _._ 57
+MMD ( _↓_ ) 0 _._ 0517 _±_ 0 _._ 0060 0 _._ 0549 _±_ 0 _._ 0067 0 _._ 0757 _±_ 0 _._ 0055
+KID ( _↓_ ) 0 _._ 0386 _±_ 0 _._ 0025 0 _._ 0078 _±_ 0 _._ 0014 0 _._ 0062 _±_ 0 _._ 0008
+
+
+CD ( _↓_ ) 0 _._ 03 _±_ 0 _._ 02 0 _._ 02 _±_ 0 _._ 01 0 _._ 22 _±_ 0 _._ 03
+MMD ( _↓_ ) 1 _._ 1723 _±_ 0 _._ 0006 1 _._ 1723 _±_ 0 _._ 0006 1 _._ 1727 _±_ 0 _._ 0006
+KID ( _↓_ ) 0 _._ 4372 _±_ 0 _._ 0043 0 _._ 5275 _±_ 0 _._ 0045 0 _._ 6396 _±_ 0 _._ 0047
+
+
+CD ( _↓_ ) 0 _._ 07 _±_ 0 _._ 02 0 _._ 03 _±_ 0 _._ 01 0 _._ 11 _±_ 0 _._ 01
+MMD ( _↓_ ) 1 _._ 1721 _±_ 0 _._ 0006 1 _._ 1722 _±_ 0 _._ 0006 1 _._ 1727 _±_ 0 _._ 0006
+KID ( _↓_ ) 0 _._ 5052 _±_ 0 _._ 0044 0 _._ 5191 _±_ 0 _._ 0045 0 _._ 6151 _±_ 0 _._ 0046
+
+
+CD ( _↓_ ) 0 _._ 20 _±_ 0 _._ 03 0 _._ 27 _±_ 0 _._ 03 0 _._ 26 _±_ 0 _._ 03
+MMD ( _↓_ ) 0 _._ 0488 _±_ 0 _._ 0090 0 _._ 0631 _±_ 0 _._ 0095 0 _._ 0945 _±_ 0 _._ 0078
+KID ( _↓_ ) 0 _._ 0483 _±_ 0 _._ 0012 0 _._ 1111 _±_ 0 _._ 0018 0 _._ 1142 _±_ 0 _._ 0020
+
+
+CD ( _↓_ ) 0 _._ 20 _±_ 0 _._ 03 0 _._ 20 _±_ 0 _._ 02 0 _._ 18 _±_ 0 _._ 02
+MMD ( _↓_ ) 0 _._ 0784 _±_ 0 _._ 0075 0 _._ 0682 _±_ 0 _._ 0071 0 _._ 1069 _±_ 0 _._ 0062
+KID ( _↓_ ) 0 _._ 0434 _±_ 0 _._ 0014 0 _._ 0495 _±_ 0 _._ 0016 0 _._ 0499 _±_ 0 _._ 0015
+
+
+CD ( _↓_ ) 0 _._ 20 _±_ 0 _._ 03 0 _._ 07 _±_ 0 _._ 01 0 _._ 17 _±_ 0 _._ 02
+MMD ( _↓_ ) 0 _._ 1159 _±_ 0 _._ 0078 0 _._ 1092 _±_ 0 _._ 0090 0 _._ 2169 _±_ 0 _._ 0084
+KID ( _↓_ ) 0 _._ 0494 _±_ 0 _._ 0012 0 _._ 0026 _±_ 0 _._ 0004 0 _._ 0144 _±_ 0 _._ 0008
+
+
+CD ( _↓_ ) 4 _._ 17 _±_ 0 _._ 29 5 _._ 17 _±_ 0 _._ 33 6 _._ 01 _±_ 0 _._ 35
+MMD ( _↓_ ) 0 _._ 0493 _±_ 0 _._ 0029 0 _._ 0484 _±_ 0 _._ 0025 0 _._ 0522 _±_ 0 _._ 0018
+KID ( _↓_ ) 0 _._ 0007 _±_ 0 _._ 0002 0 _._ 0029 _±_ 0 _._ 0004 0 _._ 0062 _±_ 0 _._ 0008
+
+
+CD ( _↓_ ) 3 _._ 37 _±_ 0 _._ 30 3 _._ 16 _±_ 0 _._ 33 3 _._ 56 _±_ 0 _._ 31
+MMD ( _↓_ ) 0 _._ 0593 _±_ 0 _._ 0026 0 _._ 0569 _±_ 0 _._ 0031 0 _._ 0588 _±_ 0 _._ 0030
+KID ( _↓_ ) 0 _._ 0029 _±_ 0 _._ 0006 0 _._ 0009 _±_ 0 _._ 0002 0 _._ 0020 _±_ 0 _._ 0003
+
+
+CD ( _↓_ ) 2 _._ 42 _±_ 0 _._ 36 2 _._ 28 _±_ 0 _._ 18 2 _._ 61 _±_ 0 _._ 21
+MMD ( _↓_ ) 0 _._ 0554 _±_ 0 _._ 0037 0 _._ 0548 _±_ 0 _._ 0031 0 _._ 0593 _±_ 0 _._ 0019
+KID ( _↓_ ) 0 _._ 0031 _±_ 0 _._ 0005 0 _._ 0031 _±_ 0 _._ 0004 0 _._ 0029 _±_ 0 _._ 0004
+
+
+CD ( _↓_ ) 0 _._ 25 _±_ 0 _._ 40 0 _._ 28 _±_ 0 _._ 12 0 _._ 30 _±_ 0 _._ 15
+MMD ( _↓_ ) 0 _._ 2133 _±_ 0 _._ 0057 0 _._ 0484 _±_ 0 _._ 0041 0 _._ 0507 _±_ 0 _._ 0039
+KID ( _↓_ ) 0 _._ 0215 _±_ 0 _._ 0018 0 _._ 0006 _±_ 0 _._ 0002 0 _._ 0019 _±_ 0 _._ 0004
+
+
+CD ( _↓_ ) 0 _._ 35 _±_ 0 _._ 29 0 _._ 15 _±_ 0 _._ 09 0 _._ 35 _±_ 0 _._ 20
+MMD ( _↓_ ) 0 _._ 0795 _±_ 0 _._ 0059 0 _._ 0621 _±_ 0 _._ 0045 0 _._ 1013 _±_ 0 _._ 0060
+KID ( _↓_ ) 0 _._ 0054 _±_ 0 _._ 0008 0 _._ 0015 _±_ 0 _._ 0005 0 _._ 0044 _±_ 0 _._ 0008
+
+
+CD ( _↓_ ) 0 _._ 30 _±_ 0 _._ 11 0 _._ 05 _±_ 0 _._ 06 0 _._ 00 _±_ 0 _._ 00
+MMD ( _↓_ ) 0 _._ 1092 _±_ 0 _._ 0056 0 _._ 0856 _±_ 0 _._ 0057 0 _._ 7822 _±_ 0 _._ 0037
+KID ( _↓_ ) 0 _._ 0049 _±_ 0 _._ 0007 0 _._ 0044 _±_ 0 _._ 0009 0 _._ 8408 _±_ 0 _._ 0020
+
+
+CD ( _↓_ ) 0 _._ 73 _±_ 0 _._ 55 0 _._ 65 _±_ 0 _._ 49 0 _._ 61 _±_ 0 _._ 47
+MMD ( _↓_ ) 0 _._ 0715 _±_ 0 _._ 0057 0 _._ 0449 _±_ 0 _._ 0030 0 _._ 2119 _±_ 0 _._ 0067
+KID ( _↓_ ) 0 _._ 0084 _±_ 0 _._ 0006 0 _._ 0514 _±_ 0 _._ 0011 0 _._ 0266 _±_ 0 _._ 0011
+
+
+CD ( _↓_ ) 0 _._ 13 _±_ 0 _._ 10 0 _._ 59 _±_ 0 _._ 45 0 _._ 52 _±_ 0 _._ 41
+MMD ( _↓_ ) 0 _._ 1773 _±_ 0 _._ 0023 0 _._ 0884 _±_ 0 _._ 0058 0 _._ 0520 _±_ 0 _._ 0032
+KID ( _↓_ ) 0 _._ 5006 _±_ 0 _._ 0040 0 _._ 0594 _±_ 0 _._ 0012 0 _._ 0086 _±_ 0 _._ 0004
+
+
+CD ( _↓_ ) 0 _._ 01 _±_ 0 _._ 01 0 _._ 02 _±_ 0 _._ 01 0 _._ 03 _±_ 0 _._ 01
+MMD ( _↓_ ) 0 _._ 6346 _±_ 0 _._ 0022 0 _._ 6774 _±_ 0 _._ 0024 0 _._ 7988 _±_ 0 _._ 0029
+KID ( _↓_ ) 0 _._ 4995 _±_ 0 _._ 0018 0 _._ 4957 _±_ 0 _._ 0020 0 _._ 4786 _±_ 0 _._ 0016
+
+
+
+Table 2: Ablation study of constraint loss hyperparameters. Constr. dist. (CD) = 100 _λ_ constr _ℓ_ . MMD
+and KID are metrics for distribution-matching accuracy. The mean _±_ std. dev. of each metric was
+estimated with 10000 samples. For each constraint, the NAMM and MDM were trained for as many
+epochs (before finetuning) as reported in Table 4. The hyperparameter setting used for the main paper
+results reported in Table 1 is underlined for each constraint (the results here are slightly different due
+to randomness in the training runs). These results, which were attained without finetuning, give a
+sense of how performance changes with respect to _λ_ cosntr and _σ_ max for each constraint.
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+D E XPERIMENT DETAILS
+
+
+D.1 I MPLEMENTATION
+
+
+**MDM score model** For training the score model _s_ _θ_ in the learned mirror space, we followed the
+implementation of Song et al. (2021a). We used the NCSN++ architecture with 64 filters in the first
+layer and the VP SDE with _β_ min = 0 _._ 1 and _β_ max = 20 . Training was done using the Adam optimizer
+with a learning rate of 0 _._ 0002 and gradient norm clipping with a threshold of 1.
+
+
+**NAMM** For **g** _ϕ_, we followed the implementation of the gradient of a strongly-convex ICNN of Tan
+et al. (2023), configuring the ICNN to be 0 _._ 9 -strongly convex. Following the settings of CycleGAN
+(Zhu et al., 2017), **f** _ψ_ was implemented as a ResNet-based generator with 6 residual blocks and 32
+filters in the last convolutional layer. For all constraints except the divergence-free constraint, we
+had the ResNet-based generator output the residual image (i.e., **f** _ψ_ (˜ **x** ) = ResNet(˜ **x** ) + ˜ **x** ). We found
+that for the divergence-free constraint, a non-residual-based inverse map (i.e., **f** _ψ_ (˜ **x** ) = ResNet(˜ **x** ) )
+achieves better constraint loss. The NAMM was trained using Adam optimizer with a learning rate of
+0 _._ 001 for the divergence-free constraint and a learning rate of 0 _._ 0002 for all other constraints.
+
+
+Table 3 shows the hyperparameter choices for each constraint. The regularization weight _λ_ reg in
+the NAMM objective (Equation 1) was fixed at 0 _._ 001 . We used 3 ICNN layers for images 64 _×_ 64
+or smaller and 2 ICNN layers for images 128 _×_ 128 or larger for the sake of efficiency. These
+hyperparameter values do not need to be heavily tuned, as we chose these settings through a coarse
+parameter search (e.g., trying _λ_ constr = 0 _._ 01 or _λ_ = 1 to see which would lead to reasonable loss
+curves).
+
+
+Num. ICNN layers _σ_ max _λ_ constr
+
+Total Brightness 3 0 _._ 1 0 _._ 01
+1D Burgers’ 3 0 _._ 1 1
+Divergence-free 2 0 _._ 5 1
+Periodic 3 0 _._ 1 1
+
+Count 2 0 _._ 1 0 _._ 01
+
+
+Table 3: NAMM hyperparameter values for each constraint in our experiments.
+
+
+The main results shown in Figure 3 were taken from the finetuned NAMM, ensuring that the total
+training time of the NAMM, MDM, and finetuning did not exceed the total training time of the
+baseline DM. While we kept track of the validation loss, this was not used to determine stopping time.
+We found that the NAMM training and MDM training were not prone to overfitting, so we chose
+the total number of epochs based on observing a reasonable level of convergence of the loss curves.
+We found that some overfitting is possible during finetuning but did not perform early stopping. All
+results were obtained from unseen test data because we fed random samples from the MDM into the
+inverse map and made sure not to use the same random seed as the one used to generate finetuning
+data. For all constraints, we generated 12800 training examples from the MDM for finetuning.
+
+
+Table 4 details the exact number of training epochs for each constraint. Figure 4 in the main results
+compares the constraint distances of our method without finetuning, our method with finetuning, and
+the baseline DM as a function of compute time.
+
+
+**Mirror map parameterization ablation study** For the comparison of parameterizing the mirror
+map as the gradient of an ICNN versus as a ResNet-based generator (Figure 7), we used a ResNetbased generator that outputs the residual image. This means that the ˜ inverse mirror map was
+parameterized as a residual-based network ( **f** _ψ_ (˜ **x** ) = ResNet(˜ **x** ; _ψ_ ) + **x** ), and so was the ResNetbased forward mirror map ( **g** _ϕ_ ( **x** ) = ResNet( **x** ; _ϕ_ ) + **x** ).
+
+
+D.2 A BLATION OF SEQUENCE OF NOISY MIRROR DISTRIBUTIONS
+
+
+Recall that the NAMM training objective involves optimizing **f** _ψ_ over the sequence of noisy mirror
+distributions defined in Equation 2. Thus instead of considering a single noisy mirror distribution
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+NAMM epochs
+
+(before FT) MDM epochs FT epochs DM epochs
+
+
+Total Brightness 30 200 1000 450
+1D Burgers’ 100 300 700 1500
+Divergence-free 100 700 500 2000
+Periodic 50 300 1000 1000
+
+Count 50 300 700 1500
+
+
+Table 4: Number of training epochs of the NAMM, MDM, finetuning, and DM used for the results
+in Fig. 3. These were chosen so that our method (including the NAMM training, MDM training,
+finetuning data generation, and finetuning) did not take longer to train than the DM.
+
+
+
+After Finetuning
+
+
+0 _._ 0005 0 _._ 0010 0 _._ 0015
+
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+Before Finetuning
+
+
+0 _._ 0005 0 _._ 0010 0 _._ 0015
+Constraint Distance _ℓ_ burgers
+
+
+
+
+
+Figure 10: Fixed _σ_ vs. integrating over [0 _, σ_ max ] . The NAMM objective involves optimizing **f** _ψ_
+over the sequence of noisy mirror distributions defined in Eq. 2. We compare this approach of
+integrating over _σ_ _∈_ [0 _, σ_ max ] to setting a fixed noise standard deviation _σ_ = _σ_ max in the context
+of the 1D Burgers’ constraint (here _σ_ max = 0 _._ 1 ). Both before and after finetuning, the constraint
+distances _ℓ_ burgers of inverted MDM samples are smaller if the NAMM was trained with varying _σ_ .
+The histograms show the constraint distances of 128 samples from each method.
+
+
+( **g** _ϕ_ ) _♯_ _p_ data _∗N_ ( **0** _, σ_ [2] **I** ) with a fixed noise level _σ_, we perturb samples from ( **g** _ϕ_ ) _♯_ _p_ data with varying
+
+
+
+levels of Gaussian noise with variances ranging from 0 to _σ_ max [2] [.] [In Figure 10, we compare this choice,]
+
+which involves integrating over _σ_ _∈_ [0 _, σ_ max ], to the use of a fixed _σ_ = _σ_ max .
+
+
+D.3 D ATA ASSIMILATION WITH MIRROR DPS
+
+
+Following the original DPS (Chung et al., 2022), we use a hyperparameter _ζ_ _∈_ R _>_ 0 to re-weight the
+time-dependent measurement likelihood. At diffusion time _t_, the measurement weight is given by
+
+
+_ζ_ ( _t_ ) := _ζ/ ∥_ **y** _−A_ (ˆ **x** 0 ) _∥_ **Γ** _,_ (8)
+where **x** ˆ 0 := **f** _ψ_ (E[˜ **x** (0) _|_ **x** ˜( _t_ )]). Here we assume that the measurement process has the form
+
+**y** = _A_ ( **x** _[∗]_ ) + **n** _,_ **n** _∼N_ ( **0** _m_ _,_ **Γ** ) (9)
+
+
+for some unknown source image **x** _[∗]_ _∈_ R _[d]_, where _A_ : R _[d]_ _→_ R _[m]_ is a known forward operator, and
+_m × m_ is the known noise covariance matrix **Γ** . Higher values of _ζ_ impose greater measurement
+consistency, but setting _ζ_ too high can cause instabilities and artifacts. The data assimilation results
+in Figure 5 used _ζ_ = 0 _._ 1 and constraint-guidance weight equal to 200 . Figure 11 shows results for
+the same tasks but different values of _ζ_ in DPS and the constraint-guidance weight in CG-DPS.
+
+
+E M EASURES OF DISTANCE BETWEEN DISTRIBUTIONS
+
+
+E.1 MMD
+
+
+
+The maximum mean discrepancy (MMD) between two distributions is computed by embedding
+both distributions into a reproducing kernel Hilbert space (RKHS) and using samples to estimate the
+resulting distance. We use the popular Gaussian radial basis function (RBF) kernel to construct the
+RKHS, setting the length scale _σ_ as
+
+
+2
+
+�median ���� **x** ( _i_ ) _−_ **x** ( _j_ ) �� 2 �� _/_ 2 _,_ (10)
+
+
+
+median
+
+
+
+2
+���� **x** ( _i_ ) _−_ **x** ( _j_ ) �� 2
+
+
+
+_/_ 2 _,_ (10)
+��
+
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+_`_ = 0.0006
+
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 1
+
+
+0 _._ 0
+
+
+_°_ 0 _._ 1
+
+
+
+10
+
+
+0
+
+
+_°_ 10
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+_°_ 0 _._ 5
+
+
+
+_`_ = 0.024
+
+
+
+(a) 1D Burgers’ (b) Kolmogorov flow (divergence-free)
+
+
+Figure 11: Data assimilation results for different values of _ζ_ and constraint-guidance strengths. E.g.,
+“CG-DPS-50” refers to CG-DPS with a constraint-guidance weight of 50 . These highlight that even for
+
+different values of _ζ_, the constraint errors (i.e., PDE residual or absolute divergence) of our solutions
+are much smaller than those of the baseline solutions. Furthermore, changing the constraint-guidance
+weight of CG-DPS does not meaningfully change the level of constraint satisfaction.
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+i.e., the square root of half the median of the pairwise squared Euclidean distances in the dataset
+� **x** [(] _[i]_ [)] [�] _[n]_ _i_ =1 [.] [This is a popular choice in previous work (Briol et al., 2019) and has been theoretically]
+
+and empirically justified Garreau et al. (2017).
+
+
+Our MMD implementation is based on the code provided for the work of Sutherland et al. (2016)
+(Sutherland, 2018). We estimated mean and standard deviation empirically with 50 random subsets of
+1000 samples from each dataset. The length scale was estimated (Equation 10) for each subset using
+the samples in the true subset. In total, the generated and true datasets contained 10000 samples each.
+Held-out test images were used as true samples for all constraints, except for total brightness (due to
+a lack of test images in the dataset, training images were used for this constraint only).
+
+
+E.2 KID
+
+
+The Kernel Inception Distance (KID) between two distributions is based on the Inception v3 features evaluated for samples from both distributions. Following standard practice, we use the 2048 dimensional final average pooling features. The KID is computed as the squared MMD (using a
+polynomial kernel) between the two embedded distributions. It has several advantages over the
+Fréchet Inception Distance (FID) (Heusel et al., 2017), including being unbiased and more sampleefficient (Bi´nkowski et al., 2018). We note, however, that the Inception network was trained on
+natural images, so both KID and FID are not perfect metrics for the types of data we consider in this
+work, such as physics-based simulation outputs.
+
+
+KID evaluation is based on the gan-metrics-pytorch repository (Fatir, 2021), using the same
+Inception v3 weights as those used in the official TensorFlow implementation of FID (Heusel et al.,
+2017). We evaluated KID with the same samples that were used for MMD. Since the Inception
+network takes RGB images as input, we represented the samples as grayscale images converted to
+RGB. For all the constraint datasets except for the divergence-free Kolmogorov flows, we clipped the
+image pixel values to [0 _,_ 1] before converting them to RGB. For the divergence-free data, we clipped
+the values in the vorticity images to [ _−_ 20 _,_ 20] and then rescaled this range to [0 _,_ 1].
+
+
+E.3 FID
+
+
+Although FID is a biased finite-sample estimator and heavily depends on the number of samples,
+it is a popular metric for evaluating generative models. Table 5 reports FID values in addition to
+the MMD and KID values in Table 1. We find that the rankings of our method before finetuning,
+our method after finetuning, and the baseline method are consistent with the rankings when using
+KID in Table 1. Again we note that FID and KID are based on Inception features that were tuned to
+natural images, so they are not the most reliable measures of distance between distributions for these
+particular image datasets.
+
+
+Total Brightness 1D Burgers’ Divergence-free Periodic Count
+
+
+Ours w/o FT 5 _._ 02 3 _._ 36 **2** _._ **21** 2 _._ 26 **24** _._ **18**
+
+
+Ours **4** _._ **58** **2** _._ **04** 3 _._ 97 **1** _._ **99** 37 _._ 65
+
+
+Baseline 42 _._ 25 140 _._ 70 3 _._ 41 6 _._ 42 69 _._ 76
+
+
+Table 5: FID values ( _↓_ ) associated with the comparisons in Tab. 1. According to FID, our approach
+consistently outperforms the baseline DM approach in matching the true distribution. Finetuning even
+sometimes improves FID while improving constraint satisfaction (see Tab. 1 for constraint distances).
+
+
+Our FID implementation is borrowed from the pytorch-fid codebase (Seitzer, 2020). Per
+standard practice, we estimated FID with 50000 generated samples and 50000 true samples. As was
+the case with MMD and KID, held-out test images were used as true samples, except that training
+images were used for the total brightness data. We pre-processed the samples for the Inception
+network in the same way we did for KID.
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+F C ONSTRAINT DETAILS
+
+
+Here we provide details about each demonstrated constraint and its corresponding dataset.
+
+
+**Total brightness** The total brightness, or total flux, of a discrete image **x** _∈_ R _[d]_ is simply the sum
+of its pixel values: _V_ ( **x** ) := [�] _[d]_ _i_ =1 **[x]** _[i]_ [.] [We use the constraint distance function]
+
+
+
+_ℓ_ flux ( **x** ) :=
+
+
+
+¯
+�� _V_ ( **x** ) _−_ _V_ �� _,_
+
+
+
+where _V_ [¯] _∈_ R _≥_ 0 is the target total brightness. The dataset used for this constraint contains images
+from general relativistic magneto-hydrodynamic (GRMHD) simulations (Wong et al., 2022) of Sgr
+A* with a fixed field of view. The images (originally 400 _×_ 400 ) were resized to 64 _×_ 64 pixels
+and rescaled to have a total flux of 120 . The dataset consists of 100000 training images and 100
+validation images.
+
+
+**1D** **Burgers’** Burgers’ equation (Bateman, 1915; Burgers, 1948) is a nonlinear PDE that is a
+useful model for fluid mechanics. We consider the equation for a viscous fluid _u_ = _u_ ( _t, x_ ) in
+one-dimensional space:
+
+
+
+_∂u_
+
+_∂t_ [+] _[ u∂u]_ _∂x_
+
+
+
+_∂x_ [2] _[,]_ (11)
+
+
+
+_∂u_
+
+
+
+_∂x_ [=] _[ ν ∂]_ _∂x_ [2] _[u]_ [2]
+
+
+
+where _u_ (0 _, x_ ) is some initial condition _u_ 0 ( _x_ ), and _ν_ _∈_ R _≥_ 0 is the viscosity coefficient. We use
+Crank-Nicolson (Crank & Nicolson, 1947) to discretize and approximately solve Equation 11 by
+representing the solution on an _n_ _x_ _× n_ _t_ grid, where _n_ _x_ is the spatial discretization, and _n_ _t_ is the
+number of snapshots in time. Given an _n_ _x_ _× n_ _t_ image, we wish to verify that it could be a solution to
+Equation 11 with the Crank-Nicolson discretization. Letting **x** _∈_ R _[n]_ _[x]_ _[×][n]_ _[t]_ denote the 2D image, we
+formulate the following distance function for evaluating agreement with the Crank-Nicolson solver:
+
+
+
+1
+_ℓ_ burgers ( **x** ) :=
+_n_ _t_ _−_ 1
+
+
+
+_n_ _t_ _−_ 2
+�
+
+
+_t_ =0
+
+
+
+_∥_ **x** [: _, t_ + 1] _−_ _f_ C-N ( **x** [: _, t_ ]) _∥_ 1 _,_
+
+
+
+where _f_ C-N : R _[n]_ _[x]_ _→_ R _[n]_ _[x]_ outputs the snapshot at the next time using Crank-Nicolson, and Pythonic
+notation is used for simplicity. Note that a finite-differences loss as proposed for physics-informed
+neural networks (PINNs) Raissi et al. (2019) would also work, but then our data would have nonnegligible constraint distances since Crank-Nicolson solutions do not strictly follow a low-order
+finite-differences approximation.
+
+
+Using a Crank-Nicolson solver (Crank & Nicolson, 1947) implemented with Diffrax (Kidger, 2022),
+we numerically solved the 1D Burgers’ equation (Equation 11) with viscosity coefficient _ν_ = 0 _._ 5 . The
+initial conditions were sampled from a Gaussian process based on a Matérn kernel with smoothness
+parameter 1 _._ 5 and length scale equal to 1 _._ 0 . We discretized the spatiotemporal domain into a 64 _×_ 64
+grid covering the spatial extent _x ∈_ [0 _,_ 10] and time interval _t ∈_ [0 _,_ 8] . We ran Crank-Nicolson with
+a time step of ∆ _t_ = 0 _._ 025 and saved every fifth step for a total of 64 snapshots. We followed this
+process to create our 1D Burgers’ dataset of 10000 training images and 1000 validation images.
+
+
+
+**Divergence-free** The study of fluid dynamics often involves incompressible, or divergence-free,
+fluids. Letting **u** = **u** ( _x, y, t_ ) be the time-dependent trajectory of a 2D velocity field, the divergencefree constraint says that _∇·_ **u** = _[∂]_ _∂x_ **[u]** _[x]_ [+] _[∂]_ _∂y_ **[u]** _[y]_ [= 0] [.] [We assume an] _[ n]_ _[x]_ _[ ×][ n]_ _[y]_ [spatial grid and represent]
+
+trajectories as two-channel (for the two velocity components) images showing each _n_ _x_ _× n_ _y_ snapshot
+for a total of _n_ _t_ snapshots. Such an image **x** has a corresponding image of the divergence field
+div( **x** ), which has the same size as **x** and represents the divergence of the trajectory. We formulate
+the following distance function that penalizes non-zero divergence:
+
+
+_ℓ_ div ( **x** ) := _∥_ div( **x** ) _∥_ 1 _._
+
+
+We created a dataset of Kolmogorov flows, which satisfy a Navier-Stokes PDE, to demonstrate the
+divergence-free constraint. The Navier-Stokes PDEs are ubiquitous in fields including fluid dynamics,
+mathematics, and climate modeling and have the following form:
+
+
+
+_∂_ **u**
+
+
+
+
+[1]
+
+_Re_ _[∇]_ [2] **[u]** _[ −]_ [1]
+
+
+
+_∂_ **u** [1]
+
+_∂t_ [=] _[ −]_ **[u]** _[∇]_ **[u]** [ +]
+
+
+
+_ρ_ _[∇][p]_ [ +] **[ f]** _[∇·]_ **[ u]** [ = 0] _[,]_
+
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+where **u** = **u** ( _x, y, t_ ) is the 2D velocity field at spatial location ( _x, y_ ) and time _t_, _Re_ is the Reynolds
+number, _ρ_ is the density, _p_ is the pressure field, and **f** is the external forcing. Following Kochkov et al.
+(2021) and Rozet & Louppe (2024), we set _Re_ = 10 [3], _ρ_ = 1, and **f** corresponding to Kolmogorov
+forcing (Chandler & Kerswell, 2013; Boffetta & Ecke, 2012) with linear damping. We consider the
+spatial domain [0 _,_ 2 _π_ ] [2] with periodic boundary conditions and discretize it into a 64 _×_ 64 uniform grid.
+We used jax-cfd (Kochkov et al., 2021) to randomly sample divergence-free, spectrally filtered
+initial conditions and then solve the Navier-Stokes equations with the forward Euler integration
+method with ∆ _t_ = 0 _._ 01 time units. We saved a snapshot every 20 time units for a total of 8 snapshots
+in the time interval [3 _,_ 4 _._ 6] . We represent the solution as a two-channel 128 _×_ 256 image showing
+the snapshots in left-to-right order. In total, the dataset consists of 10000 training images and 1000
+validation images.
+
+
+**Periodic** Assuming the constraint that every image is a periodic tiling of _n_ tiles unit cells, we
+formulate the following constraint distance for a given image **x** :
+
+
+
+_n_ tiles
+�
+
+_j_ =1
+
+
+
+_ℓ_ periodic ( **x** ) :=
+
+
+
+_n_ tiles
+�
+
+
+_i_ =1
+
+
+
+1
+
+_n_ tiles
+
+
+
+_∥_ **t** _i_ ( **x** ) _−_ **t** _j_ ( **x** ) _∥_ 1 _,_
+
+
+
+which compares each pair of tiles, where **t** _i_ ( **x** ) denotes the _i_ -th tile in the image. For our experiments,
+we consider 32 _×_ 32 unit cells that are tiled in a 2 _×_ 2 pattern to create 64 _×_ 64 images. Using the
+unit-cell generation code of Ogren et al. (2024), we created a dataset of 30000 training images and
+300 validation images.
+
+
+**Count** For the count constraint, we rely on a CNN to estimate the count of a particular object.
+Letting _f_ CNN : R _[d]_ _→_ R be the trained counting CNN, we turn to the following constraint distance
+function for a target count ¯ _c_ :
+
+_ℓ_ count ( **x** ) := _|f_ CNN ( **x** ) _−_ _c_ ¯ _| ._
+
+We demonstrate this constraint with astronomical images that contain a certain number of galaxies.
+In particular, we simulated 128 _×_ 128 images of radio galaxies with background noise Connor et al.
+(2022), each of which has exactly eight ( _c_ ¯ = 8 ) galaxies with an SNR _≥_ 15 dB. The dataset consists
+of 10000 training images and 1000 validation images.
+
+
+To train the counting CNN, we created a mixed dataset with images of 6 _,_ 7 _,_ 8 _,_ 9 _,_ or 10 galaxies that
+includes 10000 training images and 1000 validation images for each of the five labels. The CNN
+architecture was adapted from a simple MNIST classifier (8bitmp3, 2023) with two convolutional
+layers followed by two dense layers with ReLU activations. The CNN was trained to minimize the
+mean squared error between the real-valued estimated count and the ground-truth count.
+
+
+24
+
+

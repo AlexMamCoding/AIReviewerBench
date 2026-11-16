@@ -1,0 +1,4399 @@
+Published as a conference paper at ICLR 2024
+
+# U NDERSTANDING D OMAIN G ENERALIZATION : A N OISE R OBUSTNESS P ERSPECTIVE
+
+
+**Rui Qiao and Bryan Kian Hsiang Low**
+Department of Computer Science, National University of Singapore
+rui.qiao@u.nus.edu,lowkh@comp.nus.edu.sg
+
+
+A BSTRACT
+
+
+Despite the rapid development of machine learning algorithms for domain generalization (DG), there is no clear empirical evidence that the existing DG algorithms
+outperform the classic empirical risk minimization (ERM) across standard benchmarks. To better understand this phenomenon, we investigate whether there are
+benefits of DG algorithms over ERM through the lens of label noise. Specifically,
+our finite-sample analysis reveals that label noise exacerbates the effect of spurious correlations for ERM, undermining generalization. Conversely, we illustrate
+that DG algorithms exhibit implicit label-noise robustness during finite-sample
+training even when spurious correlation is present. Such desirable property helps
+mitigate spurious correlations and improve generalization in synthetic experiments.
+However, additional comprehensive experiments on real-world benchmark datasets
+indicate that label-noise robustness does not necessarily translate to better performance compared to ERM. We conjecture that the failure mode of ERM arising from
+spurious correlations may be less pronounced in practice. Our code is available at
+[https://github.com/qiaoruiyt/NoiseRobustDG](https://github.com/qiaoruiyt/NoiseRobustDG)
+
+
+1 I NTRODUCTION
+
+
+A common assumption in machine learning is that the training and the test data are independent
+and identically distributed (i.i.d.) samples. In practice, the unseen test data are often sampled from
+distributions that are different from the one for training. For example, a camel may appear on the
+grassland during the test time instead of the desert which is their usual habitat (Rosenfeld et al.,
+2020). However, models such as overparameterized deep neural networks are prone to rely on
+spurious correlations that are only applicable to the train distribution and fail to generalize under the
+distribution shifts of test data (Hashimoto et al., 2018; Sagawa et al., 2019; Arjovsky et al., 2019). It
+is crucial to ensure the generalizability of ML models, especially in safety-critical applications such
+as autonomous driving and medical diagnosis (Ahmad et al., 2018; Yurtsever et al., 2020).
+
+
+Numerous studies have attempted to improve the generalization of deep learning models regarding
+distribution shifts from various angles (Zhang et al., 2017; 2022; Nam et al., 2020; Koh et al., 2021;
+Liu et al., 2021a; Yao et al., 2022; Gao et al., 2023). An important line of work addresses the issue
+based on having the training data partitioned according to their respective domains/environments. For
+example, cameras are placed around different environments (near water or land) to collect sample
+photos of birds. Such additional environment information sparks the rapid development of _domain_
+_generalization_ (DG) algorithms (Arjovsky et al., 2019; Sagawa et al., 2019; Krueger et al., 2021).
+The common goal of these approaches is to discover the _invariant_ representations that are optimal in
+loss functions for all environments to improve generalization by discouraging the learning of spurious
+correlations that only work for certain subsets of data. However, Gulrajani & Lopez-Paz (2020) and
+Ye et al. (2022) have shown that no DG algorithms clearly outperform the standard empirical risk
+
+minimization (ERM) (Vapnik, 1999). Subsequently, Kirichenko et al. (2022) and Rosenfeld et al.
+(2022) have argued that ERM may have learned good enough representations. These studies call for
+understanding whether, when, and why DG algorithms may indeed outperform ERM.
+
+
+In this work, we investigate under what conditions DG algorithms are superior to ERM. We demonstrate that the success of some DG algorithms can be ascribed to their _robustness to label noise_ under
+subpopulation shifts. Theoretically, we prove that when using overparameterized models trained with
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+finite samples under label noise, ERM is more prone to converging to suboptimal solutions that mainly
+exploit spurious correlations. The analysis is supported by experiments on synthetic datasets. In
+contrast, the implicit noise robustness of some DG algorithms provides an extra layer of performance
+guarantee. We trace the origin of the label-noise robustness by analyzing the optimization process of
+a few exemplary DG algorithms, including IRM (Arjovsky et al., 2019), V-REx (Krueger et al., 2021),
+and GroupDRO (Sagawa et al., 2020), while algorithms including ERM and Mixup (Zhang et al.,
+2017) without explicit modification to the objective function, do not offer such a benefit. Empirically,
+our findings suggest that the noise robustness of DG algorithms can be beneficial in certain synthetic
+circumstances, where label noise is non-negligible and spurious correlation is severe. However, in
+general cases with noisy real-world data and pretrained models, there is still no clear evidence that
+DG algorithms yield better performance at the moment.
+
+
+_Why should we care about label noise?_ It can sometimes be argued that label noise is unrealistic in
+
+practice, especially when the amount of injected label noise is all but small. However, learning a fully
+accurate decision boundary from the data may not always be possible (e.g., some critical information
+is missing from the input). Such kinds of inaccuracy can be alternatively regarded as manifestations
+of label noise. Furthermore, a common setup for analyzing the failure mode of ERM assumes that
+the classifier utilizing only the invariant features is only partially predictive (having <100% accuracy)
+of the labels (Arjovsky et al., 2019; Sagawa et al., 2020; Shi et al., 2021). These setups are subsumed
+by our setting where there initially exists a fully predictive invariant classifier for the noise-free data
+distribution, and some degree of label noise is added afterward. More broadly, we analyze the failure
+mode of ERM without assuming the spurious features are generated with less variance (hence less
+noisy) than the invariant features. By looking closer at domain generalization through the lens of
+noise robustness, we obtain unique understanding of when and why ERM and DG algorithms work.
+
+
+As our main contribution, we propose an inclusive theoretical and empirical framework that analyzes
+the domain generalization performance of algorithms under the effect of label noise:
+1. We theoretically demonstrate that when trained with ERM on finite samples, the tendency of
+learning spurious correlations rather than invariant features for overparameterized models is jointly
+determined by both the degrees of _spurious correlation_ and _label noise_ . (Section 4)
+2. We show that several DG algorithms possess the noise-robust property and enable the model to
+learn invariance rather than spurious correlations despite using data with noisy labels. (Section 5)
+3. We perform extensive experiments to compare DG algorithms across synthetic and real-life
+datasets injected with label noise but unfortunately find no clear evidence that noise robustness
+necessarily leads to better performance in general. To address this, we discuss the difficulties of
+satisfying the theoretical conditions and other potential mitigators in practice. (Section 6, 7)
+
+
+2 R ELATED W ORK
+
+
+**Understanding Domain Generalization.** It has been demonstrated that ERM can fail in various
+scenarios. When spurious correlation is present, ERM tends to rely on spurious features that do
+not generalize well to other domains because of: model overparameterization (Sagawa et al., 2020),
+geometric failure from the max-margin principle (Nagarajan et al., 2020; Chaudhuri et al., 2023),
+feature noise (Khani & Liang, 2020), gradient starvation (Pezeshki et al., 2021), etc. Those setups
+assume that the invariant features are either partially or fully predictive of the labels. By incorporating
+label noise, our analysis applies to a broader range of settings. We also explicitly quantify the effect
+of spurious correlation along with label noise and provide a more intuitive understanding.
+
+
+**Algorithms for Domain Generalization.** Myriads of algorithms and strategies have been proposed
+from different angles of the training pipeline, including 1) new training objectives by considering
+the domain/group information (Arjovsky et al., 2019; Sagawa et al., 2019; Krueger et al., 2021; Liu
+et al., 2021b; Zhang et al., 2021b; Ahuja et al., 2021; Zhou et al., 2022); 2) optimization by aligning
+the gradients (Koyama & Yamaguchi, 2020; Parascandolo et al., 2020; Shi et al., 2021; Rame et al.,
+2022); 3) efficient data augmentation (Zhang et al., 2017; Verma et al., 2019; Li et al., 2021; Yao
+et al., 2022; Gao et al., 2023); 4) strategically curated training scheme (Izmailov et al., 2018; Nam
+et al., 2020; Cha et al., 2021; Liu et al., 2021a; Zhang et al., 2022). However, multiple works have
+benchmarked that ERM and its simple variants can already achieve competitive performance across
+datasets (Gulrajani & Lopez-Paz, 2020; Idrissi et al., 2022; Khani & Liang, 2021; Ye et al., 2022;
+Chen et al., 2022; Yang et al., 2023; Liang et al., 2023). The quality of features learned by ERM
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+has also been assessed to be probably good enough (Kirichenko et al., 2022; Rosenfeld et al., 2022;
+Izmailov et al., 2022), challenging the practicality of various DG algorithms. Our work complements
+these studies with extensive experiments and discussions about the gap between theory and practice.
+
+
+**Algorithmic Fairness** aims to remove the predictive disparity from groups (Dwork et al., 2012; Hardt
+et al., 2016) and its objectives are related to DG (Creager et al., 2021). Wang et al. (2021) analyze the
+harm of group-dependent label noise to models trained with fairness algorithms, while we show that
+uniform label noise hurts ERM but can be resisted by some DG algorithms.
+
+
+3 D OMAIN G ENERALIZATION WITH L ABEL N OISE
+
+
+Let ( _X_ _, Y_ ) denote the space of input and label, respectively. Let _E_ represent the set of environments. Assuming that the environment information is known, denote a noise-free dataset by
+_D_ = _{_ ( _x_ [(1)] _, y_ [(1)] _, e_ [(1)] ) _, . . .,_ ( _x_ [(] _[N]_ [)] _, y_ [(] _[N]_ [)] _, e_ [(] _[N]_ [)] ) _}_, where each data point ( _x_ [(] _[i]_ [)] _, y_ [(] _[i]_ [)] _, e_ [(] _[i]_ [)] ) _∈X ×Y×E_
+is sampled i.i.d. from a data distribution _P_ . For clarity, we will slightly abuse the notation by omitting
+_e_ [(] _[i]_ [)] from the data point when we only need ( _x_ [(] _[i]_ [)] _, y_ [(] _[i]_ [)] ) . Each environment _e_ _∈E_ has its subset of
+data _D_ _e_ = _∪_ _i_ : _e_ ( _i_ ) = _e_ _{_ ( _x_ [(] _[i]_ [)] _, y_ [(] _[i]_ [)] ) _}_ with the corresponding distribution _P_ _e_ . Let _f_ _∈F_ be the classifier
+in the hypothesis space _F_ and _ℓ_ be the loss function. The risk for the environment _e_ is defined as:
+
+
+�
+_R_ _e_ ( _f_ ) = E ( _x,y_ ) _∼P_ _e_ [ _ℓ_ ( _f_ ( _x_ ) _, y_ )] _,_ _R_ _e_ ( _f_ ) = (1 _/|D_ _e_ _|_ ) [�] ( _x,y_ ) _∈D_ _e_ _[ℓ]_ [(] _[f]_ [(] _[x]_ [)] _[, y]_ [)] _[ .]_
+
+
+Given the training environments _E_ _tr_, the environment-balanced ERM estimator is:
+
+_R_ � [ERM] ( _f_ ) = [�] _e∈E_ _tr_ _[R]_ [�] _[e]_ [(] _[f]_ [)] _[ .]_
+
+The classic environment-agnostic ERM can be viewed as just having one environment in the training
+set. On the other hand, the objective of DG is to minimize the out-of-distribution (OOD) risk:
+
+_R_ [OOD] ( _f_ ) = max _e∈E_ _R_ _e_ ( _f_ ) _._ (1)
+
+
+There are two major types of distribution shifts encountered in DG: _domain shifts_ and _subpopulation_
+_shifts_ . For domain shifts, the test environments generally have unseen populations with different
+compositions and features compared to the training environments. For example, cameras placed at
+different locations capture images for different populations with different backgrounds. Usually, there
+is no association between environments except that it is common to assume the existence of some
+domain-invariant feature that generalizes equally well to all training and test domains.
+
+
+For subpopulation shifts, the training and the test environments share the same composition in terms
+of subpopulations, but the proportion of the subpopulations may vary. The subpopulations are also
+referred to as _groups_, denoted as _G_ . Note that the notion of _environment_ is different from _group_ .
+In general, group information, often associated with specific spurious features/attributes, is more
+challenging to obtain than environment information in practice. Let _g_ _∈G_ be an element of the
+groups and let _Q_ _g_ be its associated data distribution. For subpopulation shifts, we can rewrite the data
+distribution for each environment _e_ as _P_ _e_ = [�] _g_ _[π]_ _g_ _[e]_ _[Q]_ _[g]_ [, where] _[ π]_ _g_ _[e]_ _[∈]_ [[0] _[,]_ [ 1]] [ is the mixing coefficient]
+
+and satisfies [�] _[π]_ _[e]_ [= 1][.] [Thus, the OOD risk in Equation 1 can be rewritten as:]
+
+
+
+
+_[e]_
+
+_g_ _[Q]_ _[g]_ [, where] _[ π]_ _g_ _[e]_
+
+
+
+_g_ _[π]_ _g_ _[e]_
+
+
+
+_g_ _[e]_ [= 1][.] [Thus, the OOD risk in Equation 1 can be rewritten as:]
+
+
+
+_g_ _[π]_ _g_ _[e]_
+
+
+
+_R_ [OOD]
+
+subpop [(] _[f]_ [) = max] _[g][∈G]_ _[ R]_ _[g]_ [(] _[f]_ [)] _[ .]_
+
+
+
+Therefore, we may evaluate the robustness to subpopulation shifts using the worst-group (WG) error
+in the test set. In this work, our theoretical results focus on subpopulation shifts, but we provide
+extensive empirical results for both types of distribution shifts.
+
+
+Let the label-independent noise level be _η_, which is then applied to the noise-free dataset _D_ and
+generate the noisy dataset _D_ [�] = _{_ ( _x_ [(1)] _,_ ˜ _y_ [(1)] _, e_ [(1)] ) _, . . .,_ ( _x_ [(] _[N]_ [)] _,_ ˜ _y_ [(] _[N]_ [)] _, e_ [(] _[N]_ [)] ) _}_, where _y_ ˜ [(] _[i]_ [)] is the result
+of randomly perturbing _y_ [(] _[i]_ [)] to another class with probability _η_ . Let _P_ [�] be the corresponding noisy
+data distribution. Define the training risk of the classifier _f_ w.r.t. the noisy data distribution as:
+
+
+�
+_R_ _[η]_ ( _f_ ) = E ( _x,y_ ˜) _∼P_ � [[] _[ℓ]_ [(] _[f]_ [(] _[x]_ [)] _[,]_ [ ˜] _[y]_ [)]] _[,]_ _R_ _[η]_ ( _f_ ) = (1 _/N_ ) [�] ( _x,y_ ˜) _∈D_ [�] _[ℓ]_ [(] _[f]_ [(] _[x]_ [)] _[,]_ [ ˜] _[y]_ [)] _[ .]_
+
+
+4 U NDERSTANDING THE E FFECT OF L ABEL N OISE
+
+
+Our analysis primarily focuses on subpopulation shifts. One common issue for subpopulation shifts
+is the strong _spurious_ _correlations_ between certain input features and the labels in the training
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+set, meaning that such spurious features can accurately predict the labels for the _majority_ of the
+training data. This causes the trained classifier to rely heavily on the spurious features that do not
+generalize, especially to the _minority_ groups that have the inverse of such correlation. Consequently,
+it is challenging to ensure the OOD performance when the test set is dominated by minority groups.
+
+
+To obtain more intuitive theoretical results, we opt for the setup of binary linear classification with
+overparameterization _without_ environment information (Sagawa et al., 2020; Nagarajan et al., 2020).
+For a training set ( **X** _,_ **y** ) sampled from _P_, we have **X** _∈_ R _[n][×][d]_, _d_ _≫_ _n_ for overparameterization,
+and **y** _∈{_ 0 _,_ 1 _}_ _[n]_ . Consider that there exists a fine-grained and _disjoint_ partition of the input features
+for each instance **x** = [ **x** inv _,_ **x** spu _,_ **x** nui ], where **x** inv are invariant features that generalize across all
+environments _E_, **x** spu _∈_ R _[d]_ [spu] are spurious features that only have a high _spurious_ _correlation_ _γ_
+with label _y_ in the training environments _E_ _tr_, and **x** nui _∈_ R _[d]_ [nui] are nuisance features sampled from
+a high-dimensional isotropic Gaussian distribution **x** nui _∼N_ ( **0** _d_ nui _, σ_ nui [2] **[I]** _[d]_ nui [)] [ and irrelevant to the]
+
+task, but nonetheless provide linear separability for both the noise-free and the noisy training sets _D_
+and _D_ [˜] due to overparameterization of the model and underspecification of finite samples (D’Amour
+et al., 2022). We use _γ_ _∈_ (0 _._ 5 _,_ 1) exclusively for the correlation between spurious features and
+the label. The cardinalities of the features _d_ = _d_ inv + _d_ spu + _d_ nui and _d_ nui _≫_ _d_ inv + _d_ spu . This also
+resembles practical situations such as image classification where for the high-dimensional inputs,
+there are only a few invariant and spurious features that work for the classification task, but deep
+neural networks have high capacity and hence the ability to memorize using the nuisance features.
+Let the overparameterized linear classifier _f_ ( **x** ) = **w** _[⊤]_ **x**, where the weights **w** _∈_ R _[d]_ can also be
+decomposed into [ **w** inv _,_ **w** spu _,_ **w** nui ] w.r.t. [ **x** inv _,_ **x** spu _,_ **x** nui ]. We drop the bias term _b_ for simplicity.
+**Assumption 4.1** (Linear Separability for Invariant Features) **.** The noise-free data distribution _P_ is
+linearly separable using just the invariant features **x** inv .
+
+
+This assumption ensures that the invariant features are sufficiently expressive and have an accuracy
+that is at least as good as the spurious features for any environments or groups in a noise-free
+setting. When combined with label noise level _η_ _∈_ [0 _,_ 0 _._ 5], this also accommodates the scenario with
+imperfect invariant classifiers. Thus, the assumption is in fact more inclusive than it is restrictive.
+
+
+4.1 F AILURE -M ODE A NALYSIS FOR ERM DUE TO L ABEL N OISE
+
+
+
+We first provide an analysis of the failure mode for ERM given a finite and noisy dataset _without_ any
+environment information. Let **w** [(][inv][)] be the optimal classifier that only uses the invariant and nuisance
+features (i.e., the weights for spurious features **w** spu [(][inv][)] = **0**, but not necessarily for the invariant
+
+component **w** inv [(][inv][)] and nuisance component **w** nui [(][inv][)] [).] [Denote the] _[ ℓ]_ [2] [-norm for the invariant component]
+
+as _∥_ **w** inv [(][inv][)] _[∥]_ [.] [Similarly, let] **[ w]** [(][spu][)] [ and] _[ ∥]_ **[w]** spu [(][spu][)] _[∥]_ [be the optimal classifier that only uses the spurious and]
+
+nuisance features (i.e., **w** inv [(][spu][)] = **0** ) and its associated _ℓ_ 2 -norm. We assume that _∥_ **w** inv [(][inv][)] _[∥≥∥]_ **[w]** spu [(][spu][)] _[∥]_ [.]
+
+Since norms are usually the complexity measure of the models, this assumption conforms to the
+practical cases that invariant correlations are usually more complex and harder to learn compared
+to spurious correlations (recall the cow-camel example in Section 1). When ERM is the objective
+function, both types of classifiers **w** [(][inv][)] and **w** [(][spu][)] could reach the global optimum on the training
+set by learning the weights corresponding to the invariant/spurious features and memorizing all other
+noisy samples (because both classifiers achieve near 0 loss and gradient).
+
+
+It has been demonstrated that a classifier optimized over ERM with gradient descent (GD) has the
+implicit bias of converging to a solution with minimum _ℓ_ 2 -norm while minimizing the training
+objective (Zhang et al., 2021a), i.e., the _min-norm bias_ . More details about this on logistic regression
+can be found in Appendix C.2. To show that the model does not rely only on the invariant features,
+it suffices to find a classifier that achieves near 0 loss with less norm than **w** inv . We then analyze
+_which_ _type_ _of_ _classifier_ _has_ _a_ _smaller_ _norm_ and is thus preferred by GD under the noisy and
+overparameterized linear classification setting. Due to the simplicity bias of deep learning (Geirhos
+et al., 2020; Shah et al., 2020) and abundant empirical observations, we assume that during training,
+the classifier first reaches a small-norm solution that only uses spurious features **x** spu . Thereafter,
+to further minimize the noisy empirical risk _R_ [�] _[η]_ ( _f_ ), the classifier either (1) memorizes the noisy
+data, or (2) gradually picks up the invariant features to correctly classify the remaining noise-free
+non-spurious data (Arpit et al., 2017; Nagarajan et al., 2020) and potentially become **w** [(][inv][)] . If **w** [(][inv][)]
+has a larger norm, it is harder for the model to escape the spurious solution using option (2).
+
+
+4
+
+
+
+inv [(][inv][)] and nuisance component **w** nui [(][inv][)]
+
+
+
+inv [(][inv][)] _[∥]_ [.] [Similarly, let] **[ w]** [(][spu][)] [ and] _[ ∥]_ **[w]** spu [(][spu][)]
+
+
+
+inv [(][spu][)] = **0** ) and its associated _ℓ_ 2 -norm. We assume that _∥_ **w** inv [(][inv][)]
+
+
+
+inv [(][inv][)] _[∥≥∥]_ **[w]** spu [(][spu][)]
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+
+300
+
+
+250
+
+
+200
+
+
+150
+
+
+100
+
+
+50
+
+
+
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+
+
+
+
+
+
+
+(c) Decision boundaries
+
+
+
+
+
+0.00 0.05 0.10 0.15 0.20 0.25
+
+Noise Level
+
+
+(a) Noise vs. test err
+
+
+
+10 [3] 10 [4] 10 [5] 10 [6]
+
+
+Number of Training Data
+
+
+(b) Num of data vs. test err
+
+
+
+0
+
+
+0.00 0.02 0.04 0.06 0.08 0.10
+
+Noise Level
+
+
+(d) Noise vs. weight norm
+
+
+
+Figure 1: Simulation on synthetic data trained with overparameterized logistic regression. The
+dotted lines are the means and the shaded regions are for the standard error from 5 independent
+runs. Figure 1a shows that the minority-group (worst-group) error increases much more than the
+majority-group error when label noise is injected. Figure 1b indicates that gathering more data
+effectively reduces all test errors despite the presence of label noise. Figure 1c visualizes the learned
+decision boundaries for the same training set under different _η_, where markers “ _◦_ ” and “ _×_ ” are for
+the majority and the minority groups respectively. All data points are colored by the true labels. By
+adding more label noise, the classifier becomes more skewed towards using the spurious features.
+Figure 1d shows that as more noise is present, **w** [(][spu][)] indeed tends to have a smaller norm than **w** [(][inv][)],
+even though it is bigger when _η_ = 0.
+
+
+
+**Theorem 4.2.** _Under Assumption 4.1, if_ _∥_ **w** inv [(][inv][)]
+
+
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** spu [(][spu][)]
+
+
+
+**Theorem 4.2.** _Under Assumption 4.1, if_ _∥_ **w** inv _[∥]_ [2] _[ −∥]_ **[w]** spu [spu] _[∥]_ [2] _[≥]_ _[n]_ [(1] _[ −]_ _[γ]_ [)(1] _[ −]_ [2] _[η]_ [)] _[C]_ _[, then with]_
+
+_high probability, ∥_ **w** [(][inv][)] _∥≥∥_ **w** [(][spu][)] _∥_ _, where C_ _>_ 0 _is a constant for memorization cost._
+
+
+
+For readability, we use _C_ to represent the average memorization cost. The proof is available in
+Appendix C.1. The theorem describes the condition required for the squared _ℓ_ 2 -norm between
+the invariant component **w** inv [(][inv][)] of **w** [(][inv][)] and the spurious component **w** spu [(][spu][)] of **w** [(][spu][)], such that
+
+
+
+inv [(][inv][)] of **w** [(][inv][)] and the spurious component **w** spu [(][spu][)]
+
+
+
+
+[spu]
+
+the invariant component **w** inv of **w** [(][inv][)] and the spurious component **w** spu of **w** [(][spu][)], such that
+
+the _ℓ_ 2 -norm of the desirable invariant classifier **w** [(][inv][)] will be larger than the undesirable spurious
+classifier **w** [(][spu][)] . It implies that having a more severe spurious correlation _γ_ and higher noise level
+_η_ both make the condition in Theorem 4.2 easier to satisfy. By the min-norm bias of GD, **w** [(][spu][)]
+
+having a lower norm than **w** [(][inv][)] results in the overparameterized linear classifier to prefer exploiting
+the spurious correlation appearing in the training set and pay less attention to the invariant features,
+which hurts the generalization performance on minority groups in the test set. Besides, the theorem
+has intuitive interpretations of different factors. When the spurious correlation _γ_ _→_ 1, the spurious
+features become invariant for the training environments, and the gap condition in Theorem 4.2 is
+satisfied ( _∥_ **w** inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** spu [(][spu][)] _[∥]_ [2] _[≥]_ [0] [) so that this “newborn” invariant features with less norm would]
+
+
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** spu [(][spu][)]
+
+
+
+satisfied ( _∥_ **w** inv _[∥]_ [2] _[ −∥]_ **[w]** spu [spu] _[∥]_ [2] _[≥]_ [0] [) so that this “newborn” invariant features with less norm would]
+
+be favored. Furthermore, when the noise level _η_ _→_ 0 _._ 5, there will be no useful features under this
+binary setting, and there is no difference between spurious features and invariant features anymore.
+As the gap condition is also satisfied, the spurious dummy classifier with the least norm is preferred.
+Lastly, when _n_ grows, the gap condition is enlarged and becomes harder to satisfy. This means that
+having more data could gradually resolve the harm from both spurious correlation and label noise.
+
+
+To further illustrate the result, we study the effect of label noise on toy data trained with overparameterized logistic regression under the same setting. For each class in {0, 1}, the data that can be
+classified correctly by only **x** spu forms a majority group, and those that cannot belong to the minority
+group. We let there be a 1-dimensional latent variable that controls the generation for invariant and
+spurious features respectively. We set _d_ inv = _d_ spu = 5, _γ_ = 0 _._ 99, _n_ = 1000, _d_ nui = 3000 . The setup
+is modified from Sagawa et al. (2020) and more details are available in Appendix D.
+
+
+As shown in Figure 1a, despite ERM generalizing to minority groups in the test set almost perfectly
+when it is trained with high spurious correlation on noise-free data, gradually adding noise degrades
+the minority (worst-case) performance significantly. Moreover, label noise increases the classifier’s
+dependence on the spurious features, as the decision boundary becomes more tilted in Figure 1c. This
+complements the previous analyses that attribute the failure mode of ERM to the geometric skew
+(Nagarajan et al., 2020) of the max-margin classifier in the noise-free setup. Our study shows that
+adding label noise also intensifies the skew. Since the classification error for the minority group goes
+up gradually, one interpretation is that adding more noise gradually reduces the number of effective
+data points from the minority groups for invariance learning. Consequently, sampling more data
+
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+could help mitigate the effect of label noise and reduce test error on the minority groups, and we
+verify that by adding more data shown in Figure 1b. Thus, data collection and augmentation are still
+the keys to improving domain generalization. In addition, we train the classifiers **w** [(][inv][)] and **w** [(][spu][)]
+and plot the related _ℓ_ 2 -norms w.r.t. increasing noise level in Figure 1d. As the noise level goes up,
+**w** [(][spu][)] indeed tends to have a smaller norm than **w** [(][inv][)] . At the same time, the change in norm gap
+between **w** spu [(][spu][)] and **w** inv [(][inv][)] is relatively small. Moreover, the classifier **w** that uses all features also
+
+gets closer to the spurious classifier **w** [(][spu][)] . It also hints that _ℓ_ 2 -regularization may not help with
+ERM for better robustness to subpopulation shifts when the label noise is present.
+
+
+5 T HE I MPLICIT N OISE R OBUSTNESS OF DG A LGORITHMS
+
+
+We analyze a few exemplary baseline algorithms used for DG on their noise robustness. In particular,
+invariance learning (IL) algorithms such IRM and V-REx have better label-noise robustness by
+providing more efficient cross-domain regularization. We show the analysis for IRM and leave the
+rest in Appendix B. Let the classifier be _f_ = _w ◦_ Φ, where _w_ is linear and Φ is the features/logits
+extracted from the input _x_ . The practical surrogate for IRM objective on the training set is:
+
+
+�
+_R_ [IRMv1] = [�] _e∈E_ _tr_ _[R]_ [�] _[e]_ [(] _[w][ ◦]_ [Φ] _[e]_ [) +] _[ λ][∥∇]_ _[w][|][w]_ [=1] _[.]_ [0] [ �] _[R]_ _[e]_ [(] _[w][ ◦]_ [Φ] _[e]_ [)] _[∥]_ [2] _[,]_
+where _λ_ is the regularization hyperparameter. In particular, IRM aims to learn representations that are
+local optima for all environments in addition to minimizing the sum of all risks. Suppose that these
+representations are invariant. Intuitively, since the noisy data need to be memorized independently,
+each of such costly memorization is non-invariant across domains and induces extra penalties on the
+regularization terms for domain invariance. For binary classification trained with the logistic loss
+(equivalent to the cross-entropy loss), the gradient for IRMv1 can be written as:
+
+_∇_ _θ_ _R_ [�] [IRMv1] = (1 + 2 _λϕ_ [ _σ_ ( _ϕ_ ) + _ϕσ_ ( _ϕ_ )(1 _−_ _σ_ ( _ϕ_ )) _−_ _y_ ]) _∇_ _θ_ _R_ [�] _e_ = _α_ ( _ϕ_ ) _∇_ _θ_ _R_ [�] _e_ _,_
+
+where _ϕ_ is the predictive logit for an instance _x_, _σ_ is the sigmoid function, and _∇_ _θ_ _R_ [�] _e_ is the ERM
+gradient w.r.t. the model parameters. As we have rewritten the IRM gradient as ERM gradient
+multiplied by a coefficient _α_ ( _ϕ_ ), we can compare the two optimization trajectories directly. We
+plot the coefficient function _α_ w.r.t. logit _ϕ_ in Figure 2. Since _α_ is symmetric w.r.t. _y_ = 0 and
+_y_ = 1, we only need to analyze for _y_ = 1 . During training, _ϕ_ grows for _y_ = 1 with ERM gradient.
+However, when _ϕ_ is larger than a certain threshold (inversely proportional to the regularization
+strength _λ_ ), _α_ ( _ϕ_ ) becomes negative, which reverses the gradient direction and does the opposite
+of minimizing the ERM loss by decreasing _ϕ_ . This behavior with strong regularization generally
+prevents the model from predicting training instances with high probabilities and memorizing
+the noisy samples with overconfidence. When the regularization for IRM is sufficiently strong
+( _λ >_ 100 in practice), the loss for a single sample would oscillate back and forth instead of saturating.
+
+
+
+This is part of the reason that we focus on analyzing the gradients of the algorithms trained
+on finite samples instead of performing convergence analysis. The gradient for V-REx has a
+similar property and we leave the analysis in Appendix B.2. On the other hand, the objectives for
+ERM, Mixup, and GroupDRO do not explicitly
+penalize memorization. As long as the model
+capacity allows, memorizing noisy data always
+leads to lower training loss and is encouraged
+by gradient descent. Thus, they are likely to
+have poorer noise robustness and worse generalization. However, since GroupDRO prioritizes
+optimizing the worst group, it generally slows
+down noise memorization in the short horizon.
+We will verify these claims in Section 6.
+
+
+
+4
+
+
+2
+
+
+0
+
+
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+|||¸=|
+
+
+0.0 0.5 1.0 1.5 2.0
+Á
+
+
+(a) _y_ = 1 _, λ_ = 10
+
+
+
+40
+
+
+20
+
+
+0
+
+
+−20
+
+
+|Col1|¸=|=10|Col4|Col5|
+|---|---|---|---|---|
+||¸=<br>¸=<br>¸=|10<br>50<br>100|||
+||||||
+||||||
+||||||
+
+
+
+0 1 2
+Á
+
+
+(b) _y_ = 1, varying _λ_
+
+
+
+Figure 2: IRMv1 gradient coefficient function _α_
+w.r.t. regularization strength _λ_ . The shaded area
+represents _α_ ( _ϕ_ ) _<_ 0 . As _λ_ increases, the valley below 0 also deepens, providing stronger resistance.
+
+
+
+6 I S N OISE R OBUSTNESS N ECESSARY IN P RACTICE ?
+
+
+We empirically investigate how label noise affects OOD generalization across various simulated and
+real-life benchmarks. We adopt the Domainbed framework (Gulrajani & Lopez-Paz, 2020) with
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+
+
+
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+
+
+
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+
+0.05 0.10 0.15 0.20 0.25
+
+Noise Level
+
+
+
+0.05 0.10 0.15 0.20 0.25
+
+Noise Level
+
+
+
+0.00 0.05 0.10 0.15 0.20 0.25
+
+Noise Level
+
+
+
+0.05 0.10 0.15 0.20 0.25
+
+Noise Level
+
+
+
+(a) Regular training for 5k steps
+
+
+
+(b) Extended training for 20k steps
+
+
+
+Figure 3: Simulation on CMNIST dataset. As the noise level _η_ increases, both IRM and V-REx
+exhibit better generalization and noise robustness compared to approaches with ERM objectives.
+
+
+standard configurations and add varying levels of label noise _η_ to the training environments of the
+datasets. We assume the availability of a small validation set from the test distribution for model
+selection. For a fair and comprehensive comparison, Domainbed implements 3 trials of 20 sets of
+hyperparameters, which may not be sufficient to reproduce the best results for all algorithms. We
+evaluate the robustness to label noise of the DG algorithms based on the average OOD accuracy on
+the test set of the best-performing models (selected by the validation set) across 3 trials.
+
+
+6.1 D ATASETS
+
+
+_Subpopulation shifts (Synthetic)._ **CMNIST** (ColoredMNIST) (Arjovsky et al., 2019) is a synthetic
+binary classification dataset based on MNIST (LeCun, 1998) with class label _{_ 0 _,_ 1 _}_ . There are four
+groups: green 1s ( _g_ 1 ), red 1s ( _g_ 2 ), green 0s ( _g_ 3 ), and red 0s ( _g_ 4 ) . The color of digit has a high
+spurious correlation _γ_ with the label in the training set, where most of the instances are from _g_ 1 and
+_g_ 4, which can be viewed as the majority groups. There are two training environments _e_ 1 _, e_ 2 with
+different degrees of spurious correlations _γ_ 1 = 0 _._ 9 _, γ_ 2 = 0 _._ 8, meaning that using only color achieves
+85% training accuracy. However, the minority groups _g_ 2 _, g_ 3 dominates the test set with _γ_ test = 0 _._ 1.
+
+
+_Subpopulation shifts (Real-world)._ Waterbirds (Wah et al., 2011; Sagawa et al., 2019) is a binary
+bird-type classification dataset that has the label spuriously correlated with the image background.
+There are four groups: waterbirds on water ( _G_ 1 ), waterbirds on land ( _G_ 2 ), landbirds on water ( _G_ 3 ),
+and landbirds on land ( _G_ 4 ) . The majority groups are _G_ 1 and _G_ 4, and the minority groups are _G_ 2, _G_ 3 .
+Similarly, CelebA (Liu et al., 2015; Sagawa et al., 2019) is a binary hair color prediction dataset and
+blondness is much less correlated with the gender male than female, so blond male is the minority
+group and the rest are the majority. Based on these two datasets, we consider two types of simulated
+environments: (1) **Waterbirds** and **CelebA** : Directly treat the 4 groups as 4 environments, which
+is similar to the common setups, but we allow all algorithms including ERM to access the group
+information. However, this setup can be unfeasible when the group information is not available. (2)
+**Waterbirds+** and **CelebA+** : To simulate a more realistic setting, we create two derivative datasets
+based on Waterbirds and CelebA. There are two environments _e_ 1 _, e_ 2 . Each environment has half
+the data from each majority group. Then for each minority group, 1 _/_ 3 of the data is allocated to
+_e_ 1 and the rest 2 _/_ 3 is allocated to _e_ 2 . This resembles the CMNIST setup so that _e_ 2 has twice the
+amount of the minority data as _e_ 1 . This setting is less restrictive and the difference in the degree
+of spurious correlations represents a type of subpopulation shift. We also extend the result to the
+language modality using **CivilComments** (Borkan et al., 2019) in Appendix F.
+
+
+_Domain shifts (Real-world)._ Based on Domainbed (Gulrajani & Lopez-Paz, 2020), we use **PACS**,
+**VLCS**, **OfficeHome**, and **TerraIncognita** . Each dataset has multiple environments. Each environment has specific populations that have unique features that are different from the ones in other
+environments. This is distinct from subpopulation shifts where only the composition of the population
+changes across environments. We leave the full descriptions of all datasets in Appendix E.1.
+
+
+6.2 E XPERIMENTS ON S YNTHETIC CMNIST D ATA
+
+
+For CMNIST, we train simple Convolutional Neural Network (CNN) models for 5k steps. Only
+models at the last epoch are compared for validation performance (i.e., no early stopping).
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+As shown in Figure 3a, when the noise level _η_ is close to 0, ERM performs competitively even
+without using the environment label information compared to other DG algorithms. Since on average
+_γ_ = 0 _._ 85 in the training set, the degree of spurious correlation is not severe enough to make ERM
+fail in the noise-free case. However, when the noise level goes up, IL algorithms (IRM, V-REx)
+significantly outperform ERM-based algorithms (ERM, Mixup). The performance gap is enlarged
+when the noise level _η_ gets higher because the accuracy of ERM-based algorithms deteriorates much
+faster. On the other hand, GroupDRO is slightly behind IRM and V-REx but has a clear advantage
+over ERM. Moreover, we track the accuracy of the noisy data as a surrogate of noise memorization in
+Figure 3a, which shows that DG algorithms naturally are more robust to label noise memorization
+compared to vanilla ERM-based approaches. Furthermore, a strong negative correlation can be
+observed between noise memorization and the test error.
+
+
+To further examine noise memorization, we “overfit” CMNIST dataset with 25% label noise by
+extended training for 20k steps in Figure 3b. IL algorithms such as IRM, V-REx with strong invariance
+regularization do not memorize the noisy data severely, despite the complete memorization still being
+a valid local minimum (all environments have 0 and equal loss). On the other hand, ERM, Mixup,
+and GroupDRO suffer from noise memorization in the long horizon. The phenomenon of GroupDRO
+having contrasting results when trained with different steps aligns with the previous conclusion that
+GroupDRO works well with strong regularization such as early stopping (Sagawa et al., 2019).
+
+
+6.3 E XPERIMENTS ON R EAL -W ORLD D ATA
+
+
+We add 10% and 25% label noise to the benchmark datasets and compare the out-of-distribution
+performance for various algorithms. For all datasets, we use ResNet-50 (He et al., 2016) pretrained
+on ImageNet (Deng et al., 2009). For the real-world subpopulation-shift datasets, we report the
+worst-group (WG) accuracy of the model on the test set selected according to the validation WG
+performance. For the domain-shift datasets, we perform single-domain cross-test experiments by
+setting each domain as the test set and report the average accuracy of the model selected using 20%
+of the test data. Standard data augmentation is performed. More details are available in Appendix E.
+
+
+**Dataset** **Waterbirds+** **Waterbirds** **CelebA+** **CelebA**
+
+
+**Alg /** _η_ **0** **0.1** **0** **0.1** **0** **0.1** **0** **0.1**
+
+
+ERM 81 _._ 5 _±_ 0 _._ 4 64 _._ 6 _±_ 0 _._ 5 86 _._ 7 _±_ 1 _._ 0 61 _._ 4 _±_ 1 _._ 3 71 _._ 7 _±_ 2 _._ 9 65 _._ 4 _±_ 1 _._ 9 88 _._ 1 _±_ 1 _._ 2 **63.1** _±_ 1 _._ 1
+Mixup 79 _._ 8 _±_ 0 _._ 9 61 _._ 8 _±_ 2 _._ 0 **88.0** _±_ 0 _._ 4 56 _._ 9 _±_ 0 _._ 9 71 _._ 1 _±_ 1 _._ 2 64 _._ 6 _±_ 1 _._ 8 86 _._ 9 _±_ 0 _._ 5 61 _._ 7 _±_ 1 _._ 8
+GroupDRO **82.6** _±_ 0 _._ 4 65 _._ 6 _±_ 0 _._ 8 84 _._ 9 _±_ 0 _._ 7 **61.9** _±_ 0 _._ 7 71 _._ 9 _±_ 2 _._ 0 61 _._ 7 _±_ 1 _._ 7 87 _._ 6 _±_ 0 _._ 4 63 _._ 0 _±_ 1 _._ 4
+IRM 78 _._ 5 _±_ 0 _._ 8 63 _._ 3 _±_ 0 _._ 5 87 _._ 0 _±_ 1 _._ 4 58 _._ 8 _±_ 0 _._ 8 **75.4** _±_ 4 _._ 3 62 _._ 4 _±_ 2 _._ 5 88 _._ 0 _±_ 0 _._ 4 59 _._ 3 _±_ 1 _._ 7
+V-REx 78 _._ 3 _±_ 0 _._ 3 **66.6** _±_ 0 _._ 9 87 _._ 4 _±_ 0 _._ 6 59 _._ 2 _±_ 1 _._ 5 73 _._ 9 _±_ 0 _._ 7 **69.9** _±_ 2 _._ 0 **89.3** _±_ 0 _._ 7 60 _._ 2 _±_ 2 _._ 0
+
+
+Table 1: Worst-group accuracy (%) for subpopulation shifts.
+
+
+**Dataset** **PACS** **VLCS** **OfficeHome** **TerraIncognita**
+
+
+**Alg /** _η_ **0.1** **0.25** **0.1** **0.25** **0.1** **0.25** **0.1** **0.25**
+
+
+ERM 82 _._ 0 _±_ 0 _._ 5 74 _._ 5 _±_ 0 _._ 6 75 _._ 0 _±_ 0 _._ 3 **71.9** _±_ 0 _._ 6 62 _._ 2 _±_ 0 _._ 1 54 _._ 9 _±_ 0 _._ 3 52 _._ 1 _±_ 0 _._ 5 48 _._ 5 _±_ 0 _._ 3
+Mixup **83.6** _±_ 0 _._ 1 **75.2** _±_ 0 _._ 9 **75.5** _±_ 0 _._ 2 **71.9** _±_ 0 _._ 5 **63.9** _±_ 0 _._ 1 **57.5** _±_ 0 _._ 3 **53.2** _±_ 1 _._ 2 **51.3** _±_ 1 _._ 0
+GroupDRO 82 _._ 4 _±_ 0 _._ 3 74 _._ 7 _±_ 0 _._ 4 75 _._ 1 _±_ 0 _._ 1 71 _._ 2 _±_ 0 _._ 2 61 _._ 3 _±_ 0 _._ 4 54 _._ 1 _±_ 0 _._ 3 51 _._ 8 _±_ 0 _._ 7 50 _._ 6 _±_ 0 _._ 6
+IRM 80 _._ 4 _±_ 1 _._ 2 71 _._ 0 _±_ 1 _._ 9 74 _._ 6 _±_ 0 _._ 3 70 _._ 3 _±_ 0 _._ 3 61 _._ 2 _±_ 1 _._ 2 53 _._ 9 _±_ 1 _._ 8 48 _._ 3 _±_ 1 _._ 4 44 _._ 4 _±_ 2 _._ 1
+VREx 81 _._ 4 _±_ 0 _._ 2 73 _._ 5 _±_ 0 _._ 7 75 _._ 0 _±_ 0 _._ 1 71 _._ 8 _±_ 0 _._ 6 60 _._ 6 _±_ 0 _._ 5 53 _._ 0 _±_ 0 _._ 9 48 _._ 3 _±_ 0 _._ 3 48 _._ 9 _±_ 0 _._ 4
+
+
+Table 2: Cross-test accuracy (%) for domain shifts.
+
+
+For real-world subpopulation-shift datasets in Table 1, the ranking of different algorithms varies
+across different datasets and noise levels. Despite being prone to spurious correlation and label noise,
+ERM has decent performance given the environments. The superiority of IL algorithms on CMNIST
+does not translate into real-world datasets. For real-world domain-shift datasets, adding label noise
+degrades the performance of all tested algorithms on a similar scale. Surprisingly, Mixup outperforms
+all other algorithms consistently, followed closely by ERM. This indicates the effectiveness of data
+augmentation for OOD generalization under label noise. Despite being noise-robust, IRM and
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+VREx rarely catch up with ERM. Thus, there is no clear evidence that the noise robustness property
+necessarily leads to better performance in real-world subpopulation-shift and domain-shift datasets.
+In practice, the choice of DG algorithms depends heavily on the dataset and hyperparameter search.
+An effective model selection strategy could be more important than an algorithm.
+
+
+For Waterbirds and CelebA, our GroupDRO results are much lower than the reproducible baseline
+(Sagawa et al., 2019), showing that the current hyperparameter search space can be far from complete.
+However, by utilizing the group labels, our results for ERM, IRM, and V-REx are already significantly
+higher than the reported scores from prior works (Yao et al., 2022), setting _new baseline records_ .
+Given that ERM and DG algorithms perform similarly under the current setting, it may be possible
+that ERM can be improved further by better model selection and broader hyperparameter search.
+
+
+7 D ISCUSSION
+
+
+**Why does ERM objective perform competitively on real-world subpopulation-shift datasets?**
+(1) The real-world training is usually coupled with model pretraining and data augmentation. With
+higher-quality representations and more augmented data, the learning requires much fewer training
+steps, which prevents noise memorization. We observe that even with strong spurious correlation
+_γ_ _>_ 0 _._ 95, noise memorization is less severe for all algorithms including ERM on Waterbirds(+)
+dataset in Appendix H. (2) The failure condition based on spurious correlation and label noise may not
+be satisfied in practice. Without knowing the group labels, the Waterbirds+ and CelebA+ datasets both
+exhibit strong spurious correlations between some input features and the labels. However, it is unclear
+how much more difficult it is to learn the invariant features compared to the spurious ones, which
+relates to the norm difference between the spurious and invariant classifiers. For example, in CelebA,
+the label hair blondness is spuriously correlated with the feature gender, but the gender feature could
+be more difficult to learn than the hair blondness, unlike CMNIST where the spurious feature color is
+more straightforward for the model to discover. Thus, the issue of spurious correlation on real-world
+datasets may be less severe. (3) The invariance learning condition may not be satisfied. IL algorithms
+require training environments to have sufficient distributional differences for the subpopulations to
+distinguish invariant features. This condition might be true for CMNIST ( _γ_ 1 _−_ _γ_ 2 = 0 _._ 1 ), but not
+necessarily for Waterbirds+ and CelebA+ with a less-than-2% difference in _γ_ .
+
+
+**Does spurious correlation affect domain shifts?** In domain shifts, it is common to assume there
+are domain-specific features that have spurious correlations with the labels. However, these spurious
+correlations picked up from the training environments are unlikely to be present in new domains. If
+this correlation is not so strong, we expect some level of meaningful representations can be learned
+by ERM and yield reasonable performance for test distributions. Moreover, when there are multiple
+training domains available that come with non-trivial spurious correlations, all the domain-specific
+spurious correlations combined may result in even more complexity and become a worse burden for
+the classifier to learn compared to the invariant features. We hypothesize that adding data from more
+domains is likely to encourage invariant feature learning even for just ERM.
+
+
+8 C ONCLUSION AND F UTURE W ORK
+
+
+Label noise constitutes another failure mode for ERM by exacerbating the effect of spurious correlations. Invariant learning algorithms exhibit a clear advantage of noise robustness over ERM-based
+algorithms in certain synthetic circumstances. Unfortunately, such desirable property does not translate to better generalization in real-world situations. ERM objective with effective data augmentation
+still constructs a simple yet competitive baseline. We believe that more theoretical and empirical
+analyses are needed to understand when and why ERM and DG algorithms work and fail.
+
+
+In practice, it is uncertain whether the invariant and spurious features can be perfectly extracted.
+Subsequently, the invariant features may violate the linear separability. As such, our theoretical
+analysis may not be directly applicable in the real world. A more general understanding can be
+obtained by removing these assumptions. Furthermore, though the spurious correlations may be
+non-trivial to learn for some datasets, certain types of adversarial attacks may create similar conditions
+as in corrupted CMNIST, where invariance learning might provide stronger resilience. The implicit
+noise robustness of IL algorithms could also be beneficial to learning with noisy labels.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+9 A CKNOWLEDGEMENT
+
+
+We would like to thank the anonymous reviewers and AC for the constructive and helpful feedback.
+We thank Zheyuan Hu for the helpful discussions. This research/project is supported by the National
+Research Foundation, Singapore under its AI Singapore Programme (AISG Award No: AISG 2 PhD/2021-08-017[T]).
+
+
+10 R EPRODUCIBILITY S TATEMENT
+
+
+For our theoretical analysis, we have stated the assumptions in Section 4 and given the proofs in
+Appendix C. For our empirical results, we have documented the complete experimental setup in
+Appendix E. We have also submitted our code with the necessary instructions to reproduce our results.
+
+
+R EFERENCES
+
+
+Muhammad Aurangzeb Ahmad, Carly Eckert, and Ankur Teredesai. Interpretable machine learning
+
+in healthcare. In _Proceedings_ _of_ _the_ _2018_ _ACM_ _International_ _Conference_ _on_ _Bioinformatics,_
+_Computational Biology, and Health Informatics_, pp. 559–560, 2018.
+
+
+Kartik Ahuja, Ethan Caballero, Dinghuai Zhang, Jean-Christophe Gagnon-Audet, Yoshua Bengio,
+
+Ioannis Mitliagkas, and Irina Rish. Invariance principle meets information bottleneck for out-ofdistribution generalization. In _Advances in Neural Information Processing Systems_, pp. 3438–3450,
+2021.
+
+
+Martin Arjovsky, Léon Bottou, Ishaan Gulrajani, and David Lopez-Paz. Invariant risk minimization.
+
+_arXiv preprint arXiv:1907.02893_, 2019.
+
+
+Devansh Arpit, Stanisław Jastrz˛ebski, Nicolas Ballas, David Krueger, Emmanuel Bengio, Maxinder S.
+
+Kanwal, Tegan Maharaj, Asja Fischer, Aaron Courville, Yoshua Bengio, and Simon Lacoste-Julien.
+A closer look at memorization in deep networks. In _International Conference on Machine Learning_,
+pp. 233–242, 2017.
+
+
+Sara Beery, Grant Van Horn, and Pietro Perona. Recognition in terra incognita. In _Proceedings of the_
+
+_European Conference on Computer Vision_, pp. 456–473, 2018.
+
+
+Daniel Borkan, Lucas Dixon, Jeffrey Sorensen, Nithum Thain, and Lucy Vasserman. Nuanced metrics
+
+for measuring unintended bias with real data for text classification. In _Companion proceedings of_
+_the 2019 world wide web conference_, pp. 491–500, 2019.
+
+
+Junbum Cha, Sanghyuk Chun, Kyungjae Lee, Han-Cheol Cho, Seunghyun Park, Yunsung Lee, and
+
+Sungrae Park. Swad: Domain generalization by seeking flat minima. In _Advances_ _in_ _Neural_
+_Information Processing Systems_, pp. 22405–22418, 2021.
+
+
+Kamalika Chaudhuri, Kartik Ahuja, Martin Arjovsky, and David Lopez-Paz. Why does throwing
+
+away data improve worst-group error? In _International Conference on Machine Learning_, 2023.
+
+
+Yimeng Chen, Ruibin Xiong, Zhi-Ming Ma, and Yanyan Lan. When does group invariant learning
+
+survive spurious correlations? In _Advances in Neural Information Processing Systems_, pp. 7038–
+7051, 2022.
+
+
+Elliot Creager, Jörn-Henrik Jacobsen, and Richard Zemel. Environment inference for invariant
+
+learning. In _International Conference on Machine Learning_, pp. 2189–2200, 2021.
+
+
+Alexander D’Amour, Katherine Heller, Dan Moldovan, Ben Adlam, Babak Alipanahi, Alex Beutel,
+
+Christina Chen, Jonathan Deaton, Jacob Eisenstein, Matthew D Hoffman, et al. Underspecification
+presents challenges for credibility in modern machine learning. _The Journal of Machine Learning_
+_Research_, 23(1):10237–10297, 2022.
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale
+
+hierarchical image database. In _Proceedings of the IEEE/CVF Conference on Computer Vision_
+_and Pattern Recognition_, pp. 248–255, 2009.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Cynthia Dwork, Moritz Hardt, Toniann Pitassi, Omer Reingold, and Richard Zemel. Fairness through
+
+awareness. In _Proceedings of the 3rd Innovations in Theoretical Computer Science Conference_, pp.
+214–226, 2012.
+
+
+Chen Fang, Ye Xu, and Daniel N Rockmore. Unbiased metric learning: On the utilization of multiple
+
+datasets and web images for softening bias. In _Proceedings of the IEEE International Conference_
+_on Computer Vision_, pp. 1657–1664, 2013.
+
+
+Irena Gao, Shiori Sagawa, Pang Wei Koh, Tatsunori Hashimoto, and Percy Liang. Out-of-domain
+
+robustness via targeted augmentations. _arXiv preprint arXiv:2302.11861_, 2023.
+
+
+Robert Geirhos, Jörn-Henrik Jacobsen, Claudio Michaelis, Richard Zemel, Wieland Brendel, Matthias
+
+Bethge, and Felix A Wichmann. Shortcut learning in deep neural networks. In _Nature Machine_
+_Intelligence_, volume 2, pp. 665–673. Nature Publishing Group UK London, 2020.
+
+
+Ishaan Gulrajani and David Lopez-Paz. In search of lost domain generalization. _arXiv_ _preprint_
+
+_arXiv:2007.01434_, 2020.
+
+
+Moritz Hardt, Eric Price, and Nati Srebro. Equality of opportunity in supervised learning. In _Advances_
+
+_in Neural Information Processing Systems_, 2016.
+
+
+Tatsunori Hashimoto, Megha Srivastava, Hongseok Namkoong, and Percy Liang. Fairness without
+
+demographics in repeated loss minimization. In _International Conference on Machine Learning_,
+pp. 1929–1938, 2018.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image
+
+recognition. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_
+_Recognition_, pp. 770–778, 2016.
+
+
+Badr Youbi Idrissi, Martin Arjovsky, Mohammad Pezeshki, and David Lopez-Paz. Simple data
+
+balancing achieves competitive worst-group-accuracy. In _Conference on Causal Learning and_
+_Reasoning_, pp. 336–351, 2022.
+
+
+Pavel Izmailov, Dmitrii Podoprikhin, Timur Garipov, Dmitry Vetrov, and Andrew Gordon Wilson. Av
+eraging weights leads to wider optima and better generalization. _arXiv preprint arXiv:1803.05407_,
+2018.
+
+
+Pavel Izmailov, Polina Kirichenko, Nate Gruver, and Andrew G Wilson. On feature learning in the
+
+presence of spurious correlations. In _Advances in Neural Information Processing Systems_, pp.
+38516–38532, 2022.
+
+
+Ziwei Ji and Matus Telgarsky. Risk and parameter convergence of logistic regression. _arXiv preprint_
+
+_arXiv:1803.07300_, 2018.
+
+
+Fereshte Khani and Percy Liang. Feature noise induces loss discrepancy across groups. In _Interna-_
+
+_tional Conference on Machine Learning_, pp. 5209–5219, 2020.
+
+
+Fereshte Khani and Percy Liang. Removing spurious features can hurt accuracy and affect groups
+
+disproportionately. In _Proceedings of the 2021 ACM Conference on Fairness, Accountability, and_
+_Transparency_, pp. 196–205, 2021.
+
+
+Polina Kirichenko, Pavel Izmailov, and Andrew Gordon Wilson. Last layer re-training is sufficient
+
+for robustness to spurious correlations. _arXiv preprint arXiv:2204.02937_, 2022.
+
+
+Pang Wei Koh, Shiori Sagawa, Henrik Marklund, Sang Michael Xie, Marvin Zhang, Akshay Bal
+subramani, Weihua Hu, Michihiro Yasunaga, Richard Lanas Phillips, Irena Gao, et al. Wilds: A
+benchmark of in-the-wild distribution shifts. In _International Conference on Machine Learning_,
+pp. 5637–5664, 2021.
+
+
+Masanori Koyama and Shoichiro Yamaguchi. Out-of-distribution generalization with maximal
+
+invariant predictor. 2020.
+
+
+David Krueger, Ethan Caballero, Joern-Henrik Jacobsen, Amy Zhang, Jonathan Binas, Dinghuai
+
+Zhang, Remi Le Priol, and Aaron Courville. Out-of-distribution generalization via risk extrapolation (rex). In _International Conference on Machine Learning_, pp. 5815–5826, 2021.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Yann LeCun. The mnist database of handwritten digits. _http://yann. lecun. com/exdb/mnist/_, 1998.
+
+
+Da Li, Yongxin Yang, Yi-Zhe Song, and Timothy M Hospedales. Deeper, broader and artier domain
+
+generalization. In _Proceedings of the IEEE International Conference on Computer Vision_, pp.
+5542–5550, 2017.
+
+
+Pan Li, Da Li, Wei Li, Shaogang Gong, Yanwei Fu, and Timothy M Hospedales. A simple feature
+
+augmentation for domain generalization. In _Proceedings of the IEEE/CVF International Conference_
+_on Computer Vision_, pp. 8886–8895, 2021.
+
+
+Weixin Liang, Yining Mao, Yongchan Kwon, Xinyu Yang, and James Zou. Accuracy on the curve:
+
+On the nonlinear correlation of ml performance between data subpopulations. In _International_
+_Conference on Machine Learning_, pp. 20706–20724, 2023.
+
+
+Evan Z Liu, Behzad Haghgoo, Annie S Chen, Aditi Raghunathan, Pang Wei Koh, Shiori Sagawa,
+
+Percy Liang, and Chelsea Finn. Just train twice: Improving group robustness without training
+group information. In _International Conference on Machine Learning_, pp. 6781–6792, 2021a.
+
+
+Jiashuo Liu, Zheyuan Hu, Peng Cui, Bo Li, and Zheyan Shen. Heterogeneous risk minimization. In
+
+_International Conference on Machine Learning_, pp. 6804–6814, 2021b.
+
+
+Ziwei Liu, Ping Luo, Xiaogang Wang, and Xiaoou Tang. Deep learning face attributes in the wild. In
+
+_Proceedings of the IEEE International Conference on Computer Vision_, pp. 3730–3738, 2015.
+
+
+Vaishnavh Nagarajan, Anders Andreassen, and Behnam Neyshabur. Understanding the failure modes
+
+of out-of-distribution generalization. _arXiv preprint arXiv:2010.15775_, 2020.
+
+
+Junhyun Nam, Hyuntak Cha, Sungsoo Ahn, Jaeho Lee, and Jinwoo Shin. Learning from failure:
+
+De-biasing classifier from biased classifier. _Advances in Neural Information Processing Systems_,
+33:20673–20684, 2020.
+
+
+Andrew Y Ng. Feature selection, l1 vs. l2 regularization, and rotational invariance. In _International_
+
+_Conference on Machine Learning_, pp. 78, 2004.
+
+
+Giambattista Parascandolo, Alexander Neitz, Antonio Orvieto, Luigi Gresele, and Bernhard
+
+Schölkopf. Learning explanations that are hard to vary. _arXiv preprint arXiv:2009.00329_, 2020.
+
+
+Mohammad Pezeshki, Oumar Kaba, Yoshua Bengio, Aaron C Courville, Doina Precup, and Guil
+laume Lajoie. Gradient starvation: A learning proclivity in neural networks. In _Advances in Neural_
+_Information Processing Systems_, pp. 1256–1272, 2021.
+
+
+Alexandre Rame, Corentin Dancette, and Matthieu Cord. Fishr: Invariant gradient variances for out
+of-distribution generalization. In _International Conference on Machine Learning_, pp. 18347–18377,
+2022.
+
+
+Elan Rosenfeld, Pradeep Ravikumar, and Andrej Risteski. The risks of invariant risk minimization.
+
+_arXiv preprint arXiv:2010.05761_, 2020.
+
+
+Elan Rosenfeld, Pradeep Ravikumar, and Andrej Risteski. Domain-adjusted regression or: Erm
+
+may already learn features sufficient for out-of-distribution generalization. _arXiv_ _preprint_
+_arXiv:2202.06856_, 2022.
+
+
+Saharon Rosset, Ji Zhu, and Trevor Hastie. Margin maximizing loss functions. In _Advances in Neural_
+
+_Information Processing Systems_, 2003.
+
+
+Shiori Sagawa, Pang Wei Koh, Tatsunori B Hashimoto, and Percy Liang. Distributionally robust
+
+neural networks for group shifts: On the importance of regularization for worst-case generalization.
+_arXiv preprint arXiv:1911.08731_, 2019.
+
+
+Shiori Sagawa, Aditi Raghunathan, Pang Wei Koh, and Percy Liang. An investigation of why
+
+overparameterization exacerbates spurious correlations. _ArXiv_, abs/2005.04345, 2020.
+
+
+Harshay Shah, Kaustav Tamuly, Aditi Raghunathan, Prateek Jain, and Praneeth Netrapalli. The
+
+pitfalls of simplicity bias in neural networks. In _Advances_ _in_ _Neural_ _Information_ _Processing_
+_Systems_, pp. 9573–9585, 2020.
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+Yuge Shi, Jeffrey Seely, Philip HS Torr, N Siddharth, Awni Hannun, Nicolas Usunier, and Gabriel
+
+Synnaeve. Gradient matching for domain generalization. _arXiv preprint arXiv:2104.09937_, 2021.
+
+
+Daniel Soudry, Elad Hoffer, Mor Shpigel Nacson, Suriya Gunasekar, and Nathan Srebro. The implicit
+
+bias of gradient descent on separable data. _The Journal of Machine Learning Research_, 19(1):
+2822–2878, 2018.
+
+
+Baochen Sun and Kate Saenko. Deep coral: Correlation alignment for deep domain adaptation. In
+
+_ECCV Workshops_, 2016.
+
+
+Vladimir Vapnik. _The nature of statistical learning theory_ . Springer science & business media, 1999.
+
+
+Hemanth Venkateswara, Jose Eusebio, Shayok Chakraborty, and Sethuraman Panchanathan. Deep
+
+hashing network for unsupervised domain adaptation. In _Proceedings of the IEEE/CVF Conference_
+_on Computer Vision and Pattern Recognition_, pp. 5018–5027, 2017.
+
+
+Vikas Verma, Alex Lamb, Christopher Beckham, Amir Najafi, Ioannis Mitliagkas, David Lopez-Paz,
+
+and Yoshua Bengio. Manifold mixup: Better representations by interpolating hidden states. In
+_International Conference on Machine Learning_, pp. 6438–6447, 2019.
+
+
+C. Wah, S.Branson, P. Welinder, P. Perona, and S. Belongie. The caltech-ucsd birds-200-2011 dataset.
+
+_California Institute of Technology_, 2011.
+
+
+Jialu Wang, Yang Liu, and Caleb Levy. Fair classification with group-dependent label noise. In
+
+_Proceedings_ _of_ _the_ _2021_ _ACM_ _conference_ _on_ _fairness,_ _accountability,_ _and_ _transparency_, pp.
+526–536, 2021.
+
+
+Yuzhe Yang, Haoran Zhang, Dina Katabi, and Marzyeh Ghassemi. Change is hard: A closer look at
+
+subpopulation shift. In _International Conference on Machine Learning_, 2023.
+
+
+Huaxiu Yao, Yu Wang, Sai Li, Linjun Zhang, Weixin Liang, James Zou, and Chelsea Finn. Improving
+
+out-of-distribution robustness via selective augmentation. In _International Conference on Machine_
+_Learning_, pp. 25407–25437, 2022.
+
+
+Nanyang Ye, Kaican Li, Haoyue Bai, Runpeng Yu, Lanqing Hong, Fengwei Zhou, Zhenguo Li,
+
+and Jun Zhu. Ood-bench: Quantifying and understanding two dimensions of out-of-distribution
+generalization. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition_, pp. 7947–7958, 2022.
+
+
+Ekim Yurtsever, Jacob Lambert, Alexander Carballo, and Kazuya Takeda. A survey of autonomous
+
+driving: Common practices and emerging technologies. _IEEE access_, 8:58443–58469, 2020.
+
+
+Chiyuan Zhang, Samy Bengio, Moritz Hardt, Benjamin Recht, and Oriol Vinyals. Understanding deep
+
+learning (still) requires rethinking generalization. _Communications of the ACM_, 64(3):107–115,
+2021a.
+
+
+Hongyi Zhang, Moustapha Cisse, Yann N Dauphin, and David Lopez-Paz. mixup: Beyond empirical
+
+risk minimization. _arXiv preprint arXiv:1710.09412_, 2017.
+
+
+Michael Zhang, Nimit S Sohoni, Hongyang R Zhang, Chelsea Finn, and Christopher Ré. Correct-n
+contrast: A contrastive approach for improving robustness to spurious correlations. _arXiv preprint_
+_arXiv:2203.01517_, 2022.
+
+
+Xingxuan Zhang, Peng Cui, Renzhe Xu, Linjun Zhou, Yue He, and Zheyan Shen. Deep stable
+
+learning for out-of-distribution generalization. In _Proceedings of the IEEE/CVF Conference on_
+_Computer Vision and Pattern Recognition_, pp. 5372–5382, 2021b.
+
+
+Bolei Zhou, Agata Lapedriza, Aditya Khosla, Aude Oliva, and Antonio Torralba. Places: A 10
+
+million image database for scene recognition. _IEEE Transactions on Pattern Analysis and Machine_
+_Intelligence_, 40(6):1452–1464, 2017.
+
+
+Xiao Zhou, Yong Lin, Renjie Pi, Weizhong Zhang, Renzhe Xu, Peng Cui, and Tong Zhang. Model
+
+agnostic sample reweighting for out-of-distribution learning. In _International_ _Conference_ _on_
+_Machine Learning_, pp. 27203–27221, 2022.
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+A DG A LGORITHMS
+
+
+In this work, we will analyze some representative algorithms including Invariance Learning (IL)
+(Arjovsky et al., 2019; Krueger et al., 2021) and Distributionally Robust Optimization (DRO) (Sagawa
+et al., 2019). Let _f_ = _w ◦_ Φ, where _w_ is linear and Φ is the features extracted from the input _x_ . Let
+_E_ _tr_ be the training environments. For IL, two popular risk objectives are:
+
+
+
+�
+_R_ [IRM] = [�] _e∈E_ _tr_ _[R]_ [�] _[e]_ [(] _[w][ ◦]_ [Φ)] s.t. _w_ _∈_ arg min _w_ ¯ _[R]_ [�] _[e]_ [( ¯] _[w][ ◦]_ [Φ)] _[,]_ _[∀][e][ ∈E]_ _tr_
+
+
+�
+_R_ [V-REx] = [�] _e∈E_ _[R]_ [�] _[e]_ [(] _[f]_ [) +] _[ λ]_ [V] _[e][∈E]_ _tr_ [[] _[R]_ [ �] _[e]_ [(] _[f]_ [)]]
+
+
+
+�
+_R_ [IRM] = [�]
+
+
+
+_e∈E_ _tr_ _[R]_ [�] _[e]_ [(] _[f]_ [) +] _[ λ]_ [V] _[e][∈E]_ _tr_ [[] _[R]_ [ �] _[e]_ [(] _[f]_ [)]]
+
+
+
+where V[ _R_ [�] _e_ ( _f_ )] is the variance of risk across environments and _λ_ is the hyperparameter. For DRO,
+one of the risk objectives is the worst-case loss over all training environments:
+
+
+� �
+_R_ [Group-DRO] = max _e∈E_ _tr_ _R_ _e_ ( _f_ ) _._ (2)
+
+
+B N OISE R OBUSTNESS A NALYSIS
+
+
+B.1 G RADIENT A NALYSIS FOR IRM A LGORITHM
+
+
+We show this by analyzing the gradient of IRM for finite samples instead of doing convergence
+analysis. Recall that the IRM objective function is:
+
+
+
+_R_ [IRM] =
+
+
+
+�
+
+_e∈E_ _tr_
+
+
+
+_R_ _e_ ( _w ◦_ Φ) _s.t. w_ _∈_ arg min _w_ ¯ _[R]_ _[e]_ [( ¯] _[w][ ◦]_ [Φ)] _[,]_ _[∀][e][ ∈E]_ _[tr]_
+
+
+
+The goal of IRM is to obtain classifiers that are simultaneously optimal across all training environments, but this induces a bilevel optimization problem that is hard to optimize. As zero gradient is
+necessary for reaching the local minimum, IRM has the practical surrogate that minimizes the norm
+of the gradient to encourage reaching the local minimum for all training environments. Since our goal
+is to understand how the DG algorithms work in practice, we only analyze the practical surrogate
+of IRM, which is the de facto implementation across standard benchmarks. The practical surrogate
+called IRMv1 has the form:
+
+
+
+_R_ [IRM] =
+
+
+For each environment _e_ :
+
+
+
+�
+
+_e∈E_ _tr_
+
+
+
+_R_ _e_ ( _w ◦_ Φ _e_ ) + _λ∥∇_ _w|w_ =1 _._ 0 _R_ _e_ ( _w_ Φ _e_ ) _∥_ [2] (3)
+
+
+
+_R_ _e_ ( _w ◦_ Φ _e_ ) = [1]
+
+_n_
+
+
+
+_n_
+�
+
+
+_i_
+
+
+
+_R_ _i_ ( _w ◦_ Φ _i_ ) (4)
+
+
+
+The gradient w.r.t. _w_ = 1 _._ 0 for an environment _e_ is a scalar that can be rewritten as:
+
+_∇_ _w|w_ =1 _._ 0 _R_ _e_ ( _w_ Φ) = ( _[∂][R]_ _[e]_
+
+_∂_ Φ [)Φ]
+
+
+
+= [1]
+
+
+_n_
+
+
+
+_n_
+�
+
+
+_i_
+
+
+
+_∂R_ _i_
+
+
+_∂_ Φ _i_
+
+
+
+Φ _i_
+
+
+
+For simplicity, we focus on IRMv1 and consider the binary classification case with logistic regression.
+The input _x_ _∈_ R _[d]_ and the label _y_ _∈{_ 0 _,_ 1 _}_ . We analyze with logistic regression due to its simple
+form and most of the analysis can be done with scalars. Moreover, it is widely known that logistic
+regression is equivalent to training with cross-entropy loss, so there is no loss of generality. Logistic
+regression has the form:
+
+_p_ ( _y_ = 1 _|x_ ) = _σ_ ( _θ_ _[⊤]_ _x_ ) _,_
+where _θ_ are the weights of the linear classifier, and _σ_ is the sigmoid function:
+
+
+1
+_σ_ ( _x_ ) = 1 + _e_ _[−][x]_ _[.]_
+
+
+Let _ϕ_ = _θ_ _[⊤]_ _x_ _∈_ R, which corresponds to Φ in our previous formulations. The IRM-ready logistic
+regression is simply:
+
+_p_ ( _y_ = 1 _|x_ ) = _σ_ ( _wϕ_ ) _,_
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+40
+
+
+20
+
+
+0
+
+
+−20
+
+
+
+
+
+4
+
+
+2
+
+
+0
+
+
+
+4
+
+
+2
+
+
+0
+
+
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+|||¸=|
+
+
+0.0 0.5 1.0 1.5 2.0
+Á
+
+
+(a) _y_ = 1 _, λ_ = 10
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||||
+|¸=10|||
+
+
+−2.0 −1.5 −1.0 −0.5 0.0
+Á
+
+
+(b) _y_ = 0 _, λ_ = 10
+
+
+
+40
+
+
+20
+
+
+0
+
+
+−20
+
+
+|Col1|¸=|=10|Col4|Col5|
+|---|---|---|---|---|
+||¸=<br>¸=<br>¸=|10<br>50<br>100|||
+||||||
+||||||
+||||||
+
+
+|Col1|Col2|Col3|¸=10|Col5|
+|---|---|---|---|---|
+||||¸=10<br>¸=50<br>¸=100||
+||||||
+||||||
+||||||
+||||||
+||||||
+
+
+
+0 1 2
+Á
+
+
+(c) _y_ = 1, varying _λ_
+
+
+
+−2 −1 0
+Á
+
+
+(d) _y_ = 0, varying _λ_
+
+
+
+Figure 4: IRM gradient coefficient w.r.t. regularization strength _λ_
+
+
+where _w_ = 1 and we will drop it in the following analysis unless it is needed in the term. The
+IRM-ready logistic loss for an environment:
+
+
+_L_ ( _θ_ ) = _−y_ log _σ_ ( _wϕ_ ) _−_ (1 _−_ _y_ ) log(1 _−_ _σ_ ( _wϕ_ )) _._
+
+
+The partial gradient w.r.t. linear weights _θ_ :
+
+
+
+_∂L_ ( _θ_ )
+
+= ( _σ_ ( _ϕ_ ) _−_ _y_ ) _x._
+_∂θ_
+
+
+
+The partial gradient for _w_ used by IRMv1:
+
+
+_∇_ _w|w_ =1 _L_ ( _θ_ ) = ( _σ_ ( _ϕ_ ) _−_ _y_ ) _ϕ._
+
+
+Let _L_ _e_ be the logistic loss for environment _e_ . The IRMv1 objective is:
+
+
+
+_L_ [IRM] =
+
+
+
+�
+
+
+
+_L_ _e_ ( _θ_ ) + _λ∥∇_ _w|w_ =1 _L_ _e_ ( _θ_ ) _∥_ [2] _._
+
+
+
+_e_
+
+
+For simplicity, we just analyze the behavior of IRMv1 for a single environment, so we abuse the
+notation and the subscript _e_ can be dropped temporarily. The gradient for IRMv1 in a _single_
+environment for one sample ( _x, y_ ) is:
+
+
+
+_∂L_ [IRM]
+
+
+
+
+_[e]_ [(] _[θ]_ [)] + _[∂λ][∥][∇]_ _[w][|][w]_ [=1] _[L]_ _[e]_ [(] _[θ]_ [)] _[∥]_ [2]
+
+_∂θ_ _∂θ_
+
+
+
+
+[IRM] _e_ = _[∂L]_ _[e]_ [(] _[θ]_ [)]
+
+_∂θ_ _∂θ_
+
+
+
+_∂θ_ _∂θ_
+
+= ( _σ_ ( _ϕ_ ) _−_ _y_ ) _x_ + 2 _λ_ ( _σ_ ( _ϕ_ ) _−_ _y_ ) _ϕ_ [ _σ_ ( _ϕ_ ) + _ϕσ_ ( _ϕ_ )(1 _−_ _σ_ ( _ϕ_ )) _−_ _y_ ] _x_
+= ( _σ_ ( _ϕ_ ) _−_ _y_ ) _x_ (1 + 2 _λϕ_ [ _σ_ ( _ϕ_ ) + _ϕσ_ ( _ϕ_ )(1 _−_ _σ_ ( _ϕ_ )) _−_ _y_ ])
+
+
+
+= (1 + 2 _λϕ_ [ _σ_ ( _ϕ_ ) + _ϕσ_ ( _ϕ_ )(1 _−_ _σ_ ( _ϕ_ )) _−_ _y_ ]) _[∂L]_ _[e]_ [(] _[θ]_ [)]
+
+_∂θ_
+
+
+
+= _α_ ( _ϕ_ ) _[∂L]_ _[e]_ [(] _[θ]_ [)]
+
+_∂θ_
+
+
+
+We have re-expressed the gradient of IRM in terms of the gradient of the original logistic function
+multiplied by a new coefficient function _α_ . This new coefficient _α_ ( _ϕ_ ) for the gradient has an interesting property that restricts the predictive probability to non-extreme values when the regularization
+strength _λ_ is sufficiently large. We plot the coefficient function _α_ w.r.t. _ϕ_ in Figure 4. The function
+is symmetric with respect to label _y_ . Without loss of generality, we only look at the case for _y_ = 1 .
+Recall that for logistic regression, we predict positive if _ϕ >_ 0 . To minimize the logistic loss for an
+instance ( _x_ _i_ _, y_ _i_ ) where _y_ _i_ = 0, _ϕ_ would keep growing because it increases _p_ ( _y_ _i_ _|x_ _i_ ) . The coefficient
+_α_ needs to stay positive for gradient descent. However, as _ϕ_ increases, _α_ becomes negative before
+_ϕ_ is large enough, which blocks the logistic loss to continue decreasing and severe memorization.
+Moreover, a larger _λ_ leads to a stronger resistance during the optimization process as shown in
+Figure 4. The same rationale applies to the _y_ = 0 case due to the symmetry. In practice, _λ_ (usually
+_>_ 100 ) tends to be very large in order to work well on datasets like CMNIST. Thus, for IRM, data
+points may be oscillating between gradient descent and gradient ascent (w.r.t. the ERM case), and we
+do observe that IRM loss typically does not converge on the best-performing models. We hypothesize
+that only classification patterns that work for most of the data could cross the hill and get preserved.
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+
+B.2 G RADIENT A NALYSIS FOR V-RE X A LGORITHM
+
+
+Recall that the V-REx loss function is:
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+1
+_R_ [V-REx] =
+_|E_ _tr_ _|_
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+� _R_ _e_ ( _f_ ) + _λ_ V _e∈E_ _tr_ [ _R_ _e_ ( _f_ )]
+
+_e∈E_ _tr_
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+�
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+= _[λ]_
+
+
+_m_
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+( _R_ _e_ ( _f_ ) _−_ _R_ [¯] ) [2] + [1]
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+�
+
+
+_e_ =1
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_R_ _e_ ( _f_ ) _,_
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_e_ =1
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+where _R_ [¯] = (1 _/m_ ) [�] _e∈E_ _tr_ _[R]_ _[e]_ [is] [the] [average] [loss] [of] [all] [training] [environments.] [For] [a] [specific]
+
+environment _i ∈E_ _tr_, we can rewrite the loss as:
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_R_ [V-REx] = _[λ]_
+
+_m_
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+�
+
+
+_e_ =1
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+( _R_ _e_ ( _f_ ) _−_ _R_ [¯] ) [2] + [1]
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+�
+
+
+_e_ =1
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_R_ _e_ ( _f_ )
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+= _[λ]_
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+
+_[λ]_ _[λ]_
+
+_m_ [(] _[R]_ _[i]_ [(] _[f]_ [)] _[ −]_ _[R]_ [¯][)] [2] [ +] _m_
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_m_
+�
+
+_e_ =1 _,e̸_ = _i_ _̸_
+
+
+_̸_
+
+
+
+( _R_ _e_ ( _f_ ) _−_ _R_ [¯] ) [2] + [1]
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+
+[1] [1]
+
+_m_ _[R]_ _[i]_ [(] _[f]_ [) +] _m_
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+�
+
+_̸_ _e_ =1 _,e̸_ = _i_
+
+
+_̸_
+
+
+
+_R_ _e_ ( _f_ ) _._
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+The gradient incurred from _R_ _i_ can be derived as follows:
+
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+_∂R_ [V-REx]
+
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+[V-REx] _i_ = _[∂][R]_ [V-REx]
+
+_∂θ_ _∂R_
+
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+_∂R_ _i_
+
+
+_∂θ_
+
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+_∂R_ _i_
+
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+= [ [2] _[λ]_
+
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+[1] [2] _[λ]_
+
+_m_ [) +] _m_
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+_[λ]_
+
+_m_ [(] _[R]_ _[i]_ [(] _[f]_ [)] _[ −]_ _[R]_ [¯][)(1] _[ −]_ [1]
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+_m_
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+_∂θ_
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+[1]
+
+_m_ []] _[∂]_ _∂θ_ _[R]_ _[i]_
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+_m_
+�
+
+_e_ =1 _,e̸_ = _i_
+
+
+
+_̸_ _̸_
+
+
+( _R_ _e_ ( _f_ ) _−_ _R_ [¯] )( _−_ [1]
+
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+[1] [1]
+
+_m_ [) +]
+
+_̸_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+[1] [1]
+
+_m_ [) +]
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+= [ [2] _[λ]_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_[λ]_ [2] _[λ]_
+
+_m_ [(] _[R]_ _[i]_ [(] _[f]_ [)] _[ −]_ _[R]_ [¯][) +] _m_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_m_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_∂θ_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+[1]
+
+_m_ []] _[∂]_ _∂θ_ _[R]_ _[i]_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_m_
+�
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+( _R_ _e_ ( _f_ ) _−_ _R_ [¯] )( _−_ [1]
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_e_ =1
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+= [ [2] _[λ]_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+[1]
+
+_m_ []] _[∂]_ _∂θ_ _[R]_ _[i]_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_[λ]_ [1]
+
+_m_ [(] _[R]_ _[i]_ [(] _[f]_ [)] _[ −]_ _[R]_ [¯][) +] _m_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_∂θ_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+[1]
+
+_m_ [[2] _[λ]_ [(] _[R]_ _[i]_ [(] _[f]_ [)] _[ −]_ _[R]_ [¯][) + 1]] _[∂]_ _∂θ_ _[R]_ _[i]_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+= [1]
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_∂θ_ _[.]_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+The overall gradient for the network parameters _θ_ can be expressed as:
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_∂R_ [V-REx]
+
+
+=
+_∂θ_
+
+
+=
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+�
+
+_e∈E_ _tr_
+
+
+�
+
+_e∈E_ _tr_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+_∂R_ [V-REx] _e_
+
+
+_∂θ_
+
+
+1
+_m_ [[2] _[λ]_ [(] _[R]_ _[e]_ [(] _[f]_ [)] _[ −]_ _[R]_ [¯][) + 1]] _[∂]_ _∂θ_ _[R]_ _[e]_ _[.]_
+
+
+
+_̸_ _̸_
+
+
+_̸_
+
+
+In practice, the strength of regularization for invariance learning tends to be very large ( _λ_ _>_ 100 )
+for the better-performing models. For environments with below-average risk where _R_ _e_ _<_ _R_ [¯], The
+coefficient will become negative, and gradient _ascent_ instead of descent is performed for this batch of
+data points. We can view such gradient ascent as an “unlearning” process. We hypothesize that since
+memorization is a gradual process and only decreases the risk for its own environment, making it
+below average, its effect can be purged later on by gradient ascent just as other spurious features. As
+a result, only the invariant features that are useful to all environments are preserved.
+
+
+C P ROOFS
+
+
+C.1 P ROOF OF T HEOREM 4.2
+
+
+We first look at the memorization cost for overfitting the noisy data points.
+
+**Lemma C.1.** _For an overparameterized linear classification problem with label noise, with high_
+_probability, the squared norm of the classifier_ _∥_ **w** _∥_ [2] _will be increased by_ _β_ [2] _d_ nui _σ_ nui [2] _[on average for]_
+
+_memorizing a single sample (mislabeled or non-spuriously correlated) in the training set,_ _where_
+_β_ _≥_ 0 _is a constant._
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+_Proof._ First, by the definition of _ℓ_ 2 -norm:
+
+_∥_ **w** _∥_ [2] = _∥_ **w** inv _∥_ [2] + _∥_ **w** spu _∥_ [2] + _∥_ **w** nui _∥_ [2] _._ (5)
+Since **w** inv and **w** spu can both result in relatively low classification error, memorization will mostly
+incur a larger norm on the term _∥_ **w** nui _∥_ [2] .
+
+
+_̸_
+
+
+
+Recall that **x** nui _∼N_ (0 _, σ_ [2]
+
+_̸_
+
+
+
+Recall that **x** nui _∼N_ (0 _, σ_ nui [2] [)] [and] _[d]_ [nui] _[≫]_ _[n]_ [.] [Vectors] [sampled] [from] [high-dimensional] [Gaussian]
+
+spheres are orthogonal to each other with high probability: _∀i̸_ = _j_, **x** [(] nui _[i]_ [)] _[⊥]_ **[x]** [(] nui _[j]_ [)] [.] [To] [memorize]
+
+a set of data points _S_ using only the nuisance features, it is then sufficient to construct **w** nui [(] _[S]_ [)] [=]
+
+� _i_ _S_ _[βy]_ [(] _[i]_ [)] **[x]** nui [(] _[i]_ [)] [, where] _[ β]_ _[→]_ [0][ and more importantly:]
+
+
+
+_̸_ [(] nui _[i]_ [)] _[⊥]_ **[x]** [(] nui _[j]_ [)]
+
+
+
+_̸_
+
+
+_i∈S_ _[βy]_ [(] _[i]_ [)] **[x]** nui [(] _[i]_ [)]
+
+
+
+_̸_
+
+
+nui [, where] _[ β]_ _[→]_ [0][ and more importantly:]
+
+
+
+_̸_
+
+
+_∥_ **w** nui [(] _[S]_ [)]
+
+
+
+_̸_
+
+
+2 [2] _[≈]_ _[β]_ [2] [ �]
+
+
+
+_̸_
+
+
+nui _[∥]_ 2 [2]
+
+
+
+_̸_
+
+
+_∥_ **x** [(] nui _[i]_ [)]
+
+
+
+_̸_
+
+
+nui _[∥]_ 2 [2]
+
+
+
+_̸_
+
+
+2 _[.]_ (6)
+
+
+
+_̸_
+
+
+_i∈S_
+
+
+By Bernstein’s inequality for the norm of subgaussian random variables:
+
+
+
+_̸_
+
+
+[]] _≥_ _t_ _≤_ 2 exp ( _−_ _[cd]_ [nui] [ min][(] _[t]_ [2] _[,][ t]_ [)]
+
+��� � _K_ [4]
+
+
+
+_̸_
+
+
+_[,]_ )
+
+_K_ [4]
+
+
+
+_̸_
+
+
+_P_
+
+
+
+_̸_
+
+
+( _i_ )
+_∥_ **x** nui _[∥]_ [2] _[ −]_ [E][[] _[∥]_ **[x]** [(] nui _[i]_ [)]
+����
+
+
+
+_̸_
+
+
+nui _[∥]_ [2] []]
+
+
+
+_̸_
+
+
+_≥_ _t_ _≤_ 2 exp ( _−_ _[cd]_ [nui] [ min][(] _[t]_ [2] _[,][ t]_ [)] ) _,_
+��� � _K_ [4]
+
+
+
+_̸_
+
+
+_≥_ _t_ _≤_ 2 exp ( _−_ _[cd]_ [nui] [ min][(] _[t]_ [2] _[,][ t]_ [)]
+��� � _K_ [4]
+
+
+
+_̸_
+
+
+_P_
+
+
+
+_̸_
+
+
+( _i_ )
+���� _∥_ **x** nui _[∥]_ [2] _[ −]_ _[d]_ [nui] _[σ]_ nui [2]
+
+
+
+_̸_
+
+
+( _i_ )
+���� _∥_ **x** nui _[∥]_ [2] _[ −]_ _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+where _K_ = max _j_ _∥_ **x** [(] nui _[i]_ [)]
+
+
+
+_̸_
+
+
+[(] nui _[i]_ [)] _[∥]_ _[ψ]_ 2 [and] _[c]_ [is] [an] [absolute] [constant.] [Thus,] [with] [high] [probability,] _[∥]_ **[w]** nui [(] _[S]_ [)]
+
+
+
+_̸_
+
+
+nui _[∥]_ [2]
+
+
+
+_̸_
+
+
+concentrates on _β_ [2] _|S|d_ nui _σ_ [2]
+
+
+
+_̸_
+
+
+nui [2] [,] [and] [the] [average] [cost] [of] [memorizing] [a] [data] [point] [is] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+concentrates on _β_ _|S|d_ nui _σ_ nui [,] [and] [the] [average] [cost] [of] [memorizing] [a] [data] [point] [is] _[β]_ _[d]_ [nui] _[σ]_ nui [.] [In]
+
+particular, the probabilistic bound becomes tighter as _d_ nui increases, which corresponds to the model
+becoming more overparameterized.
+
+
+
+_̸_
+
+
+We first compare the purely spurious classifier **w** [(][spu][)] and the purely invariant classifier **w** [(][inv][)] under
+the effect of noise memorization. Let [ **a** ; **b** ] be the concatenation of vector **a** and **b** vertically. Let _L_
+be the logistic loss. The classifiers can be defined mathematically as:
+
+
+
+_̸_
+
+
+�
+
+
+_i_
+
+
+�
+
+
+_i_
+
+
+
+_̸_
+
+
+[(] spu _[i]_ [)] [;] **[ x]** nui [(] _[i]_ [)]
+
+
+
+_̸_
+
+
+**w** [(][spu][)] = arg min
+
+[ **w** spu ; **w** nui ]
+
+
+**w** [(][inv][)] = arg min
+
+[ **w** inv ; **w** nui ]
+
+
+
+_̸_
+
+
+1
+
+_N_
+
+
+1
+
+_N_
+
+
+
+_̸_
+
+
+_L_ ( _y_ [(] _[i]_ [)] _,_ [ **w** spu ; **w** nui ] _[⊤]_ [ **x** [(] _[i]_ [)]
+
+
+
+_̸_
+
+
+nui [])] _[ .]_
+
+
+
+_̸_
+
+
+_L_ ( _y_ [(] _[i]_ [)] _,_ [ **w** inv ; **w** nui ] _[⊤]_ [ **x** [(] inv _[i]_ [)]
+
+
+
+_̸_
+
+
+nui [])] _[ .]_
+
+
+
+_̸_
+
+
+[(] inv _[i]_ [)] [;] **[ x]** nui [(] _[i]_ [)]
+
+
+
+_̸_
+
+
+**Theorem C.2.** _If ∥_ **w** inv [(][inv][)]
+
+
+
+_̸_
+
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** spu [(][spu][)]
+
+
+
+_̸_
+
+
+spu [spu] _[∥]_ [2] _[≥]_ _[n]_ [(1] _[ −]_ _[γ]_ [)(1] _[ −]_ [2] _[η]_ [)] _[β]_ [2] _[d]_ nui _[σ]_ [2]
+
+
+
+_̸_
+
+
+nui [2] _[, then][ ∥]_ **[w]** [(][inv][)] _[∥≥∥]_ **[w]** [(][spu][)] _[∥][.]_
+
+
+
+_̸_
+
+
+_Proof._ With label noise level _η_, the number of data points that need to be memorized using the
+optimal set of invariant features is:
+
+_n_ ˜ inv = _nη ._
+The number of data points that need to be memorized using the _γ_ -correlated spurious feature is:
+
+_n_ ˜ spu = _n_ (1 _−_ _γ_ + (2 _γ −_ 1) _η_ ) _._
+Then approximately,
+
+
+
+_̸_
+
+
+_∥_ **w** [(][inv][)] _∥_ [2] = _∥_ **w** inv [(][inv][)]
+
+
+
+_̸_
+
+
+inv [(][inv][)] _[∥]_ [2] [ +] _[ ∥]_ **[w]** nui [(][inv][)]
+
+
+
+_̸_
+
+
+nui _[∥]_ [2]
+
+
+
+_̸_
+
+
+_≈∥_ **w** inv [(][inv][)]
+
+
+
+_̸_
+
+
+nui
+
+
+
+_̸_
+
+
+inv _[∥]_ [2] [ +] _[ nηβ]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+spu [(][spu][)] _[∥]_ [2] [ +] _[ ∥]_ **[w]** nui [(][spu][)]
+
+
+
+_̸_
+
+
+_∥_ **w** [(][spu][)] _∥_ [2] = _∥_ **w** [(][spu][)]
+
+
+
+_̸_
+
+
+nui [spu] _[∥]_ [2]
+
+
+
+_̸_
+
+
+_≈∥_ **w** [(][spu][)]
+
+
+
+_̸_
+
+
+spu [(][spu][)] _[∥]_ [2] [ +] _[ n]_ [(1] _[ −]_ _[γ]_ [ + (2] _[γ][ −]_ [1)] _[η]_ [)] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+spu _[ −]_ _[ −]_ nui _[.]_
+
+Then rewrite the gap as:
+
+
+
+_̸_
+
+
+_∥_ **w** [(][inv][)] _∥_ [2] _−∥_ **w** [(][spu][)] _∥_ [2] = _∥_ **w** inv [(][inv][)]
+
+
+
+_̸_
+
+
+nui [2] _[−]_ [(] _[∥]_ **[w]** [(][spu][)]
+
+
+
+_̸_
+
+
+nui [)]
+
+
+
+_̸_
+
+
+inv _[∥]_ [2] [ +] _[ nηβ]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+spu [(][spu][)] _[∥]_ [2] [ +] _[ n]_ [(1] _[ −]_ _[γ]_ [ + (2] _[γ][ −]_ [1)] _[η]_ [)] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+= _∥_ **w** inv [(][inv][)]
+
+= _∥_ **w** inv [(][inv][)]
+
+= _∥_ **w** inv [(][inv][)]
+
+= _∥_ **w** inv [(][inv][)]
+
+
+
+_̸_
+
+
+spu [(][spu][)] _[∥]_ [2] _[ −]_ _[n]_ [(] _[γ][ −]_ [1)(2] _[η][ −]_ [1)] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+spu [(][spu][)] _[∥]_ [2] _[ −]_ _[n]_ [(1] _[ −]_ _[γ]_ [)(1] _[ −]_ [2] _[η]_ [)] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+nui _[.]_
+
+
+
+_̸_
+
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** spu [(][spu][)]
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** spu [(][spu][)]
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** spu [(][spu][)]
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** [(][spu][)]
+
+
+
+_̸_
+
+
+spu [(][spu][)] _[∥]_ [2] [ +] _[ nηβ]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+nui [2] _[−]_ _[n]_ [(1] _[ −]_ _[γ]_ [ + (2] _[γ][ −]_ [1)] _[η]_ [)] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+nui
+
+
+
+_̸_
+
+
+spu [(][spu][)] _[∥]_ [2] _[ −]_ _[n]_ [(1] _[ −]_ _[γ]_ [ + (2] _[γ][ −]_ [2)] _[η]_ [)] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+_̸_
+
+
+nui
+
+
+
+_̸_
+
+
+nui
+
+
+
+_̸_
+
+
+17
+
+
+Published as a conference paper at ICLR 2024
+
+
+Suppose that _∥_ **w** [(][inv][)] _∥≥∥_ **w** [(][spu][)] _∥_, then:
+
+
+
+_∥_ **w** inv [(][inv][)]
+
+
+
+spu [(][spu][)] _[∥]_ [2] _[ −]_ _[n]_ [(1] _[ −]_ _[γ]_ [)(1] _[ −]_ [2] _[η]_ [)] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+nui _[≥]_ [0]
+
+
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** [(][spu][)]
+
+
+
+_∥_ **w** inv [(][inv][)]
+
+
+
+spu [(][spu][)] _[∥]_ [2] _[≥]_ _[n]_ [(1] _[ −]_ _[γ]_ [)(1] _[ −]_ [2] _[η]_ [)] _[β]_ [2] _[d]_ [nui] _[σ]_ [2]
+
+
+
+nui _[.]_
+
+
+
+inv [(][inv][)] _[∥]_ [2] _[ −∥]_ **[w]** [(][spu][)]
+
+
+
+By the above equation, it is easy to see that larger _γ_ or _η_ both lead to a smaller difference required
+between _∥_ **w** inv [(][inv][)] _[∥]_ [2] [and] _[∥]_ **[w]** spu [(][spu][)] _[∥]_ [2] [to] [have] _[∥]_ **[w]** [(][inv][)] _[∥]_ [2] _[≥∥]_ **[w]** [(][spu][)] _[∥]_ [2] [.] [As] [our] [classifier] [is] [implicitly]
+
+
+
+inv [(][inv][)] _[∥]_ [2] [and] _[∥]_ **[w]** spu [(][spu][)]
+
+
+
+between _∥_ **w** inv _[∥]_ [2] [and] _[∥]_ **[w]** spu [spu] _[∥]_ [2] [to] [have] _[∥]_ **[w]** [(][inv][)] _[∥]_ [2] _[≥∥]_ **[w]** [(][spu][)] _[∥]_ [2] [.] [As] [our] [classifier] [is] [implicitly]
+
+regularized to prefer a decision boundary with a smaller norm, the converged solution becomes more
+likely to rely on spurious correlation, resulting in significantly worse generalization performance.
+
+
+_Remark_ C.3 _._ It is possible that the classifier that only uses the spurious features may achieve a
+smaller norm by replacing the memorization of certain data points with invariant feature learning.
+This is likely to be true in practice. However, our objective here is to identify at least one suboptimal
+candidate classifier that is preferred by ERM to the invariant classifier. Moreover, the classifier
+with both spurious and partially invariant features will have an even smaller norm than _∥_ **w** [(][spu][)] _∥_ [2],
+resulting in the model preferring this model more than the purely spurious classifier and thus also not
+converging to the purely invariant classifier.
+
+
+C.2 T HE I NDUCTIVE B IAS TOWARDS M INIMUM -N ORM S OLUTION
+
+
+The weight norm is usually associated with the complexity of the model. Techniques such as _ℓ_ 2 regularization are often used to improve the generalization of linear models by introducing the
+bias towards smaller norm solutions. Moreover, Zhang et al. (2021a) hypothesized the implicit
+regularization effect of stochastic gradient descent (SGD) during model training. They show the
+result for linear regression:
+
+**Lemma C.4.** _For linear regression, the model parameters optimized using gradient descent w.r.t._
+_mean squared error converges to the minimum ℓ_ 2 _-norm solution:_
+
+**w** _[∗]_ = arg min **w** _[∥]_ **[w]** _[∥]_ [2] _[s.t.][ y]_ [=] _[ X]_ **[w]** _[ .]_
+
+
+For classification, we follow a similar rationale proposed by (Sagawa et al., 2020). Recall that as we
+have assumed overparameterization, the training data is linearly separable. Consider the hard-margin
+SVM:
+
+**w** _[∗]_ = arg min **w** _[∥]_ **[w]** _[∥]_ [2] [s.t.] _[ y]_ [(] _[i]_ [)] [(] **[w]** _[⊤]_ **[x]** [(] _[i]_ [)] [)] _[ ≥]_ [1] _[∀][i .]_
+
+
+In this case, the max-margin solution corresponds to the minimum-norm solution. Thus, it suffices to
+show if the model converges to the max-margin solution. Soudry et al. (2018) and Ji & Telgarsky
+(2018) demonstrated that logistic regression trained with gradient descent converges in direction
+towards the max-margin solution:
+
+**Theorem C.5** (Soudry et al. (2018)) **.** _For any linearly separable data, gradient descent for logistic_
+_regression will behave as:_
+
+**w** ( _t_ ) = **w** _[∗]_ log _t_ + _**ρ**_ ( _t_ ) _,_ (7)
+_where_ _t_ _is the step._ _The residual grows at most as_ _∥_ _**ρ**_ ( _t_ ) _∥_ = _O_ (log log _t_ ) _, and so it converges towards_
+_the direction of the max-margin solution_ **w** _[∗]_ _:_
+
+
+
+lim
+_t→∞_
+
+
+
+**w** ( _t_ ) **w** _[∗]_
+_∥_ **w** ( _t_ ) _∥_ [=] _∥_ **w** _[∗]_ _∥_ _[.]_
+
+
+
+However, the global minimum of unregularized logistic regression is not well-defined. To bridge this
+gap, we can look at _ℓ_ 2 -regularized logistic regression with regularization hyperparameter _λ_ :
+
+
+
+�
+
+
+_i_
+
+
+
+_L_ ( _y_ [(] _[i]_ [)] _,_ **w** _[⊤]_ **x** [(] _[i]_ [)] ) + _[λ]_ (8)
+
+2 _[∥]_ **[w]** _[∥]_ [2] _[,]_
+
+
+
+**w** _λ_ _[∗]_ [= arg min]
+
+**w**
+
+
+
+1
+
+_N_
+
+
+
+where _L_ is the logistic loss. As _λ →_ 0 [+], we can recover the unregularized logistic regression solution.
+Moreover, it also reflects the max-margin/min-norm solution, which has been proved by Rosset et al.
+(2003) in their Theorem 2.1:
+
+
+
+_∥_ **w** _[∗]_ _∥_ _[.]_
+
+
+
+lim
+_λ→_ 0 [+]
+
+
+
+_λ_
+_∥_ **w** _λ_ _[∗]_
+
+
+
+**w** _[∗]_
+
+
+
+_λ_ _[∗]_ **w** _[∗]_
+
+_λ_ _[∗]_ _[∥]_ [=] _∥_ **w** _[∗]_
+
+
+
+18
+
+
+Published as a conference paper at ICLR 2024
+
+
+Thus, we can mimic unregularized logistic regression with _λ_ that is extremely small, so that the norm
+is _finite_ . The linear model also converges in a finite amount of time when it is trained in practice.
+
+
+These results demonstrate the minimum-norm inductive bias of (stochastic) gradient descent. This
+allows us to derive conclusions based on the comparison of norms between different types of classifiers
+such as the only using invariant features or spurious features.
+
+
+C.3 S TANDARD ERM STILL WORKS IN EXPECTATION
+
+
+**Proposition C.6.** _For a binary classification problem using softmax classifiers trained with cross-_
+_entropy loss function on infinite samples, if the label-independent noise level_ _η_ _<_ 1 _/_ 2 _, there exists a_
+_f_ _[∗]_ _that is Bayes optimal and also a global optimum that satisfies first-order stationarity._
+
+
+_Proof._ Recall that ( _x,_ ˜ _y_ ) denotes a data point that is subject to label noise with ratio _η_ . Since
+the original label for _x_ is _y_, then we can use 1 _−_ _y_ to represent the flipped label since its binary
+classification with labels 0 _,_ 1 . For notational convenience, we can let _q_ be the one-hot vector for
+_y_ . It has the same dimension 2 as _f_ ( _x_ ) . Let _h_ be the logits for input _x_ in the final layer before
+passing through softmax, meaning that ˜ = _f_ ( _x_ ) = softmax( _h_ ) . The gradient of the model parameters
+for correctly labeled data points ( _y_ _y_ ):
+
+
+_∇ℓ_ [+] = _∇ℓ_ ( _f_ ( _x_ ) _, y_ )
+
+
+_̸_
+
+
+
+= _−∇_
+
+
+_̸_
+
+
+
+�
+
+
+_i_
+
+
+_̸_
+
+
+
+_q_ _i_ log _f_ ( _x_ ) _i_ (cross-entropy loss)
+
+
+_̸_
+
+
+
+= _−∇_ log _f_ ( _x_ ) _y_ ( _q_ _y_ = 1)
+
+
+_̸_
+
+
+
+1
+
+= _−_
+_f_ ( _x_ ) _y_
+
+
+1
+
+= _−_
+_f_ ( _x_ ) _y_
+
+
+1
+
+= _−_
+_f_ ( _x_ ) _y_
+
+
+_̸_
+
+
+
+_∇f_ ( _x_ ) _y_
+
+
+_∇_ softmax( _h_ ) _y_
+
+
+[ _f_ ( _x_ ) _y_ ( _q −_ _f_ ( _x_ ))] _[⊤]_ _∇h_
+
+
+_̸_
+
+
+
+= ( _f_ ( _x_ ) _−_ _q_ ) _[⊤]_ _∇h_
+
+
+˜ =
+The gradient for mislabeled data points ( _y̸_ _y_ ):
+
+
+_∇ℓ_ _[−]_ = _∇ℓ_ ( _f_ ( _x_ ) _,_ 1 _−_ _y_ )
+
+
+
+_̸_
+
+
+1
+
+= _−_
+_f_ ( _x_ ) 1 _−y_
+
+
+
+_̸_
+
+
+_∇f_ ( _x_ ) 1 _−y_
+
+
+
+_̸_
+
+
+= ( _f_ ( _x_ ) _−_ (1 _−_ _q_ )) _[⊤]_ _∇h_
+
+
+We can consider the two logits _h_ 0, _h_ 1 separately. Without loss of generality, consider _y_ = 1:
+
+
+_∇ℓ_ [+] = ( _f_ ( _x_ ) _−_ _q_ ) _[⊤]_ _∇h_
+
+= ( _f_ ( _x_ ) 1 _−_ 1) _∇h_ 1 + ( _f_ ( _x_ ) 0 _−_ 0) _∇h_ 0
+_∇ℓ_ _[−]_ = ( _f_ ( _x_ ) _−_ (1 _−_ _q_ )) _[⊤]_ _∇h_
+
+= ( _f_ ( _x_ ) 1 _−_ 0) _∇h_ 1 + ( _f_ ( _x_ ) 0 _−_ 1) _∇h_ 0
+
+
+With noise level _η_, in expectation:
+
+
+E[ _∇ℓ_ ] = (1 _−_ _η_ ) _∇ℓ_ [+] + _η∇ℓ_ _[−]_
+
+= (1 _−_ _η_ )[( _f_ ( _x_ ) 1 _−_ 1) _∇h_ 1 + ( _f_ ( _x_ ) 0 _−_ 0) _∇h_ 0 ] + _η_ [( _f_ ( _x_ ) 1 _−_ 0) _∇h_ 1 + ( _f_ ( _x_ ) 0 _−_ 1) _∇h_ 0 ]
+= ( _f_ ( _x_ ) 1 _−_ 1 + _η_ ) _∇h_ 1 + ( _f_ ( _x_ ) 0 _−_ _η_ ) _∇h_ 0
+= ( _f_ ( _x_ ) 1 _−_ 1 + _η_ ) _∇h_ 1 + (1 _−_ _f_ ( _x_ ) 1 _−_ _η_ ) _∇h_ 0 ( _f_ ( _x_ ) 0 + _f_ ( _x_ ) 1 = 1)
+
+
+Clearly, _f_ ( _x_ ) 1 = 1 _−_ _η_ is the unique solution to setting the expected gradient as 0, if we do not
+constrain the value of _∇h_ 1 _, ∇h_ 0, reaching the first-order stationary point with convergence. Moreover,
+this is also a minimizer and the Bayes optimal classifier _f_ _[∗]_ as it achieves the Bayes optimal error rate
+
+_η_ .
+
+
+19
+
+
+Published as a conference paper at ICLR 2024
+
+
+Fundamentally, the label noise level _η_ is essentially the same as Bayes error rate in expectation. This
+shows that logistic regression classifiers trained with ERM are naturally noise-robust _in expectation_ .
+
+**Proposition C.7.** _Given the noise level_ _η_ _<_ 1 _/_ 2 _, the Bayes optimal classifier remains at least as_
+_accurate as the classifier using only γ-correlated features, i.e., R_ _0-1_ _[η]_ [(] _[f]_ _[ ∗]_ [)] _[ ≤]_ _[R]_ _0-1_ _[η]_ [(] _[f]_ _[ γ]_ [)] _[.]_
+
+
+_Proof._ The Bayes optimal classifier using all features for the noisy data has 0-1 loss:
+
+
+_R_ 0-1 _[η]_ [(] _[f]_ _[ ∗]_ [) =] _[ R]_ [0-1] [(] _[f]_ _[ ∗]_ [) +] _[ η]_
+
+
+The optimal classifier using only a set of _γ_ -correlated features has the following 0-1 loss:
+
+
+_R_ 0-1 _[η]_ [(] _[f]_ _[ γ]_ [) = (1] _[ −]_ _[γ]_ [)(1] _[ −]_ _[η]_ [) +] _[ γ][ ∗]_ _[η]_ [= 1] _[ −]_ _[γ]_ [ + (2] _[γ][ −]_ [1)] _[η]_
+
+
+We use proof by contradiction. Suppose that _R_ 0-1 _[η]_ [(] _[f]_ _[ ∗]_ [)] _[ > R]_ 0-1 _[η]_ [(] _[f]_ _[ γ]_ [)][.] [Recall that] _[ γ]_ _[∈]_ [[0] _[,]_ [ 1]][, then]
+
+
+_R_ 0-1 _[η]_ [(] _[f]_ _[ ∗]_ [)] _[ > R]_ 0-1 _[η]_ [(] _[f]_ _[ γ]_ [)]
+
+_R_ 0-1 ( _f_ _[∗]_ ) + _η_ _>_ 1 _−_ _γ_ + (2 _γ −_ 1) _η_
+
+(2 _−_ 2 _γ_ ) _η_ _>_ 1 _−_ _γ −_ _R_ 0-1 ( _f_ _[∗]_ )
+
+_η_ _>_ [1] (1 _−_ _γ_ _>_ 0)
+
+2 _[−]_ _[R]_ 2 [0-1] _−_ [(] 2 _[f]_ _γ_ _[ ∗]_ [)]
+
+_η_ _>_ [1] ( _R_ 0-1 ( _f_ _[∗]_ ) = 0)
+
+2
+
+
+As _η_ _∈_ [0 _,_ 0 _._ 5), the last inequality cannot be satisfied so the reverse _R_ 0-1 _[η]_ [(] _[f]_ _[ ∗]_ [)] _[ ≤]_ _[R]_ 0-1 _[η]_ [(] _[f]_ _[ γ]_ [)] [ must be]
+
+true.
+
+
+According to Proposition C.7, at least in expectation, the global minimum is still obtained by the
+Bayes optimal classifier even under the presence of label noise. However, in practice with only a finite
+number of samples, ERM (w/ or w/o regularization) could fail to learn a generalizable classifier when
+the noise level is high because of the joint effort between the low-dimensional spuriously correlated
+features and noise in the overparameterized setting. With limited samples, the training error refuses
+to converge easily to the Bayes optimal error since it can be further reduced by the memorization of
+noisy samples. In general, increasing the number of data would gradually resolve the issues of both
+label noise and spurious correlation (Figure 1b).
+
+
+D S YNTHETIC E XPERIMENTS
+
+
+Our synthetic experiments are based on the framework developed in Sagawa et al. (2020). Without loss
+of generality, we let _y_ _∈{−_ 1 _,_ +1 _}_ instead of _{_ 0 _,_ 1 _}_ for the clarify of describing the data-generating
+process. Let there be a spurious attribute _a_ _∈{−_ 1 _,_ +1 _}_ with spurious correlation _γ_ _∈_ [0 _._ 5 _,_ 1],
+such that in the training set, we have _p_ ( _a_ = _y_ ) = _γ_ . Subsequently, four groups are created: ( _g_ 1 ):
+_y_ = _−_ 1 _, a_ = _−_ 1 ; ( _g_ 2 ): _y_ = _−_ 1 _, a_ = 1 ; ( _g_ 3 ): _y_ = 1 _, a_ = _−_ 1 ; ( _g_ 4 ): _y_ = 1 _, a_ = 1 . Let there be _n_
+training data points. The number of data in each group _|g_ 1 _|_ = _|g_ 4 _|_ = _γn/_ 2, _|g_ 2 _|_ = _|g_ 3 _|_ = (1 _−γ_ ) _n/_ 2 .
+The data is sampled as follows:
+
+
+
+**x** inv _∼N_ ( _y_ **1** _, σ_ [2]
+
+
+
+inv [2] **[I]** _[d]_ inv [)] _[,]_ **x** spu _∼N_ ( _a_ **1** _, σ_ [2]
+
+
+
+spu [2] **[I]** _[d]_ spu [)] _[,]_ **x** nui _∼N_ ( **0** _, σ_ [2]
+
+
+
+nui **[I]** _[d]_ nui _[/d]_ [nui] [)] _[,]_
+
+
+
+In this case, we set _d_ inv = _d_ spu and _σ_ [2]
+
+
+
+inv [2] [=] _[σ]_ [2]
+
+
+
+In this case, we set _d_ inv = _d_ spu and _σ_ inv [=] _[σ]_ spu [so] [that] [the] [two] [features] [are] [expected] [to] [have] [the]
+
+same complexity and noise level. For the main plots (Figure 1a,1b) w.r.t. noise level _η_, we set
+_γ_ = 0 _._ 99, _n_ = 1000, _d_ nui = 3000, _d_ inv = _d_ spu = 5, _σ_ inv [2] [=] _[σ]_ spu [2] [=] [0] _[.]_ [25] [.] [We] [fit] [the] [model] [with]
+
+logistic regression with regularization _λ_ = 10 _[−]_ [4] . For each configuration (by noise level _η_ or number
+of data _n_ ), we repeat the experiments 10 times with seeds from 0 _−_ 9 to obtain the mean and standard
+
+error.
+
+
+For the figure of the decision boundaries (Figure 1c), we set _d_ inv = _d_ spu = 1 for easier visualization
+in 2D. We also set _σ_ inv [2] [=] _[ σ]_ spu [2] [= 0] _[.]_ [1] [ and remove regularization, so that the plot is more perceptible]
+
+than _σ_ inv [2] [= 0] _[.]_ [25] [.] [Nonetheless, we also show the decision boundaries in Figure 5 for] _[ σ]_ inv [2] [=] _[ σ]_ spu [2] [=]
+
+0 _._ 25 _, d_ inv = _d_ spu = 1 _, λ_ = 10 _[−]_ [4], which essentially has the same pattern. The random seed is 0.
+
+
+
+inv [2] [=] _[σ]_ [2]
+
+
+
+inv [2] [=] _[ σ]_ [2]
+
+
+
+inv [2] [= 0] _[.]_ [25] [.] [Nonetheless, we also show the decision boundaries in Figure 5 for] _[ σ]_ [2]
+
+
+
+inv [2] [=] _[ σ]_ [2]
+
+
+
+20
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+Figure 5: Decision Boundaries for _σ_ [2]
+
+
+
+inv [2] [=] _[ σ]_ [2]
+
+
+
+spu [2] [= 0] _[.]_ [25] _[, d]_ [inv] [=] _[ d]_ [spu] [= 1] _[, λ]_ [ = 10] _[−]_ [4]
+
+
+
+0.40
+
+
+0.35
+
+
+0.30
+
+
+0.25
+
+
+0.20
+
+
+0.15
+
+
+0.10
+
+
+0.05
+
+
+0.00
+
+
+
+
+
+
+
+0.5
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||´ = 0<br>´ = 0.1<br>||
+||´ = 0<br>´ = 0.1<br>|´ = 0<br>´ = 0.1<br>|
+||Invariant Feature<br>´ = 0.25|Invariant Feature<br>´ = 0.25|
+
+
+(c) Decision boundaries.
+
+
+
+0.00 0.05 0.10 0.15 0.20 0.25
+
+Noise Level
+
+
+(a) Label noise vs. test error.
+
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+10 [3] 10 [4] 10 [5] 10 [6]
+
+
+Number of Training Data
+
+
+(b) Number of data vs. test error.
+
+
+
+Figure 6: Simulations on _randomly projected_ synthetic data trained with overparameterized logistic
+regression. The dotted lines are the means and the shaded regions are for the standard error from 5
+independent runs. The result strongly resembles the case in Figure 1, showing that our result is also
+applicable to linearly transformed features.
+
+
+D.1 C OMPARISON TO OTHER S YNTHETIC E XPERIMENTS
+
+
+
+Sagawa et al. (2020) proposed the concept of spurious-core information ratio (SCR): The SCR is
+the ratio of the variance between the invariant (core) features and the spurious features: _σ_ inv [2] _[/σ]_ spu [2] [.]
+
+The higher the SCR, the more variations the invariant features. This will lead to noisier predictions
+for the invariant classifier (that only rely on the invariant features), subsequently resulting in the
+overparameterized models relying more on the spurious features. We do not assume that the SCR is
+high here and set _σ_ inv [2] [=] _[ σ]_ spu [2] [, attaining a more general setting where invariant features are at least as]
+
+informative as the spurious features in both noise-free and noisy settings.
+
+
+
+inv [2] _[/σ]_ [2]
+
+
+
+inv [2] [=] _[ σ]_ [2]
+
+
+
+D.2 T RAINING WITH L INEARLY P ROJECTED F EATURES
+
+
+So far, the invariant features **x** inv and spurious features **x** spu occupy independent dimensions. In this
+section, we extend the synthetic setting such that invariant and spurious features are not perfectly
+disentangled into different dimensions. The only requirement is that they remain orthogonal to each
+other: **x** inv _⊥_ **x** spu . To achieve this, we apply a random projection matrix to the dataset after sampling
+and rerun the same experiments. Based on the rotational invariance of logistic regression (Ng, 2004),
+we expect the results to not change by much. As shown in Figure 6, this is indeed the case, showing
+that our result is also applicable to linearly transformed features.
+
+
+E M AIN E XPERIMENTS
+
+
+E.1 D ATASETS
+
+
+All datasets are added to or implemented by the Domainbed (Gulrajani & Lopez-Paz, 2020) framework
+for better comparison among the algorithms.
+
+
+21
+
+
+Published as a conference paper at ICLR 2024
+
+
+E.1.1 S UBPOPULATION S HIFTS WITH K NOWN G ROUPS
+
+
+**Waterbirds** (Sagawa et al., 2019) is a binary bird-type classification dataset adapted from CUB
+dataset (Wah et al., 2011) and Places dataset (Zhou et al., 2017). There are a total of four groups:
+waterbirds on water ( _G_ 1 ), waterbirds on land ( _G_ 2 ), landbirds on water ( _G_ 3 ), and landbirds on land
+( _G_ 4 ) . In the training set, there are 3498 (73%), 184 (4%), 56 (1%), and 1057 (22%) images for the 4
+
+groups. Apparently, there is a strong spurious correlation between the bird type and the background
+in the training set. The majority groups are _G_ 1 and _G_ 4, and the minority groups are _G_ 2, _G_ 3 . For the
+validation and test sets, there are an equal number of landbirds or waterbirds allocated to water and
+land backgrounds. We follow the standard train, val, and test splits.
+
+
+**CelebA** (Sagawa et al., 2019) is a binary hair color blondness prediction dataset adapted from Liu et al.
+(2015). There are four groups: ( _G_ 1 ) non-blond woman (71629 samples, 44%); ( _G_ 2 ) non-blond man
+(66874 samples, 41%); ( _G_ 3 ) blond woman (22880 samples, 14%); ( _G_ 4 ) blond man (1387 samples,
+1%). There exists a strong spurious correlation between gender man and non-blondness. The majority
+groups are _G_ 1, _G_ 2, _G_ 3, and the minority group is _G_ 4 . We follow the standard train, val, and test splits.
+
+
+**CivilComments** (Borkan et al., 2019) is a binary text toxicity classification task. We used the version
+implemented in WILDS (Koh et al., 2021). There are 16 overlapping groups based on 8 identities
+including male, female, LGBT, black, white, Christian, Muslim, other religion. In this work, we use
+the default setting and create 4 groups only based on the black identity.
+
+
+E.1.2 S UBPOPULATION S HIFTS WITHOUT G ROUP I NFORMATION
+
+
+We create two new subpopulation-shift datasets adapted from real-world datasets including Waterbirds
+and CelebA:
+
+
+**Waterbirds+** : Based on the 4 groups in Waterbirds, we create two new environments _e_ 1 _, e_ 2 . Each
+environment has half the data from each majority group ( _G_ 1, _G_ 4 ). Then we allocate 1 _/_ 3 of the data
+from each minority group ( _G_ 2, _G_ 3 ) to _e_ 1 and the rest 2 _/_ 3 to _e_ 2 . This resembles the CMNIST setup
+so that _e_ 2 has twice the amount of the minority data as _e_ 1, such that background is not an invariant
+feature across the two environments because predicting with only the background features will result
+in different error rates across environments.
+
+
+**CelebA+** : Similar to Waterbirds+, we create two new environments _e_ 1 _, e_ 2 . Each environment has
+half the data from each majority group ( _G_ 1, _G_ 2, _G_ 3 ). Then we allocate 1 _/_ 3 of the data from the
+minority group ( _G_ 4 ) to _e_ 1 and the rest 2 _/_ 3 to _e_ 2 . Under this allocation, gender is not an invariant
+feature across the two environments because predicting hair blondness with only the gender features
+will result in different error rates across environments.
+
+
+**CivilComments+** : Although there are 16 overlapping groups with 8 identities, we only create 4
+groups based on the black identity. Thus, the setup can exactly follow Waterbirds+.
+
+
+We also use the synthetic ColoredMNIST dataset:
+
+
+**CMNIST** (Arjovsky et al., 2019) is one of the most commonly experimented synthetic domain
+generalization datasets. Based on MNIST, digits 0-4 and 5-9 are categorized into classes 0 and 1,
+respectively. Additional two-color information is added to the dataset by creating a separate channel,
+resulting in the input size being ( 28 _×_ 28 _×_ 2 ). There are three environments _e ∈{_ 0 _._ 1 _,_ 0 _._ 2 _,_ 0 _._ 9 _}_ that
+mark the correlations between the color and the digits. In particular, in _e_ 1, 10% of the green instances
+are 1 with the rest 90% being 0, and 10% of the red instances are 0 with the rest 90% being 1. Thus,
+using the color information to predict 1 with green and predict 0 with red, gives 90%, 80%, and 10%
+accuracy for the three environments. By default, the labels are corrupted with 25% uniform label
+noise.
+
+
+E.1.3 D OMAIN S HIFTS
+
+
+We choose four domain-shift datasets from the Domainbed framework (Gulrajani & Lopez-Paz,
+2020). All four datasets have input sizes (3, 224, 224).
+
+
+**PACS** (Li et al., 2017) is a 7-class image classification dataset specifically designed for domain
+generalization, encompassing 4 distinct domains: Photo (1670 images), Art Painting (2048 images),
+Cartoon (2344 images), and Sketch (3929 images). There are 9991 samples in total.
+
+
+22
+
+
+Published as a conference paper at ICLR 2024
+
+
+**VLCS** (Fang et al., 2013) is a 5-class image dataset with 4 domains: Caltech101, LabelMe, SUN09,
+and VOC2007. Each domain is a standalone image classification dataset released by distinct research
+teams. There are 10729 samples in total.
+
+
+**Office-Home** (Venkateswara et al., 2017) is a 65-class image classification dataset for objects that
+can be found typically in office or home environments. The dataset has 4 domains: Art, Clip Art,
+Product, and Real-World. There are 15588 samples in total.
+
+
+**Terra Incognita** (Beery et al., 2018) is a 10-class wild-animal classification dataset with 4 domains:
+L100, L38, L43, L46. Each domain represents a distinct location where camera traps are placed for
+photography. There are 24788 samples in total.
+
+
+E.2 A LGORITHMS
+
+
+We choose a few most influential and well-cited algorithms with theoretical guarantees for comparisons.
+
+
+1. **Mixup** (Zhang et al., 2017) is a simple yet effective approach that has been widely studied from
+both empirical and theoretical perspectives. It interpolates the input and the loss of the output to
+create pseudo-training samples for better out-of-distribution generalization.
+
+2. **IRM** (Arjovsky et al., 2019): IRM is the first algorithm proposed to learn invariant/causal
+predictors from multiple environments with deep learning. It augments the ERM with an additional
+objective of achieving optimal loss for all training environments simultaneously, preventing the
+model from learning spurious correlations that are only applicable to certain environments.
+
+3. **V-REx** (Krueger et al., 2021): V-REx extends IRM with a simplified regularizer that minimizes
+the variance of risks across environments. It has the benefit of being robust to covariate shifts in
+the input distribution. It is also theoretically analyzed for homoskedastic environments (consistent
+noise level).
+
+4. **GroupDRO** (Sagawa et al., 2019): GroupDRO prioritizes optimizing the worst-group risk to
+address subpopulation shifts. It is one of the first algorithms proposed to specifically address subpopulation shifts by minimizing the worst-group risk directly. By utilizing the group information
+effectively, it has been considered the gold standard amongst many subsequent works that try to
+deal with subpopulation shifts without group labels.
+
+
+E.3 E XPERIMENTAL S ETUP
+
+
+We use Domainbed (Gulrajani & Lopez-Paz, 2020) to run experiments for all 9 datasets. We report the
+performance (average and standard error) of the models trained out of 3 trials and each trial searches
+across 20 sets of different hyperparameters according to the default setting. We train all models for
+5000 steps. for CMNIST, and 16 for the rest real-world datasets. We use a simple Convolutional
+Neural Network (CNN) for CMNIST, and ResNet 50 pretrained on Imagenet for the rest datasets.
+For all datasets, we add 10%, 25% label noise to test the performance of different algorithms.
+
+
+For Waterbirds, CelebA, and their derivative Waterbirds+, CelebA+ datasets, we perform standard
+data augmentation according to Sagawa et al. (2019) using Pytorch (This is slightly different from the
+default augmentation implemented by Domainbed). Since Waterbirds and CelebA have predefined
+train, val, test splits and group information, we report both the average and worst-group (WG) test
+accuracy of the model selected according to the best WG performance in the standard validation split
+with early stopping, which follows most of the algorithms evaluated on these datasets.
+
+
+For CMNIST, we do not perform any data augmentation. The evaluation is only done on the 3rd
+environment where the minority groups from the training environments become the majority. Due to
+the simplicity of the dataset, we have tested more fine-grained label noise _η_ _∈{_ 0 _,_ 0 _._ 05 _,_ 0 _._ 1 _,_ 0 _._ 15 _,_ 0 _._ 2 _}_ .
+
+
+For the domain-shift datasets, we adopt Domainbed’s data augmentation (Gulrajani & Lopez-Paz,
+2020). Since there are multiple different environments, we run a single-environment cross-test by
+taking the environments one by one as the test set and the rest as the training set. Then, we report the
+average accuracy of the models across all environments selected using 20% of the test data without
+early stopping.
+
+
+23
+
+
+Published as a conference paper at ICLR 2024
+
+
+F A DDITIONAL M AIN R ESULTS
+
+
+F.1 C IVIL C OMMENTS (NLP D ATASET )
+
+
+**CivilComments** (Borkan et al., 2019) is a binary text toxicity classification task. We used the version
+implemented in WILDS (Koh et al., 2021). There are 16 overlapping groups based on 8 identities
+including male, female, LGBT, black, white, Christian, Muslim, other religion. In this work, similar
+to Waterbirds and CelebA, we create 4 groups only based on black identity. We also simulate the
+two-environment subpopulation shift setting as done for Waterbirds+ and CelebA+, and we call it
+**CivilComments+** .
+
+
+We use the base uncased DistillBERT model as the feature extractor. We feed the final-layer
+representation of the [CLS] token into a linear classifier for toxicity detection. We report the worstgroup error with the worst-group selection. Note that Mixup cannot be directly applied to the NLP
+dataset since the input is discrete words that cannot be interpolated.
+
+
+As shown in the Table below, GroupDRO has a clear advantage over other algorithms in the noise-free
+setting. However, ERM still performs competitively compared to other invariance learning algorithms
+such as IRM and V-REx, even under label noise setting, which is consistent with the existing empirical
+observations.
+
+
+**Algorithm/** _η_ **0** **0.1** **0.25** **Avg**
+
+
+ERM 89 _._ 8 _±_ 0 _._ 4 67 _._ 9 _±_ 0 _._ 4 55 _._ 4 _±_ 0 _._ 1 71.0
+IRM 89 _._ 2 _±_ 0 _._ 2 66 _._ 9 _±_ 0 _._ 4 54 _._ 2 _±_ 0 _._ 3 70.1
+GroupDRO **91.9** _±_ 0 _._ 2 **69.7** _±_ 0 _._ 3 55 _._ 4 _±_ 0 _._ 1 **72.3**
+VREx 89 _._ 6 _±_ 0 _._ 3 69 _._ 0 _±_ 0 _._ 4 **56.0** _±_ 0 _._ 3 71.6
+
+
+Table 3: Worst-group accuracy (%) for subpopulation shift on CivilComments Dataset.
+
+
+**Algorithm/** _η_ **0** **0.1** **0.25** **Avg**
+
+
+ERM 69 _._ 2 _±_ 1 _._ 2 59 _._ 8 _±_ 1 _._ 9 52 _._ 5 _±_ 1 _._ 0 60.5
+IRM 60 _._ 3 _±_ 4 _._ 5 54 _._ 8 _±_ 4 _._ 0 50 _._ 3 _±_ 1 _._ 8 55.1
+GroupDRO **73.3** _±_ 0 _._ 4 **60.2** _±_ 0 _._ 9 52 _._ 2 _±_ 0 _._ 5 **61.9**
+VREx 64 _._ 5 _±_ 4 _._ 2 58 _._ 7 _±_ 1 _._ 7 **54.9** _±_ 0 _._ 3 59.4
+
+
+Table 4: Worst-group accuracy (%) for subpopulation shift on CivilComments+ Dataset.
+
+
+F.2 E VALUATING M ORE A LGORITHMS
+
+
+We added evaluations of four additional algorithms used for domain adaptation and domain generalization, including:
+
+
+1. **CORAL** (Sun & Saenko, 2016): A moment matching technique that matches the mean and
+variance of the features between the training and test domains.
+2. **IB_IRM** (Ahuja et al., 2021): An IRM based algorithm that is combined with information
+bottleneck as an additional regularization.
+3. **Fish** (Shi et al., 2021): A gradient matching technique that aligns the gradients of different training
+domains by maximizing their inner products.
+4. **Fishr** (Rame et al., 2022): A gradient matching technique based on regularizing the inter-domain
+variance of the intra-domain gradient variance.
+
+
+We show the results for three datasets from each category, including corrupted CMNIST (synthetic
+subpopulation shift), Waterbirds+ (real-world subpopulation shift), and PACS (real-world domain
+shift). We observe that similar trend still holds compared to other DG algorithms presented in the
+main paper. Thus, we hypothesize that these results can be extended to other datasets that are similar
+to the ones evaluated.
+
+
+24
+
+
+Published as a conference paper at ICLR 2024
+
+
+F.2.1 CMNIST
+
+
+**Algorithm/** _η_ **0** **0.1** **0.25** **Avg**
+
+
+ERM 97 _._ 1 _±_ 0 _._ 1 77 _._ 8 _±_ 1 _._ 9 39 _._ 5 _±_ 1 _._ 2 71.5
+Mixup **97.3** _±_ 0 _._ 2 82 _._ 3 _±_ 0 _._ 9 24 _._ 7 _±_ 1 _._ 9 68.1
+GroupDRO **97.3** _±_ 0 _._ 1 84 _._ 5 _±_ 1 _._ 7 48 _._ 3 _±_ 1 _._ 0 76.7
+IRM 96 _._ 8 _±_ 0 _._ 3 **86.5** _±_ 3 _._ 8 **73.2** _±_ 9 _._ 1 **85.5**
+VREx 96 _._ 7 _±_ 0 _._ 1 84 _._ 1 _±_ 1 _._ 8 57 _._ 8 _±_ 2 _._ 0 79.5
+CORAL 97 _._ 1 _±_ 0 _._ 2 77 _._ 3 _±_ 1 _._ 4 37 _._ 2 _±_ 0 _._ 7 70.5
+IB_IRM 96 _._ 5 _±_ 0 _._ 5 83 _._ 7 _±_ 4 _._ 4 71 _._ 3 _±_ 5 _._ 8 83.8
+Fish 97 _._ 2 _±_ 0 _._ 2 78 _._ 8 _±_ 0 _._ 6 37 _._ 7 _±_ 1 _._ 3 71.2
+Fishr **97.3** _±_ 0 _._ 0 82 _._ 0 _±_ 1 _._ 3 67 _._ 6 _±_ 9 _._ 4 82.3
+
+
+F.2.2 W ATERBIRDS +
+
+
+**Algorithm/** _η_ **0** **0.1** **0.25** **Avg**
+
+
+ERM 81 _._ 5 _±_ 0 _._ 4 64 _._ 6 _±_ 0 _._ 5 50 _._ 4 _±_ 0 _._ 9 65.5
+IRM 78 _._ 5 _±_ 0 _._ 8 63 _._ 3 _±_ 0 _._ 5 47 _._ 8 _±_ 1 _._ 8 63.2
+GroupDRO **82.6** _±_ 0 _._ 4 65 _._ 6 _±_ 0 _._ 8 51 _._ 2 _±_ 0 _._ 7 **66.5**
+Mixup 79 _._ 8 _±_ 0 _._ 9 61 _._ 8 _±_ 2 _._ 0 51 _._ 3 _±_ 1 _._ 5 64.3
+VREx 78 _._ 3 _±_ 0 _._ 3 **66.6** _±_ 0 _._ 9 51 _._ 9 _±_ 0 _._ 5 65.6
+CORAL 80 _._ 8 _±_ 0 _._ 6 64 _._ 3 _±_ 1 _._ 8 **53.5** _±_ 1 _._ 8 66.2
+IB_IRM 74 _._ 5 _±_ 1 _._ 2 60 _._ 8 _±_ 1 _._ 5 48 _._ 6 _±_ 1 _._ 4 61.3
+Fish 82 _._ 3 _±_ 0 _._ 3 66 _._ 4 _±_ 0 _._ 4 49 _._ 8 _±_ 2 _._ 4 66.2
+Fishr 79 _._ 4 _±_ 0 _._ 7 62 _._ 1 _±_ 0 _._ 5 **53.5** _±_ 1 _._ 3 65.0
+
+
+F.2.3 PACS
+
+
+**Algorithm/** _η_ **0.1** **0.25** **Avg**
+
+
+ERM 82 _._ 0 _±_ 0 _._ 5 74 _._ 5 _±_ 0 _._ 6 78.3
+IRM 80 _._ 4 _±_ 1 _._ 2 71 _._ 0 _±_ 1 _._ 9 75.7
+GroupDRO 82 _._ 4 _±_ 0 _._ 3 74 _._ 7 _±_ 0 _._ 4 78.5
+Mixup **83.6** _±_ 0 _._ 1 75 _._ 2 _±_ 0 _._ 9 **79.4**
+VREx 81 _._ 4 _±_ 0 _._ 2 73 _._ 5 _±_ 0 _._ 7 77.4
+CORAL 82 _._ 6 _±_ 0 _._ 4 75 _._ 9 _±_ 0 _._ 3 79.2
+IB_IRM 77 _._ 0 _±_ 2 _._ 5 67 _._ 8 _±_ 3 _._ 5 72.4
+Fish 83 _._ 1 _±_ 0 _._ 1 **77.0** _±_ 0 _._ 7 **80.1**
+Fishr 81 _._ 7 _±_ 0 _._ 4 74 _._ 5 _±_ 0 _._ 5 78.1
+
+
+G L IMITATIONS
+
+
+G.1 F EATURE A VAILABILITY
+
+
+In practice, when the feature extractors for image and text are commonly non-linear, it is uncertain
+whether the invariant and spurious features can be perfectly extracted by the deep learning model. As
+our setup assumes the availability of invariant and spurious features, our theoretical results in Section
+4.1 under linear settings may not be directly applicable in the real world.
+
+
+We would like to discuss two aspects regarding the potential limitations due to the availability of
+invariant, spurious, and nuisance features:
+
+
+1. **Failure mode of ERM:** Let’s briefly consider two other scenarios where the ideal feature extractor
+does not exist:
+
+
+(a) Spurious features are not fully extracted: This can be viewed as having a weaker spurious
+
+correlation and our results still apply.
+(b) Invariant features are not fully extracted: The model has to exploit more spurious correlations
+
+and nuisance features, so it already fails to generalize.
+
+
+25
+
+
+Published as a conference paper at ICLR 2024
+
+
+As such, we believe that showing the failure mode of ERM under such an ideal situation actually
+encompasses some other failure modes without the ideal feature extractors. The assumption of
+having orthogonal and spurious features is not restrictive to demonstrate the failure mode of ERM.
+
+2. **Advantage of DG algorithms in practice:** Typically, DG algorithms aim to learn the invariant
+representations and require the existence of invariant features to function. If the invariant features
+cannot be fully extracted, there is also no guarantee for DG algorithms to have the advantage over
+ERM. The robustness to label noise does not necessarily imply that the invariant representations
+could be learned. Rather, it has the implication of less memorization and not converging to
+the suboptimal solution when label noise is present. Thus, the unavailability of the ideal sets
+of features could be responsible for DG algorithms not having a clear advantage over ERM in
+real-world noisy datasets. However, without enough evidence, we do think that pretraining the
+model with better representations is more responsible for the reduced performance gaps between
+different DG algorithms vs. ERM compared to the lack of an ideal feature extractor.
+
+
+G.2 L INEAR S EPARABILITY
+
+
+Our theoretical analysis is also based on the assumption that the invariant features are linearly
+separable in the noise-free setting. However, in practice, the invariant features can achieve the Bayes
+optimal error rate _>_ 0%, making the invariant features non-linearly separable. Our theorem then
+is not directly applicable. Future work that explicitly allows non-separable invariant features will
+improve the analysis.
+
+
+However, we think that our assumption is in fact more inclusive than it is restrictive. This is because
+the linear separability is only assumed for the noise-free data distribution. In the cases when the
+dataset is not linearly separable, we can view that as a result of adding some form of label noise to the
+clean data. A higher noise level corresponds to worse non-separability. However, we acknowledge
+that this analogy is by no means comprehensive of all cases.
+
+
+G.3 G ENERALIZATION TO O THER DG M ETHODS
+
+
+Our analysis in Section 5 addresses the noise robustness of two invariance learning algorithms: IRM
+and V-REx. However, as DG algorithms are designed for various aspects of the training regime
+with diverse mechanisms (discussed in Section 2), not all domain generalization methods can be
+theoretically proven to possess such a desirable property. For example, from the empirical observation
+in Appendix F.2, algorithms such as Fish which aligns the gradient of samples between environments
+may not be robust to noise on the CMNIST dataset. More comprehensive analyses are needed to
+incorporate all algorithms.
+
+
+H N OISE M EMORIZATION ON W ATERBIRDS D ATA
+
+
+**Algorithm** **Waterbirds+ 0.1** **Waterbirds+ 0.25** **Waterbirds 0.1** **Waterbirds 0.25**
+
+
+ERM 28 _._ 3 _±_ 3 _._ 8 35 _._ 1 _±_ 0 _._ 7 33 _._ 4 _±_ 0 _._ 7 58 _._ 4 _±_ 5 _._ 6
+IRM 27 _._ 3 _±_ 5 _._ 6 38 _._ 7 _±_ 1 _._ 8 30 _._ 4 _±_ 0 _._ 9 54 _._ 3 _±_ 4 _._ 7
+GroupDRO 23 _._ 4 _±_ 2 _._ 1 36 _._ 3 _±_ 0 _._ 6 32 _._ 9 _±_ 0 _._ 1 57 _._ 3 _±_ 3 _._ 7
+Mixup 28 _._ 2 _±_ 3 _._ 6 34 _._ 6 _±_ 0 _._ 6 34 _._ 9 _±_ 0 _._ 9 57 _._ 2 _±_ 3 _._ 0
+VREx 24 _._ 8 _±_ 4 _._ 9 37 _._ 8 _±_ 0 _._ 9 35 _._ 3 _±_ 0 _._ 9 48 _._ 1 _±_ 0 _._ 3
+
+
+Table 5: Training noise memorization on Waterbirds+
+
+
+As shown in Table 5, the memorization issue is much less severe. The likely reason is because
+early-stopping is applied to Waterbirds, CelebA, and CivilComments, so that model checkpoints
+in the early-training steps with less memorization are selected. Besides, pretraining on ImageNet
+allows the models to fit the downstream tasks faster. Thus, good performance can be obtained without
+prolonged training compared to training from scratch.
+
+
+26
+
+
+Published as a conference paper at ICLR 2024
+
+
+I I MPLEMENTATION D ETAILS OF ERM
+
+
+The classic environment-agnostic ERM randomly samples training data from a pool of data from all
+environments. For the environment-balanced ERM algorithm implemented by Domainbed (Gulrajani
+& Lopez-Paz, 2020), in each step, an equal amount of data is sampled from each environment
+according to batch_size. Thus, the actual "batch size" equals to num_data _×_ batch_size. Datasets
+with more environments are trained effectively with more data points.
+
+
+J R ESULTS
+
+
+All these results are obtained using 5000 training steps and dataset-dependent batch size.
+
+
+J.1 CMNIST
+
+
+J.1.1 A VERAGES
+
+
+**Algorithm/** _η_ **0** **0.05** **0.1** **0.15** **0.25** **Avg**
+
+
+ERM 97 _._ 1 _±_ 0 _._ 1 89 _._ 2 _±_ 0 _._ 6 77 _._ 8 _±_ 1 _._ 9 63 _._ 1 _±_ 0 _._ 8 39 _._ 5 _±_ 1 _._ 2 73.3
+IRM 96 _._ 8 _±_ 0 _._ 3 89 _._ 5 _±_ 1 _._ 1 **86.5** _±_ 3 _._ 8 76 _._ 6 _±_ 7 _._ 0 **73.2** _±_ 9 _._ 1 **84.5**
+GroupDRO **97.3** _±_ 0 _._ 1 **91.1** _±_ 0 _._ 7 84 _._ 5 _±_ 1 _._ 7 74 _._ 9 _±_ 1 _._ 7 48 _._ 3 _±_ 1 _._ 0 79.2
+Mixup **97.3** _±_ 0 _._ 2 90 _._ 8 _±_ 1 _._ 1 82 _._ 3 _±_ 0 _._ 9 66 _._ 4 _±_ 2 _._ 9 24 _._ 7 _±_ 1 _._ 9 72.3
+VREx 96 _._ 7 _±_ 0 _._ 1 90 _._ 9 _±_ 0 _._ 8 84 _._ 1 _±_ 1 _._ 8 **82.3** _±_ 3 _._ 1 57 _._ 8 _±_ 2 _._ 0 82.3
+
+
+J.1.2 N OISE M EMORIZATION
+
+
+**Algorithm/** _η_ **0.05** **0.1** **0.15** **0.25** **Avg**
+
+
+ERM 26 _._ 6 _±_ 1 _._ 5 31 _._ 7 _±_ 6 _._ 4 53 _._ 7 _±_ 3 _._ 7 74 _._ 5 _±_ 1 _._ 6 46.6
+IRM 16 _._ 6 _±_ 3 _._ 6 16 _._ 6 _±_ 5 _._ 8 32 _._ 0 _±_ 12 _._ 2 **26.8** _±_ 9 _._ 0 23.0
+GroupDRO 10 _._ 0 _±_ 1 _._ 2 **15.7** _±_ 1 _._ 7 26 _._ 2 _±_ 2 _._ 2 54 _._ 5 _±_ 2 _._ 8 26.6
+Mixup 17 _._ 5 _±_ 1 _._ 0 22 _._ 1 _±_ 1 _._ 1 38 _._ 1 _±_ 3 _._ 6 77 _._ 7 _±_ 1 _._ 9 38.9
+VREx **8.3** _±_ 0 _._ 8 16 _._ 6 _±_ 2 _._ 0 **18.3** _±_ 4 _._ 0 41 _._ 2 _±_ 2 _._ 2 **21.1**
+
+
+J.2 W ATERBIRDS
+
+
+J.2.1 W ORST -G ROUP T EST A CCURACY
+
+
+**Algorithm** **0** **0.1** **0.25** **Avg**
+
+
+ERM 86 _._ 7 _±_ 1 _._ 0 61 _._ 4 _±_ 1 _._ 3 48 _._ 8 _±_ 1 _._ 2 **65.6**
+IRM 87 _._ 0 _±_ 1 _._ 4 58 _._ 8 _±_ 0 _._ 8 48 _._ 3 _±_ 0 _._ 8 64.7
+GroupDRO 84 _._ 9 _±_ 0 _._ 7 **61.9** _±_ 0 _._ 7 47 _._ 7 _±_ 1 _._ 3 64.8
+Mixup **88.0** _±_ 0 _._ 4 56 _._ 9 _±_ 0 _._ 9 **50.4** _±_ 0 _._ 1 65.1
+VREx 87 _._ 4 _±_ 0 _._ 6 59 _._ 2 _±_ 1 _._ 5 46 _._ 8 _±_ 0 _._ 4 64.5
+
+
+J.2.2 A VERAGE T EST A CCURACY
+
+
+**Algorithm** **0** **0.1** **0.25** **Avg**
+
+
+ERM 91 _._ 9 _±_ 0 _._ 4 63 _._ 6 _±_ 0 _._ 6 50 _._ 3 _±_ 0 _._ 9 68.6
+IRM 91 _._ 8 _±_ 0 _._ 4 63 _._ 5 _±_ 1 _._ 0 50 _._ 6 _±_ 0 _._ 4 68.6
+GroupDRO 91 _._ 9 _±_ 0 _._ 3 63 _._ 6 _±_ 0 _._ 8 51 _._ 1 _±_ 0 _._ 2 68.9
+Mixup 92 _._ 6 _±_ 0 _._ 3 62 _._ 2 _±_ 0 _._ 8 51 _._ 2 _±_ 0 _._ 1 68.7
+VREx 92 _._ 6 _±_ 0 _._ 7 63 _._ 7 _±_ 1 _._ 4 51 _._ 0 _±_ 0 _._ 2 69.1
+
+
+27
+
+
+Published as a conference paper at ICLR 2024
+
+
+J.3 W ATERBIRDS +
+
+
+J.3.1 W ORST -G ROUP T EST A CCURACY
+
+
+**Algorithm** **0** **0.1** **0.25** **Avg**
+
+
+ERM 81 _._ 5 _±_ 0 _._ 4 64 _._ 6 _±_ 0 _._ 5 50 _._ 4 _±_ 0 _._ 9 65.5
+IRM 78 _._ 5 _±_ 0 _._ 8 63 _._ 3 _±_ 0 _._ 5 47 _._ 8 _±_ 1 _._ 8 63.2
+GroupDRO **82.6** _±_ 0 _._ 4 65 _._ 6 _±_ 0 _._ 8 51 _._ 2 _±_ 0 _._ 7 **66.5**
+Mixup 79 _._ 8 _±_ 0 _._ 9 61 _._ 8 _±_ 2 _._ 0 51 _._ 3 _±_ 1 _._ 5 64.3
+VREx 78 _._ 3 _±_ 0 _._ 3 **66.6** _±_ 0 _._ 9 **51.9** _±_ 0 _._ 5 65.6
+
+
+J.3.2 A VERAGE T EST A CCURACY
+
+
+**Algorithm** **0** **0.1** **0.25** **Avg**
+
+
+ERM 90 _._ 3 _±_ 0 _._ 1 **73.5** _±_ 0 _._ 4 55 _._ 7 _±_ 0 _._ 2 **73.2**
+IRM 89 _._ 0 _±_ 0 _._ 8 72 _._ 0 _±_ 1 _._ 3 **56.4** _±_ 0 _._ 3 72.5
+GroupDRO **90.4** _±_ 0 _._ 2 70 _._ 6 _±_ 1 _._ 1 54 _._ 3 _±_ 1 _._ 3 71.8
+Mixup 89 _._ 7 _±_ 0 _._ 5 72 _._ 2 _±_ 1 _._ 6 54 _._ 7 _±_ 0 _._ 8 72.2
+VREx 89 _._ 6 _±_ 0 _._ 7 71 _._ 6 _±_ 1 _._ 2 55 _._ 2 _±_ 0 _._ 5 72.1
+
+
+J.4 C ELEB A
+
+
+J.4.1 W ORST -G ROUP T EST A CCURACY
+
+
+**Algorithm** **CelebA** **CelebA 0.1** **CelebA 0.25** **Avg**
+
+
+ERM 88 _._ 1 _±_ 1 _._ 2 **63.1** _±_ 1 _._ 1 50 _._ 2 _±_ 1 _._ 2 **67.1**
+IRM 86 _._ 9 _±_ 0 _._ 5 61 _._ 7 _±_ 1 _._ 8 **51.2** _±_ 0 _._ 5 66.6
+GroupDRO 88 _._ 0 _±_ 0 _._ 4 59 _._ 3 _±_ 1 _._ 7 49 _._ 0 _±_ 1 _._ 4 65.4
+Mixup 87 _._ 6 _±_ 0 _._ 4 63 _._ 0 _±_ 1 _._ 4 49 _._ 5 _±_ 0 _._ 5 66.7
+VREx **89.3** _±_ 0 _._ 7 60 _._ 2 _±_ 2 _._ 0 49 _._ 5 _±_ 1 _._ 4 66.3
+
+
+J.4.2 A VERAGE T EST A CCURACY
+
+
+**Algorithm** **0** **0.1** **0.25** **Avg**
+
+
+ERM 93 _._ 5 _±_ 0 _._ 2 67 _._ 2 _±_ 0 _._ 1 52 _._ 3 _±_ 0 _._ 1 71.0
+IRM 93 _._ 5 _±_ 0 _._ 1 67 _._ 1 _±_ 0 _._ 2 52 _._ 1 _±_ 0 _._ 1 70.9
+GroupDRO **93.8** _±_ 0 _._ 1 67 _._ 0 _±_ 0 _._ 2 52 _._ 1 _±_ 0 _._ 0 70.9
+Mixup 93 _._ 5 _±_ 0 _._ 1 67 _._ 6 _±_ 0 _._ 2 **52.6** _±_ 0 _._ 1 **71.2**
+VREx 93 _._ 5 _±_ 0 _._ 1 **67.8** _±_ 0 _._ 1 52 _._ 5 _±_ 0 _._ 1 **71.2**
+
+
+J.5 C ELEB A+
+
+
+J.5.1 W ORST -G ROUP T EST A CCURACY
+
+
+**Algorithm** **0** **0.1** **0.25** **Avg**
+
+
+ERM 71 _._ 7 _±_ 2 _._ 9 65 _._ 4 _±_ 1 _._ 9 55 _._ 0 _±_ 1 _._ 7 64.0
+IRM **75.4** _±_ 4 _._ 3 62 _._ 4 _±_ 2 _._ 5 53 _._ 0 _±_ 1 _._ 2 63.6
+GroupDRO 71 _._ 9 _±_ 2 _._ 0 61 _._ 7 _±_ 1 _._ 7 **57.0** _±_ 1 _._ 7 63.5
+Mixup 71 _._ 1 _±_ 1 _._ 2 64 _._ 6 _±_ 1 _._ 8 52 _._ 6 _±_ 1 _._ 7 62.8
+VREx 73 _._ 9 _±_ 0 _._ 7 **69.9** _±_ 2 _._ 0 50 _._ 0 _±_ 0 _._ 7 **64.6**
+
+
+28
+
+
+Published as a conference paper at ICLR 2024
+
+
+J.5.2 A VERAGE T EST A CCURACY
+
+
+**Algorithm** **CelebA** **CelebA 0.1** **CelebA 0.25** **Avg**
+
+
+ERM 91 _._ 9 _±_ 1 _._ 5 76 _._ 2 _±_ 1 _._ 1 60 _._ 3 _±_ 0 _._ 4 76.1
+IRM 89 _._ 6 _±_ 1 _._ 0 76 _._ 5 _±_ 0 _._ 5 59 _._ 8 _±_ 0 _._ 7 75.3
+GroupDRO 89 _._ 9 _±_ 1 _._ 6 76 _._ 9 _±_ 0 _._ 2 60 _._ 5 _±_ 0 _._ 1 75.8
+Mixup 91 _._ 6 _±_ 1 _._ 3 76 _._ 6 _±_ 0 _._ 2 60 _._ 2 _±_ 0 _._ 5 76.1
+VREx 90 _._ 5 _±_ 0 _._ 2 74 _._ 8 _±_ 0 _._ 2 60 _._ 3 _±_ 0 _._ 3 75.2
+Fishr 92 _._ 3 _±_ 0 _._ 9 75 _._ 8 _±_ 0 _._ 4 60 _._ 7 _±_ 0 _._ 3 76.3
+
+
+J.6 PACS
+
+
+J.6.1 PACS _η_ =0.1
+
+
+**Algorithm** **A** **C** **P** **S** **Avg**
+
+
+ERM 81 _._ 1 _±_ 0 _._ 4 76 _._ 4 _±_ 0 _._ 1 95 _._ 1 _±_ 0 _._ 3 75 _._ 3 _±_ 1 _._ 7 82.0
+IRM 77 _._ 0 _±_ 0 _._ 9 75 _._ 7 _±_ 2 _._ 1 96 _._ 0 _±_ 0 _._ 3 72 _._ 7 _±_ 2 _._ 3 80.4
+GroupDRO 81 _._ 7 _±_ 0 _._ 8 78 _._ 0 _±_ 0 _._ 8 94 _._ 0 _±_ 0 _._ 3 75 _._ 8 _±_ 0 _._ 7 82.4
+Mixup 84 _._ 2 _±_ 0 _._ 6 77 _._ 8 _±_ 0 _._ 2 96 _._ 3 _±_ 0 _._ 4 76 _._ 0 _±_ 0 _._ 1 83.6
+VREx 80 _._ 3 _±_ 0 _._ 3 75 _._ 9 _±_ 1 _._ 0 95 _._ 0 _±_ 0 _._ 4 74 _._ 4 _±_ 1 _._ 4 81.4
+
+
+J.6.2 PACS _η_ =0.25
+
+
+**Algorithm** **A** **C** **P** **S** **Avg**
+
+
+ERM 73 _._ 6 _±_ 0 _._ 4 67 _._ 9 _±_ 0 _._ 2 87 _._ 4 _±_ 1 _._ 0 69 _._ 3 _±_ 1 _._ 5 74.5
+IRM 72 _._ 8 _±_ 0 _._ 4 64 _._ 9 _±_ 3 _._ 7 90 _._ 0 _±_ 0 _._ 9 56 _._ 4 _±_ 4 _._ 1 71.0
+GroupDRO 74 _._ 4 _±_ 1 _._ 0 67 _._ 7 _±_ 1 _._ 6 89 _._ 9 _±_ 0 _._ 8 66 _._ 9 _±_ 0 _._ 8 74.7
+Mixup 72 _._ 4 _±_ 1 _._ 2 69 _._ 9 _±_ 0 _._ 6 90 _._ 5 _±_ 1 _._ 0 67 _._ 8 _±_ 2 _._ 2 75.2
+VREx 69 _._ 8 _±_ 1 _._ 2 68 _._ 4 _±_ 0 _._ 5 89 _._ 4 _±_ 0 _._ 9 66 _._ 2 _±_ 1 _._ 0 73.5
+
+
+J.7 VLCS
+
+
+J.7.1 VLCS _η_ =0.1
+
+
+**Algorithm** **C** **L** **S** **V** **Avg**
+
+
+ERM 97 _._ 2 _±_ 0 _._ 3 64 _._ 4 _±_ 0 _._ 5 68 _._ 8 _±_ 1 _._ 0 69 _._ 8 _±_ 0 _._ 7 75.0
+IRM 96 _._ 7 _±_ 0 _._ 7 64 _._ 0 _±_ 1 _._ 0 67 _._ 8 _±_ 0 _._ 3 69 _._ 9 _±_ 0 _._ 7 74.6
+GroupDRO 96 _._ 1 _±_ 0 _._ 9 64 _._ 6 _±_ 0 _._ 2 69 _._ 2 _±_ 0 _._ 8 70 _._ 6 _±_ 1 _._ 4 75.1
+Mixup 97 _._ 1 _±_ 0 _._ 2 65 _._ 5 _±_ 1 _._ 1 69 _._ 2 _±_ 0 _._ 3 70 _._ 1 _±_ 0 _._ 4 75.5
+VREx 95 _._ 1 _±_ 1 _._ 0 65 _._ 9 _±_ 1 _._ 1 68 _._ 2 _±_ 0 _._ 4 70 _._ 6 _±_ 0 _._ 3 75.0
+
+
+J.7.2 VLCS _η_ =0.25
+
+
+**Algorithm** **C** **L** **S** **V** **Avg**
+
+
+ERM 93 _._ 6 _±_ 0 _._ 8 62 _._ 7 _±_ 1 _._ 3 64 _._ 6 _±_ 0 _._ 9 66 _._ 8 _±_ 0 _._ 9 71.9
+IRM 94 _._ 5 _±_ 0 _._ 4 62 _._ 1 _±_ 0 _._ 3 61 _._ 6 _±_ 0 _._ 6 63 _._ 1 _±_ 1 _._ 0 70.3
+GroupDRO 93 _._ 6 _±_ 1 _._ 1 62 _._ 4 _±_ 0 _._ 4 63 _._ 8 _±_ 0 _._ 8 65 _._ 1 _±_ 1 _._ 1 71.2
+Mixup 94 _._ 1 _±_ 0 _._ 3 62 _._ 5 _±_ 0 _._ 8 64 _._ 0 _±_ 0 _._ 3 66 _._ 9 _±_ 1 _._ 2 71.9
+VREx 93 _._ 9 _±_ 1 _._ 0 63 _._ 0 _±_ 0 _._ 6 63 _._ 6 _±_ 1 _._ 5 66 _._ 8 _±_ 0 _._ 6 71.8
+
+
+29
+
+
+Published as a conference paper at ICLR 2024
+
+
+J.8 O FFICE H OME
+
+
+J.8.1 O FFICE H OME _η_ =0.1
+
+
+**Algorithm** **A** **C** **P** **R** **Avg**
+
+
+ERM 57 _._ 4 _±_ 0 _._ 6 47 _._ 4 _±_ 0 _._ 4 71 _._ 1 _±_ 0 _._ 3 72 _._ 7 _±_ 0 _._ 3 62.2
+IRM 55 _._ 6 _±_ 1 _._ 1 46 _._ 3 _±_ 1 _._ 6 70 _._ 7 _±_ 1 _._ 1 72 _._ 1 _±_ 1 _._ 0 61.2
+GroupDRO 55 _._ 8 _±_ 1 _._ 0 47 _._ 0 _±_ 0 _._ 3 69 _._ 5 _±_ 1 _._ 0 72 _._ 8 _±_ 0 _._ 4 61.3
+Mixup 57 _._ 0 _±_ 0 _._ 3 51 _._ 8 _±_ 0 _._ 5 73 _._ 2 _±_ 0 _._ 4 73 _._ 8 _±_ 0 _._ 5 63.9
+VREx 54 _._ 7 _±_ 1 _._ 2 47 _._ 6 _±_ 0 _._ 3 68 _._ 9 _±_ 0 _._ 7 71 _._ 1 _±_ 0 _._ 1 60.6
+
+
+J.8.2 O FFICE H OME _η_ =0.25
+
+
+**Algorithm** **A** **C** **P** **R** **Avg**
+
+
+ERM 47 _._ 9 _±_ 1 _._ 1 41 _._ 3 _±_ 1 _._ 4 64 _._ 3 _±_ 0 _._ 4 66 _._ 0 _±_ 0 _._ 7 54.9
+IRM 46 _._ 9 _±_ 1 _._ 9 39 _._ 1 _±_ 2 _._ 4 63 _._ 2 _±_ 1 _._ 4 66 _._ 5 _±_ 1 _._ 9 53.9
+GroupDRO 48 _._ 6 _±_ 0 _._ 4 39 _._ 2 _±_ 0 _._ 7 62 _._ 4 _±_ 0 _._ 6 66 _._ 1 _±_ 0 _._ 4 54.1
+Mixup 53 _._ 1 _±_ 0 _._ 6 42 _._ 0 _±_ 1 _._ 2 66 _._ 3 _±_ 0 _._ 2 68 _._ 4 _±_ 0 _._ 1 57.5
+VREx 47 _._ 1 _±_ 2 _._ 4 39 _._ 1 _±_ 0 _._ 8 61 _._ 0 _±_ 0 _._ 3 64 _._ 6 _±_ 0 _._ 8 53.0
+
+
+J.9 T ERRA I NCOGNITA
+
+
+J.9.1 T ERRA I NCOGNITA _η_ =0.1
+
+
+**Algorithm** **L100** **L38** **L43** **L46** **Avg**
+
+
+ERM 58 _._ 1 _±_ 1 _._ 9 52 _._ 1 _±_ 1 _._ 0 57 _._ 9 _±_ 0 _._ 4 40 _._ 5 _±_ 0 _._ 4 52.1
+IRM 47 _._ 6 _±_ 3 _._ 3 51 _._ 9 _±_ 1 _._ 2 53 _._ 4 _±_ 1 _._ 0 40 _._ 4 _±_ 2 _._ 5 48.3
+GroupDRO 58 _._ 0 _±_ 1 _._ 5 49 _._ 1 _±_ 1 _._ 0 59 _._ 3 _±_ 0 _._ 2 40 _._ 8 _±_ 0 _._ 5 51.8
+Mixup 62 _._ 4 _±_ 1 _._ 7 51 _._ 4 _±_ 2 _._ 0 58 _._ 3 _±_ 1 _._ 0 40 _._ 6 _±_ 1 _._ 2 53.2
+VREx 49 _._ 7 _±_ 0 _._ 9 46 _._ 7 _±_ 0 _._ 9 56 _._ 0 _±_ 1 _._ 2 40 _._ 8 _±_ 0 _._ 6 48.3
+
+
+J.9.2 T ERRA I NCOGNITA _η_ =0.25
+
+
+**Algorithm** **L100** **L38** **L43** **L46** **Avg**
+
+
+ERM 52 _._ 3 _±_ 0 _._ 2 48 _._ 8 _±_ 0 _._ 3 55 _._ 8 _±_ 0 _._ 6 37 _._ 2 _±_ 1 _._ 4 48.5
+IRM 41 _._ 5 _±_ 5 _._ 9 46 _._ 1 _±_ 0 _._ 2 51 _._ 0 _±_ 2 _._ 3 39 _._ 0 _±_ 2 _._ 3 44.4
+GroupDRO 56 _._ 9 _±_ 2 _._ 7 48 _._ 7 _±_ 0 _._ 4 55 _._ 4 _±_ 1 _._ 0 41 _._ 5 _±_ 0 _._ 6 50.6
+Mixup 62 _._ 2 _±_ 1 _._ 8 47 _._ 5 _±_ 1 _._ 4 55 _._ 3 _±_ 0 _._ 6 40 _._ 2 _±_ 1 _._ 0 51.3
+VREx 51 _._ 0 _±_ 2 _._ 6 51 _._ 5 _±_ 1 _._ 2 54 _._ 6 _±_ 0 _._ 5 38 _._ 5 _±_ 0 _._ 9 48.9
+
+
+30
+
+

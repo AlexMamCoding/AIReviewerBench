@@ -1,0 +1,5537 @@
+Published as a conference paper at ICLR 2025
+
+# R ODIMUS *: B REAKING THE A CCURACY -E FFICIENCY T RADE -O FF WITH E FFICIENT A TTENTIONS
+
+
+**Zhihao He** [1] _[,]_ [2] _[∗]_ **, Hang Yu** [2] _[∗]_ **, Zi Gong** [2] **, Shizhan Liu** [2] **, Jianguo Li** [2] **, Weiyao Lin** _[†]_ [1] _[†]_
+
+1 Shanghai Jiao Tong University, 2 Ant Group
+
+
+A BSTRACT
+
+
+Recent advancements in Transformer-based large language models (LLMs) have set
+new standards in natural language processing. However, the classical softmax attention incurs significant computational costs, leading to a _O_ ( _T_ ) complexity for pertoken generation, where _T_ represents the context length. This work explores reducing LLMs’ complexity while maintaining performance by introducing Rodimus and
+its enhanced version, Rodimus + . Rodimus employs an innovative data-dependent
+tempered selection (DDTS) mechanism within a linear attention-based, purely
+recurrent framework, achieving significant accuracy while drastically reducing the
+memory usage typically associated with recurrent models. This method exemplifies
+semantic compression by maintaining essential input information with fixed-size
+hidden states. Building on this, Rodimus + combines Rodimus with the innovative
+Sliding Window Shared-Key Attention (SW-SKA) in a hybrid approach, effectively
+leveraging the complementary semantic, token, and head compression techniques.
+Our experiments demonstrate that Rodimus + -1.6B, trained on 1 trillion tokens,
+achieves superior downstream performance against models trained on more tokens,
+including Qwen2-1.5B and RWKV6-1.6B, underscoring its potential to redefine
+the accuracy-efficiency balance in LLMs. Model code and pre-trained checkpoints
+[are open-sourced at https://github.com/codefuse-ai/rodimus.](https://github.com/codefuse-ai/rodimus)
+
+
+1 I NTRODUCTION
+
+
+Recent advancements have positioned Transformer-based large language models (LLMs) at the forefront of natural language processing, establishing them as state-of-the-art. Their strong capabilities
+stem from the softmax attention mechanism, which selectively focuses on relevant tokens stored
+in the key-value (KV) cache when predicting the next token. By maintaining a historical record of
+tokens, the KV cache allows all pertinent data to remain accessible during inference. However, the
+demand to store this extensive historical information incurs notable computational costs, leading to
+_O_ ( _T_ ) complexity for per-token generation, where _T_ represents the length of the context preceding
+the generated token. Indeed, a 7B Llama (Touvron et al., 2023)), without inference optimization,
+takes over a minute to generate 2K-length sequences on an A10-24G (Ilyas Moutawwakil, 2023).
+
+
+This has sparked research into next-generation foundation models aimed at efficient alternatives to
+attention. Among them, three main categories stand out that aim to compress the KV cache in the
+original softmax attention from distinct perspectives: semantic, token, and head compression.
+
+
+**Semantic Compression** : The first category, also known as linear attention (Katharopoulos et al.,
+2020), or linear state space models (SSMs) (Gu & Dao, 2023; Dao & Gu, 2024), substitutes the
+exponential kernel in softmax attention with a simplified inner product of (transformed) query and
+key vectors. This approach results in a recurrently updated hidden state of fixed size that retains
+historical semantic information like linear RNNs (Qin et al., 2024b; Peng et al., 2023), successfully
+reducing the per-token generation complexity from _O_ ( _T_ ) to _O_ (1) . However, compressing the softmax
+attention—characterized by its unlimited capacity—into linear attention with fixed capacity inevitably
+leads to some information loss. To address this, current methods strive to (i) increase the recurrent
+state size to enhance memory capacity (Qin et al., 2024a) and (ii) utilize the fixed-sized states more
+effectively (Yang et al., 2024b). Despite these advancements, there remains a trade-off between
+complexity and performance (refer to Figure 1). Blindly expanding the hidden states compromises
+
+
+_∗_ Equal contribution. This work was done when Zhihao He was a research intern at Ant Group.
+
+_†_ Corresponding authors.
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+Language Modeling (Sequence Length 512)
+
+32
+
+
+
+1 _._ 0
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+MQAR (Sequence Length 1024 / KV Pairs 256)
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+||||||Mamba<br>Mamba-2<br>~~Rodimus~~<br>Rodimus+|
+
+
+
+16 32 64 128 256
+
+Expansion Factor _n_
+
+
+
+30
+
+
+28
+
+
+26
+
+
+24
+
+
+22
+
+
+20
+
+
+
+|Col1|Col2|Col3|Col4|Col5|G|LA|Col8|
+|---|---|---|---|---|---|---|---|
+||||||~~H~~<br>M<br>M|~~RN-2~~<br>amba<br>b2||
+||||||St<br>|ma-<br>reamingL<br>|LM|
+||||||R<br>Ro|dimus<br>dimus+||
+|||||||||
+|||||||||
+|||||||||
+
+
+0 _._ 0 0 _._ 5 1 _._ 0 1 _._ 5 2 _._ 0 2 _._ 5 3 _._ 0
+Memory Footprint (M Bytes)
+
+
+
+(a) LM Task on the WikiText-103 Dataset. (b) Multi-Query Associative Recall (MQAR) Task.
+
+
+Figure 1: Memory Footprint vs. Performance: (a) This experiment is conducted on the WikiText-103
+dataset (Details in Appendix D.3), and focuses on the recorded best perplexity (PPL). The memory
+footprint is adjusted by modifying the expansion factor. (b) The model’s recall capability is assessed
+using the MQAR Task (See Appendix D.7), as described in Arora et al. (2024a). Among all models
+evaluated, Rodimus* achieves the optimal balance between space complexity and performance.
+
+
+time and space efficiency, while incorporating data-dependent decay or gating mechanisms to filter
+out irrelevant past information may hinder parallel training efficiency, as noted in (Yang et al., 2024c).
+
+
+**Token Compression** : This second category introduces sparsity into the attention mask, allowing it to
+follow predefined patterns and focus on strategically chosen tokens, such as those at the beginning of
+a sequence or close to the answer (Xiao et al., 2024; Han et al., 2024). Consequently, this method
+can also achieve the _O_ (1) complexity for per-token generation. However, the elimination of masked
+tokens can lead to a complete loss of information and potentially degrade the overall performance.
+
+
+**Head Compression** : The third category reshapes attention by modifying the design of attention
+heads. This involves grouping heads and sharing keys and values within each group, as seen in multi
+-query attention (MQA) (Shazeer, 2019) and grouped-query attention (GQA) (Ainslie et al., 2023).
+
+While these methods reduce the cache size by a constant factor, they are inherently lossy compared to
+multi-head attention (MHA) (Vaswani, 2017) as the same values are used within each group.
+
+
+Ultimately, none of these methods can fully supplant the original softmax attention, prompting an
+essential question: _Is it feasible to reduce the complexity of LLMs while preserving performance?_
+Our research affirms this possibility, showing that a linear attention model enhanced with a welldesigned data-dependent tempered selection (DDTS) mechanism—an improvement within the first
+category—and its hybridization with our proposed sliding window shared-key attention (SW-SKA),
+which integrates all three types of attention compressions, offers viable solutions. We designate
+the former model as Rodimus and the latter as Rodimus + . Remarkably, **Rodimus** maintains a
+much smaller hidden state size than most current SOTA recurrent models (e.g., **half** of the size in
+Mamba2 (Dao & Gu, 2024)), but outperforms softmax attention-based Transformers. Moreover,
+**Rodimus** + -1.6B (trained on 1 trillion tokens) achieves an average performance that is 0.31% higher
+than Qwen2-1.5B (trained on 7 trillion tokens) and 2.3% higher than RWKV6-1.6B (trained on 1.4
+trillion tokens) in downstream task evaluations. Our contributions can be summarized as follows:
+
+
+- We introduce a linear attention-based, purely recurrent model, Rodimus, effectively overcoming the
+accuracy-efficiency trade-off found in existing recurrent models. By incorporating the innovative
+DDTS, Rodimus can autonomously filter out irrelevant information during semantic compression,
+resulting in improved validation perplexity (PPL) with much smaller memory footprints compared
+to other SOTA methods, as illustrated by the green curves in Figure 1.
+
+- We present a hybrid model, Rodimus +, which combines Rodimus with the innovative SW-SKA.
+While the recurrent hidden state in Rodimus offers a comprehensive semantic view of the historical
+context, the sliding window attention highlights the nearby tokens that are most influential in
+predicting the next token, and SKA further compresses cache size in a lossless manner. As shown
+by the red curves in Figure 1, Rodimus + continues to extend the accuracy-efficiency frontier of
+existing methods, achieving superior performance with reduced complexity.
+
+- We validate the effectiveness of Rodimus* (encompassing both Rodimus and Rodimus + ) through
+thorough experimentation. In downstream evaluations with model sizes from 130M to 1.3B,
+Rodimus* demonstrates enhanced language modeling performance relative to current SOTA
+models of similar sizes. Furthermore, Rodimus* achieves a performance improvement of up to
+7.21% over Mamba2, and outperforms even softmax attention-based Pythia on NeedleBench—a
+suite of recall-intensive tasks where recurrent models typically underperform (Waleffe et al., 2024).
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+2 P RELIMINARIES
+
+
+In this section, we provide a brief introduction to softmax attention in Vaswani (2017) and derive
+its recurrent form. We will then derive the aforementioned three attention compression methods,
+including linear attention for semantic compression, sparse attention for token compression, and
+sharing-based attention for head compression. The first two methods simplify attention by reducing
+context length, while the last one makes modifications along the dimension of attention heads.
+
+
+**Softmax Attenion and its Recurrent Form** : Suppose that _**X**_ = _{_ _**x**_ 1 _, . . .,_ _**x**_ _T_ _}_ _∈_ R _[T][ ×][d]_ denotes
+the input sequence with length _T_ and dimension _d_ . Standard autoregressive Transformers (Vaswani,
+2017) utilize a softmax attention mechanism to generate the output _**O**_ _∈_ R _[T][ ×][d]_, that is,
+_**Q**_ _,_ _**K**_ _,_ _**V**_ = _**XW**_ _Q_ _,_ _**XW**_ _K_ _,_ _**XW**_ _V_ _,_ _**O**_ = softmax �( _**QK**_ _[⊤]_ ) _⊙_ _**M**_ � _**V**_ _,_ (1)
+
+where _**W**_ _Q_ _∈_ R _[d][×][n]_ _,_ _**W**_ _K_ _∈_ R _[d][×][n]_ _,_ _**W**_ _V_ _∈_ R _[d][×][m]_ are learnable weight matrices associated with the
+queries _**Q**_, the keys _**K**_, and values _**V**_, respectively. The matrix _**M**_ _∈{−∞,_ 1 _} ∈_ R _[T][ ×][T]_ denotes the
+upper-triangular attention mask, ensuring that the model does not attend to future tokens. Multi-Head
+Attention (MHA) further splits the dimensionality _d_ into _h_ heads, computing attention for each head
+in R _[d]_ _[h]_ individually with distinct weights. This approach enhances the model’s capacity to capture
+diverse sequential information while reducing the computational costs for matrix operations.
+
+
+The above parallel form allows for the computation of _**O**_ = _{_ _**o**_ 1 _, . . .,_ _**o**_ _T_ _}_ in parallel given the
+full input _**X**_, facilitating efficient training. In contrast, during inference, Transformers rely on the
+following recurrent formulation (Katharopoulos et al., 2020):
+
+
+
+�( _**QK**_ _[⊤]_ ) _⊙_ _**M**_
+
+
+
+� _**V**_ _,_ (1)
+
+
+
+_**q**_ _t_ _,_ _**k**_ _t_ _,_ _**v**_ _t_ = _**x**_ _t_ _**W**_ _Q_ _,_ _**x**_ _t_ _**W**_ _K_ _,_ _**x**_ _t_ _**W**_ _V_ _,_ _**o**_ _t_ =
+
+
+
+_t_
+� _i_ =1 [ex][p(] _**[q]**_ _[t]_ _**[k]**_ _i_ _[⊤]_
+
+
+
+_i_ =1 [ex][p(] _**[q]**_ _[t]_ _**[k]**_ _i_ [)] _**[v]**_ _[i]_
+
+� _ti_ =1 [exp(] _**[q]**_ _[t]_ _**[k]**_ _i_ _[⊤]_ [)]
+
+
+
+_i_ _[⊤]_ [)]
+
+
+
+_._ (2)
+
+
+
+Here, the query _**q**_ _t_ _∈_ R [1] _[×][n]_, key _**k**_ _t_ _∈_ R [1] _[×][n]_, and value _**v**_ _t_ _∈_ R [1] _[×][m]_ vectors are computed based
+on the representation of current token _**x**_ _t_ _∈_ R [1] _[×][d]_ . Attention is subsequently performed over the
+evolving collection of keys _{_ _**k**_ 1 _, . . .,_ _**k**_ _t_ _}_ and values _{_ _**v**_ 1 _, . . .,_ _**v**_ _t_ _}_ (i.e., the KV cache). Thus, the
+time and space complexity for generating the next token at time stamp _t_ is _O_ ( _t_ ).
+
+
+**Linear Attention for Semantic Compression** : To optimize efficiency, linear attention mechanisms
+replace the exponential kernel exp( _**q**_ _t_ _**k**_ _i_ _[⊤]_ [)] [ in Eq. (2) by a kernel] _[ k]_ [(] _**[q]**_ _[t]_ _[,]_ _**[ k]**_ _[i]_ [)] [ paired with an associated]
+
+feature map _ϕ_, i.e., _k_ ( _**q**_ _t_ _,_ _**k**_ _i_ ) = _ϕ_ ( _**q**_ _t_ ) _ϕ_ ( _**k**_ _i_ ) _[⊤]_ . As a result, the calculation of _**o**_ _t_ can be simplified as:
+
+
+
+_**o**_ _t_ =
+
+
+
+� _ti_ =1 _[ϕ]_ [(] _**[q]**_ _[t]_ [)] _[ϕ]_ [(] _**[k]**_ _[i]_ [)] _[⊤]_ _**[v]**_ _[i]_ = _[ϕ]_ [(] _**[q]**_ _[t]_ [)] [�] _[t]_ _i_
+� _ti_ =1 _[ϕ]_ [(] _**[q]**_ _[t]_ [)] _[ϕ]_ [(] _**[k]**_ _[i]_ [)] _[⊤]_ _ϕ_ ( _**q**_ _t_ ) [�]
+
+
+
+
+[(] _**[q]**_ _[t]_ [)] [�] _i_ =1 _[ϕ]_ [(] _**[k]**_ _[i]_ [)] _[⊤]_ _**[v]**_ _[i]_
+
+_ϕ_ ( _**q**_ _t_ ) [�] _[t]_ _i_ =1 _[ϕ]_ [(] _**[k]**_ _[i]_ [)] _[⊤]_
+
+
+
+= (3)
+
+_[t]_ _i_ =1 _[ϕ]_ [(] _**[k]**_ _[i]_ [)] _[⊤]_ _[.]_
+
+
+
+Letting _**S**_ _t_ = [�] _[t]_ _i_
+
+
+
+
+_[t]_ _i_ =1 _[ϕ]_ [(] _**[k]**_ _[i]_ [)] _[⊤]_ _**[v]**_ _[i]_ _[∈]_ [R] _[n][×][m]_ [ and] _**[ z]**_ _[t]_ [=][ �] _[t]_ _i_
+
+
+
+Letting _**S**_ _t_ = [�] _i_ =1 _[ϕ]_ [(] _**[k]**_ _[i]_ [)] _[⊤]_ _**[v]**_ _[i]_ _[∈]_ [R] _[n][×][m]_ [ and] _**[ z]**_ _[t]_ [=][ �] _i_ =1 _[ϕ]_ [(] _**[k]**_ _[i]_ [)] _[⊤]_ _[∈]_ [R] _[n][×]_ [1] [ be the KV state and the K]
+
+state respectively, we can rewrite the previous equation as a linear state-space model (SSM) or RNN:
+
+
+
+_**S**_ _t_ = _**S**_ _t−_ 1 + _ϕ_ ( _**k**_ _t_ ) _[⊤]_ _**v**_ _t_ _,_ _**z**_ _t_ = _**z**_ _t−_ 1 + _ϕ_ ( _**k**_ _t_ ) _[⊤]_ _,_ _**o**_ _t_ = _[ϕ]_ [(] _**[q]**_ _[t]_ [)] _**[S]**_ _[t]_
+
+_ϕ_ ( _**q**_ _t_ ) _**z**_ _t_
+
+
+
+_**S**_ _t_ = _**S**_ _t−_ 1 + _ϕ_ ( _**k**_ _t_ ) _[⊤]_ _**v**_ _t_ _,_ _**z**_ _t_ = _**z**_ _t−_ 1 + _ϕ_ ( _**k**_ _t_ ) _[⊤]_ _,_ _**o**_ _t_ = _[ϕ]_ [(] _**[q]**_ _[t]_ [)] _**[S]**_ _[t]_
+
+
+
+_._ (4)
+
+
+
+We emphasize that _**S**_ _t_ provides a semantic compression of the historical context up to _t_ . The
+denominator _ϕ_ ( _**q**_ _t_ ) _**z**_ _t_ _∈_ R may introduce numerical instabilities and hinder the optimization (Qin
+et al., 2022a), prompting many recent studies to replace it with a normalization (Qin et al., 2022a;
+Sun et al., 2023a). Moreover, it is common to use the identity mapping for _ϕ_ (Sun et al., 2023a; Yang
+et al., 2024b), and so Eq. (4) amounts to
+
+_**S**_ _t_ = _**S**_ _t−_ 1 + _**k**_ _t_ _[⊤]_ _**[v]**_ _[t]_ _[,]_ _**o**_ _t_ = _**q**_ _t_ _**S**_ _t_ _._ (5)
+
+More generally, when framed within the context of linear **SSMs** (Gu & Dao, 2023; Dao & Gu, 2024)
+or **RNNs** (De et al., 2024), these equations can be reformulated as:
+
+_**S**_ _t_ = _**A**_ _t_ _⊙_ _**S**_ _t−_ 1 + _**B**_ _t_ _⊙_ _**u**_ _t_ _,_ _**o**_ _t_ = _**C**_ _t_ _**S**_ _t_ _,_ (6)
+where _**A**_ _t_ = 1, _**B**_ _t_ = 1, and _**C**_ _t_ = _**q**_ _t_ represent the state transition, input, and output matrix
+respectively, while _**u**_ _t_ = _**k**_ _t_ _[⊤]_ _**[v]**_ _[t]_ [signifies the input or control.] [In stark contrast to softmax attention,]
+
+the per-token generation complexity at time stamp _t_ is _O_ (1), enabling efficient inference. Meanwhile,
+linear attention can be expressed in a parallel form similar to Eq. (1), allowing for training parallelism.
+
+
+However, this additive formulation of updating the hidden states _**S**_ _t_ with new key-value pairs at
+each time step _t_ does not possess the capability to forget irrelevant information, which leads to
+the phenomenon known as attention dilution (Qin et al., 2022b;a). To address this concern, recent
+works (i) increase the state size (either _n_ or _d_ _h_ ) to retain more information and (ii) incorporate decay
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+factors or gating mechanisms that enable the state _**S**_ _t_ to discard irrelevant past information. The
+first approach typically sacrifices efficiency for performance, whereas the second method focuses on
+designing _**A**_ _t_ and _**B**_ _t_ to manage memory retention and forgetting behaviors within the hidden states.
+
+
+We summarize the functional forms of _**A**_ _t_ and _**B**_ _t_ used in the SOTA methods in Table 4. Three
+major trends can be gleaned from this table. Firstly, it is beneficial for _**A**_ _t_ and _**B**_ _t_ to be negatively
+correlated, as shown in Mamba (Gu & Dao, 2023), Mamba2 (Dao & Gu, 2024), and HGRN2 (Qin
+et al., 2024a), allowing them to collaboratively regulate the deletion and addition of information in
+the hidden state _**S**_ _t_ . This contrasts with methods like RetNet (Sun et al., 2023a), gRetNet (Sun et al.,
+2024), and GLA (Yang et al., 2024b), which use _**A**_ _t_ as a decay factor while keeping _**B**_ _t_ constant at
+1. Secondly, allowing _**A**_ _t_ and _**B**_ _t_ to be functions of the input _**u**_ _t_ enables dynamic adjustments over
+time in a data-dependent manner. This approach has been validated by the superior performance of
+GLA (Yang et al., 2024b), gRetNet (Sun et al., 2024) compared to RetNet(Sun et al., 2023a). Lastly,
+designs for gating mechanisms must be compatible with GPU acceleration, ensuring that the recurrent
+expression (6) aligns with a parallel format, similarly to (1).
+
+
+In Section 3.1, we further analyze these functional forms in relation to their equivalence with
+linear attention and propose a novel data-dependent tempered selection (DDTS) mechanism. This
+mechanism is capable of succinctly compressing historical information within a recurrent hidden
+state of fixed capacity, all while facilitating parallel training.
+
+
+**Sparse Attention for Token Compression** : This group of methods aim to sparsify the attention
+mask _**M**_ in Eq. (1). The goal is to compute only the ( _**q**_ _t_ _,_ _**k**_ _i_ ) pairs associated with nonzero elements
+of _**M**_ _ti_ . Various types of attention masks have been proposed in the literature, including window
+attention (Child et al., 2019), dilated attention (Beltagy et al., 2020), and bridge attention (Guo et al.,
+2023), among others. Research shows that the softmax attention maps in vanilla Transformer models
+often exhibit a localized behavior (Qin et al., 2022a;b; Xiao et al., 2024). Thus, we exploit a sliding
+window (SW) attention to enhance the local context understanding in Rodimus+.
+
+
+**Sharing-based Attention for Head Compression** : In the original MHA, each head has distinct
+linear transformations _**W**_ _Q_ _,_ _**W**_ _K_ _,_ _**W**_ _V_ for the input _**X**_, allowing for diverse representations and
+attention maps across heads. Sharing-based attention seek to compress the MHA by allowing key
+and value heads to be shared among multi-query heads. Specifically, in MQA (Shazeer, 2019), all
+heads use a single set of key and value weights, which reduces parameters and memory usage but
+risks diminishing the attention mechanism’s expressiveness. As a better alternative, GQA assigns
+one key and value head for each group of query heads (Ainslie et al., 2023). However, it still limits
+the expressiveness of the original MHA by overly constraining learned relationships. As a remedy,
+we propose the Shared-Key Attention (SKA) in Section 3.2.1, which compresses the MHA while
+preserving its expressiveness.
+
+
+3 M ETHODOLOGY
+
+
+In this section, we introduce two models: Rodimus and Rodimus +, whose architecture is depicted in
+Figure 2. Rodimus is a purely recurrent model that iteratively compresses historical context into a
+fixed-size hidden state (i.e., semantic compression) and further exploits this state for the next token
+prediction. With the equipment of the newly proposed DDTS mechanism, Rodimus effectively filters
+out irrelevant information, thereby enhancing performance while reducing the size of the hidden
+state. On the other hand, Rodimus + builds upon Rodimus by integrating the proposed SW-SKA
+technique. This enhancement improves performance without sacrificing efficiency, allowing for a
+seamless combination of semantic, token, and head compression methods.
+
+
+3.1 R ODIMUS : O VERCOMING P ERFORMANCE B OTTLENECK IN S EMANTIC C OMPRESSION
+
+
+3.1.1 A NALYSIS OF E XISTING L INEAR A TTENTION M ODELS
+
+
+As can be observed from Table 4, the state transition equation in all existing linear attention models
+can be expressed recurrently as:
+
+_**S**_ _t_ = ( _**α**_ _[⊤]_ _t_ _**[β]**_ _[t]_ [)] _[ ⊙]_ _**[S]**_ _[t][−]_ [1] [+ ( ˆ] _**[α]**_ _[⊤]_ _t_ _**[β]**_ [ˆ] _[t]_ [)] _[ ⊙]_ [(] _**[k]**_ _t_ _[⊤]_ _**[v]**_ _[t]_ [) = (] _**[α]**_ _[⊤]_ _t_ _**[β]**_ _[t]_ [)] _[ ⊙]_ _**[S]**_ _[t][−]_ [1] [+ ( ˆ] _**[α]**_ _[t]_ _[⊙]_ _**[k]**_ _[t]_ [)] _[⊤]_ [( ˆ] _**[β]**_ _[t]_ _[⊙]_ _**[v]**_ _[t]_ [)] _[,]_ (7)
+
+where _**α**_ _t_ _∈_ R [1] _[×][n]_ and _**β**_ _t_ _∈_ R [1] _[×][m]_ denotes the gating mechanism along the dimension of _n_ and
+_m_ respectively, and _**α**_ ˆ _t_ and _**β**_ [ˆ] _t_ are negatively correlated with _**α**_ _t_ and _**β**_ _t_, allowing them to select
+between the current input _**u**_ _t_ = _**k**_ _t_ _[⊤]_ _**[v]**_ _[t]_ [and the previous state] _**[ S]**_ _[t][−]_ [1] [.] [Substituting Eq. (7) into Eq. (6)]
+
+
+
+_**S**_ _t_ = ( _**α**_ _[⊤]_ _t_
+
+
+
+
+_[⊤]_ _t_ _**[β]**_ _[t]_ [)] _[ ⊙]_ _**[S]**_ _[t][−]_ [1] [+ ( ˆ] _**[α]**_ _[⊤]_ _t_
+
+
+
+
+_[⊤]_ _t_ _**[β]**_ [ˆ] _[t]_ [)] _[ ⊙]_ [(] _**[k]**_ _t_ _[⊤]_
+
+
+
+_t_ _[⊤]_ _**[v]**_ _[t]_ [) = (] _**[α]**_ _[⊤]_ _t_
+
+
+
+_t_ _**[v]**_ _[t]_ [and the previous state] _**[ S]**_ _[t][−]_ [1] [.] [Substituting Eq. (7) into Eq. (6)]
+
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 2: Overview of the Proposed Models. The **Rodimus* Model** serves as a template for both
+Rodimus and Rodimus + . When modules within the gray dashed box are included, it becomes the
+Rodimus + Model; otherwise, it is the Rodimus Model. The architecture comprises _L_ layers of
+stacked **Rodimus* Blocks** along with essential modules for language modeling (e.g., Embedding,
+RMSNorm, LM Head). Rodimus Flow (11) denotes our proposed recurrent computation method.
+The purple arrows depict information flow between layers (ignoring RMSNorm). In the Rodimus +
+Model, the Rodimus block compresses the Token Embedding into a global semantic embedding,
+enhancing SW-SKA’s ability to perceive long contexts.
+
+
+and unfolding the recurrent relation yields:
+
+
+
+_t_
+� _⊤_ �
+�� _j_ = _i_ +1
+
+
+
+_t_
+� _⊤_ �
+��
+
+
+
+_t_
+� �
+
+_j_ = _i_ +1
+
+
+
+_**β**_ _j_ _⊙_ _**β**_ [ˆ] _i_ _⊙_ _**v**_ _i_ � _._ (8)
+
+
+
+_**o**_ _t_ =
+
+
+
+_t_
+�
+
+
+_i_ =1
+
+
+
+_**q**_ _t_
+�
+
+
+
+_**α**_ _j_ _⊙_ _**α**_ ˆ _i_ _⊙_ _**k**_ _i_
+
+
+
+Here, [�] _[t]_ _j_ = _i_ +1 _**[α]**_ _[j]_ [captures the relative positional information between time stamp] _[ t]_ [ and] _[ i]_ [, specifically]
+
+between the query _**q**_ _t_ and the key _**k**_ _i_ . Indeed, this component acts as a more flexible version of relative
+positional embeddings for softmax attention (e.g., xPos (Sun et al., 2023b) and ALiBi (Press et al.,
+2022)). In addition, the elements within the vector _**α**_ _j_ vary from one another, enabling the capture
+of high- and low-frequency information akin to sinusoidal positional encoding (Vaswani, 2017) and
+RoPE (Su et al., 2021). Notably, [�] _[t]_ _j_ = _i_ +1 _**[α]**_ _[j]_ [also incorporates absolute positional information since]
+
+it is also a function of the absolute positions _j_ = _i_ + 1 _, . . ., t_ . Consequently, linear attention models
+expressed in the form of Eq. (7) capture first-order dependencies within sequences in a position-aware
+manner. In contrast, the original softmax attention (1) captures only second-order dependencies in a
+position-agnostic framework, necessitating the addition of positional embeddings (Ren et al., 2023).
+
+
+
+On the other hand, [�] _[t]_ _j_ = _i_ +1 _**[β]**_ _[j]_ [also regulates the relative positional information between the time]
+
+stamp _t_ and _i_, but between the query _**q**_ _t_ and the value _**v**_ _i_ . This aspect has not been witnessed in
+softmax attention. Moreover, earlier studies (Yang et al., 2024b) and our ablation study (see Table 16)
+indicate that incorporating [�] _[t]_ _j_ = _i_ +1 _**[β]**_ _[j]_ [cannot result in improvements compared to setting] _**[ β]**_ _[j]_ [=] **[ 1]** _[m]_ [,]
+
+probably because such positional information has already been described by [�] _[t]_ _j_ = _i_ +1 _**[α]**_ _[j]_ [.] [Moreover,]
+
+including _**β**_ _j_ can impede training efficiency, as the dimensionality of _**β**_ _t_ _∈_ R [1] _[×][m]_ is significantly
+larger than that of _**α**_ _t_ _∈_ R [1] _[×][n]_ . This discrepancy can lead to redundant I/O operations when _**β**_ _j_
+are frequently transferred between high bandwidth memory (HBM) and on-chip SRAM during
+chunkwise parallelism (cf. Appendix B.3).
+
+
+As a consequence, our focus is on optimizing the design of _**α**_ _t_ while setting _**β**_ _t_ = **1** _m_ for all _t_ . We
+retain _**β**_ [ˆ] _t_ to allow for flexible selection among the various elements in the value vector _**v**_ _t_ .
+
+
+3.1.2 D ESIGN OF _α_ _t_, _α_ ˆ _t_ AND _β_ [ˆ] _t_
+
+
+We propose the following formulations for _**α**_ _t_ and _**α**_ ˆ _t_ :
+
+
+ˆ
+_**α**_ _t_ = exp( _−_ _**g**_ _t_ _⊙_ _**τ**_ _t_ ) _,_ _**α**_ _t_ = _**g**_ _t_ _**[τ]**_ _[t]_ _[,]_ (9)
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+where _**g**_ _t_ = _ζ_ ( _**x**_ _t_ _**W**_ _g_ + _**b**_ _g_ ) and _**τ**_ _t_ = _σ_ ( _**x**_ _t_ _**W**_ _τ_ + _**b**_ _τ_ ) . In this design, _**g**_ _t_ serves as a selection gate,
+determining whether to retain the previous state _**S**_ _t−_ 1 or incorporate the current input _**k**_ _t_ . Note that
+exp( of the previous state. _−_ _**g**_ _t_ ) = 1 _−_ _σ_ ( _**x**_ In contrast, _t_ _**W**_ _g_ + _**b**_ _g_ ), thus ensuring that _**α**_ ˆ _t_ can assume values greater than 1 due to the softplus function. _**α**_ _t_ _∈_ [0 _,_ 1] and preventing complete oblivion
+This asymmetry between discarding the previous state and retaining the current introduces greater
+flexibility into the state transition equation (Gu & Dao, 2023).
+
+
+Furthermore, different from all existing works, we introduce a temperature gate _**τ**_ _t_ that governs the
+sharpness or sensitivity of the selection gate _**g**_ _t_ . As visualized in Figure 7 in the appendix, as _**τ**_ _t_
+decreases, both _**α**_ _t_ and _**α**_ ˆ _t_ changes more slowly with _**g**_ _t_ . Note that _**τ**_ _t_ is a function of the input _**x**_ _t_,
+as opposed to being a fixed constant as is the case in gRetNet (Sun et al., 2024) and GLA (Yang
+et al., 2024b). This provides an additional degree of freedom in the selection process. Indeed, recent
+findings indicate that tempered losses can improve robustness against noise during training (Papernot
+et al., 2021; Wang et al., 2023). In our case, we find that _**τ**_ _t_ helps sharpen the original selection
+gate _**g**_ _t_ (see Figure 8 in the appendix), thereby facilitating more aggressive filtering of irrelevant
+information.
+
+
+On the other hand, _**β**_ [ˆ] _t_ can be expressed as:
+
+
+
+ˆ
+_**β**_ _t_ = _σ_ ( _**x**_ _t_ _**W**_ ˆ [1]
+
+
+
+
+[ 2] _β_ ˆ [+] _**[ b]**_ _β_ [ ˆ] [)] _[,]_ (10)
+
+
+
+_β_ ˆ [1] _**[W]**_ [ 2] _β_ ˆ
+
+
+
+where _**W**_ _β_ ˆ [1] _[∈]_ [R] _[m][×][ℓ]_ [and] _**[W]**_ _β_ [ 2] ˆ _[∈]_ [R] _[ℓ][×][m]_ [are] [two] [low-rank] [matrices] [(i.e.,] _[ℓ<]_ _[m]_ [).] [This] [low-rank]
+
+formulation helps mitigate noise in the input while keeping the overall increase in model parameters
+manageable, thus providing parameter efficiency (Hu et al., 2022). This comprehensive design is
+referred to as the data-dependent tempered selection (DDTS) mechanism and is proven to be a
+selection mechanism as demonstrated below:
+
+**Proposition 1.** _Given the specifications for_ _**A**_ _t_ _and_ _**B**_ _t_ _in Eqs. (6), (7), (9), and (10), DDTS can_
+_realize the selection between the previous state_ _**S**_ _t−_ 1 _and the current input_ _**u**_ _t_ _._
+
+_Proof._ See Appendix C.2.
+
+
+
+_β_ ˆ [1] _[∈]_ [R] _[m][×][ℓ]_ [and] _**[W]**_ _β_ [ 2] ˆ
+
+
+
+where _**W**_ ˆ [1]
+
+
+
+3.1.3 T HE O VERALL R ODIMUS B LOCK
+
+
+The SSM formulation for the overall Rodimus block can be articulated as follows:
+
+
+
+_t_ _[⊤]_ _**[v]**_ _[t]_ [)] _[,]_ _**o**_ _t_ = _**q**_ _t_ _**S**_ _t_ + _**d**_ _t_ _⊙_ _**x**_ _[′]_
+
+
+
+� _⊙_ _**S**_ _t−_ 1 +
+
+
+
+�( _**g**_ _t_ _**[τ]**_ _[t]_
+
+
+
+_t_ _**[τ]**_ _[t]_ [)] _[⊤]_ _**[β]**_ [ˆ] _[t]_
+
+
+
+� _⊙_ ( _**k**_ _t_ _[⊤]_
+
+
+
+_**S**_ _t_ =
+
+
+
+� exp( _−_ _**g**_ _t_ _⊙_ _**τ**_ _t_ ) _[⊤]_ **1** _m_
+
+
+
+
+_**[β]**_ _[t]_
+
+_**S**_ _t_ = � exp( _−_ _**g**_ _t_ _⊙_ _**τ**_ _t_ ) **1** _m_ � _⊙_ _**S**_ _t−_ 1 + �( _**g**_ _t_ _[t]_ [)] � _⊙_ ( _**k**_ _t_ _**[v]**_ _[t]_ [)] _[,]_ _**o**_ _t_ = _**q**_ _t_ _**S**_ _t_ + _**d**_ _t_ _⊙_ _**x**_ _t_ _[.]_ (11)
+
+In this formulation, we define _**q**_ _t_ = _**x**_ _t_ _**W**_ _q_, _**k**_ _t_ = _**x**_ _t_ _**W**_ _k_, _**v**_ _t_ = _**x**_ _t_ . We follow the Mamba series (Dao
+& Gu, 2024) to set _**v**_ _t_ = _**x**_ _t_, and the computation of the control _**u**_ _t_ = _**k**_ _t_ _[⊤]_ _**[v]**_ _[t]_ [can be interpreted as]
+
+the state expansion operation within SSMs. Additionally, we employ ShortConv to process the
+original input _**x**_ _t_ into _**x**_ _[′]_ _t_ [, from which we derive] _**[ g]**_ _[t]_ [and] _**[ τ]**_ _[t]_ [.] [Note that] [ ShortConv] [ is widely used in]
+
+recent recurrent models (Gu & Dao, 2023; Dao & Gu, 2024; Yang et al., 2024b); it enhances local
+context aggregation and introduces nonlinearity for _**g**_ _t_ and _**τ**_ _t_ . The learnable weight _**d**_ _t_ functions as
+the feedthrough matrix in SSMs. To ensure stability during back-propagation, we implement post
+-normalization after activation. This entails normalizing _**k**_ _t_ and dividing _**q**_ _t_ by _[√]_ _n_ (Dao & Gu, 2024).
+
+
+The final configuration of the Rodimus block is depicted in Figure 2b. The aforementioned SSM
+merges into a Gated Linear Unit (GLU) (Dauphin et al., 2017), allowing simultaneous token and
+channel mixing compactly, akin to the GAU (Hua et al., 2022) and Mamba series (Gu & Dao, 2023;
+Dao & Gu, 2024). The initial linear layers within the GLU increase the size of the hidden states,
+thereby enhancing the performance of Rodimus. The last linear layer finally reduces the hidden
+dimension back to its original size _d_ . In contrast to the original Transformer block, which mixes
+tokens and channels separately through softmax attention and Feed-Forward Network (FFN), this
+compact architecture demonstrates greater parameter efficiency. Additionally, the output gate of the
+GLU enriches the gating mechanisms of the Rodimus block.
+
+
+During inference, the Rodimus block retains only a fixed-size hidden state, resulting in _O_ (1) time
+and space complexity. In contrast, during training, the chunkwise parallelization of the Rodimus
+block ensures sub-quadratic computational complexity, which is explained in the Appendix B.3.
+
+
+3.2 R ODIMUS +: I NTEGRATION WITH T OKEN C OMPRESSION AND H EAD C OMPRESSION
+
+
+Although the hidden states _**S**_ _t_ in Rodimus provide a comprehensive semantic overview of historical
+context, their fixed capacity may still limit performance. On the other hand, it has been observed in
+the literature (Qin et al., 2022a;b; Xiao et al., 2024) that the attention map in vanilla Transformer
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+**MHA** **MQA** **GQA** **SKA**
+
+
+Values
+
+
+Keys
+
+
+Queries
+
+
+Figure 3: Comparison of Different Attention Mechanisms. In MQA and GQA, values are shared
+among the same group of query heads, resulting in lossy compression compared to the individual
+head-specific values used in MHA. SKA maintains the multi-value setting of MHA but uses a shared
+key across all heads. This approach produces a separate attention map for each head, preserving the
+expressiveness of MHA while reducing the memory footprint.
+
+
+tends to be localized, indicating that nearby tokens are significantly more influential in generating
+responses. To leverage the strengths of both approaches, we introduce Rodimus +, which integrates
+the Rodimus block with sliding window attention (i.e., token compression). This integration enables
+the hidden states to act as a robust global representation of the context, incorporating information even
+from distant tokens relative to the answer, while the sliding window attention sharpens focus on the
+most influential nearby tokens. Notably, this enhancement occurs without increasing computational
+complexity. Furthermore, we optimize the KV cache of the sliding window attention by a constant
+factor by substituting the traditional MHA with our proposed SKA (i.e., head compression).
+
+
+3.2.1 S HARED -K EY A TTENTION FOR L OSSLESS H EAD C OMPRESSION
+
+
+Recall from Section 2 that the MHA for head _h_ can be expressed as:
+
+
+
+_**O**_ _[h]_ = softmax�� _**Q**_ _[h]_ _**K**_ _[h][⊤]_ [�]
+
+
+
+_**XW**_ _V_ _[h]_
+�
+
+
+
+_⊙_ _**M**_
+
+
+
+_**V**_ _[h]_ = softmax
+�
+
+
+
+_**XW**_ _[h]_
+�� _Q_
+
+
+
+_Q_ _[h]_ _**[W]**_ _[ h]_ _K_
+
+
+
+_K_
+
+
+
+_⊤_ _**X**_ _⊤_ [�]
+
+
+
+_⊙_ _**M**_
+
+
+
+��( _**XW**_ _Q_ _[h]_
+
+
+
+_K_ _[⊤]_ _**[X]**_ _[⊤]_ [)]
+
+
+
+� _⊙_ _**M**_
+
+
+
+_**XW**_ _V_ _[h]_ _[,]_ (12)
+�
+
+
+
+= softmax
+
+
+
+_Q_ _[h]_ _**[W]**_ _[ h]_ _K_
+
+
+
+_K_
+
+
+
+_⊤_ _**W**_ ˜ _[−⊤]_
+
+
+
+_K_ _[−⊤]_ [)(] _**W**_ [˜] _K_ _[⊤]_
+
+
+
+where _**W**_ [˜] _K_ is a learnable weight matrix that is invariant with regard to head _h_, and _**W**_ [˜] _K_ _[−⊤]_
+
+
+
+where _**W**_ _K_ is a learnable weight matrix that is invariant with regard to head _h_, and _**W**_ _K_ denotes the
+
+_⊤_ ˜
+
+pseudo inverse of the transposed _**W**_ [˜] _K_ . Thus, we can redefine the query as _**Q**_ [˜] _[h]_ = _**XW**_ _Q_ _[h]_ _**[W]**_ _[ h]_ _K_ _**W**_ _K_ _[−⊤]_
+
+and the key as _**K**_ [˜] = _**XW**_ [˜] _K_, which is invariant across heads. This means we can employ a single key
+for all heads without diminishing the expressiveness of MHA. We refer to this mechanism as SharedKey Attention (SKA), which achieves lossless compression of the KV cache in MHA by utilizing a
+single key for all heads. In contrast, approaches like MQA (Shazeer, 2019) and GQA (Ainslie et al.,
+2023) also share the values _**V**_ among the same group of query heads, which typically differ for each
+head in the original MHA formulation. Consequently, MQA and GQA can only be seen as lossy
+compressions of MHA. Figure 3 illustrates the distinctions between MHA, MQA, GQA, and SKA.
+
+
+We further combine SKA with sliding window attention to create SW-SKA, which introduces a local
+structure where each token focuses solely on its immediate contextual window, thereby maintaining a
+constant memory footprint during both training and inference.
+
+
+3.2.2 T HE O VERALL R ODIMUS + B LOCK
+
+
+Recall that the Rodimus block builds upon the foundations established by the Mamba series (Gu &
+Dao, 2023; Dao & Gu, 2024) and GAU (Hua et al., 2022), enabling the simultaneous mixing of tokens
+and channels while offering a unified residual connection for both mixers (see Figure 2b). Specifically,
+it integrates the SSM block (token mixer) into the FFN layers (channel mixer). This structured
+arrangement allows for an increase in state size without necessitating additional parameters, as the
+FFN typically amplifies the dimension before subsequently reducing it. In contrast, a conventional
+Transformer block alternates between self-attention (token mixer) and FFN (channel mixer), with
+each component linked by its own residual connection. Notably, self-attention is generally not placed
+in between the FFN layers due to the linear growth of the KV cache with input sequence length,
+which can lead to significant memory consumption when key and value dimensions are increased.
+
+
+When integrating the Rodimus block with the SW-SKA, it is beneficial to have the attention mechanism and FFN closely interdependent, as these components collaboratively deliver a localized
+understanding of context. However, they should maintain relative independence from the Rodimus
+block, which is responsible for providing a global perspective. To achieve this balance, we employ a
+two-hop residual approach, adapted from Ma et al. (2024), to effectively bind the attention and FFN
+
+
+7
+
+
+
+_Q_ _[h]_ _**[W]**_ _[ h]_ _K_
+
+
+
+_K_
+
+
+
+_⊤_ _**W**_ ˜ _[−⊤]_
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+Table 1: Results on WikiText-103.
+
+|Models|TestPPL Params(M)|
+|---|---|
+|Rodimus<br>21.90<br>46.68<br>Rodimus+<br>**21.56**<br>48.45<br>Mamba<br>22.58<br>46.08<br>Mamba2<br>22.78<br>46.38<br>Transformer++<br>22.02<br>46.24<br>Llama3<br>22.12<br>46.48<br>GLA<br>22.16<br>44.71<br>HGRN2<br>22.00<br>46.20|Rodimus<br>21.90<br>46.68<br>Rodimus+<br>**21.56**<br>48.45<br>Mamba<br>22.58<br>46.08<br>Mamba2<br>22.78<br>46.38<br>Transformer++<br>22.02<br>46.24<br>Llama3<br>22.12<br>46.48<br>GLA<br>22.16<br>44.71<br>HGRN2<br>22.00<br>46.20|
+
+
+
+- The lower the PPL, the better the language modeling
+
+
+effect. **Bold** indicates the best result, and underline
+
+
+indicates the second-best result.
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|Col14|Col15|Col16|Transfor<br>Mamba-<br>Rdi|mer++<br>2|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||~~omu~~<br>Rodimu|s+|
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+
+
+
+10 19 10 20
+
+Training FLOPs (log scale)
+
+Figure 4: Scaling Curve based on Scaling Laws.
+
+
+
+Scaling Curve (Sequence Length 2048)
+
+
+
+7 �10 0
+
+
+6 �10 0
+
+
+5 �10 0
+
+
+
+
+
+layers. This ensures that the information derived from the token mixer is cohesively integrated into
+the channel mixer, preserving the overall integrity of the system. The resulting Rodimus+ block is:
+
+_**X**_ state = Rodimus(Norm( _**X**_ )) + _**X**_ _,_
+
+
+
+ˆ
+_**Y**_ = SW _−_ SKA(Norm( _**X**_ state )) + _**X**_ state _,_
+
+
+
+(13)
+
+
+
+_**Y**_ = FFN(Norm( _**Y**_ [ˆ] )) + _**X**_ state _,_
+
+where FFN represents the GLU, Norm denotes RMSNorm (Zhang & Sennrich, 2019), and Rodimus
+signifies the Rodimus block, generating state information for the subsequent SW-SKA. Taken together,
+the Rodimus block, SW-SKA, and FFN constitute the final Rodimus + block. In Appendix B.4, we
+further discuss the relationship between Rodimus+ and existing hybrid models.
+
+
+4 E XPERIMENTS
+
+
+In this section, we compare Rodimus* with other SOTA methods across various benchmarks, including language modeling and recall benchmarks. A brief introduction to the SOTA methods is
+presented in Appendix B.5. We conclude this section with a series of ablation studies.
+
+
+4.1 L ANGUAGE M ODELING
+
+
+**WikiText-103** : The WikiText-103 language modeling dataset (Merity et al., 2022) consists of over
+100 million tokens derived from verified good and featured articles on Wikipedia. In this study, we
+compare Rodimus* to six other models. Among these, Mamba (Gu & Dao, 2023) and Mamba2 (Dao
+& Gu, 2024) utilize purely recurrent architectures, similar to Rodimus. GLA (Yang et al., 2024b)
+and HGRN2 (Qin et al., 2024a) serve as linear attention counterparts to the Mamba series. We also
+include Transformer ++ (Touvron et al., 2023) which employs multihead softmax attention, and
+Llama3 (Dubey et al., 2024), the grouped-query attention version of Transformer ++ . All models
+are trained from scratch on the training dataset, each with approximately 44 million parameters. To
+ensure a fair comparison, we set Rodimus*’s expansion factor _n_ to 32, aligning its parameter count
+with that of the other models. Other experimental configurations are also the same across all models,
+including batch size, learning rate, and training iterations (see Appendix D.1).
+
+
+The results, summarized in Table 1, present the perplexity (PPL) of the testing data. Notably, Rodimus,
+a purely recurrent model, surpasses both Transformer ++ and Llama3 in performance, despite having
+an inference complexity one power less than that of the latter two models. When compared to
+Mamba2, which has a state expansion factor of 128, Rodimus employs a smaller expansion factor of
+32, leading to a significantly reduced hidden state size while achieving a lower PPL. Furthermore, the
+performance of Rodimus + even exceeds that of Rodimus. These findings indicate that Rodimus*
+effectively challenges the traditional accuracy-efficiency trade-off in language modeling.
+
+
+**Scaling Laws** (Hoffmann et al., 2022): We further expand the number of parameters in our models
+from approximately 125 million to 1.3 billion, adhering to the architectural guidelines of GPT-3
+(Brown et al., 2020). For comparison, we used Mamba2 (Dao & Gu, 2024) and Transformer ++
+(Touvron et al., 2023) as baselines. Mamba2 represents the most advanced recurrent models, while
+Transformer ++ exemplifies the leading softmax attention models. All models are trained on subsets
+of Pile (Gao et al., 2020). Detailed experimental setups are provided in Appendix D.4. Figure 4
+illustrates that both Rodimus and Rodimus + outperform Mamba2 and Transformer ++ across all
+model sizes, ranging from 125 million to 1.3 billion parameters. Interestingly, Rodimus +, which
+integrates Rodimus with the SW-SKA, achieves even greater improvements over Rodimus with the
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Table 2: Results of|Downstream Tasks via Zero-Shot Evaluation.|Col3|
+|---|---|---|
+|Model<br>Params<br>(B)<br>Tokens<br>(B)<br>Tokenizer|ARC-c<br>acc_norm_ ↑_<br>ARC-e<br>acc_ ↑_<br>HS<br>acc_norm_ ↑_<br>LMB<br>ppl_ ↓_<br>LMB<br>acc_ ↑_<br>OBQA<br>acc_norm_ ↑_<br>PIQA<br>acc_ ↑_<br>WG<br>acc_ ↑_|AVG<br>acc*_ ↑_|
+|Mamba£<br>0.13<br>100<br>NeoX<br>Mamba2£<br>0.13<br>100<br>NeoX<br>Rodimus£<br>0.13<br>100<br>NeoX|23.72<br>**46.84**<br>_:::::_<br>33.37<br>19.72<br>40.33<br>29.80<br>65.07<br>**52.17**<br>**23.81**<br>45.50<br>34.13<br>_:::::_<br>20.42<br>_:::::_<br>39.55<br>_:::::_<br>29.20<br>_:::::_<br>64.47<br>51.85<br>_:::::_<br>23.38<br>**46.84**<br>**34.22**<br>**17.95**<br>**42.44**<br>**30.00**<br>**65.40**<br>_:::::_<br>51.46|41.61<br>_:::::_<br>41.22<br>**41.96**|
+|GPT-Neo<br>0.13<br>300<br>GPT2<br>OPT<br>0.13<br>300<br>OPT<br>Pythia<br>0.16<br>300<br>NeoX<br>Mamba<br>0.13<br>300<br>NeoX<br>Mamba2<br>0.13<br>300<br>NeoX<br>RWKV4<br>0.17<br>300<br>NeoX<br>Rodimus<br>0.13<br>300<br>NeoX<br>Rodimus+<br>0.13<br>300<br>NeoX|23.21<br>43.69<br>30.42<br>30.26<br>37.38<br>26.40<br>62.89<br>50.51<br>22.78<br>43.52<br>31.35<br>26.02<br>37.90<br>28.00<br>63.00<br>50.36<br>_:::::_<br>23.72<br>43.60<br>30.19<br>38.31<br>32.80<br>26.00<br>61.59<br>50.51<br>**24.32**<br>47.90<br>35.20<br>_:::::_<br>16.05<br>_:::::_<br>44.21<br>_:::::_<br>28.60<br>64.69<br>52.33<br>24.23<br>47.35<br>_:::::_<br>35.32<br>16.79<br>43.78<br>**30.40**<br>**64.85**<br>_:::::_<br>52.64<br>23.55<br>_:::::_<br>47.56<br>32.27<br>31.73<br>32.64<br>27.80<br>64.25<br>50.99<br>_:::::_<br>23.72<br>**49.07**<br>35.45<br>15.75<br>45.00<br>29.20<br>_:::::_<br>64.36<br>53.35<br>24.23<br>47.22<br>**35.49**<br>**12.94**<br>**48.09**<br>29.20<br>_:::::_<br>64.36<br>**53.43**|39.21<br>39.56<br>38.34<br>42.46<br>_:::::_<br>42.65<br>39.87<br>42.88<br>**43.15**|
+|OPT<br>0.35<br>300<br>OPT<br>23.98<br>44.19<br>36.66<br>16.40<br>45.10<br>28.20<br>64.47<br>52.41<br>42.14<br>Pythia<br>0.41<br>300<br>NeoX<br>24.49<br>52.10<br>40.59<br>10.83<br>_:::::_<br>51.45<br>29.40<br>66.97<br>53.59<br>45.51<br>BLOOM<br>0.56<br>300<br>BLOOM<br>23.89<br>47.47<br>36.89<br>28.83<br>34.10<br>28.80<br>64.20<br>52.01<br>41.05<br>Mamba<br>0.37<br>300<br>NeoX<br>_:::::_<br>27.82<br>54.92<br>46.49<br>8.14<br>55.60<br>30.80<br>69.53<br>55.17<br>48.62<br>Mamba2<br>0.37<br>300<br>NeoX<br>26.62<br>54.67<br>46.96<br>**7.98**<br>**55.85**<br>_:::::_<br>32.60<br>_:::::_<br>70.46<br>55.64<br>_:::::_<br>48.97<br>RWKV4<br>0.43<br>300<br>NeoX<br>25.26<br>47.18<br>40.77<br>13.38<br>45.39<br>30.60<br>68.12<br>53.28<br>44.37<br>Qwen2<br>0.5<br>7000<br>Qwen2<br>**28.84**<br>_:::::_<br>54.97<br>49.03<br>11.66<br>50.05<br>33.20<br>69.42<br>**57.62**<br>49.02<br>Rodimus<br>0.46<br>150<br>Rodimus<br>27.65<br>55.77<br>_:::::_<br>48.78<br>_:::::_<br>10.17<br>50.65<br>_:::::_<br>32.60<br>70.73<br>_:::::_<br>55.41<br>48.80<br>Rodimus+<br>0.47<br>150<br>Rodimus<br>28.58<br>**57.28**<br>**52.13**<br>10.22<br>51.14<br>**35.00**<br>**72.91**<br>53.59<br>**50.09**|OPT<br>0.35<br>300<br>OPT<br>23.98<br>44.19<br>36.66<br>16.40<br>45.10<br>28.20<br>64.47<br>52.41<br>42.14<br>Pythia<br>0.41<br>300<br>NeoX<br>24.49<br>52.10<br>40.59<br>10.83<br>_:::::_<br>51.45<br>29.40<br>66.97<br>53.59<br>45.51<br>BLOOM<br>0.56<br>300<br>BLOOM<br>23.89<br>47.47<br>36.89<br>28.83<br>34.10<br>28.80<br>64.20<br>52.01<br>41.05<br>Mamba<br>0.37<br>300<br>NeoX<br>_:::::_<br>27.82<br>54.92<br>46.49<br>8.14<br>55.60<br>30.80<br>69.53<br>55.17<br>48.62<br>Mamba2<br>0.37<br>300<br>NeoX<br>26.62<br>54.67<br>46.96<br>**7.98**<br>**55.85**<br>_:::::_<br>32.60<br>_:::::_<br>70.46<br>55.64<br>_:::::_<br>48.97<br>RWKV4<br>0.43<br>300<br>NeoX<br>25.26<br>47.18<br>40.77<br>13.38<br>45.39<br>30.60<br>68.12<br>53.28<br>44.37<br>Qwen2<br>0.5<br>7000<br>Qwen2<br>**28.84**<br>_:::::_<br>54.97<br>49.03<br>11.66<br>50.05<br>33.20<br>69.42<br>**57.62**<br>49.02<br>Rodimus<br>0.46<br>150<br>Rodimus<br>27.65<br>55.77<br>_:::::_<br>48.78<br>_:::::_<br>10.17<br>50.65<br>_:::::_<br>32.60<br>70.73<br>_:::::_<br>55.41<br>48.80<br>Rodimus+<br>0.47<br>150<br>Rodimus<br>28.58<br>**57.28**<br>**52.13**<br>10.22<br>51.14<br>**35.00**<br>**72.91**<br>53.59<br>**50.09**|OPT<br>0.35<br>300<br>OPT<br>23.98<br>44.19<br>36.66<br>16.40<br>45.10<br>28.20<br>64.47<br>52.41<br>42.14<br>Pythia<br>0.41<br>300<br>NeoX<br>24.49<br>52.10<br>40.59<br>10.83<br>_:::::_<br>51.45<br>29.40<br>66.97<br>53.59<br>45.51<br>BLOOM<br>0.56<br>300<br>BLOOM<br>23.89<br>47.47<br>36.89<br>28.83<br>34.10<br>28.80<br>64.20<br>52.01<br>41.05<br>Mamba<br>0.37<br>300<br>NeoX<br>_:::::_<br>27.82<br>54.92<br>46.49<br>8.14<br>55.60<br>30.80<br>69.53<br>55.17<br>48.62<br>Mamba2<br>0.37<br>300<br>NeoX<br>26.62<br>54.67<br>46.96<br>**7.98**<br>**55.85**<br>_:::::_<br>32.60<br>_:::::_<br>70.46<br>55.64<br>_:::::_<br>48.97<br>RWKV4<br>0.43<br>300<br>NeoX<br>25.26<br>47.18<br>40.77<br>13.38<br>45.39<br>30.60<br>68.12<br>53.28<br>44.37<br>Qwen2<br>0.5<br>7000<br>Qwen2<br>**28.84**<br>_:::::_<br>54.97<br>49.03<br>11.66<br>50.05<br>33.20<br>69.42<br>**57.62**<br>49.02<br>Rodimus<br>0.46<br>150<br>Rodimus<br>27.65<br>55.77<br>_:::::_<br>48.78<br>_:::::_<br>10.17<br>50.65<br>_:::::_<br>32.60<br>70.73<br>_:::::_<br>55.41<br>48.80<br>Rodimus+<br>0.47<br>150<br>Rodimus<br>28.58<br>**57.28**<br>**52.13**<br>10.22<br>51.14<br>**35.00**<br>**72.91**<br>53.59<br>**50.09**|
+|GPT-Neo<br>1.3<br>300<br>GPT2<br>25.77<br>56.14<br>48.91<br>7.50<br>57.21<br>33.60<br>71.22<br>55.01<br>49.69<br>OPT<br>1.3<br>300<br>OPT<br>29.52<br>56.94<br>53.75<br>6.65<br>57.89<br>33.20<br>71.60<br>59.59<br>51.78<br>Pythia<br>1.0<br>300<br>NeoX<br>27.05<br>56.94<br>47.15<br>7.92<br>56.22<br>31.40<br>70.67<br>53.51<br>48.99<br>Pythia<br>1.4<br>300<br>NeoX<br>28.41<br>60.48<br>51.98<br>6.08<br>61.60<br>33.20<br>70.84<br>57.30<br>51.97<br>BLOOM<br>1.1<br>300<br>BLOOM<br>25.51<br>51.47<br>42.97<br>17.28<br>42.64<br>29.40<br>67.19<br>55.01<br>44.88<br>GLA<br>1.3<br>100<br>Mistral<br>27.82<br>55.13<br>48.97<br>15.37<br>46.09<br>33.00<br>69.80<br>53.20<br>47.72<br>RetNet<br>1.3<br>100<br>Mistral<br>26.45<br>57.32<br>48.04<br>16.44<br>43.37<br>32.00<br>69.42<br>53.43<br>47.15<br>HGRN<br>1.3<br>100<br>Mistral<br>25.51<br>55.01<br>48.82<br>20.24<br>37.71<br>31.80<br>69.80<br>50.28<br>45.56<br>HGRN2<br>1.3<br>100<br>Mistral<br>28.16<br>58.16<br>51.74<br>11.38<br>49.97<br>32.80<br>71.27<br>52.17<br>49.18<br>Mamba<br>1.3<br>300<br>NeoX<br>32.85<br>65.49<br>59.08<br>_::::_<br>5.04<br>_:::::_<br>64.87<br>36.40<br>74.10<br>_:::::_<br>61.40<br>56.31<br>Mamba2<br>1.4<br>300<br>NeoX<br>33.36<br>64.10<br>59.92<br>5.02<br>65.61<br>37.80<br>73.29<br>60.93<br>56.43<br>RWKV4<br>1.5<br>300<br>NeoX<br>29.01<br>60.94<br>52.90<br>7.08<br>57.19<br>33.40<br>72.09<br>55.33<br>51.55<br>RWKV6<br>1.6<br>1420<br>RWKV6<br>33.36<br>60.69<br>61.42<br>**4.61**<br>**67.26**<br>_:::::_<br>37.40<br>73.67<br>60.38<br>56.31<br>Rec-Gemma<br>2.0<br>2000<br>Gemma<br>29.69<br>48.91<br>61.82<br>9.27<br>53.83<br>29.40<br>67.52<br>57.06<br>49.75<br>Qwen2<br>1.5<br>7000<br>Qwen2<br>_:::::_<br>35.75<br>_:::::_<br>65.95<br>**65.51**<br>5.52<br>63.61<br>36.80<br>75.19<br>**65.27**<br>58.30<br>Rodimus<br>1.4<br>500<br>Rodimus<br>36.09<br>68.01<br>_:::::_<br>62.44<br>6.33<br>59.62<br>35.60<br>_:::::_<br>74.32<br>59.75<br>_:::::_<br>56.55<br>Rodimus+<br>1.6<br>1000<br>Rodimus<br>**36.35**<br>**68.35**<br>64.51<br>5.38<br>63.59<br>**38.80**<br>**76.17**<br>62.51<br>**58.61**|GPT-Neo<br>1.3<br>300<br>GPT2<br>25.77<br>56.14<br>48.91<br>7.50<br>57.21<br>33.60<br>71.22<br>55.01<br>49.69<br>OPT<br>1.3<br>300<br>OPT<br>29.52<br>56.94<br>53.75<br>6.65<br>57.89<br>33.20<br>71.60<br>59.59<br>51.78<br>Pythia<br>1.0<br>300<br>NeoX<br>27.05<br>56.94<br>47.15<br>7.92<br>56.22<br>31.40<br>70.67<br>53.51<br>48.99<br>Pythia<br>1.4<br>300<br>NeoX<br>28.41<br>60.48<br>51.98<br>6.08<br>61.60<br>33.20<br>70.84<br>57.30<br>51.97<br>BLOOM<br>1.1<br>300<br>BLOOM<br>25.51<br>51.47<br>42.97<br>17.28<br>42.64<br>29.40<br>67.19<br>55.01<br>44.88<br>GLA<br>1.3<br>100<br>Mistral<br>27.82<br>55.13<br>48.97<br>15.37<br>46.09<br>33.00<br>69.80<br>53.20<br>47.72<br>RetNet<br>1.3<br>100<br>Mistral<br>26.45<br>57.32<br>48.04<br>16.44<br>43.37<br>32.00<br>69.42<br>53.43<br>47.15<br>HGRN<br>1.3<br>100<br>Mistral<br>25.51<br>55.01<br>48.82<br>20.24<br>37.71<br>31.80<br>69.80<br>50.28<br>45.56<br>HGRN2<br>1.3<br>100<br>Mistral<br>28.16<br>58.16<br>51.74<br>11.38<br>49.97<br>32.80<br>71.27<br>52.17<br>49.18<br>Mamba<br>1.3<br>300<br>NeoX<br>32.85<br>65.49<br>59.08<br>_::::_<br>5.04<br>_:::::_<br>64.87<br>36.40<br>74.10<br>_:::::_<br>61.40<br>56.31<br>Mamba2<br>1.4<br>300<br>NeoX<br>33.36<br>64.10<br>59.92<br>5.02<br>65.61<br>37.80<br>73.29<br>60.93<br>56.43<br>RWKV4<br>1.5<br>300<br>NeoX<br>29.01<br>60.94<br>52.90<br>7.08<br>57.19<br>33.40<br>72.09<br>55.33<br>51.55<br>RWKV6<br>1.6<br>1420<br>RWKV6<br>33.36<br>60.69<br>61.42<br>**4.61**<br>**67.26**<br>_:::::_<br>37.40<br>73.67<br>60.38<br>56.31<br>Rec-Gemma<br>2.0<br>2000<br>Gemma<br>29.69<br>48.91<br>61.82<br>9.27<br>53.83<br>29.40<br>67.52<br>57.06<br>49.75<br>Qwen2<br>1.5<br>7000<br>Qwen2<br>_:::::_<br>35.75<br>_:::::_<br>65.95<br>**65.51**<br>5.52<br>63.61<br>36.80<br>75.19<br>**65.27**<br>58.30<br>Rodimus<br>1.4<br>500<br>Rodimus<br>36.09<br>68.01<br>_:::::_<br>62.44<br>6.33<br>59.62<br>35.60<br>_:::::_<br>74.32<br>59.75<br>_:::::_<br>56.55<br>Rodimus+<br>1.6<br>1000<br>Rodimus<br>**36.35**<br>**68.35**<br>64.51<br>5.38<br>63.59<br>**38.80**<br>**76.17**<br>62.51<br>**58.61**|GPT-Neo<br>1.3<br>300<br>GPT2<br>25.77<br>56.14<br>48.91<br>7.50<br>57.21<br>33.60<br>71.22<br>55.01<br>49.69<br>OPT<br>1.3<br>300<br>OPT<br>29.52<br>56.94<br>53.75<br>6.65<br>57.89<br>33.20<br>71.60<br>59.59<br>51.78<br>Pythia<br>1.0<br>300<br>NeoX<br>27.05<br>56.94<br>47.15<br>7.92<br>56.22<br>31.40<br>70.67<br>53.51<br>48.99<br>Pythia<br>1.4<br>300<br>NeoX<br>28.41<br>60.48<br>51.98<br>6.08<br>61.60<br>33.20<br>70.84<br>57.30<br>51.97<br>BLOOM<br>1.1<br>300<br>BLOOM<br>25.51<br>51.47<br>42.97<br>17.28<br>42.64<br>29.40<br>67.19<br>55.01<br>44.88<br>GLA<br>1.3<br>100<br>Mistral<br>27.82<br>55.13<br>48.97<br>15.37<br>46.09<br>33.00<br>69.80<br>53.20<br>47.72<br>RetNet<br>1.3<br>100<br>Mistral<br>26.45<br>57.32<br>48.04<br>16.44<br>43.37<br>32.00<br>69.42<br>53.43<br>47.15<br>HGRN<br>1.3<br>100<br>Mistral<br>25.51<br>55.01<br>48.82<br>20.24<br>37.71<br>31.80<br>69.80<br>50.28<br>45.56<br>HGRN2<br>1.3<br>100<br>Mistral<br>28.16<br>58.16<br>51.74<br>11.38<br>49.97<br>32.80<br>71.27<br>52.17<br>49.18<br>Mamba<br>1.3<br>300<br>NeoX<br>32.85<br>65.49<br>59.08<br>_::::_<br>5.04<br>_:::::_<br>64.87<br>36.40<br>74.10<br>_:::::_<br>61.40<br>56.31<br>Mamba2<br>1.4<br>300<br>NeoX<br>33.36<br>64.10<br>59.92<br>5.02<br>65.61<br>37.80<br>73.29<br>60.93<br>56.43<br>RWKV4<br>1.5<br>300<br>NeoX<br>29.01<br>60.94<br>52.90<br>7.08<br>57.19<br>33.40<br>72.09<br>55.33<br>51.55<br>RWKV6<br>1.6<br>1420<br>RWKV6<br>33.36<br>60.69<br>61.42<br>**4.61**<br>**67.26**<br>_:::::_<br>37.40<br>73.67<br>60.38<br>56.31<br>Rec-Gemma<br>2.0<br>2000<br>Gemma<br>29.69<br>48.91<br>61.82<br>9.27<br>53.83<br>29.40<br>67.52<br>57.06<br>49.75<br>Qwen2<br>1.5<br>7000<br>Qwen2<br>_:::::_<br>35.75<br>_:::::_<br>65.95<br>**65.51**<br>5.52<br>63.61<br>36.80<br>75.19<br>**65.27**<br>58.30<br>Rodimus<br>1.4<br>500<br>Rodimus<br>36.09<br>68.01<br>_:::::_<br>62.44<br>6.33<br>59.62<br>35.60<br>_:::::_<br>74.32<br>59.75<br>_:::::_<br>56.55<br>Rodimus+<br>1.6<br>1000<br>Rodimus<br>**36.35**<br>**68.35**<br>64.51<br>5.38<br>63.59<br>**38.80**<br>**76.17**<br>62.51<br>**58.61**|
+
+
+- Here, **bold**, underline, wavy _:::::::::_ underline indicates the best, second, and third best result, respectively. For the column “Tokens”, underline
+
+indicates models using fewer tokens. The superscript [£] denotes models trained from scratch using the same configuration for fair comparison.
+
+
+increase of the model size. As the number of layers and parameters grows, the benefits of the two-hop
+residual connections may become more pronounced (Ma et al., 2024). Consequently, Rodimus +
+demonstrates superior scaling potential, especially when approaching 1.3 billion parameters.
+
+
+**Downstream** **Evaluation** : We evaluate Rodimus* across various downstream tasks, as outlined
+in Gu & Dao (2023). These tasks include content analysis (LAMBADA (Paperno et al., 2016)),
+commonsense reasoning (PiQA (Bisk et al., 2020) and HellaSwag (Zellers et al., 2019)), coreference
+resolution (WinoGrande (Sakaguchi et al., 2019)), reading comprehension (OpenBookQA (Mihaylov
+et al., 2018)), and professional examinations (ARC-Easy and ARC-Challenge (Clark et al., 2018)).
+The evaluation results are obtained using the lm-evaluation-harness (Gao et al., 2023). For
+comparison, we choose well-known open-source models as baselines, indicating the number of tokens
+and the tokenizers used, similar approaches are commonly adopted in prior works (Gu & Dao, 2023;
+Dao & Gu, 2024). Our experimental structure is as follows: (i) We first train both Rodimus and
+Mamba series with 130M parameters from scratch using the same settings on 100B tokens from
+the Pile dataset (denoted as Rodimus [£], Mamba [£] and Mamba2 [£] ) for a fair comparison. (ii) We then
+train Rodimus*-130M on 300B tokens from Pile and compare it to other similarly sized models
+also trained on 300B tokens from Pile, noting that the training corpora for these models may still
+differ. (iii) We evaluate Rodimus* with about 460M parameters against other open-source models
+like BLOOM-560M and Qwen2-500M. Since these models are trained on self-cleaned high-quality
+data, we also utilize curated datasets, including FineWeb (Penedo et al., 2024), Pile (Gao et al., 2020),
+etc., to train our Rodimus* on 150B tokens. (iv) To fully explore the model’s capabilities, we train
+Rodimus + -1.6B on 1T tokens from the curated dataset, while Rodimus-1.4B is trained on 500B
+tokens due to resource constraints. Both models are compared against other open-source models
+of comparable sizes, such as BLOOM, RWKV6, and Qwen2, which also use self-cleaned datasets
+for training. Note that the tokenizers used in the last two experiments are developed based on their
+respective curated datasets. The specific results are presented in Table 2. More details can be found
+in Appendices D.5 and D.6.
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+~~0~~
+
+
+10
+
+
+2 ~~1~~
+
+
+31
+
+
+4 ~~2~~
+
+
+52
+
+
+6 ~~3~~
+
+
+73
+
+
+8 ~~4~~
+
+
+94
+
+
+
+~~0~~
+
+
+10
+
+
+2 ~~1~~
+
+
+31
+
+
+4 ~~2~~
+
+
+52
+
+
+6 ~~3~~
+
+
+73
+
+
+8 ~~4~~
+
+
+94
+
+
+
+Pythia-1.4B
+
+Overall Score:8.86
+
+
+
+Rodimus-1.4B
+
+Overall Score:9.41
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+
+
+Mamba2-1.3B
+
+Overall Score:6.51
+
+
+
+Token Length
+
+
+
+Rodimus+-1.6B
+
+Overall Score:13.72
+
+
+
+
+
+
+
+
+
+
+
+
+
+~~0~~
+
+
+10
+
+
+2 ~~1~~
+
+
+31
+
+
+4 ~~2~~
+
+
+52
+
+
+6 ~~3~~
+
+
+73
+
+
+8 ~~4~~
+
+
+94
+
+
+
+
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+
+
+
+
+
+
+
+
+Token Length
+
+
+
+Token Length
+
+
+
+Figure 5: Results on NeedleBench. The average accuracy of each subtask of NeedleBench in contexts
+of different lengths. Overall Score represents the global average score.
+In experiment (i), where Rodimus [£], Mamba [£], and Mamba2 [£] are trained under identical conditions,
+Rodimus outperforms the Mamba series on downstream tasks, validating the effectiveness of the
+DDTS design. In experiment (ii), where all models are trained with the same number of tokens from
+Pile, Rodimus outperforms all existing models across the benchmarks. Moreover, Rodimus + achieves
+even better results, indicating that the proposed hybrid structure is more effective for downstream
+tasks. Moving to experiment (iii), we note that the number of training tokens can impact performance.
+Due to a relatively small token count, Rodimus-460M underperforms compared to Qwen2-500M
+and Mamba2-370M but still surpasses Mamba-370M, which is trained on 300B tokens. In contrast,
+Rodimus + -470M delivers the best average result, even though it is trained on only 150B tokens,
+further validating the proposed hybrid structure’s effectiveness. Lastly, in experiment (iv), training
+larger models on a larger corpus reinforces Rodimus*’s potential as a practical LLM. Specifically,
+Rodimus-1.4B outshines all existing purely recurrent models of similar sizes, including those from
+the Mamba and RWKV series. Furthermore, Rodimus + -1.6B surpasses the performance of both
+Qwen2-1.5B and Recurrent-Gemma-2B, despite being trained on only 1T tokens, in contrast to the
+7T and 2T tokens used for the latter two models, respectively. In addition, we refer the readers to
+Appendix E.3, where we continue-pretrain Rodimus+ as a practical LLM for math and code.
+
+
+4.2 R ECALL B ENCHMARKS
+
+
+In this section, we assess the recall or retrieval capabilities of Rodimus* in the context of the MQAR
+task and NeedleBench. The MQAR task involves training a small-parameter model from scratch
+using a specific dataset, while NeedleBench evaluates models trained on a large-scale corpus. Due to
+space limitations, we offer a brief overview here and direct readers to Appendices D.7 and D.8 for
+more details. For MQAR, we primarily compare Rodimus* with other recurrent models and find that
+Rodimus* consistently outperforms existing models as the state expansion factor _n_ (see Figure 1b)
+or the model dimension _d_ (see Figure 6) increases, thanks to the proposed DDTS mechanism. For
+NeedleBench, both Rodimus and Rodimus+ even exceed the performance of Pythia, a softmax
+attention-based model (see Figure 5). It is noteworthy that many studies suggest pre-trained recurrent
+models often struggle with challenging recall-intensive tasks like NeedleBench when compared
+to models utilizing full attention mechanisms (Waleffe et al., 2024). The superior performance
+of Rodimus and Rodimus + indicates that the Rodimus family effectively balances the accuracyefficiency trade-off, particularly in enhancing recall ability. More results on other recall benchmarks,
+such as FDA, SWDE, NQ, SQuAD, TriviaQA, and DROP, can be found in Appendix D.9.
+
+
+4.3 A BLATION S TUDIES
+
+
+In this section, we summarize the key conclusions from our ablation studies. A detailed analysis
+is provided in Appendix D.10. (i) Our assessment of the components in Rodimus reveals that the
+inclusion of _**g**_ _t_, _**τ**_ _t_, and _**β**_ [ˆ] _t_ is crucial for the DDTS framework. However, the incorporation of _**β**_ _t_ tends
+to complicate the training process, leading to suboptimal results. Additionally, the two-hop residual
+connection is beneficial as the model depth increases. (ii) In terms of head compression methods,
+we find that SKA offers a balanced compromise between GQA and MHA, delivering superior
+performance compared to GQA while utilizing fewer parameters relative to MHA, irrespective of the
+backbone models used. (iii) We have determined that the optimal hyperparameter values are _ℓ_ = 16
+and _n_ = 64 . Notably, the Rodimus configuration with _n_ = 64 operates with a state size that is only
+half that of Mamba2, yet it outperforms Mamba2 on various benchmarks.
+
+
+5 C ONCLUSION
+
+
+We introduce here Rodimus and Rodimus +, two innovative models that utilize semantic, token, and
+head compression. We refer the readers to Appendices F and G for more discussion and future work.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGMENTS
+
+
+The work was supported by the National Natural Science Foundation of China (No. 62325109,
+U21B2013) and Ant Group.
+
+
+R EFERENCES
+
+
+Abdelrahman Abouelenin, Atabak Ashfaq, Adam Atkinson, Hany Awadalla, Nguyen Bach, Jianmin
+
+Bao, Alon Benhaim, Martin Cai, Vishrav Chaudhary, Congcong Chen, et al. Phi-4-mini technical
+report: Compact yet powerful multimodal language models via mixture-of-loras. _arXiv preprint_
+_arXiv:2503.01743_, 2025.
+
+
+Joshua Ainslie, James Lee-Thorp, Michiel de Jong, Yury Zemlyanskiy, Federico Lebron, and Sumit
+
+Sanghai. GQA: Training generalized multi-query transformer models from multi-head checkpoints.
+In Houda Bouamor, Juan Pino, and Kalika Bali (eds.), _Proceedings_ _of_ _the_ _2023_ _Conference_
+_on Empirical Methods in Natural Language Processing_, pp. 4895–4901, Singapore, December
+2023. Association for Computational Linguistics. doi: 10.18653/v1/2023.emnlp-main.298. URL
+[https://aclanthology.org/2023.emnlp-main.298.](https://aclanthology.org/2023.emnlp-main.298)
+
+
+Simran Arora, Sabri Eyuboglu, Aman Timalsina, Isys Johnson, Michael Poli, James Zou, Atri
+
+Rudra, and Christopher Re. Zoology: Measuring and improving recall in efficient language
+models. In _The_ _Twelfth_ _International_ _Conference_ _on_ _Learning_ _Representations_, 2024a. URL
+[https://openreview.net/forum?id=LY3ukUANko.](https://openreview.net/forum?id=LY3ukUANko)
+
+
+Simran Arora, Sabri Eyuboglu, Michael Zhang, Aman Timalsina, Silas Alberti, James Zou, Atri
+
+Rudra, and Christopher Re. Simple linear attention language models balance the recall-throughput
+tradeoff. In _ICLR 2024 Workshop on Mathematical and Empirical Understanding of Foundation_
+_Models_, 2024b. [URL https://openreview.net/forum?id=qRlcoPhEoD.](https://openreview.net/forum?id=qRlcoPhEoD)
+
+
+Ben Athiwaratkun, Sanjay Krishna Gouda, Xiaopeng Wang, Zijian an Li, Yuchen Tian, Ming Tan,
+
+Wasi Uddin Ahmad, Shiqi Wang, et al. Multi-lingual evaluation of code generation models. _arXiv_
+_preprint arXiv:2210.14868_, 2022.
+
+
+Jacob Austin, Augustus Odena, Maxwell Nye, Maarten Bosma, Henryk Michalewski, David Dohan,
+
+Ellen Jiang, Carrie Cai, Michael Terry, Quoc Le, et al. Program synthesis with large language
+models. _arXiv preprint arXiv:2108.07732_, 2021.
+
+
+Iz Beltagy, Matthew E. Peters, and Arman Cohan. Longformer: The long-document transformer.
+
+_arXiv:2004.05150_, 2020.
+
+
+Stella Biderman, Hailey Schoelkopf, Quentin Gregory Anthony, Herbie Bradley, Kyle O’Brien, Eric
+
+Hallahan, Mohammad Aflah Khan, Shivanshu Purohit, USVSN Sai Prashanth, Edward Raff, et al.
+Pythia: A suite for analyzing large language models across training and scaling. In _International_
+_Conference on Machine Learning_, pp. 2397–2430. PMLR, 2023.
+
+
+Yonatan Bisk, Rowan Zellers, Ronan Le Bras, Jianfeng Gao, and Yejin Choi. Piqa: Reasoning
+
+about physical commonsense in natural language. In _Thirty-Fourth AAAI Conference on Artificial_
+_Intelligence_, 2020.
+
+
+Sid Black, Leo Gao, Phil Wang, Connor Leahy, and Stella Biderman. GPT-Neo: Large Scale Autore
+gressive Language Modeling with Mesh-Tensorflow, March 2021. URL [https://doi.org/](https://doi.org/10.5281/zenodo.5297715)
+[10.5281/zenodo.5297715.](https://doi.org/10.5281/zenodo.5297715) If you use this software, please cite it using these metadata.
+
+
+Aleksandar Botev, Soham De, Samuel L Smith, Anushan Fernando, George-Cristian Muraru, Ruba
+
+Haroun, Leonard Berrada, Razvan Pascanu, Pier Giuseppe Sessa, Robert Dadashi, et al. Recurrentgemma: Moving past transformers for efficient open language models. _arXiv_ _preprint_
+_arXiv:2404.07839_, 2024.
+
+
+Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhariwal,
+
+Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda Askell, et al. Language models are
+few-shot learners. _Advances in neural information processing systems_, 33:1877–1901, 2020.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Federico Cassano, John Gouwar, Daniel Nguyen, Sydney Nguyen, Luna Phipps-Costin, Donald Pinck
+ney, Ming-Ho Yee, Yangtian Zi, Carolyn Jane Anderson, Molly Q Feldman, Arjun Guha, Michael
+Greenberg, and Abhinav Jangda. Multipl-e: A scalable and extensible approach to benchmarking
+neural code generation, 2022. [URL https://arxiv.org/abs/2208.08227.](https://arxiv.org/abs/2208.08227)
+
+
+Mark Chen, Jerry Tworek, Heewoo Jun, Qiming Yuan, Henrique Ponde De Oliveira Pinto, Jared
+
+Kaplan, Harri Edwards, Yuri Burda, Nicholas Joseph, Greg Brockman, et al. Evaluating large
+language models trained on code. _arXiv preprint arXiv:2107.03374_, 2021.
+
+
+Rewon Child, Scott Gray, Alec Radford, and Ilya Sutskever. Generating long sequences with sparse
+
+transformers. _arXiv preprint arXiv:1904.10509_, 2019.
+
+
+Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa Schoenick, and
+
+Oyvind Tafjord. Think you have solved question answering? try arc, the ai2 reasoning challenge.
+_ArXiv_, abs/1803.05457, 2018.
+
+
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser,
+
+Matthias Plappert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano, et al. Training verifiers to solve
+math word problems. _arXiv preprint arXiv:2110.14168_, 2021.
+
+
+Codefuse and Ling Team. Every sample matters: Leveraging mixture-of-experts and high-quality data
+
+for efficient and accurate code llm, 2025. [URL https://arxiv.org/abs/2503.17793.](https://arxiv.org/abs/2503.17793)
+
+
+OpenCompass Contributors. Opencompass: A universal evaluation platform for foundation models.
+
+[https://github.com/open-compass/opencompass, 2023.](https://github.com/open-compass/opencompass)
+
+
+Tri Dao and Albert Gu. Transformers are SSMs: Generalized models and efficient algorithms through
+
+structured state space duality. In _International Conference on Machine Learning (ICML)_, 2024.
+
+
+Yann N Dauphin, Angela Fan, Michael Auli, and David Grangier. Language modeling with gated
+
+convolutional networks. In _International conference on machine learning_, pp. 933–941. PMLR,
+2017.
+
+
+Soham De, Samuel L Smith, Anushan Fernando, Aleksandar Botev, George Cristian-Muraru, Albert
+
+Gu, Ruba Haroun, Leonard Berrada, Yutian Chen, Srivatsan Srinivasan, et al. Griffin: Mixing gated linear recurrences with local attention for efficient language models. _arXiv_ _preprint_
+_arXiv:2402.19427_, 2024.
+
+
+Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad Al-Dahle, Aiesha
+
+Letman, Akhil Mathur, Alan Schelten, Amy Yang, Angela Fan, et al. The llama 3 herd of models.
+_arXiv preprint arXiv:2407.21783_, 2024.
+
+
+Daniel Y. Fu, Tri Dao, Khaled K. Saab, Armin W. Thomas, Atri Rudra, and Christopher Ré. Hungry
+
+Hungry Hippos: Towards language modeling with state space models. In _International Conference_
+_on Learning Representations_, 2023.
+
+
+Leo Gao, Stella Biderman, Sid Black, Laurence Golding, Travis Hoppe, Charles Foster, Jason Phang,
+
+Horace He, Anish Thite, Noa Nabeshima, Shawn Presser, and Connor Leahy. The Pile: An 800gb
+dataset of diverse text for language modeling. _arXiv preprint arXiv:2101.00027_, 2020.
+
+
+Leo Gao, Jonathan Tow, Baber Abbasi, Stella Biderman, Sid Black, Anthony DiPofi, Charles Foster,
+
+Laurence Golding, Jeffrey Hsu, Alain Le Noac’h, Haonan Li, Kyle McDonell, Niklas Muennighoff,
+Chris Ociepa, Jason Phang, Laria Reynolds, Hailey Schoelkopf, Aviya Skowron, Lintang Sutawika,
+Eric Tang, Anish Thite, Ben Wang, Kevin Wang, and Andy Zou. A framework for few-shot
+language model evaluation, 12 2023. [URL https://zenodo.org/records/10256836.](https://zenodo.org/records/10256836)
+
+
+Albert Gu and Tri Dao. Mamba: Linear-time sequence modeling with selective state spaces. _arXiv_
+
+_preprint arXiv:2312.00752_, 2023.
+
+
+Albert Gu, Tri Dao, Stefano Ermon, Atri Rudra, and Christopher Ré. Hippo: Recurrent memory
+
+with optimal polynomial projections. _Advances_ _in_ _neural_ _information_ _processing_ _systems_, 33:
+1474–1487, 2020.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Albert Gu, Karan Goel, Ankit Gupta, and Christopher Ré. On the parameterization and initialization
+
+of diagonal state space models. _Advances in Neural Information Processing Systems_, 35:35971–
+35983, 2022a.
+
+
+Albert Gu, Karan Goel, and Christopher Ré. Efficiently modeling long sequences with structured
+
+state spaces. In _The International Conference on Learning Representations (ICLR)_, 2022b.
+
+
+Alex Gu, Baptiste Rozière, Hugh Leather, Armando Solar-Lezama, Gabriel Synnaeve, and Sida I.
+
+Wang. Cruxeval: A benchmark for code reasoning, understanding and execution. _arXiv preprint_
+_arXiv:2401.03065_, 2024.
+
+
+Daya Guo, Canwen Xu, Nan Duan, Jian Yin, and Julian McAuley. Longcoder: A long-range pre
+trained language model for code completion. In _International Conference on Machine Learning_,
+pp. 12098–12107. PMLR, 2023.
+
+
+Chi Han, Qifan Wang, Hao Peng, Wenhan Xiong, Yu Chen, Heng Ji, and Sinong Wang. Lm-infinite:
+
+Zero-shot extreme length generalization for large language models. In _Proceedings of the 2024_
+_Conference_ _of_ _the_ _North_ _American_ _Chapter_ _of_ _the_ _Association_ _for_ _Computational_ _Linguistics:_
+_Human Language Technologies (Volume 1:_ _Long Papers)_, pp. 3991–4008, 2024.
+
+
+Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, and Jacob
+
+Steinhardt. Measuring massive multitask language understanding. _Proceedings of the International_
+_Conference on Learning Representations (ICLR)_, 2021a.
+
+
+Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul Arora, Steven Basart, Eric Tang, Dawn Song,
+
+and Jacob Steinhardt. Measuring mathematical problem solving with the math dataset. _NeurIPS_,
+2021b.
+
+
+Jordan Hoffmann, Sebastian Borgeaud, Arthur Mensch, Elena Buchatskaya, Trevor Cai, Eliza
+
+Rutherford, Diego de Las Casas, Lisa Anne Hendricks, Johannes Welbl, Aidan Clark, et al.
+An empirical analysis of compute-optimal large language model training. _Advances in Neural_
+_Information Processing Systems_, 35:30016–30030, 2022.
+
+
+Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+
+and Weizhu Chen. LoRA: Low-rank adaptation of large language models. In _International_
+_Conference on Learning Representations_, 2022. URL [https://openreview.net/forum?](https://openreview.net/forum?id=nZeVKeeFYf9)
+[id=nZeVKeeFYf9.](https://openreview.net/forum?id=nZeVKeeFYf9)
+
+
+Weizhe Hua, Zihang Dai, Hanxiao Liu, and Quoc Le. Transformer quality in linear time. In
+
+_International conference on machine learning_, pp. 9099–9117. PMLR, 2022.
+
+
+Yuzhen Huang, Yuzhuo Bai, Zhihao Zhu, Junlei Zhang, Jinghan Zhang, Tangjun Su, Junteng Liu,
+
+Chuancheng Lv, Yikai Zhang, Jiayi Lei, Yao Fu, Maosong Sun, and Junxian He. C-eval: A
+multi-level multi-discipline chinese evaluation suite for foundation models. In _Advances in Neural_
+_Information Processing Systems_, 2023.
+
+
+Binyuan Hui, Jian Yang, Zeyu Cui, Jiaxi Yang, Dayiheng Liu, Lei Zhang, Tianyu Liu, Jiajun Zhang,
+
+Bowen Yu, Keming Lu, et al. Qwen2. 5-coder technical report. _arXiv preprint arXiv:2409.12186_,
+2024.
+
+
+Régis Pierrard Ilyas Moutawwakil. Llm-perf leaderboard. [https://huggingface.co/](https://huggingface.co/spaces/optimum/llm-perf-leaderboard)
+[spaces/optimum/llm-perf-leaderboard, 2023.](https://huggingface.co/spaces/optimum/llm-perf-leaderboard)
+
+
+Naman Jain, King Han, Alex Gu, Wen-Ding Li, Fanjia Yan, et al. Livecodebench: Holistic and
+
+contamination free evaluation of large language models for code. _arXiv preprint arXiv:2403.07974_,
+2024.
+
+
+Angelos Katharopoulos, Apoorv Vyas, Nikolaos Pappas, and François Fleuret. Transformers are rnns:
+
+Fast autoregressive transformers with linear attention. In _International conference on machine_
+_learning_, pp. 5156–5165. PMLR, 2020.
+
+
+Teven Le Scao, Angela Fan, Christopher Akiki, Ellie Pavlick, Suzana Ili´c, Daniel Hesslow, Roman
+
+Castagné, Alexandra Sasha Luccioni, François Yvon, Matthias Gallé, et al. Bloom: A 176bparameter open-access multilingual language model. 2023.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Haonan Li, Yixuan Zhang, Fajri Koto, Yifei Yang, Hai Zhao, Yeyun Gong, Nan Duan, and Timothy
+
+Baldwin. Cmmlu: Measuring massive multitask language understanding in chinese, 2023.
+
+
+Mo Li, Songyang Zhang, Yunxin Liu, and Kai Chen. Needlebench: Can llms do retrieval and
+
+reasoning in 1 million context window?, 2024. URL [https://arxiv.org/abs/2407.](https://arxiv.org/abs/2407.11963)
+[11963.](https://arxiv.org/abs/2407.11963)
+
+
+Opher Lieber, Barak Lenz, Hofit Bata, Gal Cohen, Jhonathan Osin, Itay Dalmedigos, Erez Safahi,
+
+Shaked Meirom, Yonatan Belinkov, Shai Shalev-Shwartz, et al. Jamba: A hybrid transformermamba language model. _arXiv preprint arXiv:2403.19887_, 2024.
+
+
+Jiawei Liu, Chunqiu Steven Xia, Yuyao Wang, and Lingming Zhang. Is your code generated by
+
+chatGPT really correct? rigorous evaluation of large language models for code generation. In
+_NeuIPS_, 2023. [URL https://openreview.net/forum?id=1qvx610Cu7.](https://openreview.net/forum?id=1qvx610Cu7)
+
+
+Xuezhe Ma, Chunting Zhou, Xiang Kong, Junxian He, Liangke Gui, Graham Neubig, Jonathan
+
+May, and Zettlemoyer Luke. Mega: Moving average equipped gated attention. _arXiv preprint_
+_arXiv:2209.10655_, 2022.
+
+
+Xuezhe Ma, Xiaomeng Yang, Wenhan Xiong, Beidi Chen, Lili Yu, Hao Zhang, Jonathan May, Luke
+
+Zettlemoyer, Omer Levy, and Chunting Zhou. Megalodon: Efficient llm pretraining and inference
+with unlimited context length, 2024.
+
+
+Stephen Merity, Caiming Xiong, James Bradbury, and Richard Socher. Pointer sentinel mixture
+
+models. In _International Conference on Learning Representations_, 2022.
+
+
+Todor Mihaylov, Peter Clark, Tushar Khot, and Ashish Sabharwal. Can a suit of armor conduct
+
+electricity? a new dataset for open book question answering. In _EMNLP_, 2018.
+
+
+Niklas Muennighoff, Qian Liu, Armel Zebaze, Qinkai Zheng, Binyuan Hui, Terry Yue Zhuo, Swayam
+
+Singh, Xiangru Tang, Leandro von Werra, and Shayne Longpre. Octopack: Instruction tuning code
+large language models, 2023.
+
+
+Denis Paperno, Germán Kruszewski, Angeliki Lazaridou, Ngoc Quan Pham, Raffaella Bernardi,
+
+Sandro Pezzelle, Marco Baroni, Gemma Boleda, and Raquel Fernández. The LAMBADA dataset:
+Word prediction requiring a broad discourse context. In Katrin Erk and Noah A. Smith (eds.),
+_Proceedings of the 54th Annual Meeting of the Association for Computational Linguistics (Volume_
+_1:_ _Long Papers)_, pp. 1525–1534, Berlin, Germany, August 2016. Association for Computational
+Linguistics. doi: 10.18653/v1/P16-1144. URL [https://aclanthology.org/P16-1144](https://aclanthology.org/P16-1144) .
+
+
+Nicolas Papernot, Abhradeep Thakurta, Shuang Song, Steve Chien, and Úlfar Erlingsson. Tempered
+
+sigmoid activations for deep learning with differential privacy. In _Proceedings_ _of_ _the_ _AAAI_
+_Conference on Artificial Intelligence_, volume 35, pp. 9312–9321, 2021.
+
+
+Guilherme Penedo, Hynek Kydlíˇcek, Anton Lozhkov, Margaret Mitchell, Colin Raffel, Leandro
+
+Von Werra, Thomas Wolf, et al. The fineweb datasets: Decanting the web for the finest text data at
+scale. _arXiv preprint arXiv:2406.17557_, 2024.
+
+
+Bo Peng, Eric Alcaide, Quentin Anthony, Alon Albalak, Samuel Arcadinho, Stella Biderman, Huanqi
+
+Cao, Xin Cheng, Michael Chung, Leon Derczynski, Xingjian Du, Matteo Grella, Kranthi Gv,
+Xuzheng He, Haowen Hou, Przemyslaw Kazienko, Jan Kocon, Jiaming Kong, Bartłomiej Koptyra,
+Hayden Lau, Jiaju Lin, Krishna Sri Ipsit Mantri, Ferdinand Mom, Atsushi Saito, Guangyu Song,
+Xiangru Tang, Johan Wind, Stanisław Wo´zniak, Zhenyuan Zhang, Qinghua Zhou, Jian Zhu, and
+Rui-Jie Zhu. RWKV: Reinventing RNNs for the transformer era. In Houda Bouamor, Juan
+Pino, and Kalika Bali (eds.), _Findings of the Association for Computational Linguistics:_ _EMNLP_
+_2023_, pp. 14048–14077, Singapore, December 2023. Association for Computational Linguistics.
+doi: 10.18653/v1/2023.findings-emnlp.936. URL [https://aclanthology.org/2023.](https://aclanthology.org/2023.findings-emnlp.936)
+[findings-emnlp.936.](https://aclanthology.org/2023.findings-emnlp.936)
+
+
+Bo Peng, Daniel Goldstein, Quentin Anthony, Alon Albalak, Eric Alcaide, Stella Biderman, Eugene
+
+Cheah, Teddy Ferdinan, Haowen Hou, Przemysław Kazienko, et al. Eagle and finch: Rwkv with
+matrix-valued states and dynamic recurrence. _arXiv preprint arXiv:2404.05892_, 2024.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+Ofir Press, Noah Smith, and Mike Lewis. Train short, test long: Attention with linear biases enables
+
+input length extrapolation. In _International Conference on Learning Representations_, 2022. URL
+[https://openreview.net/forum?id=R8sQPpGCv0.](https://openreview.net/forum?id=R8sQPpGCv0)
+
+
+Zhen Qin, Xiaodong Han, Weixuan Sun, Dongxu Li, Lingpeng Kong, Nick Barnes, and Yiran Zhong.
+
+The devil in linear transformer. In _Proceedings of the 2022 Conference on Empirical Methods in_
+_Natural Language Processing_, pp. 7025–7041, 2022a.
+
+
+Zhen Qin, Weixuan Sun, Hui Deng, Dongxu Li, Yunshen Wei, Baohong Lv, Junjie Yan, Lingpeng
+
+Kong, and Yiran Zhong. cosformer: Rethinking softmax in attention. In _International Conference_
+_on Learning Representations_, 2022b.
+
+
+Zhen Qin, Songlin Yang, Weixuan Sun, Xuyang Shen, Dong Li, Weigao Sun, and Yiran Zhong.
+
+HGRN2: Gated linear RNNs with state expansion. In _First Conference on Language Modeling_,
+2024a. [URL https://openreview.net/forum?id=y6SqbJfCSk.](https://openreview.net/forum?id=y6SqbJfCSk)
+
+
+Zhen Qin, Songlin Yang, and Yiran Zhong. Hierarchically gated recurrent neural network for
+
+sequence modeling. _Advances in Neural Information Processing Systems_, 36, 2024b.
+
+
+Liliang Ren, Yang Liu, Shuohang Wang, Yichong Xu, Chenguang Zhu, and Cheng Xiang Zhai.
+
+Sparse modular activation for efficient sequence modeling. _Advances_ _in_ _Neural_ _Information_
+_Processing Systems_, 36:19799–19822, 2023.
+
+
+Liliang Ren, Yang Liu, Yadong Lu, Yelong Shen, Chen Liang, and Weizhu Chen. Samba: Simple
+
+hybrid state space models for efficient unlimited context language modeling. _arXiv_ _preprint_
+_arXiv:2406.07522_, 2024.
+
+
+Aurko Roy, Mohammad Saffar, Ashish Vaswani, and David Grangier. Efficient content-based sparse
+
+attention with routing transformers. _Transactions of the Association for Computational Linguistics_,
+9:53–68, 2021.
+
+
+Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavatula, and Yejin Choi. Winogrande: An
+
+adversarial winograd schema challenge at scale. _arXiv preprint arXiv:1907.10641_, 2019.
+
+
+Noam Shazeer. Fast transformer decoding: One write-head is all you need, 2019. URL [https:](https://arxiv.org/abs/1911.02150)
+
+[//arxiv.org/abs/1911.02150.](https://arxiv.org/abs/1911.02150)
+
+
+Jimmy T.H. Smith, Andrew Warrington, and Scott Linderman. Simplified state space layers for
+
+sequence modeling. In _The Eleventh International Conference on Learning Representations_, 2023.
+[URL https://openreview.net/forum?id=Ai8Hw3AXqks.](https://openreview.net/forum?id=Ai8Hw3AXqks)
+
+
+Jianlin Su, Yu Lu, Shengfeng Pan, Bo Wen, and Yunfeng Liu. Roformer: Enhanced transformer with
+
+rotary position embedding, 2021.
+
+
+Yutao Sun, Li Dong, Shaohan Huang, Shuming Ma, Yuqing Xia, Jilong Xue, Jianyong Wang, and
+
+Furu Wei. Retentive network: A successor to transformer for large language models. _arXiv preprint_
+_arXiv:2307.08621_, 2023a.
+
+
+Yutao Sun, Li Dong, Barun Patra, Shuming Ma, Shaohan Huang, Alon Benhaim, Vishrav Chaudhary,
+
+Xia Song, and Furu Wei. A length-extrapolatable transformer. In Anna Rogers, Jordan BoydGraber, and Naoaki Okazaki (eds.), _Proceedings of the 61st Annual Meeting of the Association_
+_for Computational Linguistics (Volume 1:_ _Long Papers)_, pp. 14590–14604, Toronto, Canada, July
+2023b. Association for Computational Linguistics. doi: 10.18653/v1/2023.acl-long.816. URL
+[https://aclanthology.org/2023.acl-long.816.](https://aclanthology.org/2023.acl-long.816)
+
+
+Yutao Sun, Li Dong, Yi Zhu, Shaohan Huang, Wenhui Wang, Shuming Ma, Quanlu Zhang, Jianyong
+
+Wang, and Furu Wei. You only cache once: Decoder-decoder architectures for language models,
+2024. [URL https://arxiv.org/abs/2405.05254.](https://arxiv.org/abs/2405.05254)
+
+
+Mirac Suzgun, Nathan Scales, Nathanael Schärli, Sebastian Gehrmann, Yi Tay, Hyung Won Chung,
+
+Aakanksha Chowdhery, Quoc Le, Ed Chi, Denny Zhou, et al. Challenging big-bench tasks and
+whether chain-of-thought can solve them. In _Findings_ _of_ _the_ _Association_ _for_ _Computational_
+_Linguistics:_ _ACL 2023_, pp. 13003–13051, 2023.
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+Gemma Team, Morgane Riviere, Shreya Pathak, Pier Giuseppe Sessa, Cassidy Hardin, Surya
+
+Bhupatiraju, Léonard Hussenot, Thomas Mesnard, Bobak Shahriari, Alexandre Ramé, et al.
+Gemma 2: Improving open language models at a practical size. _arXiv preprint arXiv:2408.00118_,
+2024.
+
+
+Gemma Team, Aishwarya Kamath, Johan Ferret, Shreya Pathak, Nino Vieillard, Ramona Merhej,
+
+Sarah Perrin, Tatiana Matejovicova, Alexandre Ramé, Morgane Rivière, et al. Gemma 3 technical
+report. _arXiv preprint arXiv:2503.19786_, 2025.
+
+
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timothée
+
+Lacroix, Baptiste Rozière, Naman Goyal, Eric Hambro, Faisal Azhar, et al. Llama: Open and
+efficient foundation language models. _arXiv preprint arXiv:2302.13971_, 2023.
+
+
+Jos Van Der Westhuizen and Joan Lasenby. The unreasonable effectiveness of the forget gate. _arXiv_
+
+_preprint arXiv:1804.04849_, 2018.
+
+
+A Vaswani. Attention is all you need. _Advances in Neural Information Processing Systems_, 2017.
+
+
+Roger Waleffe, Wonmin Byeon, Duncan Riach, Brandon Norick, Vijay Korthikanti, Tri Dao, Albert
+
+Gu, Ali Hatamizadeh, Sudhakar Singh, Deepak Narayanan, et al. An empirical study of mambabased language models. _arXiv preprint arXiv:2406.07887_, 2024.
+
+
+Fengjun Wang, Sarai Mizrachi, Moran Beladev, Guy Nadav, Gil Amsalem, Karen Lastmann Assaraf,
+
+and Hadas Harush Boker. Mumic–multimodal embedding for multi-label image classification with
+tempered sigmoid. In _Proceedings of the AAAI Conference on Artificial Intelligence_, volume 37,
+pp. 15603–15611, 2023.
+
+
+Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis. Efficient streaming
+
+language models with attention sinks. In _The_ _Twelfth_ _International_ _Conference_ _on_ _Learning_
+_Representations_, 2024.
+
+
+An Yang, Baosong Yang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Zhou, Chengpeng Li,
+
+Chengyuan Li, Dayiheng Liu, Fei Huang, et al. Qwen2 technical report. _arXiv_ _preprint_
+_arXiv:2407.10671_, 2024a.
+
+
+Songlin Yang, Bailin Wang, Yikang Shen, Rameswar Panda, and Yoon Kim. Gated linear attention
+
+transformers with hardware-efficient training. In _Forty-first International Conference on Machine_
+_Learning_, 2024b. [URL https://openreview.net/forum?id=ia5XvxFUJT.](https://openreview.net/forum?id=ia5XvxFUJT)
+
+
+Songlin Yang, Bailin Wang, Yu Zhang, Yikang Shen, and Yoon Kim. Parallelizing linear transformers
+
+with the delta rule over sequence length. _arXiv preprint arXiv:2406.06484_, 2024c.
+
+
+Tao Yu, Rui Zhang, Kai Yang, Michihiro Yasunaga, et al. Spider: A large-scale human-labeled
+
+dataset for complex and cross-domain semantic parsing and text-to-sql task, 2019.
+
+
+Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi, and Yejin Choi. Hellaswag: Can a machine
+
+really finish your sentence? In _Proceedings of the 57th Annual Meeting of the Association for_
+_Computational Linguistics_, 2019.
+
+
+Biao Zhang and Rico Sennrich. Root mean square layer normalization. _Advances_ _in_ _Neural_
+_Information Processing Systems_, 32, 2019.
+
+
+Susan Zhang, Stephen Roller, Naman Goyal, Mikel Artetxe, Moya Chen, Shuohui Chen, Christopher
+
+Dewan, Mona Diab, Xian Li, Xi Victoria Lin, et al. Opt: Open pre-trained transformer language
+models. _arXiv preprint arXiv:2205.01068_, 2022.
+
+
+Yanli Zhao, Andrew Gu, Rohan Varma, Liang Luo, Chien-Chin Huang, Min Xu, Less Wright, Hamid
+
+Shojanazeri, Myle Ott, Sam Shleifer, et al. Pytorch fsdp: experiences on scaling fully sharded data
+parallel. _arXiv preprint arXiv:2304.11277_, 2023.
+
+
+Terry Yue Zhuo, Minh Chien Vu, Jenny Chim, Han Hu, Wenhao Yu, Ratnadira Widyasari, et al.
+
+Bigcodebench: Benchmarking code generation with diverse function calls and complex instructions.
+_arXiv preprint arXiv:2406.15877_, 2024.
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+A M AIN N OTATION I NTRODUCTION
+
+
+Table 3: Meanings of Notations
+
+
+Notation Size Meaning
+
+
+
+_T_ Constant The length of the context.
+
+_d_ Constant The model dimension.
+
+_m_ Constant The dimensionality of the hidden state corresponding to the token mixer.
+
+_n_ Constant The expansion factor of matrix hidden state, when is set to 1 in vector hidden state.
+
+_d_ _h_ Constant The head dimension in the multi-head mechanism.
+
+**1** _x_ 1 _× x_ The all-ones vector of dimension _x_ .
+
+_**X**_ _T_ _× d_ The input sequence of module.
+
+_**O**_ _T_ _× d_ The output sequence of module.
+
+_**Q**_ _T_ _× n_ The query.
+
+_**K**_ _T_ _× n_ The key.
+
+_**V**_ _T_ _× m_ The value.
+
+_**W**_ _Q_ _d × n_ The weight matrix of the query.
+_**W**_ _K_ _d × n_ The weight matrix of the key.
+
+_**W**_ _V_ _d × m_ The weight matrix of the value.
+
+_**S**_ _t_ _n × m_ The hidden state at stamp _t_ .
+
+_**A**_ _t_ _n × m_ The transition matrix at stamp _t_ .
+
+_**B**_ _t_ _n × m_ The input matrix at stamp _t_ .
+
+_**C**_ _t_ 1 _× n_ The output matrix at stamp _t_ .
+
+_**α**_ _t_ 1 _× n_ The gating mechanism along the dimension _n_ acts on the transition.
+
+_**α**_ ˆ _t_ 1 _× n_ The gating mechanism along the dimension _n_ acts on the input, which is negatively correlated with _**α**_ _t_ .
+
+_**β**_ _t_ 1 _× m_ The gating mechanism along the dimension _m_ acts on the transition.
+_**β**_ ˆ _t_ 1 _× m_ The gating mechanism along the dimension _m_ acts on the input, which is negatively correlated with _**β**_ _t_ .
+
+_**u**_ _t_ _n × m_ The input term of recurrent calculations.
+
+_**x**_ _[′]_ 1 _× m_ ShortConv.
+
+
+
+_**x**_ _[′]_ _t_ 1 _× m_ The output of ShortConv.
+
+
+_**g**_ _t_ Variable The gating mechanism of selection or decay. In Rodimus, it’s a selection gate with the size of 1 _× n_ .
+
+_**W**_ _g_ _m × n_ The weight matrix of _**g**_ _t_ .
+_**b**_ _g_ 1 _× n_ The bias of _**g**_ _t_ .
+
+_**τ**_ _t_ 1 _× n_ The temperature gate in Rodimus.
+
+_**W**_ _τ_ _m × n_ The weight matrix of _**τ**_ _t_ in Rodimus.
+
+_**b**_ _τ_ 1 _× n_ The bias of _**τ**_ _t_ in Rodimus.
+
+_ℓ_ Constant The low-rank dimensionality of projections.
+_**W**_ ˆ [1] _m × ℓ_ _**β**_ [ˆ] in Rodimus.
+
+
+
+_β_ ˆ [1] _m × ℓ_ The down-projection weight matrix of _**β**_ [ˆ] _t_ in Rodimus.
+
+
+
+_**W**_ _β_ ˆ [2] _ℓ_ _× m_ The up-projection weight matrix of _**β**_ [ˆ] _t_ in Rodimus.
+
+_**b**_ _β_ ˆ 1 _× m_ The bias of _**β**_ [ˆ] _t_ in Rodimus.
+_**d**_ _t_ 1 _× m_ The feedthrough matrix in SSMs.
+
+
+B M ETHOD D ETAILS
+
+
+B.1 S IMILAR FUNCTIONAL FORMS OF OTHER METHODS
+
+
+We summarize the functional forms of _**A**_ _t_ and _**B**_ _t_ used in state-of-the-art methods in Table 4.
+
+
+As illustrated in the above table, the specific formulation of DDTS provides several notable advantages:
+
+
+- **Dynamic Control of Hidden State Updates** : DDTS allows for data-dependent selection through
+_**A**_ _t_ and _**B**_ _t_ when writing and deleting information, enabling dynamic control of hidden state
+updates. This feature is discussed in Section 3.1.2, with a formal proof provided in Appendix C.2.
+
+- **Efficient Parallelization** : As DDTS performs data-dependent selection solely along the dimension
+_n_, it supports the implementation of chunkwise parallel algorithms. This capability enables efficient
+parallel training while maintaining flexibility, as elaborated in Section 3.1.3 and Appendix B.3.
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 4: Comparison of _**A**_ _t_ and _**B**_ _t_ across various models. For models employing the multi-head
+mechanism, only the gates for a single head are presented. The term "Gate Dim" represents the
+dimensionality of the gates _**g**_ _t_ in _**A**_ _t_ and _**B**_ _t_, and "L.A." denotes linear attention without scaling (Katharopoulos et al., 2020; Qin et al., 2022a). Elements with the subscript _t_ are data-dependent
+gates, with most elements being learnable. Notably, the non-learnable constants include _γ_ in RetNet,
+_τ_ in GLA and gRetNet, and _c_ in Hawk. Although the "State Size" of RWKV6 is smaller than that of
+Rodimus, the use of DDTS in Rodimus yields superior performance across all metrics (see Tables 2).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Model|Gate Dim St na t ×e S mize Par la ikll ee l Liz .Aat .ion Re Tc yu prr eent A t Bt|
+|---|---|
+|L.A. (Katharopoulos et al., 2020)<br>RetNet (Sun et al., 2023a)<br>gRetNet (Sun et al., 2024)<br>GLA (Yang et al., 2024b)<br>RWKV6 (Peng et al., 2024)<br>HGRN2 (Qin et al., 2024a)<br>Hawk (De et al., 2024)<br>S4D (Gu et al., 2022a)<br>Mamba (Gu & Dao, 2023)<br>Mamba2 (Dao & Gu, 2024)<br>**Rodimus**|No Gates<br>256_ × d_<br>!<br>No Gates<br>**1**_⊤_<br>_n_ **1**_m_<br>**1**_⊤_<br>_n_ **1**_m_<br>1_ ×_ 1<br>256_ × d_<br>!<br>Decay<br>_g ·_** 1**_⊤_<br>_n_ **1**_m_<br>**1**_⊤_<br>_n_ **1**_m_<br>1_ ×_ 1<br>256_ × d_<br>!<br>Decay<br>�<br>_σ_(_gt_)1_/τ_<br>_·_** 1**_⊤_<br>_n_ **1**_m_<br>**1**_⊤_<br>_n_ **1**_m_<br>1_ × n_<br>256_ × d_<br>!<br>Decay<br>�<br>_σ_(**_g_**_t_)1_/τ__⊤_**1**_m_<br>**1**_⊤_<br>_n_ **1**_m_<br>1_ × n_<br>64_ × d_<br>!<br>Decay<br>exp<br>�<br>_−_exp(**_g_**_t_)<br>_⊤_**1**_m_<br>**1**_⊤_<br>_n_ **1**_m_<br>1_ × n_<br>128_ × d_<br>!<br>Selection<br>�<br>1_ −σ_(**_g_**_t_)<br>_⊤_**1**_m_<br>�<br>_σ_(**_g_**_t_)<br>_⊤_**1**_m_<br>1_ × d_<br>1_ × d_<br>%<br>Selection<br>p<br>1_ −_(_ac·σ_(**_g_**_t_))2<br>_ac·σ_(**_g_**_t_)<br>1_ × d_<br>16_ × d_<br>%<br>Selection<br>exp(_−_**_A_**_ ⊙_**1**_⊤_<br>_n_ **_g_**)<br>**1**_⊤_<br>_n ζ_(**_g_**)<br>1_ × d_<br>16_ ×_ 2_d_<br>%<br>Selection<br>exp(_−_**_A_**_ ⊙_**1**_⊤_<br>_n_ **_g_**_t_)<br>**1**_⊤_<br>_n ζ_(**_g_**_t_)<br>1_ ×_ 1<br>128_ ×_ 2_d_<br>!<br>Selection<br>exp(_−a · gt_)_ ·_** 1**_⊤_<br>_n_ **1**_m_<br>_ζ_(_gt_)_ ·_** 1**_⊤_<br>_n_ **1**_m_<br>1_ × n_<br>64_ ×_ 2_d_<br>!<br>DDTS<br>exp(_−_**_g_**_t ⊙_**_τ_**_t_)_⊤_**1**_m_<br>(**_gτ_**_t_<br>_t_ )_⊤_ˆ**_β_**_t_|
+
+
+
+
+- **Enhanced** **Flexibility** **through** **the** **Temperature** **Gate** : The temperature gate _τ_ _t_ introduces
+additional flexibility in the selection mechanism, allowing for more precise control over information
+compression and representation. This aspect sets our approach apart from existing works, as noted
+in Section 3.1.2 and detailed in Appendix E.2.
+
+
+B.2 R ELATED W ORK
+
+
+**Linear** **Attention** **with** **Gates** : Linear attention replaces the traditional exponential kernel,
+exp( _**q**_ _t_ _[⊤]_ _**[k]**_ _[t]_ [)] [,] [with] [the] [dot-product] [feature] [map] _[ϕ]_ [(] _**[q]**_ _[t]_ [)] _[⊤]_ _[ϕ]_ [(] _**[k]**_ _[t]_ [)] [(Katharopoulos] [et] [al.,] [2020).] [This]
+
+approach allows inference to be reformulated as a linear RNN with a matrix hidden state. However,
+without gating mechanisms, it often struggles to effectively capture input and forget historical information, resulting in irrelevant information within the hidden state (Van Der Westhuizen & Lasenby,
+2018). To address this, gating mechanisms such as purely decay (e.g., GLA (Yang et al., 2024b)) and
+selection mechanisms for associating input and decay (e.g., HGRN2 (Qin et al., 2024a)) have been
+introduced.
+
+
+These improvements, however, often lead to the issue of sacrificing hidden state size to enhance
+performance (Qin et al., 2024a), lacking thorough analysis and design of gates, which hinders
+performance even with larger hidden states. In Section 3.1.1, we analyze effective gate design and
+propose a solution for a more efficient gating mechanism named DDTS.
+
+
+**State-Space Models** : Recent advancements in state-space models based on HiPPO (Gu et al., 2020)
+have led to notable results in long sequence modeling, inspiring further work like S4 (Gu et al., 2022b),
+S5 (Smith et al., 2023), and H3 (Fu et al., 2023). Mamba (Gu & Dao, 2023) builds on S4D (Gu
+et al., 2022a), the parameterized diagonal version of S4, making state-space model (SSM) parameters
+data-dependent. Its input-based selection mechanism arises from ZOH discretization. However,
+Mamba’s diagonal state space structure limits calculations with larger hidden states expanded by the
+expansion factor _n_, restricting memory capacity improvement.
+
+
+Mamba2 (Dao & Gu, 2024) addresses this by using a scalar state space structure instead of the
+original diagonal state space structure in Mamba. This change allows Mamba2 to be trained with
+chunkwise parallelization, similar to linear attention (Sun et al., 2023a; Ma et al., 2022), permitting an
+expansion factor of 128. However, this approach mirrors linear attention’s challenge of over-relying
+on hidden state size while neglecting gating design. The oversimplified gating mechanism struggles
+to approximate the original softmax attention performance (see Section 3.1.1).
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+Our method features a similar architecture to Mamba2, enabling chunk-wise parallel calculations,
+while our gating mechanism, DDTS, better approximates softmax attention.
+
+
+**Softmax Attention with Custom Attention Mask** : Several studies have enhanced the attention
+mechanism while retaining the softmax function. One approach involves modifying the attention
+scope by integrating prior knowledge to create diverse custom attention masks. During inference,
+these masks function similarly to token-level sequence compression, storing unmasked tokens in the
+KV cache (Xiao et al., 2024). Many studies observe local behavior in attention, leading to the use
+of local attention instead of full attention, as seen in models like LongFormer (Beltagy et al., 2020).
+Additionally, some methods employ learnable patterns, such as the Routing Transformer (Roy et al.,
+2021), to construct attention masks in a data-driven manner. However, custom attention masks only
+support token-level compression, which can result in information loss for masked tokens.
+
+
+In Rodimus +, the Rodimus block can compress long contexts and transform token embeddings into
+context embeddings by dynamically fusing multiple tokens to create semantic compression, as shown
+in Figure 2b. This enables the local attention in SW-SKA to capture token information beyond the
+window.
+
+
+B.3 C HUNKWISE P ARALLEL R EPRESENTATION OF THE R ODIMUS B LOCK
+
+
+
+Let _**A**_ _t_ = [�] _[t]_ _j_ =1 _**[α]**_ _[j]_ [denote the cumulative product of gates] _**[ α]**_ _[j]_ [, and define] _**[ A]**_ [ =] _[ {]_ _**[A]**_ [1] _[, . . .,]_ _**[ A]**_ _[T]_ _[ } ∈]_
+
+R _[T][ ×][n]_, then **Λ** _t_ = [�] _[t]_ _j_ =1 _**[β]**_ _[j]_ [denote] [the] [cumulative] [product] [of] [gates] _**[β]**_ _[j]_ [,] [and] [define] **[Λ]** [=]
+
+_{_ **Λ** 1 _, . . .,_ **Λ** _T_ _}_ _∈_ R _[T][ ×][m]_ . After the following derivation, we can obtain the parallel form of the
+Rodimus block:
+
+
+
+
+_[⊤]_ _t_ _**[β]**_ _[t]_ [)] _[ ⊙]_ _**[S]**_ _[t][−]_ [1] [+ ( ˆ] _**[α]**_ _[⊤]_ _t_
+
+
+
+_**S**_ _t_ = ( _**α**_ _[⊤]_ _t_
+
+
+
+
+_[⊤]_ _t_ _**[β]**_ [ˆ] _[t]_ [)] _[ ⊙]_ [(] _**[k]**_ _t_ _[⊤]_
+
+
+
+_t_ _**[v]**_ _[t]_ [)]
+
+
+
+= ( _**α**_ _[⊤]_ _t_ _**[β]**_ _[t]_ [)] _[ ⊙]_ _**[S]**_ _[t][−]_ [1] [+ ( ˆ] _**[α]**_ _[t]_ _[⊙]_ _**[k]**_ _[t]_ [)] _[⊤]_ [( ˆ] _**[β]**_ _[t]_ _[⊙]_ _**[v]**_ _[t]_ [)] _[,]_
+
+_**o**_ _t_ = _**q**_ _t_ _**S**_ _t_ _,_
+
+
+from the derivation in (Yang et al., 2024b), we can have:
+
+
+
+_t_
+� �
+
+
+
+_j_ = _i_ +1
+
+
+_t_
+� �
+
+_j_ = _i_ +1
+
+
+
+�
+
+
+
+_**o**_ _t_ = _**q**_ _t_
+
+
+= _**q**_ _t_
+
+
+= _**q**_ _t_
+
+
+
+_t_
+�
+
+
+_i_ =1
+
+
+_t_
+�
+
+
+_i_ =1
+
+
+_t_
+�
+
+
+_i_ =1
+
+
+
+�(
+
+
+
+( _**α**_ _[⊤]_
+
+
+
+
+_[⊤]_ _j_ _**[β]**_ _[j]_ [)] _[ ⊙]_ [( ˆ] _**[α]**_ _[i]_ _[⊙]_ _**[k]**_ _[i]_ [)] _[⊤]_ [( ˆ] _**[β]**_ _[i]_ _[⊙]_ _**[v]**_ _[i]_ [)]
+
+
+
+_j_ = _i_ +1
+
+
+
+(14)
+
+
+(15)
+
+
+(16)
+
+
+
+_t_
+�
+
+
+
+_**β**_ _j_ ) _⊙_ ( ˆ _**α**_ _i_ _⊙_ _**k**_ _i_ ) _[⊤]_ ( _**β**_ [ˆ] _i_ _⊙_ _**v**_ _i_ )�
+
+
+
+�(
+
+
+
+_t_
+�
+
+
+
+_**α**_ _j_ ) _[⊤]_ (
+
+
+
+_j_ = _i_ +1
+
+
+
+_j_ = _i_ +1
+
+
+_**α**_ _j_ _⊙_ _**k**_ _i_ _⊙_ _**α**_ ˆ _i_ ) _[⊤]_ (
+
+
+
+_t_
+�
+
+
+
+_**β**_ _j_ _⊙_ _**v**_ _i_ _⊙_ _**β**_ [ˆ] _i_ )�
+
+
+
+_t_
+�
+
+
+
+_j_ = _i_ +1
+
+
+_t_
+_⊤_
+� � _**β**_ _j_ _⊙_ _**β**_ [ˆ] _i_ _⊙_ _**v**_ _i_
+�� _j_ = _i_ +1
+
+
+
+�
+
+
+
+=
+
+
+=
+
+
+
+_t_
+�
+
+
+_i_ =1
+
+
+_t_
+�
+
+
+_i_ =1
+
+
+
+_**q**_ _t_
+�
+
+
+
+_**q**_ _t_ _⊙_ _**A**_ _t_
+��
+
+
+
+_**α**_ _j_ _⊙_ _**α**_ ˆ _i_ _⊙_ _**k**_ _i_
+
+
+
+�� _**α**_ ˆ _i_ _⊙_ _**k**_ _i_ _/_ _**A**_ _i_ � _⊤_ _**β**_ ˆ _i_ _⊙_ _**v**_ _i_ _/_ **Λ** _i_ � _⊙_ **Λ** _t_ _,_
+��
+
+
+
+˜ ˜ ˆ ˜ ˆ
+_**Q**_ = _**Q**_ _⊙_ _**A**_ _,_ _**K**_ = _**K**_ _/_ _**A**_ _⊙_ _**α**_ _,_ _**V**_ = _**V**_ _/_ **Λ** _⊙_ _**β**_ _,_
+
+_**O**_ = ( _**Q**_ [˜] _**K**_ [˜] _[⊤]_ _⊙_ _**M**_ ) _**V**_ [˜] _,_
+
+˜
+_**O**_ = _**O**_ _⊙_ **Λ** _._
+
+
+It follows from Eq. (16) that the parallel formula can be written as:
+
+
+
+˜ ˆ
+_**O**_ = �( _**Q**_ _⊙_ _**A**_ )( _**K**_ _/_ _**A**_ _⊙_ _**α**_ ) _[⊤]_ _⊙_ _**M**_ �( _**V**_ _/_ **Λ** _⊙_ _**β**_ [ˆ] ) _⊙_ **Λ** _._ (17)
+
+Since we set _β_ _j_ = 1 in Section 3.1.1, the above equation can be simplified as:
+
+
+ˆ
+
+_**O**_ = �( _**Q**_ _⊙_ _**A**_ )( _**K**_ _/_ _**A**_ _⊙_ _**α**_ ) _[⊤]_ _⊙_ _**M**_ �( _**V**_ _⊙_ _**β**_ [ˆ] ) _,_ (18)
+
+which the parallel form for the proposed Rodimus block. However, the complexity of computing
+_**O**_ via Eq. (18) is quadratic. To further reduce the training complexity, we exploit a chunkwise
+integration of the recurrent and parallel forms, in analogy to other linear attention approaches (Yang
+
+
+
+˜
+_**O**_ =
+
+
+
+�( _**Q**_ _⊙_ _**A**_ )( _**K**_ _/_ _**A**_ _⊙_ _**α**_ ˆ) _[⊤]_ _⊙_ _**M**_
+
+
+
+_**O**_ =
+
+
+
+�( _**Q**_ _⊙_ _**A**_ )( _**K**_ _/_ _**A**_ _⊙_ _**α**_ ˆ) _[⊤]_ _⊙_ _**M**_
+
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+et al., 2024b). Specifically, we first divide the entire sequence into _T/B_ consecutive chunks, each
+with length _B_ . For each chunk, the parallel computation as described in Eq. (18) is employed to
+obtain the intra-chunk output _**O**_ [intra] . Subsequently, information between chunks is integrated using a
+recurrence approach akin to Eq. (11):
+
+
+
+_**S**_ [ _i_ ] = _**S**_ [ _i−_ 1] _⊙_ (( [�] _[iB]_ _j_
+
+
+
+
+_[iB]_ _j_ =( _i−_ 1) _B_ +1 _**[α]**_ _[j]_ [)] _[⊤]_ **[1]** [) + (] _**[K]**_ [[] _[i]_ []] _[ ⊙]_ _**[α]**_ [ˆ] [[] _[i]_ []] _[ ⊙]_ [�] _[iB]_ _j_
+
+
+
+
+_[iB]_ _j_ =( _i−_ 1) _B_ + _b_ +1 _**[α]**_ _[j]_ [)] _[⊤]_ [(] _**[V]**_ [[] _[i]_ []] _[ ⊙]_ _**[β]**_ [ˆ] [[] _[i]_ []] [)] _[,]_
+
+
+
+
+[ [inter] _i_ ] = ( _**Q**_ [ _i_ ] _⊙_ [�] [(] _j_ _[i]_ =( _[−]_ [1)] _i−_ _[B]_ 1) [+] _B_ _[b]_
+
+
+
+_**O**_ [inter]
+
+
+
+_j_ =( _[−]_ _i−_ 1) _B_ +1 _**[α]**_ _[j]_ [)] _**[S]**_ [[] _[i]_ []] _[,]_ (19)
+
+
+
+where [ _i_ ] represents the _i_ -th chunk. The parallel computations within each chunk can further leverage
+tensor cores to speed up matrix operations (Yang et al., 2024b; Dao & Gu, 2024). Additionally,
+this sequential form for inter-chunk computation reduces overall computational complexity from
+quadratic to subquadratic and optimizes memory utilization during training. To further optimize
+training efficiency, we incorporate FlashLinearAttention [1] .
+
+
+B.4 R ODIMUS +’ S R ELATIONSHIP TO E XISTING H YBRID M ODELS
+
+
+Here we focus on models that integrate self-attention with recurrent architectures. One notable
+approach is Griffin (De et al., 2024; Botev et al., 2024), which combines sliding window attention
+with a linear RNN. However, unlike Rodimus +, which employs matrix hidden states, the hidden
+state in Griffin’s linear RNN is a vector, limiting its capacity to retain historical information. Another
+hybrid model, Based (Arora et al., 2024b), also integrates linear attention and sliding window
+attention. Unfortunately, it lacks a decay or gating mechanism within its linear attention framework,
+making it susceptible to the attention dilution problem. On a different note, Samba (Ren et al., 2024)
+explores various methods to combine Mamba with self-attention. The original version of Samba
+inserts MLP (FFN) layers between Mamba and self-attention, which neglects Mamba’s channel
+mixing capabilities and introduces unnecessary parameters. Another variant of Samba, MambaSWA-MLP, then removes the MLP between Mamba and self-attention, but it does not implement the
+two-hop residual connection used in Rodimus + . Different from the aforementioned works, Mamba-2Attention (Dao & Gu, 2024) seeks to enhance retrieval (i.e., recall) capabilities by replacing some of
+the SSM layers with self-attention. This approach contrasts with the model architecture of Rodimus +,
+which regularly incorporates SWA between SSM layers. Moreover, determining the optimal number
+of layers to replace with attention requires further experimentation, and the introduction of full
+attention layers with their quadratic complexity complicates model scaling. Lastly, Jamba (Lieber
+et al., 2024) combines the Transformer block with Mamba and MoE layers, yet it also adds extra MLP
+layers after Mamba, similar to Samba. Additionally, establishing the optimal number of Transformer
+blocks remains an unresolved challenge.
+
+
+B.5 M ODELS IN E XPERIMENTS
+
+
+**Transformer** (Brown et al., 2020): The foundational architecture with a causal attention mask used
+in GPT-3.
+
+
+**Transformer** ++ (Touvron et al., 2023): An enhancement of the Transformer, Transformer ++
+incorporates RoPE, GLU, and RMSNorm for improved performance. It is currently the most robust
+and widely used Transformer configuration (Gu & Dao, 2023).
+
+
+**Mamba** (Gu & Dao, 2023): Mamba makes the original SSM parameters data-dependent and
+introduces an I/O-aware associative scan.
+
+
+**Mamba2** (Dao & Gu, 2024): Mamba2 simplifies the diagonal state space structure in Mamba to
+the scalar state space structure, enhancing computational efficiency through chunkwise parallelism
+algorithms like linear attention.
+
+
+**GPT-Neo** (Black et al., 2021): Similar to the Transformer, GPT-Neo employs full attention and local
+attention in alternating layers and uses ALiBi for positional encoding.
+
+
+**OPT** (Zhang et al., 2022): OPT mirrors the Transformer architecture but utilizes learnable positional
+encoding.
+
+
+1 [https://github.com/sustcsonglin/flash-linear-attention](https://github.com/sustcsonglin/flash-linear-attention)
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+**BLOOM** (Le Scao et al., 2023): BLOOM is akin to the Transformer, except it uses ALiBi for
+positional encoding.
+
+
+**Pythia** (Biderman et al., 2023): An improvement upon the Transformer, Pythia uses RoPE for
+positional encoding.
+
+
+**RWKV4** (Peng et al., 2023): RWKV4 integrates techniques such as token-shift to merge RNN-like
+states with Transformer-style attention mechanisms.
+
+
+**RWKV6** (Peng et al., 2024): An enhanced version of RWKV4, RWKV6 features a more flexible
+gating mechanism and introduces multi-headed matrix-valued states to boost the memory capacity of
+the recurrent model.
+
+
+**RetNet** (Sun et al., 2023a): RetNet applies RoPE with a fixed scalar decay _γ_ to linear attention.
+
+
+**GLA** (Yang et al., 2024b): GLA omits positional encoding on linear attention, opting instead for
+data-dependent decay.
+
+
+**HGRN** (Qin et al., 2024b): HGRN introduces a decay lower bound based on traditional linear RNNs,
+employs recurrent calculation in the complex domain, and uses a selection mechanism in the real
+domain.
+
+
+**HGRN2** (Qin et al., 2024a): HGRN2 removes complex domain calculations from HGRN and
+introduces state expansion similar to Mamba2 and linear attention.
+
+
+**Qwen2** (Yang et al., 2024a): Built on Transformer++, Qwen2 uses GQA to reduce inference costs.
+
+
+**Llama3** (Dubey et al., 2024): Llama3’s architecture is similar to that of Qwen2.
+
+
+**RecurrentGemma** (Botev et al., 2024): RecurrentGemma is a series of open language models built
+upon Google’s innovative Griffin architecture (De et al., 2024).
+
+
+C P ROOF
+
+
+C.1 L EMMA FOR S ELECTION M ECHANISM
+
+
+**Lemma 1.** _For the recurrent model defined below,_
+
+_**S**_ _t_ = _ϕ_ _A_ ( _**η**_ _t_ ) _⊙_ _**S**_ _t−_ 1 + _ϕ_ _B_ ( _**η**_ _t_ ) _⊙_ _**u**_ _t_ _,_ (20)
+_where_ _**S**_ _t_ _∈_ R _[n][×][m]_ _,_ _**x**_ _t_ _∈_ R [1] _[×][m]_ _,_ _**u**_ _t_ = _ϕ_ _u_ ( _**x**_ _t_ ) _∈_ R _[n][×][m]_ _,_ _**η**_ _t_ = _ϕ_ _η_ ( _**x**_ _t_ ) _∈_ R _[n][×][m]_ _._ _If_ _the_ _following_
+_condition is met, it is a model with the selection mechanism._
+
+
+
+_∀i ∈{_ 0 _,_ 1 _, . . ., n} ∀j_ _∈{_ 0 _,_ 1 _, . . ., m},_ _[d][ϕ]_ _[A]_ [(] _**[η]**_ _[t][,][i][,j]_ [)]
+
+_d_ _**η**_ _t,i,j_
+
+
+
+_dϕ_ _B_ ( _**η**_ _t,i,j_ )
+
+_d_ _**η**_ _t,i,j_
+
+
+
+_<_ 0 _._ (21)
+
+
+
+_Proof._ Since the product of the gradient of _ϕ_ _A_ ( _**η**_ _t,i,j_ ) and _ϕ_ _B_ ( _**η**_ _t,i,j_ ) is negative, _ϕ_ _A_ ( _**η**_ _t,i,j_ ) is
+negatively correlated with _ϕ_ _B_ ( _**η**_ _t,i,j_ ), satisfying the selection mechanism.
+
+
+C.2 P ROOF OF P ROPOSITION 1
+
+
+
+To prove Proposition 1, we first verify that Rodimus satisfies Lemma 1. In Rodimus, _**u**_ _t_ = _**k**_ _t_ _[⊤]_
+
+
+
+_**u**_ _t_ = _t_ _**[v]**_ _[t]_ [,]
+
+and we define _**η**_ _t_ = ( _**x**_ _t_ _**W**_ _g_ + _**b**_ _g_ ) _[⊤]_ **1** _m_ . Consequently, _**g**_ _t_ _[′]_ [= softplus(] _**[η]**_ _[t]_ [)] [.] [For simplicity, we omit]
+
+
+
+and we define _**η**_ _t_ = ( _**x**_ _t_ _**W**_ _g_ + _**b**_ _g_ ) **1** _m_ . Consequently, _**g**_ _t_ _[′]_ [= softplus(] _**[η]**_ _[t]_ [)] [.] [For simplicity, we omit]
+
+temperature _**τ**_ _t_ _[′]_ [in this proof.] [We define] _[ ϕ]_ _[A]_ [(] _**[η]**_ _[t]_ [) = exp(] _[−]_ _**[g]**_ _t_ _[′]_ [)] [ and] _[ ϕ]_ _[B]_ [(] _**[η]**_ _[t]_ [) =] _**[ g]**_ _t_ _[′]_ [, which corresponds]
+
+to Eq. (11). Finally, we find that:
+
+
+
+_t_ _[′]_ [in this proof.] [We define] _[ ϕ]_ _[A]_ [(] _**[η]**_ _[t]_ [) = exp(] _[−]_ _**[g]**_ _t_ _[′]_
+
+
+
+_t_ _[′]_ [)] [ and] _[ ϕ]_ _[B]_ [(] _**[η]**_ _[t]_ [) =] _**[ g]**_ _t_ _[′]_
+
+
+
+_dϕ_ _A_ ( _**η**_ _t,i,j_ )
+
+_d_ _**η**_ _t,i,j_
+
+
+
+_dϕ_ _B_ ( _**η**_ _t,i,j_ )
+
+_d_ _**η**_ _t,i,j_
+
+
+
+= _−σ_ ( _**η**_ _t,i,j_ ) [2] (1 _−_ _σ_ ( _**η**_ _t,i,j_ )) _<_ 0 _,_ (22)
+
+
+
+where _σ_ is the sigmoid function. Thus, Rodimus satisfies the selection mechanism.
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+D E XPERIMENTAL D ETAILS
+
+
+D.1 L ANGUAGE M ODELING ON W IKI T EXT -103
+
+
+The training settings are listed in Table 5. For the models trained on WikiText-103, the number of
+layers and dimensions are set to 6 and 512, respectively. The main difference from Qin et al. (2024b)
+is that we increase the total batch size, which reduces the training steps to obtain results more quickly.
+
+
+Table 5: Settings details for WikiText-103 and the Pile subset.
+
+
+Dataset WikiText-103 Pile subset
+
+
+Tokenizer method BPE GPT-Neox Tokenizer
+
+Vocab size 50265 50277
+
+Sequence length 512 2048
+
+Total Batch size 256 256
+
+Training steps 25000 13351
+Warmup steps 2000 572
+Peak learing rate 5e-4 5e-4
+Min learning rate 1e-5 1e-5
+Optimizer AdamW AdamW
+Adam _β_ 1 0.9 0.9
+Adam _β_ 2 0.95 0.95
+Weight decay 0.1 0.1
+Gradient clipping 1.0 1.0
+
+
+D.2 L ANGUAGE M ODELING ON P ILE
+
+
+In addition to WikiText-103, we also train various model architectures, including Transformer ++
+(full attention), Transformers ++ with sliding window attention (sparse attention), HGRN2 (linear
+attention), Mamba/Mamba2 (state-space models), Rodimus, and Rodimus +, using 7B tokens in the
+Pile dataset. This dataset is considerably larger than WikiText-103. This training aims to investigate
+the language modeling performance across different model architectures, with the training settings
+adhering to the 350M parameter configuration outlined in Table 8. The results are summarized in
+Table 6.
+
+
+Consistent with the findings in Table 1, Rodimus demonstrates superior language modeling performance compared to other models, including Transformer ++ and Mamba2. However, unlike the
+results from Table 1, we find that Rodimus + and Rodimus exhibit similar performance levels under
+this scenario. We attribute this similarity to the limited scale of the dataset. Note that Rodimus + needs
+to distribute the tasks of global and local dependency modeling respectively to the Rodimus block and
+the SW-SKA, making it more challenging to train than the original Rodimus and thus requiring more
+data. Despite this, Rodimus + shows greater potential for enhanced language modeling performance
+compared to Rodimus when deployed at a larger parameter scale, as illustrated in Figure 4.
+
+
+D.3 A CCURACY -E FFICIENCY T RADE -O FF
+
+
+We first present the accuracy-efficiency trade-off among Rodimus*, recurrent models (GLA, HGRN2, Mamba, and Mamba-2), and sparse attention models (StreamingLLM) using the WikiText-103
+dataset. The experimental settings are detailed in the WikiText-103 column of Table 5, while the
+results are illustrated in Figure 1a. To manipulate the memory footprint (focusing solely on the
+cache), we adjust the scaling factor _n_ for the recurrent models. In contrast, for StreamingLLM, we
+modify the number of recent tokens or the size of the sliding window. It is important to note that the
+input history sequence length is set at 512, which is also the recent token size corresponding to the
+rightmost endpoint of the StreamingLLM curve (i.e., the blue curve). This configuration aligns with
+that of the standard Transformer, which attends to the entire historical token sequence. Consequently,
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 6: Language modeling on the Pile dataset.
+
+
+Model Valid PPL
+
+
+Transformer++ 6.04
+
+Transformer++-SWA 6.13
+
+HGRN2 6.08
+
+Mamba 6.19
+
+Mamba2 6.02
+
+Rodimus 5.88
+
+Rodimus+ 5.88
+
+
+the performance of the standard Transformer can be referenced at the rightmost endpoint of the
+StreamingLLM curve.
+
+
+As demonstrated in Figure 1a, Rodimus* exhibits superior modeling performance compared to recurrent models, even when operating under the same fixed memory footprint. Furthermore, Rodimus*
+also surpasses both the sparse attention model (StreamingLLM) and the standard Transformer baseline. These findings underscore Rodimus*’s capacity to effectively balance accuracy and memory
+efficiency, achieving a substantial trade-off between the two.
+
+
+To further validate the memory efficiency of Rodimus, we conduct experiments using Mamba2,
+Rodimus, and StreamingLLM on a larger dataset, as shown in Table 7. The foundational experimental
+settings are aligned with the 125M configurations described in Table 8. Once again, we adjust the
+memory footprint by modifying the expansion factor _n_ . The results of PPL summarized in Table 7
+indicate that Rodimus continues to outperform the accuracy-efficiency trade-off when trained at a
+larger scale compared to WikiText-103.
+
+
+Table 7: Modifying the memory footprint to test the LM task of PPL on the Pile dataset.
+
+
+Model 1.2M Bytes 2.3M Bytes 4.7M Bytes 9.4M Bytes
+
+
+StreamingLLM 24.76 17.54 12.57 9.39
+Mamba2 8.16 7.91 7.81 7.61
+
+Rodimus 7.60 7.47 7.35 7.33
+
+
+D.4 S CALING L AWS
+
+
+We train all models on a subset of the Pile, using the parameter settings from GPT-3 (Brown et al.,
+2020). The context length is 2048 tokens. The training steps and total token counts follow the Mamba
+settings (Gu & Dao, 2023). Detailed configurations are provided in Table 8. For methods using
+purely recurrent models that combine GLU and token mixers, such as Mamba series and Rodimus,
+the number of layers should be doubled to match the GPT-3 specifications.
+
+
+It is worth noting that In Rodimus +, we replace the second Rodimus block in each layer with
+SW-SKA and FFN, but the overall layer count remains unchanged. To clarify the parameter count:
+the Rodimus Block consists of 6 _d_ [2] parameters, where _d_ is the model dimension. Since each layer
+contains two Rodimus blocks, the total parameter count for Rodimus sums to 12 _d_ [2] . In contrast,
+the Rodimus + Block consists of 13 _d_ [2] parameters, comprising one Rodimus block ( 6 _d_ [2] ), alongside
+multi-head projection, multi-query projection, and output projection in the attention mechanism ( 3 _d_ [2] ),
+and the FFN (4 _d_ [2] ).
+
+
+D.5 D OWNSTREAM E VALUATION
+
+
+Our default training settings align with those in Table 8 of the scaling law experiment. Unless
+otherwise specified, these settings remain unchanged. All our models use mixed precision and
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 8: Model parameters and training settings used in our scaling experiments. "Steps" indicates
+the number of training steps, and "Batch Size" refers to the number of tokens used for each update.
+
+
+Params n_layer d_model n_heads/d_head Steps Learing Rate Batch Size Tokens
+
+
+125M 12 768 12/64 4800 6e-4 0.5M 2.5B
+
+350M 24 1024 16/64 13500 3e-4 0.5M 7B
+
+760M 24 1536 16/96 29000 2.5e-4 0.5M 15B
+
+1.3B 24 2048 32/64 50000 2e-4 0.5M 26B
+
+
+FSDP (Zhao et al., 2023) to improve training speed. To maximize GPU memory usage, we adjust the
+batch size according to Table 9 and modify the maximum and minimum learning rates.
+
+
+The Rodimus Tokenizer uses Hugging Face’s byte-level BPE algorithm, featuring a vocabulary of
+126,340 tokens, including special tokens, trained on a 60 billion token subset of the curated dataset.
+
+
+Notably, we do not apply weight decay to the biases of linear projections and LayerNorm, nor to the
+weights of LayerNorm or RMSNorm. Additionally, we set the head size of SW-SKA in Rodimus +
+to 128 and the window size to half the training context, as described in Samba (Ren et al., 2024).
+
+
+Table 9: The extra training settings of Rodimus* in downstream task.
+
+
+Params (B) Tokenizer Training context Batch size Max learning rate Min learning rate
+
+
+0.13 GPT-NeoX 2048 1.5M 3e-3 1e-5
+
+0.46 Rodimus 2048 0.8M 1.5e-3 1e-5
+
+1.4 Rodimus 2048 6.3M 1e-3 1e-5
+
+
+D.6 F AIR C OMPARISON OF L ARGER S CALE M ODELS ON D OWNSTREAM T ASKS
+
+
+In the first block of Table 2, we noted that the model size was relatively small, consisting of only
+130M parameters. To further examine the performance of Rodimus in comparison to Mamba2, we
+conducted an experiment using larger models. Specifically, we trained both Rodimus and Mamba2
+with around 1.4B parameters from scratch under identical conditions, utilizing 100B tokens from
+the Pile dataset. We follow the configurations outlined in the last row of Table 8. The results are
+presented in Table 10, where it is evident that Rodimus, trained using the same dataset and tokenizer
+as Mamba2, consistently outperforms Mamba2. This performance enhancement can be attributed to
+the innovative design of the DDTS.
+
+
+Table 10: More Results of Downstream Tasks via Zero-Shot Evaluation.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Params Tokens<br>Model Tokenizer<br>(B) (B)|ARC -c ARC -e HS LMB LMB OBQA PIQA WG<br>acc_norm ↑ acc ↑ acc_norm ↑ ppl ↓ acc ↑ acc_norm ↑ acc ↑ acc ↑|AVG<br>acc* ↑|
+|---|---|---|
+|Mamba£<br>0.13<br>100<br>NeoX<br>Mamba2£<br>0.13<br>100<br>NeoX<br>Rodimus£<br>0.13<br>100<br>NeoX|23.72<br>**46.84**<br>_:::::_<br>33.37<br>19.72<br>40.33<br>29.80<br>65.07<br>**52.17**<br>**23.81**<br>45.50<br>34.13<br>_:::::_<br>20.42<br>_:::::_<br>39.55<br>_:::::_<br>29.20<br>_:::::_<br>64.47<br>51.85<br>_:::::_<br>23.38<br>**46.84**<br>**34.22**<br>**17.95**<br>**42.44**<br>**30.00**<br>**65.40**<br>_:::::_<br>51.46|41.61<br>_:::::_<br>41.22<br>**41.96**|
+|Mamba2£<br>1.4<br>100<br>NeoX<br>Rodimus£<br>1.4<br>100<br>NeoX|26.54<br>56.06<br>48.74<br>8.22<br>55.25<br>33.40<br>70.57<br>**54.14**<br>**28.75**<br>**56.61**<br>**49.51**<br>**7.78**<br>**56.05**<br>**34.00**<br>**70.78**<br>52.41|49.24<br>**49.73**|
+
+
+- Here, **bold**, underline, wavy _:::::::::_ underline indicates the best, second, and third best result, respectively. For the column “Tokens”, underline
+
+indicates models using fewer tokens. The superscript [£] denotes models trained from scratch using the same configuration for fair comparison.
+
+
+D.7 MQAR (M ULTI -Q UERY A SSOCIATIVE R ECALL )
+
+
+The MQAR task (Arora et al., 2024a) is a benchmark widely used to assess the associative recall
+capabilities of recurrent models. Note that quadratic softmax attention based models, such as the
+vanilla Transformer, achieves perfect scores across all configurations, and so these models are
+excluded from detailed analysis (Yang et al., 2024b; Arora et al., 2024a). In this task, input sequences
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+consist of several key-value pairs followed by queries. When presented with a query, the model must
+retrieve the corresponding key-value pair from earlier in the sequence in order to accurately predict
+the next token.
+
+
+For example, consider the input "A 3 B 2 C 1". The key-value pairs are "A 3", "B 2", and "C 1". Later,
+when "A ?", "B ?", and "C ?" appear as queries, the correct outputs are "3", "2", and "1", respectively.
+
+
+Notably, models utilizing full softmax attention tend to achieve perfect scores on this benchmark.
+Consequently, our study concentrates exclusively on recurrent models, specifically Mamba (Gu &
+Dao, 2023), Mamba2 (Dao & Gu, 2024), RWKV (Peng et al., 2023), and RWKV6 (Peng et al., 2024).
+
+
+The experiment in Figure 6 follows the settings from MQAR (Arora et al., 2024a). We use sequence
+lengths of 128, 256, and 512, with corresponding key-value pairs of 8, 16, and 32. The total
+vocabulary size is set to 8192, the number of model layers to 2, and the model dimension _d_ varies
+as 64, 128, 256, and 512. Learning rates of 10 _[−]_ [4], 10 _[−]_ [3] _[.]_ [3], 10 _[−]_ [2] _[.]_ [7] and 10 _[−]_ [2] are applied to train for
+64 epochs using the cosine annealing learning rate schedule, with the best accuracy recorded as the
+reported accuracy for each model dimension. In Figure 1b, the sequence length is increased to 1024,
+the key-value pairs are set to 256, and the model dimension _d_ is fixed at 256. Only the expansion
+factor _n_ is varied. Learning rates of 10 _[−]_ [2], 10 _[−]_ [2] _[.]_ [5] and 10 _[−]_ [3] _[.]_ [5] are used to train for 32 epochs with the
+cosine annealing learning rate schedule, and the best accuracy is recorded as the reported accuracy
+corresponding to the expansion factor.
+
+
+We first depict the accuracy as a function of the expansion factor _n_ in Figure 1b. In this analysis, we
+focus on the Mamba series for comparison, as their architecture closely resembles that of Rodimus*,
+allowing for consistent settings across all models. Our results indicate that Rodimus* exhibits superior
+recall ability at the same expansion factor _n_ . This enhancement can be attributed to the model’s
+DDTS mechanism, which filters out irrelevant past information and current inputs more effectively.
+
+
+Next, we present the accuracy as a function of model dimension _d_ in Figure 6, where the expansion
+factor _n_ is maintained at its original value across different models. Once again, Rodimus* achieves
+the highest performance. In comparison, Mamba and RWKV underperform, particularly when the
+model dimension is small. This suggests that the fixed-capacity state of these models can only deliver
+reliable recall results when the state size is sufficiently large to retain relevant past information.
+
+
+
+Sequence Length: 256
+
+KV Pairs: 16
+
+
+64 128 256 512
+
+Model dimension _d_
+
+
+
+Sequence Length: 512
+
+KV Pairs: 32
+
+
+64 128 256 512
+
+Model dimension _d_
+
+
+
+1 _._ 00
+
+
+0 _._ 75
+
+
+0 _._ 50
+
+
+0 _._ 25
+
+
+0 _._ 00
+
+
+
+Sequence Length: 128
+
+KV Pairs: 8
+
+
+64 128 256 512
+
+Model dimension _d_
+
+
+
+Mamba
+
+Mamba-2
+
+RWKV-6
+
+RWKV
+
+Rodimus
+
+Rodimus+
+
+
+
+Figure 6: Recall accuracy of MQAR Task at different sequence lengths.
+
+
+D.8 N EEDLE B ENCH
+
+
+The NeedleBench (Li et al., 2024) is a retrieval evaluation method that randomly inserts key information into long texts to create prompts for LLMs. The primary objective of this test is to assess
+the ability of LLMs to effectively extract crucial information from extensive documents, thereby
+evaluating their proficiency in processing and comprehending long-form content. The NeedleBench
+comprises several tasks: the Single-Needle Retrieval Task (S-RT), the Multi-Needle Retrieval Task
+(M-RT), the Multi-Needle Reasoning Task (M-RS), and the Ancestry Trace Challenge (ATC). The
+S-RT focuses on the precise extraction of specific details, while the M-RT evaluates the retrieval
+of multiple related pieces of information, simulating complex queries. The M-RS task involves
+synthesizing and understanding interconnected information, and the ATC examines logical reasoning,
+requiring comprehensive engagement with all provided content to solve intricate problems.
+
+
+In this study, we evaluate Mamba-1.4B (Gu & Dao, 2023), Mamba2-1.3B (Dao & Gu, 2024),
+Pythia-1.4B (Biderman et al., 2023), Rodimus-1.4B, and Rodimus + -1.6B on NeedleBench using
+OpenCompass [2] (Contributors, 2023), since the sequence length of all these models is 2048 tokens.
+
+
+2 [https://github.com/open-compass/opencompass](https://github.com/open-compass/opencompass)
+
+
+25
+
+
+Published as a conference paper at ICLR 2025
+
+
+The brief evaluation results, featuring Mamba2-1.3B, Pythia-1.4B, Rodimus-1.4B, and Rodimus + 1.6B, are presented in Figure 5. Full evaluation results, including subtasks, are detailed in Figures 9
+(Mamba-1.4B), 10 (Mamba2-1.3B), 11 (Rodimus-1.4B), 12 (Pythia-1.4B), and 13 (Rodimus + -1.6B).
+The "Overall Score" represents the average result of these subtasks. Additionally, we present the
+NeedleBench results for Rodimus + during training in Appendix E.3, where the model has trained on
+the 4K-length context with 2.5T tokens, and demonstrates superior long-distance retrieval capabilities,
+as shown in Figure 14.
+
+
+Many studies have suggested that pre-trained recurrent models tend to underperform on challenging
+recall-intensive tasks like NeedleBench when compared to models utilizing full attention mechanisms
+(Fu et al., 2023; Waleffe et al., 2024). This trend is illustrated by comparisons between Pythia and
+Mamba2. Nevertheless, Rodimus demonstrates superior recall ability relative to Pythia. While
+Pythia shines in scenarios involving shorter contexts (0k-4k), Rodimus exhibits better extrapolation
+capabilities for longer contexts, leading to overall enhanced performance. Furthermore, Rodimus +, a
+hybrid model, further improves recall ability by integrating global semantic-level and local tokenlevel representations. The results for Rodimus and Rodimus + indicate that the Rodimus family
+effectively navigates the accuracy-efficiency trade-off, particularly in terms of enhancing recall
+ability. In addition, training with longer contexts can effectively enhance the model’s recall ability in
+Needlebench. Rodimus + trained with the 4K-length context performs better on Needlebench than
+when trained with the standard 2K-length context.
+
+
+D.9 M ORE R ECALL -I NTENSIVE B ENCHMARKS OF P RE - TRAINED L ANGUAGE M ODELS
+
+
+The NeedleBench benchmark may be excessively demanding for small pre-trained models with a
+context length limitation of 2K tokens. To mitigate this issue, we introduce several additional, simpler
+recall benchmarks that are outlined below:
+
+
+- **FDA** : This benchmark involves extracting specific details, such as device codes, classifications,
+and intended uses, from medical device reports submitted to the FDA.
+
+- **SWDE** : This task focuses on retrieving particular information, such as movie directors and university tuition, from HTML pages across 14 websites in domains like Movies and Universities.
+
+- **SQuADv2** : A question-answering task where models identify answer spans within Wikipedia
+articles based on given queries.
+
+- **TriviaQA** : This benchmark challenges models to answer questions using information from
+Wikipedia and other broad web sources, featuring diverse question formats.
+
+- **NQ** : Utilizing real Google search queries, this task requires models to find answers within
+Wikipedia, necessitating the extraction of relevant text snippets.
+
+- **DROP** : A reasoning-intensive question-answering task where models must carry out operations—including counting, sorting, or performing arithmetic—using information derived from
+Wikipedia passages.
+
+
+The same checkpoints used in the NeedleBench section are employed for evaluation, with the
+accuracy results presented in Table 11. The average scores for both Rodimus and Rodimus +
+outperform those of Mamba and Mamba2. However, contrary to the trends observed in NeedleBench,
+Rodimus demonstrates a slight performance lag behind Pythia. This finding supports our earlier
+analysis in Appendix D.8, which indicates that the softmax attention-based model Pythia surpasses
+recurrent models in recall tasks within the non-extrapolation interval. Notably, the hybrid model
+Rodimus +, which integrates SW-SKA, successfully exceeds Pythia’s performance, highlighting that
+the incorporation of this hybrid model effectively addresses the performance limitations of recurrent
+models.
+
+
+D.10 A BLATION S TUDIES D ETAILS
+
+
+In this section, we present ablation studies designed to achieve four primary objectives: (i) assessing
+the contributions of various components—such as the gates and the two-hop residual—in Rodimus*,
+(ii) evaluating performance with different head compression methods, and (iii) determining the
+optimal hyperparameter values ( _ℓ_ and _n_ ), (iv) analyzing the ordering of the Rodimus block and
+SW-SKA plus FFN in Rodimus + . We begin with experiments conducted on the WikiText-103
+dataset, chosen for its relatively small size, which allows for quicker results and makes the impact
+
+
+26
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 11: Recall results of models via zero-shot evaluation measured by accuracy. The input context
+length is set to 1024, and the maximum generation length is 512.
+
+
+Model SWDE FDA SQUAD Drop NQ TriviaQA AVG
+
+
+Pythia 53.05 81.65 41.89 21.85 34.49 58.18 48.52
+
+Mamba 45.36 59.85 41.28 20.84 34.43 60.43 43.70
+
+Mamba2 52.67 71.12 42.19 22.86 35.79 63.57 48.03
+
+Rodimus 49.77 79.47 43.10 22.76 32.56 61.85 48.25
+
+Rodimus+ 58.76 80.84 48.74 24.58 36.27 64.63 52.30
+
+
+of removing specific components easily observable. The second set of experiments utilizes a 7B
+subset of Pile, providing a larger dataset to discern subtle differences arising from hyperparameter
+adjustments. Unless otherwise specified, the models trained on WikiText-103 and Pile follow the
+training settings detailed in the second and third columns of Table 5, respectively. Regarding model
+configurations, for the models trained on WikiText-103, the number of layers and dimensions are
+set to 6 and 512, respectively. For the models trained on Pile, the various model configurations are
+provided in Table 8. For the WikiText-103 dataset, we report both the test PPL and the best test PPL.
+The test PPL refers to the evaluation of the test set after training on the training dataset for a fixed
+number of epochs, while the best test PPL reflects the lowest value achieved during early stopping of
+training. Although the former approach is commonly employed in the literature, it does not always
+accurately capture model performance.
+
+
+**The** **necessity** **of** _**g**_ _t_ **,** _**τ**_ _t_ **,** **and** _**β**_ [ˆ] _t_ : As presented in Table 15, the removal of these gates results in
+decreased performance, indicating their essential role in DDTS.
+
+
+**The necessity of** _**β**_ _t_ : Table 15 shows that incorporating _**β**_ [ˆ] _t_ does not reduce the PPL further; in fact,
+it tends to increase it slightly. As shown in Table 16, this finding suggests that excluding _**β**_ _t_, is
+preferable, as it does not provide performance improvements but may complicate the training process
+and hinder the training efficiency (see detailed explanations Section 3.1.1).
+
+
+**The necessity of the two-hop residual** : According to Table 17, the two-hop residual in Rodimus +
+can slightly enhance performance when the model deepens with more layers. This mechanism aids in
+stabilizing training, as noted by Ma et al. (2024). Given that modern Large Language Models (LLMs)
+typically consist of many layers and the two-hop residual incurs no extra computational cost, we
+implement it in Rodimus+.
+
+
+**Comparison** **between** **SKA,** **GQA,** **and** **MHA** : In this experiment, the model settings refer to
+125M item in the Table 8. Table 14 indicates that SKA consistently outperforms GQA in terms of
+PPL across both Rodimus + or Transformer ++, demonstrating the effectiveness of SKA. However,
+SKA performs less optimally than MHA, likely due to increased training difficulty, requiring more
+iterations or data for comparable performance. Nevertheless, since SKA is more parameter-efficient
+than MHA and surpasses GQA in performance, we opt to utilize SKA in Rodimus + . Additionally,
+we provide an analysis of the memory footprint of the cache, excluding the model weights. SKA
+demonstrates a substantial reduction in memory footprint compared to MHA, although its cache size
+is slightly larger than that of GQA.
+
+
+**Sensitivity to** _ℓ_ **and** _n_ : Table 12 reveals that increasing the rank _ℓ_ of the weight matrices in Eq. (10)
+generally improves performance but also raises the parameter count. We find that setting _ℓ_ = 16
+effectively balances performance and parameter quantity, and thus we adopt this value for our
+experiments. Regarding the state expansion factor _n_, shown in Table 13, we observe that valid PPL
+decreases as _n_ increases; however, the rate of decrease slows significantly for _n ≥_ 64 . Consequently,
+we establish _n_ = 64 for our experiments. Note that _n_ = 128 in Mamba2. Thus, Rodimus outperforms
+Mamba2 in most tests with only half the state size.
+
+
+**The ordering of the Rodimus block and SW-SKA plus FFN** : We investigate the impact of the
+ordering of the Rodimus Block, SW-SKA, and FFN on model performance. The results are detailed
+in Table 18. Specifically, for the Pile subset, the model settings correspond to 350 million items, as
+referenced in Table 8. Since SW-SKA and FFN are integrated within a two-residual hop structure,
+
+
+27
+
+
+Published as a conference paper at ICLR 2025
+
+
+we treat them as a single unit and focus on the relative positioning of the Rodimus Block with respect
+to SW-SKA and FFN. The term "Rodimus+X" denotes the original order presented in Eq. (13), while
+"X+Rodimus" indicates the rearrangement of Rodimus’s position relative to SW-SKA and FFN in
+the same equation.
+
+
+The findings in Table 18 reveal that for shallow models tested on the WikiText-103 dataset, it is
+essential to place the Rodimus Block before SW-SKA and FFN. In contrast, the results from the
+Pile dataset suggest that as the number of layers increases, the significance of the Rodimus Block’s
+positioning diminishes. We hypothesize that this occurs because an increase in layers lessens the
+impact of module types that are closer to the word embedding and output projection on overall model
+performance.
+
+
+
+Table 12: Results of the ablation experiments on
+the low-rank term.
+
+
+
+Table 13: Results of ablation experiments on expansion factor _n_ .
+
+
+|ℓ|ValidPPL Params(M)|ValidPPL Params(M)|
+|---|---|---|
+|1<br>2<br>4<br>8<br>16<br>32<br>64<br>128|7.41<br>126.3<br>7.32<br>126.4<br>7.36<br>126.5<br>7.30<br>126.8<br>7.26<br>127.4<br>7.31<br>128.6<br>7.24<br>130.9<br>7.17<br>135.7|5.84<br>360.8<br>5.81<br>361.0<br>5.77<br>361.4<br>5.76<br>362.2<br>5.75<br>363.7<br>5.74<br>366.9<br>5.71<br>373.2<br>5.70<br>385.8|
+
+
+|n|ValidPPL Params(M)|ValidPPL Params(M)|
+|---|---|---|
+|16<br>5.75<br>363.7<br>7.26<br>127.4<br>32<br>5.66<br>370.0<br>7.13<br>129.8<br>64<br>5.62<br>382.6<br>7.01<br>134.5<br>128<br>5.58<br>407.8<br>6.95<br>143.9<br>256<br>5.57<br>458.1<br>6.9<br>162.8|16<br>5.75<br>363.7<br>7.26<br>127.4<br>32<br>5.66<br>370.0<br>7.13<br>129.8<br>64<br>5.62<br>382.6<br>7.01<br>134.5<br>128<br>5.58<br>407.8<br>6.95<br>143.9<br>256<br>5.57<br>458.1<br>6.9<br>162.8|16<br>5.75<br>363.7<br>7.26<br>127.4<br>32<br>5.66<br>370.0<br>7.13<br>129.8<br>64<br>5.62<br>382.6<br>7.01<br>134.5<br>128<br>5.58<br>407.8<br>6.95<br>143.9<br>256<br>5.57<br>458.1<br>6.9<br>162.8|
+
+
+
+Table 14: Results of ablation experiment of MHA,
+GQA and SKA. For the Memory Footprint, we log only
+the cache usage, excluding the contribution of model
+weights.
+
+
+Model Head Type Valid PPL Memory Footprint (M Bytes)
+
+
+Transformer++ MHA 7.25 75.5
+
+Transformer++ GQA 7.38 25.2
+Transformer++ SKA 7.33 44.0
+
+Rodimus+ MHA 7.09 40.1
+
+Rodimus+ GQA 7.19 14.9
+Rodimus+ SKA 7.15 24.4
+
+
+
+Table 15: Results of ablation experiments on gates.
+
+
+|βˆ<br>t gt τt|TestPPL BestTestPPL|
+|---|---|
+|%<br>%<br>%<br>!<br>%<br>%<br>%<br>!<br>%<br>%<br>!<br>!<br>!<br>!<br>%<br>!<br>!<br>!|23.23<br>22.66<br>23.24<br>22.20<br>22.34<br>21.33<br>22.14<br>21.15<br>22.24<br>21.17<br>**21.90**<br>**20.84**|
+
+
+
+Table 16: Results of ablation
+experiment on type of _**β**_ .
+
+
+_**β**_ _t_ =? Test PPL Best Test PPL
+
+
+� _tj_ = _i_ +1 _**[β]**_ _[j]_ 24.36 23.32
+
+
+**1** _m_ 23.24 22.20
+
+
+
+Table 17: Results of ablation experiment on models with or without two-hop residual.
+
+
+_L_ THR Test PPL Best Test PPL
+
+
+6 � 21.56 20.46
+6 � 21.77 20.37
+24 � 21.50 20.85
+24 � 21.52 20.95
+
+
+"THR" denotes the two-hop residual, and _L_ represents the number of layers.
+
+
+
+E M ORE E XPERIMENTAL R ESULTS
+
+
+E.1 T HROUGHPUTS, FLOP S, AND M EMORY
+
+
+In this section, we present the FLOPs and throughputs (words per second, wps) of Rodimus*,
+Mamba2, and the Transformer model, both during training and inference. Additionally, we provide
+an analysis of memory usage during inference, excluding model weights to ensure a fair evaluation
+of space complexity. The specific configurations examined correspond to the 1.3B settings outlined
+in Table 8. For the Transformer model, we evaluate its attention mechanism implemented in both
+PyTorch (denoted as "torch") and Flash Attention 2 (denoted as "F.A."). The PyTorch implementation
+adheres to the theoretical time and space complexity of softmax attention, while Flash Attention
+significantly optimizes computation speed and reduces memory usage. Our analysis of FLOPs and
+throughputs focuses on scenarios with a batch size of one, with results detailed in Tables 19 and 20.
+
+
+28
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 18: Results of ablation experiment on the ordering of Rodimus, SW-SKA, and FFN on
+WikiText-103 and Pile.
+
+
+
+WikiText-103 PPL
+Configuration
+
+
+
+Pile PPL
+n_layer=6 n_layer=24
+
+
+
+n_layer=24
+
+
+
+Rodimus + X 21.56 5.9
+
+X + Rodimus 21.95 5.9
+
+
+The results reveal that the FLOPs and memory footprint of Rodimus are the smallest among all models
+tested, indicating the time and space efficiency of the proposed architecture. Particularly, Rodimus
+consumes only half the memory of Mamba2, making it an attractive option for resource-constrained
+environments, such as edge devices or low-power systems. Conversely, Rodimus + exhibits a slight
+increase in FLOPs but a significant rise in memory consumption due to the integration of SW-SKA
+and FFN components. Overall, both Rodimus and Rodimus + demonstrate greater time and space
+efficiency than the Transformer model, with Rodimus being more efficient than Mamba2 as well.
+Notably, Rodimus, Rodimus +, and Mamba2 can manage long sequences (e.g., pre-filling 24K tokens)
+more effectively than Transformers.
+
+
+However, it is noteworthy that the throughputs of Mamba2 and the Transformer (F.A.) is significantly
+higher than that of Rodimus*. This discrepancy arises because Rodimus* does not incorporate
+the I/O-aware optimizations that are implemented in these baselines. In future work, we aim to
+address these throughputs limitations by integrating I/O-aware optimizations to enhance Rodimus*’s
+efficiency during both training and inference.
+
+
+Table 19: Throughputs and FLOPs during training.
+
+|Model|4K -length contexts|
+|---|---|
+|Model|FLOPs_ ×_1013<br>Throughputs (wps)|
+
+
+
+Transformer (torch) 4.46 2726.64
+
+Transformer (F.A.)          - 8547.29
+
+Mamba2 3.65 10147.10
+
+Rodimus 3.60 8592.59
+
+Rodimus+ 4.29 9410.38
+
+
+Table 20: Throughputs, FLOPs, and Memory Footprint during inference.
+
+|Model|4K-length contexts|24K-length contexts|
+|---|---|---|
+|Model|FLOPs_ ×_109<br>Throughputs (wps)<br>Memory Footprint (M Bytes)|FLOPs_ ×_109<br>Throughputs (wps)<br>Memory Footprint (M Bytes)|
+|Transformer (torch)<br>Transformer (F.A.)<br>Mamba2<br>Rodimus<br>Rodimus+|3.6<br>2.4<br>805<br>-<br>49.4<br>-<br>3.0<br>59.3<br>0.8<br>2.9<br>21.4<br>0.4<br>3.5<br>19.6<br>207.8|7.7<br>OOM<br>4831.8<br>-<br>11.0<br>-<br>3.0<br>59.3<br>0.8<br>2.9<br>21.4<br>0.4<br>3.5<br>19.6<br>207.8|
+
+
+
+E.2 G ATES WITH T EMPERATURE _τ_ _t_
+
+
+We further visualize the effect of gates influenced by the temperature gate _**τ**_ _t_ . In Figure 7, we present
+the curves of the decay term exp( _**g**_ _t_ _⊙_ _**τ**_ _t_ ) and the input term _**g**_ _t_ _**[τ]**_ _[t]_ [as the temperature varies.] [As] _**[ τ]**_ _[t]_
+
+decreases, the lower bounds of both terms gradually rise, enhancing information retention.
+
+
+In Figure 8, we compare the gates of a layer in models from Table 15 with and without the temperature
+gate _**τ**_ _t_ . By comparing Figure 8a with Figure 8b, and Figure 8c with Figure 8d, we observe that the
+inclusion of temperature increases the flexibility of the gates in selecting information.
+
+
+29
+
+
+Published as a conference paper at ICLR 2025
+
+
+exp( _−g_ _t_ _⊙_ _τ_ _t_ )
+
+
+
+1 _._ 0
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+0 _._ 0
+
+
+
+|Col1|Col2|Col3|Temperature<br>τt=0.2<br>τt=0.4|
+|---|---|---|---|
+||||_τt_~~=0.6~~<br>_τt_=0.9<br>_τt_=1.0|
+|||||
+|||||
+|||||
+|||||
+
+
+_−_ 4 _−_ 3 _−_ 2 _−_ 1 0 1 2 3 4
+
+_g_ _t_
+
+
+(a) Decay term.
+
+
+
+|Col1|Col2|Col3|Col4|gτt t|Col6|
+|---|---|---|---|---|---|
+|~~Te~~|~~mperat~~<br>_τt_=<br>|~~ure~~<br>0.2<br>||||
+|||||||
+||_τt_=<br>_τt_=<br>|0.4<br>0.6<br>||||
+|||||||
+||_τt_=<br>_τt_=|0.9<br>1.0||||
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+
+
+_−_ 4 _−_ 3 _−_ 2 _−_ 1 0 1 2 3 4
+
+_g_ _t_
+
+
+(b) Input term.
+
+
+
+4 _._ 0
+
+
+3 _._ 5
+
+
+3 _._ 0
+
+
+2 _._ 5
+
+
+2 _._ 0
+
+
+1 _._ 5
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+0 _._ 0
+
+
+
+Figure 7: The curves of the gates with temperature gate _**τ**_ _t_ .
+
+
+
+Gates w/o Temperature
+
+
+(a) Input w/o _τ_ .
+
+
+Gates w/o Temperature
+
+
+(c) Decay w/o _τ_ .
+
+
+
+4.0
+
+
+3.5
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+Gates w Temperature
+
+
+(b) Input w _τ_ .
+
+
+Gates w Temperature
+
+
+(d) Decay w _τ_ .
+
+
+
+4.0
+
+
+3.5
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+Figure 8: The visualization results of the gates are shown. The y-axis represents the n-th dimension
+of the gates, and the x-axis displays the sub-words after tokenization. (a) and (b) show the heatmap
+visualizations of the input gate _**g**_ _t_ and _**g**_ _t_ _[τ]_ _[t]_ [.] [(c) and (d) present the corresponding results of] [ exp(] _**[g]**_ _[t]_ [)]
+
+and exp( _**g**_ _t_ _⊙_ _τ_ _t_ ).
+
+
+E.3 M ORE P RACTICAL LLM: M ULTI - STAGE TRAINING OF R ODIMUS +
+
+
+To evaluate the practical capabilities of Rodimus + and develop it into a functional LLM, we develop
+Rodimus + -Coder, a lightweight code generation model available in 1.6B and 4B parameter versions.
+Both variants have achieved SOTA performance in their respective size. The training process for both
+the 1.6B and 4B models begins from scratch and follows a three-stage pre-training approach:
+
+
+- **Initial:** Training on 6T tokens of primarily natural language data (20% code).
+
+
+- **Coding:** Continued training on 1.5T tokens of code-focused data (60% code).
+
+
+- **Annealing:** Annealing with 500B tokens (more than 50% synthetic data).
+
+
+30
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 21: Comprehensive evaluation results on the base models.
+
+
+**Qwen2.5-** **Rodimus+-** **Gemma2-** **Qwen2.5-** **Rodimus+-** **Gemma3-** **Qwen2.5-**
+**Datasets**
+**Coder-1.5B** **Coder-1.6B** **2B-PT** **Coder-3B** **Coder-4B** **4B-PT** **Coder-7B**
+
+
+_Coding Tasks_
+
+
+HumanEval 41.5 51.2 19.5 51.8 **60.4** 36.0 **60.4**
+
+HumanEval+ 34.8 45.1  - 40.9 **52.4**  - 50.6
+
+MBPP 57.2 51.2 31.0 62.6 64.6 46.0 **70.0**
+
+MBPP+ 66.1 62.2 - 65.9 **71.4** - 70.1
+
+BCB COMPLETION 21.6 17.9 - 26.2 **30.8** - 30.4
+
+MultiPL-E 46.1 52.5  - 49.4 **60.7**  - 56.9
+
+CRUXEval 38.5 45.1  - 44.6 56.4  - **56.8**
+
+**Coding Avg.** 43.7 46.5  - 48.8 **56.7**  - 56.4
+
+
+_General Tasks_
+
+
+C-EVAL 55.2 56.7  - 65.3 70.2  - 69.1
+
+CMMLU 54.5 52.3 - 65.4 68.3 - 72.7
+
+MMLU 55.5 51.1 52.2 63.3 62.6 59.6 70.5
+
+BBH 21.8 46.8 42.4 32.5 61.9 50.9 67.3
+
+**General Avg.** 46.8 51.7  - 56.6 65.8  - 69.9
+
+
+_Mathematics Tasks_
+
+|GSM8K 604 687 250<br>. . .<br>MATH 237 290 164<br>. . .<br>Mathematics Avg. 41 .9 48 .9 20 .7|721 785 384<br>. . .<br>319 370 242<br>. . .<br>520 578 313<br>. . .|834<br>.<br>422<br>.<br>628<br>.|
+|---|---|---|
+|**Overall**<br>44.4<br>48.4<br>-|51.7<br>**59.6**<br>-|**61.6**|
+
+
+
+The total pre-training dataset comprises about 8T tokens. The post training pipeline includes
+Supervised Fine-Tuning (SFT) and Direct Preference Optimization (DPO), utilizing the same dataset
+as for Ling-Coder-lite (Codefuse & Team, 2025). The model weights have been open-sourced [3] .
+
+
+We conduct a comprehensive evaluation of Rodimus + -Coder models on 19 diverse benchmarks,
+including 13 code-related tasks (HumanEval (Chen et al., 2021), HumanEval+ (Liu et al., 2023),
+MBPP (Austin et al., 2021), MBPP+ (Liu et al., 2023), LiveCodeBench Jain et al. (2024), BigCodeBench (Zhuo et al., 2024), MultiPL-E (Cassano et al., 2022), MBXP-PLUS (Athiwaratkun
+et al., 2022), CRUXEval (Gu et al., 2024), HumanEvalFix (Muennighoff et al., 2023),Spider (Yu
+et al., 2019)), 4 general knowledge assessments (C-Eval (5-shot) (Huang et al., 2023), CMMLU
+(5-shot) (Li et al., 2023), MMLU (5-shot) (Hendrycks et al., 2021a), and BBH (3-shot) (Suzgun et al.,
+2023)), and 2 mathematical reasoning challenges (GSM8K (4-shot) (Cobbe et al., 2021) and MATH
+(4-shot) (Hendrycks et al., 2021b)).
+
+
+We systematically compare performance against various scales of contemporary models, including
+Qwen2.5-Coder (Hui et al., 2024), Gemma (Team et al., 2024; 2025), and Phi-4-Mini (Abouelenin
+et al., 2025), to establish a comprehensive analysis of coding proficiency, general knowledge comprehension, and mathematical problem-solving capabilities. To ensure direct comparability, we
+re-evaluate Qwen series models using the same methodology as Rodimus + -Coder. Metrics for other
+models (Gemma, Phi-4-Mini) are taken from their original publications. All evaluation scripts are
+publicly available in the CodeFuse-Evaluation repository [4] for transparency and reproducibility.
+
+
+E.3.1 P ERFORMANCE ON B ASE M ODEL
+
+
+Overall assessment demonstrates that Rodimus + -Coder base models outperform similarly sized
+Qwen2.5-Coder and Gemma models across benchmarks. In particular, Rodimus + -Coder-4B achieves
+a comparable average coding performance to Qwen2.5-Coder-7B, although it has fewer parameters.
+Furthermore, even after extensive code-specific training, Rodimus + -Coder maintains competitive
+performance in general natural language understanding and mathematical reasoning tasks, indicating
+effective preservation of its general capabilities alongside domain-specific enhancement.
+
+
+3 [https://huggingface.co/collections/codefuse-ai](https://huggingface.co/collections/codefuse-ai)
+4 [https://github.com/codefuse-ai/codefuse-evaluation](https://github.com/codefuse-ai/codefuse-evaluation)
+
+
+31
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 22: Comprehensive evaluation results on the Chat model.
+
+
+**Datasets** **Qwen2.5-Coder-** **Rodimus+-** **Gemma2-** **Qwen2.5-Coder-** **Phi-4-** **Rodimus+-** **Gemma3-** **Qwen2.5-Coder-**
+**1.5B-Instruct** **Coder-1.6B-Chat** **2B-IT** **3B-Instruct** **Mini-3.8B** **Coder-4B-Chat** **4B-IT** **7B-Instruct**
+
+
+_Coding Tasks_
+
+
+HumanEval 64.6 76.8 20.1 79.9 74.4 86.6 71.3 87.2
+
+HumanEval+ 63.4 73.8  - 80.5 68.3 82.9  - 82.3
+
+MBPP 51.0 59.0 36.6 59.2 65.3 68.0 63.2 75.8
+
+MBPP+ 53.0 66.4 - 61.9 63.8 68.5 - 75.1
+LCB (24 _._ 08 _−_ 24 _._ 11) 4.0 10.9 - 13.0 - 13.9 - 22.8
+BCB INSTRUCT 10.8 21.5 - 21.7 33.8 26.6 - 30.6
+
+HumanEval-Mul 50.8 57.3  - 67.4  - 70.6  - 76.1
+
+MBPP-Mul 43.4 52.4  - 53.4  - 59.6  - 61.4
+
+MBXP-EN 55.8 75.5 - 76.0 - 87.3 - 87.7
+
+MBXP-CN 48.8 75.0 - 68.7 - 84.3 - 83.5
+
+CRUXEval 28.6 55.0  - 51.6  - 63.2  - 69.3
+
+HumanEvalFix 38.9 52.6  - 55.5  - 68.8  - 69.3
+
+Spider 61.2 71.4  - 71.8 42.2 73.5  - 82.0
+**Coding Avg.** 44.2 57.5  - 58.5  - **65.7**  - **69.5**
+
+
+_General Tasks_
+
+
+C-EVAL 51.5 50.8  - 62.0  - 61.6  - 66.4
+
+CMMLU 45.2 50.5 - 60.1 - 62.0 - 64.9
+
+MMLU 52.0 49.3 56.1 61.7 67.3 57.5 58.1 66.1
+
+BBH 24.2 58.7 41.4 57.3 70.4 63.7 72.2 59.1
+
+**General Avg.** 43.2 52.3  - 60.3  - 61.2  - 64.1
+
+
+_Mathematics Tasks_
+
+|GSM8K 544 685 626<br>. . .<br>MATH 381 335 272<br>. . .<br>Mathematics Avg. 46 .2 51 .0 44 .9|735 886 792 892<br>. . . .<br>441 640 441 756<br>. . . .<br>588 688 617 824<br>. . . .|795<br>.<br>608<br>.<br>701<br>.|
+|---|---|---|
+|**Overall**<br>44.2<br>55.8<br>-|58.9<br>-<br>**64.3**<br>-|**68.4**|
+
+
+
+E.3.2 P ERFORMANCE ON CHAT OR INSTRUCT M ODELS .
+
+
+Overall assessment reveals that Rodimus + -Coder-Chat models maintain superior performance compared to models of similar size. Remarkably, Rodimus + -Coder-1.6B-Chat and Rodimus + -Coder-4BChat achieve coding performance comparable to their larger counterparts, Qwen2.5-Coder-3B-Instruct
+and Qwen2.5-Coder-7B-Instruct respectively, demonstrating efficient parameter utilization while
+delivering competitive performance with larger instruction-tuned models.
+
+
+F D ISCUSSION ON W IDESPREAD U SAGE OF R ECURRENT AND H YBRID
+
+M ODELS
+
+
+The technical challenges associated with our proposed models, particularly in comparison to the
+widespread adoption of softmax attention-based large language models (LLMs), are well-recognized.
+However, the evolving landscape of machine learning research suggests a shift in this dynamic. The
+growing interest in recurrent and hybrid models within both academic and industrial domains is
+beginning to address these barriers, paving the way for broader exploration and application.
+
+
+Recent developments illustrate this trend, as numerous new recurrent and hybrid models have emerged.
+Notable examples include Mamba, Mamba2, RWKV, RWKV6, RetNet, HGRN, HGRN2, GLA,
+Hawk, and Griffin. Moreover, Mistral has successfully scaled Mamba to 7B parameters and has
+made it open-source. Similarly, Google has scaled Griffin to an impressive scale of 9B and opensourced Recurrent-Gemma. These advancements indicate growing confidence in the performance of
+recurrent and hybrid models, often achieving comparable results compared to traditional softmax
+attention-based LLMs while maintaining lower complexity.
+
+
+From an inference perspective, it is indeed worth highlighting that recurrent and hybrid models are
+inherently designed for efficiency. The per-token generation complexity for these models is theoretically _O_ (1), in stark contrast to the _O_ ( _T_ ) complexity of softmax-based models, where _T_ denotes
+the context length. As a result, even without optimization, recurrent and hybrid models demonstrate
+rapid inference capabilities. Furthermore, state-of-the-art inference optimization frameworks such
+as vLLM, TensorRT-LLM, and OLlama have already begun to support the inference of models like
+Mamba and Mamba2, further paving the way for their more widespread usage.
+
+
+32
+
+
+Published as a conference paper at ICLR 2025
+
+
+G F UTURE W ORK
+
+
+Rodimus* has delivered excellent results across benchmarks; however, there are areas for improvement. Due to limited computing resources, we have not expanded its parameters to match open-source
+models like RWKV6-14B and Qwen2-72B. Additionally, Rodimus* lacks the highly I/O-aware optimization found in models such as Mamba and Mamba2. There’s potential to enhance its performance
+by designing I/O-aware multi-head scalar decay and integrating it with Rodimus’s DDTS to broaden
+gating mechanisms without significantly impacting training efficiency. Furthermore, for Rodimus +,
+the memory usage of SW-SKA can be further reduced while achieving better practical application
+performance. We aim to address these issues in future work.
+
+
+33
+
+
+Published as a conference paper at ICLR 2025
+
+
+Mamba-1.4B
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+
+
+Multi-Reasoning Overall Score:3.74
+
+
+
+Mamba-1.4B
+
+Multi-Retrieval Overall Score:4.66
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+
+
+
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+Mamba-1.4B
+
+Single-Retrieval Overall Score:6.18
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+Mamba-1.4B
+
+Overall Score:4.99
+
+
+
+
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+Figure 9: Mamba-1.4B
+
+
+
+Mamba2-1.3B
+
+Multi-Reasoning Overall Score:7.77
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+
+
+Mamba2-1.3B
+
+Multi-Retrieval Overall Score:3.84
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+
+
+
+
+
+
+
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+Mamba2-1.3B
+
+Single-Retrieval Overall Score:7.56
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+Mamba2-1.3B
+
+Overall Score:6.51
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+
+
+
+
+Figure 10: Mamba2-1.3B
+
+
+34
+
+
+Published as a conference paper at ICLR 2025
+
+
+Rodimus-1.4B
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+
+
+Multi-Reasoning Overall Score:13.83
+
+
+
+0.90 0.20 0.10 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+Rodimus-1.4B
+
+Overall Score:9.41
+
+
+Token Length
+
+
+
+Rodimus-1.4B
+
+Multi-Retrieval Overall Score:2.91
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Token Length
+
+Rodimus-1.4B
+
+Single-Retrieval Overall Score:10.98
+
+
+
+
+
+
+
+
+
+Token Length
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+Figure 11: Rodimus-1.4B
+
+
+
+Pythia-1.4B
+
+Multi-Reasoning Overall Score:8.96
+
+
+
+
+
+Pythia-1.4B
+
+Multi-Retrieval Overall Score:6.29
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+
+
+
+
+
+
+
+
+0.17 0.02 0.34 0.26 0.11 0.17 0.13
+
+
+
+1.20 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
+
+
+Token Length
+
+Pythia-1.4B
+
+Overall Score:8.86
+
+
+
+
+
+Token Length
+
+Pythia-1.4B
+
+Single-Retrieval Overall Score:10.72
+
+
+
+
+
+
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+0.58 0.42 0.47 0.49 0.30 0.25 0.27 0.25 0.25 0.19 0.19
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+
+
+Token Length
+
+
+
+Token Length
+
+
+
+Figure 12: Pythia-1.4B
+
+
+35
+
+
+Published as a conference paper at ICLR 2025
+
+
+Rodimus+-1.6B
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+Token Length
+
+
+
+Token Length
+
+
+
+Rodimus+-1.6B
+
+Multi-Retrieval Overall Score:6.50
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+
+
+
+
+
+
+
+
+Multi-Reasoning Overall Score:23.02
+
+
+
+
+
+
+
+0.60 0.10 0.20 0.20 0.40 0.20 0.20 0.10 0.00 0.00 0.10 0.00
+
+
+
+Token Length
+
+Rodimus+-1.6B
+
+Single-Retrieval Overall Score:12.15
+
+
+
+Token Length
+
+Rodimus+-1.6B
+
+Overall Score:13.72
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Token Length
+
+
+
+Figure 13: Rodimus+-1.6B-2K
+
+
+
+Rodimus+-1.6B
+
+Multi-Reasoning Overall Score:21.56
+
+
+
+Token Length
+
+
+
+Rodimus+-1.6B
+
+Multi-Retrieval Overall Score:13.21
+
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+0
+
+
+10
+
+
+21
+
+
+31
+
+
+42
+
+
+52
+
+
+63
+
+
+73
+
+
+84
+
+
+94
+
+
+
+
+
+
+
+
+
+
+
+Token Length
+
+Rodimus+-1.6B
+
+Single-Retrieval Overall Score:21.69
+
+
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+
+
+Token Length
+
+Rodimus+-1.6B
+
+Overall Score:19.11
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+
+
+Figure 14: Rodimus+-1.6B-4K
+
+
+36
+
+

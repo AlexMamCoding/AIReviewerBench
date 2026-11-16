@@ -1,0 +1,1989 @@
+Under review as a conference paper at ICLR 2024
+
+# - S TOCHASTIC S UBGOAL R EPRESENTATION FOR H IER ARCHICAL R EINFORCEMENT L EARNING
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Goal-conditioned hierarchical reinforcement learning (HRL) promises to make
+long-term decision-making feasible by reducing the effective planning horizon
+through a latent subgoal space for high-level policies. However, existing methods
+employ deterministic subgoal representations, which may hinder the stability and
+efficiency of hierarchical policy learning. This paper introduces a Gaussian process
+(GP)-based Bayesian approach to learn stochastic subgoal representations. Our
+method learns a posterior distribution over the latent subgoal space, utilizing
+GPs to account for the stochastic uncertainties in the learned representation, thus
+facilitating improved exploration. Moreover, our approach offers an adaptive
+memory that integrates long-range subgoal information from prior planning steps.
+This enhances representation in novel state regions and bolsters robustness against
+environmental stochasticity. In experiments, our approach surpasses state-of-the-art
+HRL methods in both deterministic and stochastic settings with dense and sparse
+external rewards. Additionally, we demonstrate that our approach allows transfer
+of low-level policies across tasks.
+
+
+1 I NTRODUCTION
+
+
+Tackling complex problems with long-term credit assignment has been one of the major challenges for
+reinforcement learning (RL), and hierarchical deep reinforcement learning (HRL) has demonstrated
+remarkable capabilities in solving a wide range of temporally extended tasks with sparse rewards, by
+enabling control at multiple time scales via a hierarchical structure. Goal-conditioned HRL methods,
+in which the higher-level policies periodically set subgoals for lower-level policies and the lower level
+is intrinsically rewarded for reaching those subgoals, have long held the promise to be an effective
+paradigm in HRL (Dayan & Hinton, 1992; Schmidhuber & Wahnsiedler, 1993; Kulkarni et al., 2016;
+Vezhnevets et al., 2017; Nachum et al., 2018; Levy et al., 2019; Zhang et al., 2020; Li et al., 2021;
+2022).
+
+
+The subgoal representation function in goal-conditioned HRL maps the state space to a latent subgoal
+space. Learning an appropriate subgoal representation function is critical to the performance and
+stability of goal-conditioned HRL. Since the subgoal space corresponds to the high-level action
+space, the subgoal representation contributes to the stationarity of the high-level transition functions.
+Furthermore, the low-level reward function, _i.e_ ., intrinsic rewards, is defined in latent subgoal space
+in goal-conditioned HRL, and low-level behaviors can be induced by dynamically changing subgoal
+space as well. As such, a proper abstract subgoal space contributes to the stationarity of hierarchical
+policy learning.
+
+
+A wide variety of subgoal representations have been investigated, ranging from directly utilizing the
+state space (Levy et al., 2019) or hand-crafted space (Nachum et al., 2018), to end-to-end learning
+without explicit objectives (Vezhnevets et al., 2017) or deterministic representations learned by
+imposing local constraints (Li et al., 2021). However, none of the existing representations have
+explicitly modeled stochasticity and long-range historical latent subgoal information. Previous works,
+such as Li et al. (2021), have utilized deterministic subgoal representation functions, which lack the
+ability to incorporate exploration or stochastic uncertainty in the subgoal representation. This can
+limit the exploration of hierarchical policies, resulting in the agent getting stuck in a local optimum
+or converging to a suboptimal policy. Furthermore, when the agent encounters novel state regions, it
+may not have enough historical information to determine a suitable subgoal representation. In such
+cases, deterministic subgoal representation functions may underfit the learning objective, leading
+to an inability to accurately capture the underlying dynamics of the environment in those new state
+regions. This, in turn, can result in poor performance and impede the agent’s ability to achieve its
+goals. Although the active exploration strategy proposed by Li et al. (2022) aims to mitigate these
+issues in Li et al. (2021), the inherent limitations of deterministic mapping and short-term smoothness
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 1: A schematic illustration of the hierarchical policy execution. One high-level step corresponds to k low-level steps. The negative Euclidean distance in the latent space provides intrinsic rewards for the low-level policy.
+
+
+
+Figure 2: The representation function consists of
+an encoding layer and a latent GP layer. Taking as
+input the state **s**, the encoding layer comprises a
+neural network to generate an intermediate latent
+space representation **f**, which will be transformed
+by the GP layer to produce the final subgoal representation **z** .
+
+
+
+— arising from local constraints — still impede effective exploration and stationarity of training the
+
+hierarchical policy.
+
+
+To address these limitations, we propose a novel GP based Bayesian approach for learning stochastic
+subgoal representations for goal-conditioned HRL (HSSR), which explicitly accounts for the uncertainties in the state space and allows for stable explorations with enhanced subgoal reachability.
+This is achieved by harnessing a nonparametric GP prior on latent subgoal space to learn a posterior
+distribution over the subgoal representation. Our approach explores the intrinsic structure in the state
+space through learnable kernels. It provides an adaptive memory that fuses subgoal information from
+previous planning steps, underpinning representations in novel state regions and offering resilience
+against environmental stochasticities. Leveraging the nature of Markov chains, we further present a
+lightweight subgoal representation formulation harnessing the state-space form GP, which efficiently
+fuses the long-range correlations in latent space from an arbitrary number of previous planning steps
+with a constant computational and memory complexity.
+
+
+We benchmark our method on challenging continuous control tasks in both deterministic and stochastic settings with dense or sparse external rewards. Experimental results empirically demonstrate that
+our method is capable of generating stable stochastic subgoal representations which, on the one hand,
+contribute to the stationarity in both the high-level state transition and the low-level reward functions
+and, on the other hand, facilitates transferable low-level policies between tasks. The advantages
+of this first stochastic subgoal representation within HRL manifest as increased sample efficiency,
+heightened resilience against stochastic uncertainties, and a marked improvement in asymptotic
+performance when benchmarked against leading HRL methods.
+
+
+2 P RELIMINARIES
+
+
+The interaction between the agent and environment is generally modeled as a Markov Decision
+Process (MDP). Consider a goal-conditioned MDP which is represented by a tuple: MDP = _<_
+_S, G, A, P, R, γ_ _>_, where _S_ is a state space, _G_ is the subgoal set, _A_ is an action set, _P_ : _S ×A×S_ _→_
+
+[0 _,_ 1] is a state transition function, _R_ : _S × A →_ R is a reward function, and _γ_ _∈_ [0 _,_ 1) is a discount
+factor. We consider an HRL framework with two levels following Nachum et al. (2018) as illustrated
+in Fig. 1: the high-level policy _π_ _h_ ( _g|s_ ) which operates at a coarser layer and generates a high-level
+action, _i.e_ ., subgoal, and the low-level policy _π_ _l_ ( _a|s, g_ ) which aims to achieve these subgoals. The
+high-level policy maximizes external reward by generating subgoals, _i.e_ ., _g_ _i_ _∼_ _π_ _h_ ( _·|s_ _i_ ) _∈G_, every _k_
+timesteps when _i ≡_ 0 ( mod _k_ ) . The low-level policy maximizes intrinsic reward associated with the
+subgoals by executing the primitive action.
+
+
+3 M ETHOD
+
+
+In this section, we present our Gaussian Process based stochastic subgoal representation. Firstly, we
+introduce a two-level goal-conditioned HRL framework with state-kernel GP prior. Then we present
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+GP latent-state batch estimation and training objective, which is followed by a lightweight online
+planning scheme.
+
+
+3.1 F RAMEWORK
+
+
+
+We define the subgoal _g_ in the two-level HRL framework introduced by Nachum et al. (2018) in
+a low dimensional space abstracted by representation function _ϕ_ ( **s** ) : **s** _�→_ R _[d]_ . Our method learns
+_ϕ_ ( **s** ) simultaneously with the hierarchical policy. Specifically, we train the low-level policy _π_ _l_ ( _a|s, g_ )
+with an intrinsic reward function defined as the negative Euclidean distance in the latent subgoal
+space, _i.e_ ., _r_ _l_ ( _s_ _i_ _, a_ _i_ _, s_ _i_ +1 _, g_ _i_ ) = _−||ϕ_ ( _s_ _i_ +1 ) _−_ _g_ _i_ _||_ 2 . The high-level policy is trained to maximize
+the extrinsic reward _r_ _i_ _[h]_ [defined as] _[ r]_ _i_ _[h]_ [=][ �] _[i]_ _t_ [+] = _[k]_ _i_ _[−]_ [1] _r_ _t_ [env] _[, i]_ [ = 0] _[,]_ [ 1] _[,]_ [ 2] _[,][ · · ·]_ [, where] _[ r]_ _t_ [env] is the reward from
+
+the environment. Our framework adopts the off-policy algorithm SAC (Haarnoja et al., 2018) for
+each level in the HRL structure, which generalizes the standard RL objective by augmenting it with
+an entropy term, _i.e_ ., _π_ _[∗]_ = argmax � _t_ [E] [(] _[s]_ _t_ _[,a]_ _t_ [)] _[∼][ρ]_ _π_ [[] _[r]_ [(] _[s]_ _[t]_ _[, a]_ _[t]_ [) +] _[ α][H]_ [(] _[π]_ [(] _[·|][s]_ _[t]_ [))]] [.] [None-the-less, it is]
+
+
+_π_
+
+important to note that our method is agnostic to the specific HRL framework used. As illustrated
+in Fig. 2, the representation function _ϕ_ ( **s** ) consists of an encoding layer and a latent GP layer. The
+encoding layer comprises a neural network to generate an intermediate latent space representation **f**
+by taking as input the state **s**, which will be transformed by the GP layer to produce the final subgoal
+representation **z** .
+
+
+3.2 S TOCHASTIC S UBGOAL R EPRESENTATION
+
+
+In order to specify a complete probabilistic model connecting state and subgoal spaces, a prior
+distribution for the latent subgoal **z** has to be defined. To this end, we impose GP priors to all **z** to
+model the stochastic uncertainties in subgoal space. Some of these uncertainties arise directly from
+environmental stochasticity, while others may be attributed to the unexplored regions of the state
+space. Specifically, we model the intermediate latent space representation **f** as a noise-corrupted
+version of the true latent subgoal space representation **z**, and the inference can be stated as the
+following GP regression model:
+
+**z** _i_ _∼GP_ (0 _, κ_ ( **s** _i_ _,_ **s** _j_ )) _,_ (1)
+**f** _i_ = **z** _i_ + _ϵ, ϵ ∼N_ (0 _, σ_ ) _,_
+
+where the noise variance _σ_ [2] is a learnable parameter of the likelihood model, and _κ_ ( **s** _i_ _,_ **s** _j_ ) is a
+positive-definite kernel function.
+
+
+By modeling the uncertainties of subgoal space with GP priors, the mapping from state space to
+subgoal space is no longer a deterministic but a stochastic function to account for the full distribution
+of subgoal space. GP priors also define a probabilistic prior on the intermediate latent space which
+encodes for _a_ _priori_ knowledge that similar states should be mapped to more resembling latent
+subgoal representations than those mapped from distinct states. Such prior knowledge could be
+encoded by the kernel function, _i.e_ ., _κ_ ( **s** _i_ _,_ **s** _j_ ), defined over a distance in state space. Our insight is
+that the intrinsic structure in the state space could be exploited through learnable kernel function. We
+define the prior to be mean square continuous, once differentiable, and stationary in state space for
+the latent space processes (Williams & Rasmussen, 2006). Since the latent functions are intended to
+model the intrinsic structure of the state space, the latent space is expected to behave in a smooth and
+continuous fashion which is satisfied by Mat´ern kernel (Williams & Rasmussen, 2006),
+
+
+
+_i_ _[h]_ [=][ �] _[i]_ _t_ [+] = _[k]_ _i_ _[−]_ [1]
+
+
+
+_i_ _[h]_ [defined as] _[ r]_ _i_ _[h]_
+
+
+
+_t_ = _i_ _r_ _t_ [env]
+
+
+
+_t_ [env] _[, i]_ [ = 0] _[,]_ [ 1] _[,]_ [ 2] _[,][ · · ·]_ [, where] _[ r]_ _t_ [env]
+
+
+
+�
+
+
+
+_t_ [E] [(] _[s]_ _t_ _[,a]_ _t_ [)] _[∼][ρ]_ _π_ [[] _[r]_ [(] _[s]_ _[t]_ _[, a]_ _[t]_ [) +] _[ α][H]_ [(] _[π]_ [(] _[·|][s]_ _[t]_ [))]] [.] [None-the-less, it is]
+
+
+
+�
+
+
+
+3 _D_ ( **s** _i_ _,_ **s** _j_ )
+
+_ℓ_
+
+
+
+_,_ (2)
+
+
+
+_√_
+
+
+
+�
+
+
+
+_κ_ ( **s** _i_ _,_ **s** _j_ ) = _γ_ [2]
+
+
+
+1 +
+
+�
+
+
+
+_√_
+
+
+
+3 _D_ ( **s** _i_ _,_ **s** _j_ )
+
+_ℓ_
+
+
+
+exp
+
+
+
+_−_
+
+�
+
+
+
+�
+
+
+
+This kernel encodes the similarity between two states **s** _i_ and **s** _j_ in latent subgoal space subject to
+the distance function _D_ ( _·_ ) which is defined as _ℓ_ [2] -norm. The learnable hyperparameters _γ_ [2] and _ℓ_
+characterize the magnitude and length-scale of the processes respectively.
+
+
+The inference problem in Eq. 1 can be solved for an unordered set of states, and the posterior mean
+and covariance are given by Williams & Rasmussen (2006):
+
+
+
+_−_ 1 (3)
+� **C** � _,_
+
+
+
+� **C** + _σ_ [2] **I**
+
+
+
+E[ **Z** _|_ **S** _,_ **F** ] = **C**
+
+
+
+_−_ 1
+� **F** _,_
+
+
+
+V[ **Z** _|_ **S** _,_ **F** ] = diag
+
+
+
+**C** _−_ **C**
+�
+
+
+
+� **C** + _σ_ [2] **I**
+
+
+
+where **Z** = ( **z** 1 **z** 2 _· · ·_ **z** _N_ ) are the set of subgoal representations, **F** = ( **f** 1 **f** 2 _· · ·_ **f** _N_ ) are the set
+of intermediate latent representations from encoding layer, and **C** _i,j_ = _κ_ ( **s** **i** _,_ **s** **j** ) represents the
+covariance matrix. The true latent space representation, _i.e_ ., the subgoal representation, **z** can be
+restored by taking the posterior mean of the GP.
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+3.3 L EARNING O BJECTIVE
+
+
+In order to learn the hyperparameters of our stochastic subgoal representation, _i.e_ ., _σ_ [2], _γ_ [2] and _ℓ_, we
+propose a learning objective as follows:
+
+
+
+**f**
+
+_L_ = [∆] [1]
+
+
+
+log(1 + exp(∆ **z** [1]
+
+
+
+**f**
+∆ _[k]_
+
+
+
+**z** [1] _[−]_ [∆] _[k]_ **z**
+
+
+
+**z** [))] _[,]_ (4)
+
+
+
+**f**
+
+
+
+
+[1] **f** _[∝||]_ **[f]** _[i]_ _[−]_ **[f]** _[i]_ [+1] _[||]_ [,] [∆] _[k]_ **f**
+
+
+
+
+[1] **z** _[∝||]_ **[z]** _[i]_ _[−]_ **[z]** _[i]_ [+1] _[||]_ [and] [∆] _[k]_ **z**
+
+
+
+where ∆ [1]
+
+
+
+
+_[k]_ **f** _[∝||]_ **[f]** _[i]_ _[−]_ **[f]** _[i]_ [+] _[k]_ _[||]_ [,] [∆] [1] **z**
+
+
+
+where ∆ [1] **f** _[∝||]_ **[f]** _[i]_ _[−]_ **[f]** _[i]_ [+1] _[||]_ [,] [∆] **f** _[∝||]_ **[f]** _[i]_ _[−]_ **[f]** _[i]_ [+] _[k]_ _[||]_ [,] [∆] [1] **z** _[∝||]_ **[z]** _[i]_ _[−]_ **[z]** _[i]_ [+1] _[||]_ [and] [∆] **z** _[∝||]_ **[z]** _[i]_ _[−]_ **[z]** _[i]_ [+] _[k]_ _[||]_ [.] [The]
+
+logarithmic term in our proposed objective is designed to minimize the distance between low-level
+state transitions ( ∆ [1] **z** [) in the latent subgoal space, while maximizing the distance for high-level state]
+
+transitions ( ∆ _[k]_ **z** [).] [We employ the softplus function (Dugas et al., 2000) over the hinge loss for two]
+
+main reasons. Firstly, it eliminates the need for a margin hyperparameter, thus simplifying the
+optimization process. Secondly, the softplus function provides continuous gradients, as opposed to
+the discontinuous gradients around margin planes seen in the hinge loss, facilitating finer adjustments
+within the subgoal space **Z** . Furthermore, to enhance feature discrimination and the interaction
+between **F** and **Z**, we use the ratio ∆ [∆] _[k]_ **ff** [1] [as] [a] [relative] [distance] [measure] [in] **[F]** [for] [the] [auxiliary] [loss.]
+
+This approach promotes closer intermediate latent representations for low-level state transitions with
+smaller ratios and greater separation for high-level transitions with larger ratios, focusing on the
+relative ratio rather than the absolute difference.
+
+
+This objective is specifically designed for modeling the stochasticity of subgoal space (ratio term)
+while facilitating smooth and yet discriminative subgoal representation learning in GP latent space
+(logarithm term). Rather than learning a deterministic mapping from state space to subgoal space,
+our stochastic approach explicitly represents subgoals at a finite number of support points, _i.e_ .,
+**S** = _{_ **s** _i_ _,_ **s** _i_ +1 _,_ **s** _i_ + _k_ _}_, and let the GPs generalize to the entire space through the kernel function with
+learned hyperparameters.
+
+
+3.4 E FFICIENT O NLINE S UBGOAL G ENERATION
+
+
+During learning, we proposed a batch solution for HRL with latent GP subgoals that considers all
+the interconnected states in the trajectory. However, the inference involves matrix inversion of the
+covariance matrix **C** which grows with the number of states in the trajectory. Consequently, the
+inference complexity scales cubically with the number of states in the trajectory. During online HRL
+planning, the subgoal representation corresponding to states in the low-level trajectory follows a natural ordering, and thus our model can be relaxed to a direct graph, _i.e_ ., Markov chain. This formulation
+can be solved exactly without approximations by state-space form GP (Sarkka & Hartikainen, 2012;
+Sarkka et al., 2013) with a constant memory and computational complexity per state.
+
+
+Specifically, the GP prior for latent subgoals can be transformed into a dynamical model for statespace GP inference, based on the hyperparameters _γ_ [2], _ℓ_ and _σ_ [2] ´ learned from training. The initial
+latent subgoal representation is estimated corresponding to Matern covariance function, _i.e_ ., **z** 0 _∼_
+_N_ ( _**µ**_ 0 _,_ **Σ** 0 ) where _**µ**_ **0** = **0** and **Σ** **0** = diag � _γ_ [2] _,_ 3 _γ_ [2] _/ℓ_ � . As derived in Sarkka et al. (2013), an
+
+
+
+**f**
+∆ _[k]_
+
+
+
+_N_ ( _**µ**_ 0 _,_ **Σ** 0 ) where _**µ**_ **0** = **0** and **Σ** **0** = diag � _γ_ [2] _,_ 3 _γ_ [2] _/ℓ_ � . As derived in Sarkka et al. (2013), an
+
+evolution operator which has the behavior of the Mat´ern kernel is defined:
+
+
+
+� _γ_ [2] _,_ 3 _γ_ [2] _/ℓ_
+
+
+
+0 1
+�� _−_ 3 _/ℓ_ [2] _−_ 2 _√_
+
+
+
+0 1
+�� _−_ 3 _/ℓ_ [2] _−_ 2 _√_
+
+
+
+_,_ (5)
+�
+
+
+
+**Ψ** _i_ = exp
+
+
+
+3 _/ℓ_
+
+
+
+∆ _S_ _i_
+�
+
+
+
+where the state difference ∆ _S_ _i_ = _D_ ( **s** _i_ _,_ **s** _i−_ 1 ) is the distance between consecutive states. Then the
+subgoal representation is predicted by **z** _i_ _|_ **f** 1: _i−_ 1 _∼N_ (˜ _**µ**_ _i_ _,_ **Σ** [˜] _i_ ), where the mean and covariance are
+propagated as:
+
+
+˜
+_**µ**_ _i_ = **Ψ** _i_ _**µ**_ _i−_ 1 _,_ (6)
+
+˜
+**Σ** _i_ = **Ψ** _i_ **Σ** _i−_ 1 **Ψ** _[⊤]_ _i_ [+] **[ Ω]** _[i]_ _[,]_ (7)
+
+
+
+where **Ω** _i_ = **Σ** 0 _−_ **Ψ** _i_ **Σ** 0 **Ψ** _[⊤]_ _i_ [.] [The] [posterior] [mean] [and] [covariance] [is] [conditioned] [on] [the] [current]
+
+intermediate latent representation **f** _i_ :
+
+
+
+˜
+_**µ**_ _i_ = _**µ**_ _i_ + **k** _i_ ( _f_ _i_ _[⊤]_ _[−]_ **[h]** _[⊤]_ _**[µ]**_ [˜] _[i]_ [)] _[,]_ (8)
+
+**Σ** _i_ = **Σ** [˜] _i_ _−_ **k** _i_ **h** _[⊤]_ **Σ** [˜] _i_ _,_ (9)
+
+
+
+where **k** _i_ = **Σ** [˜] _i_ **h** _/_ � **h** _[⊤]_ **Σ** [˜] _i_ **h** + _σ_ [2] [�] and the observation model **h** = (1 0) _[⊤]_ . The derivation of the
+
+above recursive update for the posterior mean and covariance for a new state **s** _i_ can be found in the
+appendix. We note its resemblance to the Kalman Filter updates.
+
+
+
+where **k** _i_ = **Σ** [˜] _i_ **h** _/_
+
+
+
+**h** _[⊤]_ **Σ** [˜] _i_ **h** + _σ_ [2] [�]
+�
+
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+|Col1|Col2|Col3|HSSR|HESS|LESSON|HRAC|TD3|
+|---|---|---|---|---|---|---|---|
+|Ant Maze|Ant Maze|Dense<br>Sparse<br>Dense /w image<br>Sparse /w image|**0.90**_±_**0.04**<br>**0.93**_±_**0.05**<br>**0.83**_±_**0.06**<br>**0.79**_±_**0.07**|0.86_±_0.01<br>0.84_±_0.01<br>0.78_±_0.05<br>0.67_±_0.12|0.81_±_0.04<br>0.77_±_0.10<br>0.73_±_0.05<br>0.71_±_0.05|0.76_±_0.06<br>0.83_±_0.06<br>0.00_±_0.00<br>0.00_±_0.00|0.00_±_0.00<br>0.00_±_0.00<br>0.00_±_0.00<br>0.00_±_0.00|
+|Ant Push|Ant Push|Dense<br>Sparse<br>Dense /w image<br>Sparse /w image|**0.93**_±_**0.01**<br>**0.91**_±_**0.01**<br>**0.84**_±_**0.05**<br>**0.87**_±_**0.03**|0.80_±_0.04<br>0.77_±_0.05<br>0.70_±_0.03<br>0.73_±_0.06|0.71_±_0.02<br>0.71_±_0.02<br>0.24_±_0.01<br>0.67_±_0.03|0.01_±_0.00<br>0.08_±_0.03<br>0.01_±_0.01<br>0.00_±_0.00|0.00_±_0.00<br>0.00_±_0.00<br>0.00_±_0.00<br>0.00_±_0.00|
+|Ant Fall|Ant Fall|Dense<br>Sparse<br>Dense /w image<br>Sparse /w image|**0.69**_±_**0.03**<br>**0.79**_±_**0.01**<br>**0.66**_±_**0.01**<br>**0.74**_±_**0.04**|0.54_±_0.01<br>0.29_±_0.05<br>0.54_±_0.07<br>0.30_±_0.02|0.49_±_0.03<br>0.54_±_0.02<br>0.19_±_0.02<br>0.32_±_0.01|0.11_±_0.09<br>0.24_±_0.07<br>0.28_±_0.10<br>0.00_±_0.00|0.00_±_0.00<br>0.00_±_0.00<br>0.00_±_0.00<br>0.00_±_0.00|
+|Ant FourRooms|Ant FourRooms|Dense<br>Sparse<br>Dense /w image<br>Sparse /w image|**0.93**_±_**0.02**<br>**0.89**_±_**0.04**<br>**0.61**_±_**0.02**<br>**0.57**_±_**0.03**|0.80_±_0.01<br>0.82_±_0.08<br>0.42_±_0.06<br>0.42_±_0.07|0.76_±_0.03<br>0.77_±_0.01<br>0.34_±_0.04<br>0.21_±_0.01|0.65_±_0.03<br>0.76_±_0.01<br>0.00_±_0.00<br>0.00_±_0.00|0.00_±_0.00<br>0.00_±_0.00<br>0.00_±_0.00<br>0.00_±_0.00|
+
+
+
+Table 1: Final performance of the policy obtained after 10M steps of training, averaged over 10 randomly seeded
+trials with standard error. Comparisons are to **HESS** (Li et al., 2022) **LESSON** (Li et al., 2021), **HRAC** (Zhang
+et al., 2020), and “flat” RL TD3 (Fujimoto et al., 2018). We can observe the overall superior performance of our
+method in stochastic environments, with dense or sparse external rewards and with or without top-down image
+observations.
+
+
+Note that the posterior latent subgoal representation **z** _i_ _|_ **f** 1: _i_ _∼N_ ( _**µ**_ _i_ _,_ **Σ** _i_ ) is conditioned on all state
+till the current time step and thus is able to encode longer-term memory of high-level actions.
+
+
+4 R ELATED W ORK
+
+
+Goal-conditioned HRL (Vezhnevets et al., 2017; Nachum et al., 2018; Levy et al., 2019; Zhang et al.,
+2020; Wang et al., 2020; Li et al., 2021) where the high-level policy periodically generates subgoals
+to a low-level policy whilst the low-level policy learns how to efficiently reach these subgoals,
+has demonstrated great potentials in tackling temporally extended problems. A proper subgoal
+representation is crucial to goal-conditioned HRL since it defines the high-level action space and thus
+contributes to the stationarity of the high-level transition functions. Moreover, low-level behaviors
+can also be induced by dynamically changing subgoal space where the low-level reward function is
+defined. Hand-crafted space, _e.g_ ., predefining a subset of the state space as the subgoal space, has
+been adopted (Nachum et al., 2018; Zhang et al., 2020). However, this approach requires domain
+knowledge and is limited to certain tasks. et al. (2019), which is unscalable to tasks with high-dimensional observations. Using the whole state space has been investigated in Levy Per ´ e et al. (2018); ´
+Nasiriany et al. (2019); Nair & Finn (2020) have utilized variational autoencoder (VAE) (Kingma &
+Welling, 2014) to compress high-dimensional observations in an unsupervised way, which, however,
+is unable to encode the states of hierarchical temporal scales in HRL. Vezhnevets et al. (2017) and
+Dilokthanakul et al. (2019) have developed implicit subgoal representations by learning in end-to-end
+manner jointly with hierarchical policies. Sukhbaatar et al. (2018) developed a pre-training approach
+to learning subgoal representations via self-play. Nachum et al. (2019) introduced the NOR approach
+by learning subgoal representations bounding the sub-optimality of hierarchical policies. Li et al.
+(2021) developed a slowness objective for learning a deterministic subgoal representation function.
+Nevertheless, the existing methods have only proposed deterministic subgoal representations which
+may hinder effective explorations. Adopting the deterministic subgoal representation of Li et al.
+(2021), Li et al. (2022) developed an active exploration strategy to enhance the high-level exploration,
+by designing measures of novelty and potential for subgoals.
+
+
+Gaussian processes, which encode flexible priors over functions, are a probabilistic machine learning
+paradigm (Williams & Rasmussen, 2006). GPs have been used in other latent variable modeling
+tasks in RL. In Engel et al. (2003), the use of GPs for solving the RL problem of value estimation
+was first introduced. Then Kuss & Rasmussen (2003) used GPs to model the system dynamics
+and the value function. Deisenroth et al. (2013) has also developed a GP based transition model
+of a model-based learning system which explicitly incorporates model uncertainty into long-term
+planning and controller learning to reduce the effects of model errors. Levine et al. (2011) proposed
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+Ant Maze (sparse reward)
+
+
+
+Ant Maze (sparse reward /w image)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant Push (sparse reward /w image)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant Fall (sparse reward /w image)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant FourRooms (sparse reward /w image)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+
+Ant Maze (dense reward w/ image)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant Push (dense reward w/ image)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant Fall (dense reward w/ image)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant FourRooms (dense reward w/ image)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant Push (sparse reward)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant Fall (sparse reward)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant FourRooms (sparse reward)
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+
+Figure 3: Learning curves of our method and baselines in **stochastic** environments, with dense or sparse external
+rewards and with or without top-down image observations. Each curve and its shaded region represent the
+average success rate and 95% confidence interval respectively, averaged over 10 independent trials. We find that
+our method performs well across all tasks. It is worth noting that our method learns both rapidly and stably; on
+complex navigation tasks, it normally requires only less than three million environment steps to achieve good
+performance.
+
+
+an algorithm for inverse reinforcement learning that represents nonlinear reward functions with GPs,
+which was able to recover both a reward function and the hyperparameters of a kernel function that
+describes the structure of the reward.
+
+
+5 E XPERIMENTS
+
+
+We evaluate our method in challenging environments with dense and sparse external rewards which
+require a combination of locomotion and object manipulation to demonstrate the effectiveness and
+transferability of our learned stochastic subgoal representations. We compare our methods against
+standard RL and prior HRL methods. We also perform ablative studies to understand the importance of
+various components. Our experiments are designed to answer the following questions: (1) Can HSSR
+outperform state-of-the-art HRL methods in terms of stability, sample efficiency, and asymptotic
+performance? (2) Can the stochastic subgoal representation enhance robustness against environmental
+stochasticity? (3) Can HSSR induce reachable subgoals to mitigate the non-stationarity issue of
+off-policy training in HRL? (4) How do various design choices influence empirical evaluation?
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) HSSR
+
+
+(b) HESS
+
+
+(c) LESSON
+
+
+Figure 4: Subgoal representation learning process in the challenging stochastic Ant Fall task with sparse reward.
+Each figure contains the agent trajectory (from red to blue) in the representation space and the x, y space
+(top-left), as well as the subgoals (blue stars) in the latent space. HSSR consistently learns stable subgoal
+representations over training, compared to HESS and LESSON - from 5M steps until the end, there is no
+significant change in the latent space. The subgoals of HSSR in the latent space align with low-level trajectories,
+ensuring stable high-level transitions and low-level reward functions. In contrast, HESS and LESSON exhibit
+poor subgoal reachability. HESS uses the counts across dramatically changing representation as novelty measure
+which misleads the exploration and generates unreachable subgoals. Both LESSON and HESS struggle to learn
+stable deterministic representations imposing local constraint in the presence of environmental stochasticity. In
+HSSR, distances in the latent space correlate with global transition counts, ensuring a representative distance
+between the start and goal of the maze. This global perspective helps to mitigate the local optima observed in
+HESS and LESSON, which arise from the local constraints applied during the training of deterministic subgoal
+representations.
+
+
+5.1 E NVIRONMENTS
+
+
+We evaluate on standard MuJoCo (Todorov et al., 2012) tasks widely adopted in the HRL community
+which include Ant Maze, Ant Push, Ant Fall and Ant FourRooms, as well as four variants with
+low-resolution image observations. To evaluate the benefits of the proposed stochastic subgoal
+representation, we make these tasks more challenging in the following ways: (1) Environmental
+stochasticity: we enhance the robustness assessment of HSSR by introducing Gaussian noise with
+standard deviation _σ_ = 0 _._ 1 to the ( _x, y_ ) position of the agent at each step, following the precedent
+set by recent works such as HIGL ( **?** ) and HRAC (Zhang et al., 2020). The results from deterministic
+environments are detailed in the appendix. (2) Definition of “success”: we tighten the success
+criterion to being within an _ℓ_ [2] distance of 1.5 from the goal, compared to a distance of 5 in Nachum
+et al. (2018) and Zhang et al. (2020). (3) External rewards: unlike the exclusive use of dense external
+rewards in Nachum et al. (2018), Zhang et al. (2020), and Li et al. (2021), we also test settings with
+sparse external rewards, where a successful goal reach yields a reward of 1, and all other outcomes
+yield 0. (4) Random start/goal: Contrary to Li et al. (2022), where the agent has fixed start and target
+positions, our tasks feature randomly selected start and target locations during training. All methods
+undergo evaluation and comparison under the uniform task settings, ensuring a fair assessment [1] .
+
+
+1 Further details, including environment specifics, source code, and parameter settings for experiment
+reproduction, are provided in the appendix.
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+Ant Push (dense reward)
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+Ant FourRooms (dense reward)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+(c)
+
+
+
+Ant Fall (dense reward)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+(b)
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+(a)
+
+
+
+Figure 5: Ablation study comparing two baselines: HSSR-A omits our proposed learning objective and stochastic
+subgoal representation, while HSSR-B enhances HSSR-A by incorporating the proposed stochastic subgoal
+formulation and learning using an contrastive learning objective similar to that in Li et al. (2021).
+
+
+
+Ant Fall (sparse reward)
+
+
+
+Ant Fall (dense reward)
+
+
+
+Ant Push (dense reward /w image)
+
+
+
+1.6
+
+
+1.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+|Col1|H HS SS SR w w/ = =0 0. .1<br>R / 1|
+|---|---|
+||HESS w/ =0<br>|
+||HESS w/ =0.1|
+|||
+|||
+|||
+|||
+|||
+
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+
+0 1 2 3 4 5
+Time Steps 1e6
+
+
+
+Figure 6: (Left) HSSR, HESS and LESSON on various levels of environmental stochasticities. (Middle) HSSR
+for various time window sizes of the state set from Eq. (3), used in batch estimation of model hyperparameters.
+All curves have been smoothed equally for visual clarity in the first two figures. (Right) Transfer learning for the
+task Ant Fall (Image) _→_ Ant Push (Image). The transferred subgoal representation and low-level policy enable
+superior sample efficiency and enhanced asymptotic performance.
+
+
+5.2 C OMPARATIVE A NALYSIS
+
+
+We conduct experiments comparing to the following state-of-the-art baseline methods [2] : (1) **LESSON**
+(Li et al., 2021): a HRL algorithm that learns the deterministic subgoal representation. (2) **HESS** (Li
+et al., 2022): a HRL algorithm which introduces an active exploration strategy to LESSON (Li et al.,
+2021). (3) **HRAC** (Zhang et al., 2020): a HRL algorithm which uses a pre-defined subgoal space. (4)
+**TD3** (Fujimoto et al., 2018): a flat RL algorithm to validate the need for hierarchical policies.
+
+
+Table 1 shows the final performance of the trained policy. Our method significantly outperforms all
+compared baselines. Fig. 3 displays the learning curves of our method and baselines across all tasks,
+with the results for dense external rewards provided in the appendix. Our method out-performs all
+baselines in terms of stability, sample efficiency and asymptotic performance. The advantage of the
+stochastic subgoal representation is more pronounced in the challenging Ant Fall and Ant FourRooms
+tasks. Ant Fall requires both task and motion planning, while Ant FourRooms uses a larger scale
+maze. Thus both tasks demand learning subgoal representation for unexplored areas. In the tasks
+with image input, the benefit of stochastic subgoal representation of our method is more substantial,
+since learning the subgoal representation in a higher dimensional state space is more challenging
+and creates non-stationarities for deterministic subgoal representations in LESSON. The active
+exploration method introduced by HESS provides advantages in enhancing the generalization of
+deterministic subgoal representations in unexplored states ( _e.g_ ., Ant FourRooms with images) which
+is optimized for tasks with a fixed start and goal. However, its novelty measure, which combines
+counts in dynamically changing representation spaces, can potentially mislead exploration (as seen
+in Ant Fall), especially when the goal is random. The results show a clear advantage of learned
+subgoal representations (HSSR, LESSON and HESS) compared to pre-defined (HRAC) subgoal
+spaces. Finally, the flat RL algorithm TD3 does not learn in the complex environments used in the
+experiments which further validates the need for hierarchical policies.
+
+
+Fig. 4 illustrates the state embeddings learned at various training stages for the challenging Ant Fall
+task with sparse external rewards. This allows for an intuitive comparison of subgoal representations
+acquired by HSSR, HESS, and LESSON. Notably, HSSR demonstrates stable evolution of subgoal
+representations throughout training, in contrast to HESS and LESSON. There are two in-depth
+
+
+2 We use the official implementations https://github.com/SiyuanLee/LESSON, https://github.com/SiyuanLee/
+HESS/, https://github.com/trzhang0116/HRAC and https://github.com/sfujim/TD3.
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+observations: (1) The subgoals in the latent spaces that HSSR learns are both reachable and largely
+align with the low-level trajectories. This suggests that a stable subgoal representation enhances the
+stationarity of the high-level transitions and the low-level reward functions, providing strong learning
+signal even at the early stage of training. On the other hand, HESS and LESSON exhibit unstable
+embeddings and frequently shift distant subgoals. (2) In HSSR, the Euclidean distances in the latent
+space roughly correspond to the total number of transitions. More precisely, considering the number
+of transitions necessary for the agent to navigate between them, the start and goal positions in the
+maze should be distinctly separated in the latent space. However, due to the local constraints applied
+to the deterministic subgoal representations in both HESS and LESSON, the start and goal locations
+remain closely associated in the latent space. Consequently, many intermediate embeddings become
+stuck in local optima because they lack the global constraint present in HSSR. We underscore that
+our stochastic representation learns the hyperparameters for the kernel function through finite number
+of support states, and then generalize to the entire space with a posterior distribution over the subgoal
+latent space.
+
+
+5.3 A BLATIVE A NALYSIS
+
+
+We conduct several ablation studies to analyze the design choices in our method. Initially, we compare
+our method, HSSR, with two baselines. HSSR-BL-A omits our proposed learning objective and
+stochastic subgoal representation. In contrast, HSSR-BL-B builds upon HSSR-BL-A by incorporating
+the proposed stochastic subgoal formulation and employing a contrastive learning objective akin to
+that used in Li et al. (2021). Fig. 5 shows the learning curves of various baselines. HSSR-BL-B
+exhibits much higher asymptotic performance than HSSR-BL-A but slightly lower performance than
+HSSR. This empirically demonstrates the effectiveness of our stochastic subgoal representation and
+learning objective respectively.
+
+
+We evaluate the robustness of HSSR against various environmental stochasticities and compare
+its performance with the deterministic subgoal representation approach LESSON, as well as with
+HESS. As illustrated in Fig. 6 (Left), HSSR consistently outperforms both HESS and LESSON
+with increasing levels of Gaussian noise, specifically at _σ_ values from the set (0 _,_ 0 _._ 1 _,_ 0 _._ 15) . Notably,
+HSSR demonstrates significantly smaller degradation in performance and lower variance in outcomes
+as environmental stochasticity increases, compared to the observed results in HESS and LESSON.
+
+
+We investigate the time window size of the set of states in Eq. (3) which are used to learn the model
+hyperparameters in batch estimation. As shown in Fig. 6 (Middle), increasing the time window size
+_T_ gives better performance at early training steps ( 10 [6] _∼_ 7 _×_ 10 [6] ) and eventually achieves similar
+performance as small time windows in larger training steps ( 7 _×_ 10 [6] _∼_ 10 [7] ). Our insight is that a
+larger time window gives more stable model hyperparameters with less training steps, which in turn
+induces sample-efficient stationarity of the policies due to stable subgoal representations. We report
+all other results based on time window _T_ = 3 without loss of generality.
+
+
+5.4 T RANSFERABILITY A NALYSIS
+
+
+The generality of our GP based subgoal representation learning framework underpins transferable
+subgoal space as well as the low-level policy between different tasks of the same agent. To empirically
+experiment its transferability, the subgoal representation network, _i.e_ ., encoding layer and latent GP
+layer, and low-level policy network are initialized in a target task with the weights learned in a source
+task, with the rest of the network randomly initialized. Two pairs of source and target tasks, _i.e_ ., Ant
+Fall _→_ Ant Push and Ant Fall (Image) _→_ Ant Push (Image), are experimented. The learning curves
+on those two tasks are shown in Fig. 6 (Right), and we can observe that with the transferred subgoal
+representation and low-level policy the agent is more sample efficient and able to achieve higher
+performance.
+
+
+6 C ONCLUSION
+
+
+This paper proposes a novel Gaussian process based stochastic subgoal representation learning
+method for HRL. Rather than learning a deterministic mapping, as is done in existing approaches,
+our probabilistic model learns the posterior probability over the subgoal latent space. Thus our
+approach remains stable in unexplored state spaces leading to stationarity in both the high-level
+transitions and low-level reward function. We propose a new learning objective to jointly learn the
+model hyperparameters and hierarchical policies in an end-to-end framework. Experiments show that
+the proposed stochastic subgoal representation improves the sample efficiency, robustness against
+stochastic uncertainties and asymptotic performance. We also demonstrate that the learned stochastic
+subgoal representation enables transferable low-level policies between tasks.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Peter Dayan and Geoffrey E. Hinton. Feudal reinforcement learning. In _Advances_ _in_ _Neural_
+
+_Information Processing Systems_, pp. 271–278, 1992.
+
+
+Marc Peter Deisenroth, Dieter Fox, and Carl Edward Rasmussen. Gaussian processes for data
+efficient learning in robotics and control. _IEEE_ _transactions_ _on pattern_ _analysis_ _and_ _machine_
+_intelligence_, 37(2):408–423, 2013.
+
+
+Nat Dilokthanakul, Christos Kaplanis, Nick Pawlowski, and Murray Shanahan. Feature control as
+
+intrinsic motivation for hierarchical reinforcement learning. _IEEE Trans. Neural Networks Learn._
+_Syst._, 30(11):3409–3418, 2019.
+
+
+Charles Dugas, Yoshua Bengio, Fran c¸ ois Belisle, Claude Nadeau, and Ren ´ e Garcia. ´ Incorporating
+
+second-order functional knowledge for better option pricing. _Advances_ _in_ _neural_ _information_
+_processing systems_, 13, 2000.
+
+
+Yaakov Engel, Shie Mannor, and Ron Meir. Bayes meets bellman: The gaussian process approach
+
+to temporal difference learning. In _International Conference on Machine Learning_, pp. 154–161,
+2003.
+
+
+Scott Fujimoto, Herke Hoof, and David Meger. Addressing function approximation error in actor
+critic methods. In _International Conference on Machine Learning_, pp. 1587–1596. PMLR, 2018.
+
+
+Tuomas Haarnoja, Aurick Zhou, Pieter Abbeel, and Sergey Levine. Soft actor-critic: Off-policy
+
+maximum entropy deep reinforcement learning with a stochastic actor. In _International conference_
+_on machine learning_, pp. 1861–1870. PMLR, 2018.
+
+
+Diederik P. Kingma and Max Welling. Auto-encoding variational bayes. In Yoshua Bengio and Yann
+
+LeCun (eds.), _International Conference on Learning Representations_, 2014.
+
+
+Tejas D Kulkarni, Karthik Narasimhan, Ardavan Saeedi, and Josh Tenenbaum. Hierarchical deep
+
+reinforcement learning: Integrating temporal abstraction and intrinsic motivation. _Advances in_
+_neural information processing systems_, 29:3675–3683, 2016.
+
+
+Malte Kuss and Carl Rasmussen. Gaussian processes in reinforcement learning. _Advances in neural_
+
+_information processing systems_, 16, 2003.
+
+
+Sergey Levine, Zoran Popovic, and Vladlen Koltun. Nonlinear inverse reinforcement learning with
+
+gaussian processes. _Advances in neural information processing systems_, 24, 2011.
+
+
+Andrew Levy, George Dimitri Konidaris, Robert Platt Jr., and Kate Saenko. Learning multi-level
+
+hierarchies with hindsight. In _International Conference on Learning Representations_, 2019.
+
+
+Siyuan Li, Lulu Zheng, Jianhao Wang, and Chongjie Zhang. Learning subgoal representations with
+
+slow dynamics. In _International Conference on Learning Representations_, 2021.
+
+
+Siyuan Li, Jin Zhang, Jianhao Wang, Yang Yu, and Chongjie Zhang. Active hierarchical explo
+ration with stable subgoal representation learning. In _International_ _Conference_ _on_ _Learning_
+_Representations_, 2022.
+
+
+Ofir Nachum, Shixiang Gu, Honglak Lee, and Sergey Levine. Data-efficient hierarchical rein
+forcement learning. In _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, pp. 3307–3317,
+2018.
+
+
+Ofir Nachum, Shixiang Gu, Honglak Lee, and Sergey Levine. Near-optimal representation learning
+
+for hierarchical reinforcement learning. In _International Conference on Learning Representations_,
+2019.
+
+
+Suraj Nair and Chelsea Finn. Hierarchical foresight: Self-supervised learning of long-horizon tasks
+
+via visual subgoal generation. In _International Conference on Learning Representations_, 2020.
+
+
+Soroush Nasiriany, Vitchyr Pong, Steven Lin, and Sergey Levine. Planning with goal-conditioned
+
+policies. In _Advances in Neural Information Processing Systems_, pp. 14814–14825, 2019.
+
+
+Alexandre Per ´ e, S ´ ebastien Forestier, Olivier Sigaud, and Pierre-Yves Oudeyer. ´ Unsupervised learning
+
+of goal spaces for intrinsically motivated goal exploration. In _International Conference on Learning_
+_Representations_, 2018.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Simo Sarkka and Jouni Hartikainen. Infinite-dimensional kalman filtering approach to spatio-temporal
+
+gaussian process regression. In _Artificial Intelligence and Statistics_, pp. 993–1001. PMLR, 2012.
+
+
+Simo Sarkk ¨ a ¨ and Arno Solin. _Applied_ _stochastic_ _differential_ _equations_, volume 10. Cambridge
+
+University Press, 2019.
+
+
+Simo Sarkka, Arno Solin, and Jouni Hartikainen. Spatiotemporal learning via infinite-dimensional
+
+bayesian filtering and smoothing: A look at gaussian process regression through kalman filtering.
+_IEEE Signal Processing Magazine_, 30(4):51–61, 2013.
+
+
+Jurgen ¨ Schmidhuber and Reiner Wahnsiedler. Planning simple trajectories using neural subgoal
+
+generators. In _From Animals to Animats 2:_ _Proceedings of the Second International Conference_
+_on Simulation of Adaptive Behavior_, volume 2, pp. 196. MIT Press, 1993.
+
+
+Sainbayar Sukhbaatar, Emily Denton, Arthur Szlam, and Rob Fergus. Learning goal embeddings via
+
+self-play for hierarchical reinforcement learning. _CoRR_, abs/1811.09083, 2018.
+
+
+Emanuel Todorov, Tom Erez, and Yuval Tassa. Mujoco: A physics engine for model-based control.
+
+In _2012_ _IEEE/RSJ_ _international_ _conference_ _on_ _intelligent_ _robots_ _and_ _systems_, pp. 5026–5033.
+IEEE, 2012.
+
+
+Alexander Sasha Vezhnevets, Simon Osindero, Tom Schaul, Nicolas Heess, Max Jaderberg, David
+
+Silver, and Koray Kavukcuoglu. Feudal networks for hierarchical reinforcement learning. In
+_International Conference on Machine Learning_, pp. 3540–3549. PMLR, 2017.
+
+
+Rundong Wang, Runsheng Yu, Bo An, and Zinovi Rabinovich. I2hrl: Interactive influence-based
+
+hierarchical reinforcement learning. In _International Joint Conference on Artificial Intelligence_,
+pp. 3131–3138, 2020.
+
+
+Christopher KI Williams and Carl Edward Rasmussen. _Gaussian processes for machine learning_,
+
+volume 2. MIT press Cambridge, MA, 2006.
+
+
+Tianren Zhang, Shangqi Guo, Tian Tan, Xiaolin Hu, and Feng Chen. Generating adjacencyconstrained subgoals in hierarchical reinforcement learning. In _Advances in Neural Information_
+_Processing Systems_, 2020.
+
+
+A A PPENDIX
+
+
+A.1 A LGORITHM
+
+
+We provide Algorithm 1 to show the training procedure of HSSR. Some details of subgoal latent
+space formulation _z_ are omitted for brevity, which refers to Eq. (3). We provide the source code at
+https://anonymous.4open.science/r/HSSR-9EA6/.
+
+
+**Algorithm 1:** HSSR
+
+
+
+**Data:** High-level policy _π_ _θ_ _[h]_
+
+
+
+_θ_ _[h]_ _h_ [, low-level policy] _[ π]_ _[l]_
+
+
+
+**Data:** High-level policy _π_ _θ_ _h_ [, low-level policy] _[ π]_ _θ_ _l_ [, encoding layer] _[ f]_ [(] _[·]_ [)] [, non-parametric latent GP]
+
+layer with learnable hyperparameters ( _σ_ [2], _γ_ [2] and _ℓ_ ), GP update frequency _m_, higher-level
+action frequency _k_, number of training steps _N_, replay buffer _D_ .
+**for** _n_ = 1 **to** _N_ **do**
+
+
+
+Apply policies _π_ _[l]_
+
+
+
+_θ_ _[l]_ _l_ [and] _[ π]_ _θ_ _[h]_
+
+
+
+Apply policies _π_ _θ_ _l_ [and] _[ π]_ _θ_ _h_ [, collect experience][ (] _[s]_ _[t]_ _[, g]_ _[t]_ _[, a]_ _[t]_ _[, r]_ _[t]_ _[, s]_ _[t]_ [+1] _[, g]_ _[t]_ [+1] [)]
+
+Compute intrinsic reward _r_ _l_ ( _s_ _t_ _, a_ _t_ _, s_ _t_ +1 _, g_ _t_ ) = _−||ϕ_ ( _s_ _t_ +1 ) _−_ _g_ _t_ _||_ 2
+Update replay buffer _D_
+Update low-level policy _π_ _θ_ _[l]_ [and encoding layer] _[ f]_ [(] _[·]_ [)]
+
+
+
+Update low-level policy _π_ _θ_ _l_ [and encoding layer] _[ f]_ [(] _[·]_ [)][ with experience from replay buffer] _[ D]_
+
+every timestep with Eq. (4)
+Update high-level policy _π_ _θ_ _[h]_ [with experience from replay buffer] _[ D]_ [ every] _[ k]_ [ timesteps]
+
+
+
+Update high-level policy _π_ _θ_ _h_ [with experience from replay buffer] _[ D]_ [ every] _[ k]_ [ timesteps]
+
+Update latent layer hyperparameter with a batch of state transitions from replay buffer _D_
+
+
+
+every _m_ timesteps with Eq. (4)
+
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A.2 O NLINE I NFERENCE
+
+
+The Gaussian process inference problem we formulated in the batch scheme can be rewritten in the
+form
+
+**z** _∼GP_ (0 _, κ_ ( **s** _,_ **s** _[′]_ ))
+(10)
+**f** = **H z** ( **s** ) + _ϵ, ϵ ∼N_ (0 _, σ_ ) _,_
+
+
+where the linear operator **H** selects the training set inputs among the latent subgoal space values
+**H z** ( **s** ) = ( **z** ( **s** **1** ) _, ...,_ **z** ( **s** **N** )) . This problem can be seen as an infinite-dimensional version of the
+Bayesian linear regression problem:
+
+
+**z** _∼N_ (0 _, K_ )
+(11)
+**f** = **H z** ( **s** ) + _ϵ_
+
+
+where **z** is a vector with Gaussian prior _N_ (0 _, K_ ) and **H** is constructed to select those elements of
+the vector **z** that can be actually observed (Sarkka & Hartikainen, 2012) .
+
+
+This linear model can be extended such that the vector is allowed to change in time according to a
+linear stochastic differential equation (SDE) model and a new vector of measurements is obtained at
+times _t_ _i_ for _i_ = 1 _, ..., T_ (S¨arkk¨a & Solin, 2019):
+
+
+_∂_ **z** _∂t_ ( **t** ) = **A z** ( _t_ ) + **Lw** ( _t_ ) (12)
+
+**f** _i_ = **H z** ( _t_ _i_ ) + _ϵ_ _i_ _,_
+
+
+where _i_ = 1 _, ...T_, **A**, **L** and **H** are given matrices, _ϵ_ _i_ is a vector of Gaussian measurements noises,
+and **w** ( _t_ ) is a vector of white noise processes. The problem of estimating **z** ( _t_ ) given the measurements
+can be solved using the classical Kalman filter and Rauch-Tung-Striebel (RTS) smoother. Assuming
+**z** ( _t_ 0 ) = _N_ ( _**µ**_ 0 _,_ **Σ** 0 ), evolution operator **Ψ** _i_, and **Ω** _i_ = **Σ** 0 _−_ **Ψ** _i_ **Σ** 0 **Ψ** _[⊤]_ _i_ [,] [the] [filtering] [solution] [is]
+
+recursively given by the following Kalman filter (Sarkka et al., 2013):
+
+
+- Prediction step:
+
+
+
+
+- Update step:
+
+
+
+˜
+_**µ**_ _i_ = **Ψ** _i−_ 1 _**µ**_ _i−_ 1 _,_
+
+˜
+**Σ** _i_ = **Ψ** _i−_ 1 **Σ** _i−_ 1 **Ψ** _[⊤]_ _i−_ 1 [+] **[ Ω]** _[i]_
+
+
+˜
+**v** _i_ = **y** _i_ _−_ **H** _i_ _**µ**_ _i_ _,_
+
+**S** _i_ = **H** _i_ **Σ** [˜] _i_ **H** _[⊤]_ _i_ [+] _[ σ]_ [2] _[,]_
+
+
+
+**K** _i_ = **Σ** [˜] _i_ **H** _[⊤]_
+
+
+
+
+_[⊤]_ _i_ **[S]** _[−]_ _i_ [1]
+
+
+
+_i_ _i_
+
+
+˜
+_**µ**_ _i_ = _**µ**_ _i_ + **K** _i_ **v** _i_ _,_
+
+
+
+**Σ** _i_ = **Σ** [˜] _i_ _−_ **K** _i_ **S** _i_ **K** _[⊤]_ _i_
+
+
+
+The subgoal representation during _online planning_ can be formulated as spatio-temporal Gaussian
+process regression problem with models of the form
+
+
+
+(13)
+
+
+
+**z** ( **s** _, t_ ) _∼GP_
+
+
+
+_′_ [��]
+
+0 _, κ_ **s** _, t_ ; **s** _, t_
+� �
+
+
+
+**f** _i_ = **H** _i_ **z** ( **s** _, t_ _i_ ) + _ϵ_ _i_ _._
+
+
+By representing the temporal correlation as a stochastic differential equation kind of model and the
+spatial dimension as an additional vector element index, it is equivalent to the infinite-dimensional
+state space model (Sarkka & Hartikainen, 2012) as counterpart of model Eq. 12:
+
+
+_∂_ **z** _∂t_ ( **s** _,t_ ) = **A z** ( **s** _, t_ ) + **Lw** ( **s** _, t_ ) (14)
+
+**f** **i** = **H** _i_ **z** ( **s** _, t_ _i_ ) + _ϵ_ _i_ _,_
+
+
+where the latent state **z** ( **s** _, t_ ) at time _t_ consists of the whole function **s** _�→_ **z** ( **s** _, t_ ), **A** is a _s×s_ matrix of
+linear operators operating on **s**, **L** _∈_ R _[s][×][q]_, **H** _i_ _∈_ R _[d][×][s]_ are given matrices, **f** _i_ _∈_ R _[d]_, _ϵ_ _i_ _∼N_ (0 _,_ Σ _i_ ),
+and **w** ( **s** _, t_ ) _∈_ R _[q]_ is a Wiener process with a given diffusion matrix **Q** _c_ _∈_ R _[q][×][q]_ . This formulation is
+an infinite-dimensional Markovian type of model, where the problem of estimating **z** ( **s** _, t_ ) given the
+measurements can be similarly solved using the above Kalman filter resulting in the prediction and
+update steps in paper.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A.3 E NVIRONMENTS
+
+
+1. **Ant Maze** A ‘ _⊃_ ’-shaped maze of size 12 _×_ 12 for a quadruped-Ant to solve a navigation
+task. The ant needs to reach a goal position starting from a random position in a maze with
+dense rewards. It has a continuous state space including the current position and velocity, the
+current time step t, and the goal location. During training, a random position is generated as
+the goal for each episode, and at each time step the agent receives a dense or sparse reward
+according to its negative Euclidean distance from the goal position. The success is defined
+as being within an Euclidean distance of 1.5 from the goal. At evaluation stage, the goal
+position is set to (0, 8). Each episode ends at 500 time steps.
+
+
+2. **Ant Push** : A challenging task that requires both task and motion planning. The agent needs
+to move to the left then move up and push the block to the right in order to reach the target.
+
+
+3. **Ant** **Fall** : This task extends the navigation to three dimensions. The agent starts on a
+platform of height 4 with the target located across a chasm that it cannot cross by itself. The
+agent needs to push the block into the chasm and walk on top of it before navigating to the
+target.
+
+
+4. **Ant FourRooms** : This Task requires the agent to navigate from one room to another to
+reach the exogenous goal. In this task, a larger (18 _×_ 18) maze structure is used.
+
+
+5. **Variants** : Another Ant Maze of size 24 _×_ 24 with the same definition of “success” is used
+(labeled ‘Large’). A variant (labeled ‘Image’) with low-resolution image observations for
+each of the above task is adopted; the observation is formed by zeroing out the x, and y
+coordinates and appending a 5 _×_ 5 _×_ 3 top-down view of the environment, as described in
+Nachum et al. (2019); Li et al. (2021). Another variant with environmental stochasticity is
+also adopted - Gaussian noise with standard deviation _σ_ = 0 _._ 1 to the ( _x, y_ ) position of the
+ant robot at every step is added.
+
+
+A.4 I MPLEMENTATION
+
+
+A.4.1 T RAINING AND E VALUATION P ARAMETERS
+
+
+    - Learning rate of latent GP 1 _e −_ 5
+
+
+    - Latent GP update frequency 100
+
+
+    - Batch GP scheme time window size 3
+
+
+    - Subgoal dimension of size 2
+
+
+    - Learning rate 0.0002 for actor/critic of both levels
+
+
+    - Interval of high-level actions _k_ = 50
+
+
+    - Target network smoothing coefficient 0.005
+
+
+    - Reward scaling 0.1 for both levels
+
+
+    - Discount factor _γ_ = 0 _._ 99 for both levels
+
+
+    - Learning rate for encoding layer 0.0001
+
+
+    - Hierarchical policies are evaluated every 25000 timesteps by averaging over 10 randomly
+seeded trials
+
+
+A.4.2 N ETWORK A RCHITECTURES
+
+
+We employ a two-layer hierarchical policy network similar to Levy et al. (2019); Li et al. (2021)
+which adopts SAC (Haarnoja et al., 2018) for each level in the HRL structure. Specifically, we adopt
+two networks each comprising three fully-connected layers (hidden layer dimension 256) with ReLU
+nonlinearities as the actor and critic networks of both low-level and high-level SAC networks. The
+output of the actor networks of both levels is activated using the tanh function and scaled according to
+the size of the environments. The encoding layer _f_ ( _·_ ) is parameterized by an MLP with one hidden
+layer of dimension 100 using ReLU activations. Adam optimizer is used for all networks.
+
+
+A.4.3 H ARDWARE
+
+
+All of the experiments were processed using a single GPU (Tesla V100) and 8 CPU cores (Intel Xeon
+Gold 6278C @ 2.60GHz) with 64 GB RAM.
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+|AntMaze<br>AntMaze<br>(Large)|AntPush A|
+|---|---|
+|R<br>**0.96**_±_**0.00**<br>**0.93**_±_**0.03**|**0.90**_±_**0.01**<br>**0.7**|
+|SON<br>0.89_±_0.06<br>0.74_±_0.15<br>C<br>0.90_±_0.03<br>0.83_±_0.03<br>O<br>0.71_±_0.02<br>0.57_±_0.05<br>CLE<br>0.64_±_0.11<br>0.56_±_0.09<br>0.00_±_0.00<br>0.00_±_0.00|0.74_±_0.02<br>0.5<br>0.01_±_0.00<br>0.4<br>0.00_±_0.00<br>0.1<br>0.70_±_0.05<br>0.2<br>0.01_±_0.00<br>0.0|
+
+
+Table 2: Final performance of the policy obtained after 5M steps of training in deterministic environments,
+averaged over 10 randomly seeded trials with standard error. Comparisons are to **LESSON** (Li et al., 2021),
+**HRAC** (Zhang et al., 2020), **HIRO** (Nachum et al., 2018), HRL with oracle subgoal space **Oracle**, and flat RL
+TD3 (Fujimoto et al., 2018). We can observe the overall superior performance of our method, which is consistent
+with the evaluation results in stochastic environments.
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+Ant Maze (dense reward)
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+||HSSR|HSSR|
+||HESS<br>LESSON||
+||HRAC<br>TD3||
+||||
+
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant Fall (dense reward)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+Ant Push (dense reward)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+Ant FourRooms (dense reward)
+
+
+0.0 0.2 0.4 0.6 0.8 1.0
+Time Steps 1e7
+
+
+
+Figure 7: Learning curves of our method and baselines in **stochastic** environments with dense external rewards.
+
+
+A.5 A DDITIONAL E XPERIMENTS
+
+
+We show the learning curves of our method and baselines in stochastic environments with dense
+external rewards in Fig. 7, and its quantitative evaluation results can be found in Table 1.
+
+
+Additionally, we evaluate on deterministic Ant Maze, Ant Push and Ant Fall, as well as a ‘large’ Ant
+Maze of size 24 _×_ 24, with dense external reward. These experiments are conducted in comparison
+to **LESSON** (Li et al., 2021), **HRAC** (Zhang et al., 2020) and **TD3** (Fujimoto et al., 2018), as well as
+the following two baseline methods:
+
+
+1. **Oracle** : HRL with the oracle subgoal space, _i.e_ ., _x_, _y_ coordinates of the agent, in navigation
+tasks.
+
+
+2. **HIRO** (Nachum et al., 2018): an off-policy goal-conditioned HRL algorithm using a
+pre-defined subgoal space.
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) (b)
+
+
+(c) (d)
+
+
+Figure 8: Learning curves of our method and baselines in **deterministic** environments with dense external
+rewards.
+
+
+Note, all methods are evaluated and compared using the same settings of tasks. Table 2 shows
+the comparative results on deterministic environments, and Fig. 8 shows the learning curves of all
+baselines.
+
+
+15
+
+

@@ -1,0 +1,4074 @@
+Published as a conference paper at ICLR 2025
+
+# T OWARDS U NDERSTANDING T EXT H ALLUCINATION OF D IFFUSION M ODELS VIA L OCAL G ENERATION B IAS
+
+
+**Rui Lu** [1] _[∗]_ **, Runzhe Wang** [2] _[∗]_ **, Kaifeng Lyu** [3] **, Xitai Jiang** [4] **, Gao Huang** [1] **, Mengdi Wang** [2]
+
+1 Department of Automation, Tsinghua University
+2 Electrical and Computer Engineering, Princeton University
+3 Simons Institute, UC Berkeley
+4 Qiuzhen College, Tsinghua University
+_{_ r-lu21, jiang-xt21 _}_ @mails.tsinghua.edu.cn
+_{_ runzhew, mengdiw _}_ @princeton.edu
+kaifenglyu@berkeley.edu, gaohuang@tsinghua.edu.cn
+
+
+A BSTRACT
+
+
+Score-based diffusion models have achieved incredible performance in generating
+realistic images, audio, and video data. While these models produce high-quality
+samples with impressive details, they often introduce unrealistic artifacts, such as
+distorted fingers or hallucinated texts with no meaning. This paper focuses on textual hallucinations, where diffusion models correctly generate individual symbols
+but assemble them in a nonsensical manner. Through experimental probing, we
+consistently observe that such phenomenon is attributed it to the network’s local
+generation bias. Denoising networks tend to produce outputs that rely heavily on
+highly correlated local regions, particularly when different dimensions of the data
+distribution are nearly pairwise independent. This behavior leads to a generation
+process that decomposes the global distribution into separate, independent distributions for each symbol, ultimately failing to capture the global structure, including
+underlying grammar. Intriguingly, this bias persists across various denoising network architectures including MLP and transformers which have the structure to
+model global dependency. These findings also provide insights into understanding
+other types of hallucinations, extending beyond text, as a result of implicit biases in
+the denoising models. Additionally, we theoretically analyze the training dynamics
+for a specific case involving a two-layer MLP learning parity points on a hypercube,
+offering an explanation of its underlying mechanism.
+
+
+1 I NTRODUCTION
+
+
+Inspired by the diffusion process in physics (Sohl-Dickstein et al., 2015), diffusion models learn to
+generate samples from a specific data distribution by fitting its score function, gradually transforming
+pure Gaussian noise into desired samples. These models (Song et al., 2020a; Song & Ermon,
+2019; Song et al., 2021; Ho et al., 2020) demonstrate remarkable capability in generating highquality samples with significant diversity, establishing them as the _de_ _facto_ standard generative
+models for various tasks, including image generation, video generation (Brooks et al., 2024),
+inpainting (Lugmayr et al., 2022), super-resolution (Gao et al., 2023), and more. However, despite
+the impressively realistic details produced, diffusion models consistently exhibit artifacts in their
+outputs. One common issue is the generation of plausible low-level features or local details while
+failing to accurately model complex 3D objects or the underlying semantics (Borji, 2023; Liu et al.,
+2023). This phenomenon, known as hallucination, occurs when the generated samples either do not
+exist in real-world distributions or contain content that lacks semantic meaning. In practice, even
+large generative models like StableDiffusion (Rombach et al., 2022), trained on enormous datasets,
+still suffer from these issues—often generating hands with extra, missing, or distorted fingers. In this
+work, we primarily focus on a special type of artifacts called text hallucinations, where generative
+model can correctly generate individual symbol in syllabus but assemble them in nonsensical manner.
+This naturally raises the following question.
+
+
+_∗_ Equal contribution, work done during Rui’s visit at Princeton
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+(a) (b) (c) (d)
+
+
+Figure 1: An illustration for local generation bias. We construct a synthetic dataset (a) that all images
+satisfy the rule that sum of first row equals second row, i.e. 2+9=7+4. Diffusion model starts from
+noise _x_ _t_ (b) and using denoising network to generate digit images in four quarters. We found that the
+top-left region’s denoising primarily depends on its own data, depicted by saliency map (c). This
+means the diffusion model independently generates each digit without caring any other digits, ends
+up with _x_ 0 (d) failing to capture the relation between four digits.
+
+
+_**Why do diffusion models typically struggle with generating images that include text content?**_ _**How**_
+
+_**do they learn these distributions and end up generating hallucinated samples?**_
+
+
+This study identifies a critical limitation in diffusion models termed **Local Generation Bias**, where
+score networks trained via score matching exhibit a tendency to generate outputs based predominantly
+on localized input regions. This bias leads to uncorrelated symbol generation, as denoising processes
+for individual tokens operate independently, disregarding inter-token dependencies and underlying
+rules. To measure the degree of local operation, we propose a probe called the **Local Dependency**
+**Ratio (LDR)**, which quantifies the gradient magnitude within the same local region compared with
+the entire input. A higher LDR indicates a stronger local generation bias. Interestingly, we discover
+that a high LDR emerges early in training and persists throughout extensive training steps. LDR thus
+becomes a good indicator for the strength of local generation bias. Moreover, we find this bias is
+intrinsic in training rather than architectural limitation. Even for models like transformers (Peebles
+& Xie, 2023; Vaswani, 2017) or MLPs that are designed to capture global dependencies, the local
+generation bias persists.
+
+
+To gain a deeper understanding of this phenomenon, we probe into a simple case, providing insights
+into its underlying mechanism. Specifically, we analyze a two-layer ReLU network learning a
+distribution supported on the vertices of a hypercube _{±_ 1 _}_ _[d]_ . This distribution can be among the
+vertices that satisfy a parity constraint, where the product of all _**x**_ entries is 1. When fitting the target
+denoising function for this distribution, we find that the network has certain training bias, inducing it
+to separately learn _d_ univariate target function for marginal distributions on each dimension, sampling
+independently over _{±_ 1 _}_ for each entry. Eventually, the generation process samples uniformly
+over the entire hypercube rather than parity subset, where hallucination happens. This introduces
+an instance for how training bias may result in hallucinatory generations, and offers insights into
+hallucinations across other domains and modalities.
+
+
+In summary, this paper contributes in three key folds.
+
+
+**Identification of Local Generation Bias** : We define and analyze the phenomenon of local generation
+bias in diffusion models, which leads to artifacts like text hallucinations.
+
+
+**Mechanistic Explanation:** We provide a detailed theoretical and empirical investigation into the
+causes of hallucinations, revealing that they stem from the implicit bias in the training process.
+
+
+**New Analytical Tools:** We introduce the Local Dependency Ratio (LDR) as a measure of local bias
+and apply it to explore the diffusion model’s behavior across training stages.
+
+
+2 R ELATED W ORK
+
+
+**Diffusion** **Model.** Diffusion models, initially introduced by Sohl-Dickstein et al. (2015), are
+probabilistic generative models that iteratively add and remove noise from data. Early work Ho et al.
+(2020) laid the foundation and proposed Denoising Diffusion Probabilistic Models (DDPM) Ho
+et al. (2020), which significantly improved sample quality and stability. Song et al. (2020b) also
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 2: Some examples of deformed hands artifacts and text hallucination in images generated by
+StableDiffusion Rombach et al. (2022) and Midjourney. Images from prompting “woman showing
+her hands”, “a road sign in a grassland” and “a Chinese traditional calligraphy art”.
+
+
+proposed Score-Based Generative Models (SGMs), unifying diffusion models with other generative
+frameworks. To address efficiency, Song et al. (2021) introduced Denoising Diffusion Implicit
+Models (DDIM), reducing sampling steps without quality loss. Diffusion models have since been
+applied beyond image generation, including video generation Brooks et al. (2024), text-to-image
+models Rombach et al. (2022), and audio synthesis Kong et al. (2020). Despite advancements,
+challenges remain, particularly in improving sampling speed and generalization to unseen data, as
+highlighted by recent experiments in video generation and physics-informed modeling.
+
+
+**Hallucination in Language Generative Models.** Hallucinations in large language models (LLMs)
+are a significant challenge, particularly in safety-critical applications, where factually incorrect or
+logically inconsistent outputs can have severe consequences Ye et al. (2023); Zhang et al. (2023).
+LLMs may generate erroneous facts, misinterpret instructions, or introduce entirely new information
+not present in the input, a phenomenon known as input-conflicting hallucination Zhang et al. (2023).
+Mitigating these hallucinations has become a focus of research, with strategies such as enhancing
+models with factual data Gunasekar et al. (2023) and integrating retrieval-based mechanisms to
+ground responses in external knowledge Ram et al. (2023).
+
+
+**Hallucination in Diffusion Models.** One common artifact of diffusion models is the generation of
+distorted or deformed body parts, such as hands and legs, which is frequently observed in models
+like Stable Diffusion Rombach et al. (2022) and Sora Brooks et al. (2024). Additionally, diffusion
+models struggle with learning rare concepts, particularly those with fewer than 10,000 samples in the
+training set Samuel et al. (2024). Other common failure modes include models neglecting spatial
+relationships or confusing attributes, as discussed in prior research Borji (2023); Liu et al. (2023).
+These issues highlight the limitations of diffusion models when tasked with generating realistic,
+complex scenes, especially when dealing with rare data or intricate spatial compositions. Recent
+work Aithal et al. (2024) explains the hallucination of diffusion model via the perspective of mode
+interpolation, arguing that the improper interpolation between modes yields non-zero density between
+them, which is the main cause for hallucination.
+
+
+3 N OTATIONS
+
+
+
+Denote set _{_ 0 _,_ 1 _,_ 2 _, . . ., n_ _−_ 1 _}_ as [ _n_ ] . To compute the cardinality of a set _S_ we write _|S|_ . For a vector
+_**x**_, we use _**x**_ [(] _[i]_ [)] = _**x**_ _[⊤]_ _**e**_ _i_ to denote its _i_ _th_ dimension, and we use _**e**_ _i_ to denote the unit vector along the
+_i_ -th dimension. _N_ ( _**µ**_ _,_ **Σ** ) means a Gaussian distribution with mean _**µ**_ and covariance **Σ**, _N_ ( _**x**_ ; _**µ**_ _,_ **Σ** )
+denotes its density at position _**x**_ . Sampling _x_ from distribution _D_ is denoted as _x ∼D_ . Asymptotic
+notation follows the common practice where _f_ = _O_ ( _g_ ) means there exists a constant _C_ _>_ 0 and
+_x_ 0 such that _f_ ( _x_ ) _< C · g_ ( _x_ ) for any _x > x_ 0 . Similarly we write _f_ = Ω( _g_ ) when _f_ ( _x_ ) _> C · g_ ( _x_ )
+for any _x_ _>_ _x_ 0 and _f_ ( _x_ ) = Θ( _g_ ( _x_ )) if _f_ = Ω( _g_ ) and _f_ = _O_ ( _g_ ) . And _∗_ stands for convolution
+operation between two distributions, _f_ _∗_ _g_ ( _t_ ) = � Ω _[f]_ [(] _[τ]_ [)] _[g]_ [(] _[t][ −]_ _[τ]_ [)d] _[τ]_ [.] [We use] [ ∆(] _[S]_ [)] [ to denote the set]
+
+of valid probability distributions over a compact set _S_ . We use sgn( _x_ ) = 1[ _x_ _>_ 0] _−_ 1[ _x_ _<_ 0] to
+denote the sign function.
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+4 E XPERIMENT S TUDY
+
+
+In this section, we introduce the experimental setup and results of our study on text hallucination
+in diffusion models. We first reproduce text hallucination phenomenon across different modalities
+and text rules in our simple synthetic setting. To understand how it originates, a key probe called
+_**Local Dependency Ratio (LDR)**_ is introduced to quantitatively measure the denoising function’s
+input dependency on local regions. With LDR as a probing tool, we discover the following important
+observations.
+
+
+- **High** **LDR** **value** **is** **always** **observed** **when** **hallucination** **happens.** This indicates that the
+denoising model predicts noise by each symbol’s region itself, therefore conducting denoising
+and generation iteration respectively with almost zero entanglement between different symbols.
+Since the starting Gaussian distribution is also isotropic, the entire generation process for different
+symbols becomes independent, resulting in incorrect assembly and hallucination.
+
+
+- **Such phenomenon is ubiquitous across different distributions and architectures**, even for those
+models with global receptive field such as MLP and DiT(Peebles & Xie, 2023). This indicates such
+bias is related to ubiquitous implicit bias in training dynamics rather than architectural limitation.
+
+
+- **As** **training** **progresses,** **LDR** **decreases** **and** **the** **denoising** **model** **starts** **to** **overfit** . After
+extensive training, denoising network overfit to training dataset. This requires it to coordinate
+different symbols to exact replicate training data, resulting in a drop in LDR.
+
+
+4.1 F ORMULATION OF T EXT D ISTRIBUTION
+
+
+The process of constructing a synthetic text-like distribution is as follows. First, we define a
+set of discrete symbols, _S_ = _s_ 1 _, s_ 2 _, . . ., s_ _K_, as the syllabus. Next, we define a symbol index list,
+_I_ = ( _i_ 1 _, i_ 2 _, . . ., i_ _L_ ) _⊆_ [ _K_ ] _[L]_, which represents a sequence of symbols ( _s_ _i_ 1 _, s_ _i_ 2 _, . . ., s_ _i_ _L_ ) . A grammar
+rule is a probability distribution _P_ _G_ that defines the validity of a symbol sequence by its probability
+density, _P_ _G_ ( _I_ ) . The symbol sequence is then mapped to an ambient space by a function _h_ : _S_ _�→_ R _[d]_,
+which assigns each symbol to a vector, such as an image pixel or a scalar. The full signal is formed by
+concatenating these vectors. Examples of such signals include images with text, time series, and text
+sequences. We aim to learn the distribution of these signals for generation purposes. For simplicity,
+we use _h_ ( _I_ ) : _S_ _[L]_ _�→_ R _[d][×][L]_ to represent the rendering process, where a list of tokens is transformed
+into the input space. We can first sample a token list _I_ _∼_ _P_ _G_ and then apply the rendering function _h_ .
+Throughout the experiments, we fix _L_ to maintain a consistent symbolic system.
+
+
+In this paper, we mainly test two synthetic symbol assembling rules, including _**(i) Parity Parenthesis**_,
+each sample image contains _L_ parenthesis where left symbol “(” and right “)” both have even
+numbers; _**(ii) Quarter MNIST**_, each sample image consists of four MNIST digits in the corners and
+the sum of first row equals the second. More details are in appendix.
+
+
+4.2 T EXT H ALLUCINATION R ESULTS
+
+
+After constructing synthetic text distributions _h_ ( _P_ _G_ ) . The denoising model is trained to fit the score
+function of these distributions in the ambient space. For embedding vector ambient space, we employ
+MLP to learn the score function. For image sample, we use modern denoising network including
+UNet Ronneberger et al. (2015) and DiT (Peebles & Xie, 2023). Note that both MLP and DiT have
+global receptive field in its function, enabling them to model long range correlations. UNet also
+embraces attention module in its pipeline.
+
+
+**Parity** **Parenthesis.** Our initial attempt starts with parity rule with parenthesis symbol. We fix
+_L_ = 8 _,_ 16 and use image of left and right parenthesis to represent symbol 1 and _−_ 1. A UNet model
+(with attention) is trained on this image distribution and learn to generate samples. The details of
+model architecture is in the appendix. We are interested in whether diffusion model can find clues
+about parity rule and faithfully reproduce it. An OCR function is utilized to transform the generated
+image into binary sequences and test whether it satisfies the parity rule. For _L_ = 8 we use half
+fraction of the valid parity images and 5% for _L_ = 16 . The generated images are categorized into
+four types, including _**(i) Invalid**_ _, the low level detail for each symbol is ambiguous and fuzzy hence_
+_OCR fails;_ _**(ii) Hallucination,**_ _each symbol is clear but the overall combination does not fit in rules;_
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 3: Experimental Result for UNet learning parity parenthesis _L_ = 16 (left) and _L_ = 8 (right).
+
+
+_**(iii) In Dataset,**_ _the model exactly reproduce dataset images;_ _**(iv) Extrapolation,**_ _the model generates_
+
+_data sample that satisfy the rule while not presented in the dataset._
+
+
+The diagram for different categories’ proportion is in figure 3. Note that random guess has 50%
+chance of satisfying parity requirement. We can see the model quickly learn to generate individual
+symbol’s appearance, and the proportion of _invalid_ drops immediately. However, the diffusion model
+fails to capture the parity rule, half of whose generated images are hallucination. The situation
+diverges according to the sequence length. In _L_ = 8 case the model eventually successfully overfits
+to the training dataset, but still generates 25% hallucinated samples. For _L_ = 16, The model
+continues to generate correct samples only by chance till the end of training. This simple experiment
+demonstrates the difficulty for pure-vision based model to learn underlying rule unconditionally.
+Detailed generated samples is left in appendix.
+
+
+**Quarter-MNIST:** We also test another symbol system, where four MNIST digit images are assigned
+in four quarters of an image and satisfy simple arithmetic relations. To achieve low divergence
+between generation distribution and real distribution, the diffusion model not only needs to generate
+reasonable digits, but also understands the global relations between these digits.
+
+
+Simple combinatorics tells there are total 670 combination of symbols ( _s_ 1 _, s_ 2 _, s_ 3 _, s_ 4 ) _∈S_ [4] satisfying
+_s_ 1 + _s_ 2 = _s_ 3 + _s_ 4 . We randomly leave out 200 combinations as test set and render the images of the
+rest. Both UNet and DiT undergo a phase that most of its generated samples do not satisfy the addition
+requirement, which means hallucination. As the training progresses, both models gradually learn
+to reproduce sample within dataset. DiT performs better accuracy ( _∼_ 90% ) in generating samples
+satisfying addition relations compared with UNet ( 20 _._ 6% ). However, _none of them_ is able to generate
+valid symbol tuple beyond the training dataset, with a fraction only less than 0 _._ 5% . Therefore there is
+no extrapolation region in figure 4. In other words, for such text distribution, diffusion model can
+only struggle between hallucination and overfitting, if no prior knowledge is provided.
+
+
+Figure 4: Experimental Result for learning Quarter-MNIST using UNet (left) and DiT (right).
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+4.3 LOCAL D EPENDENCY R ATIO A NALYSIS
+
+
+Figure 5: LDR trend for UNet (left) and DiT (right) at different denoising timestep and training iterations. The LDR for UNet remains high throughout the training, therefore it stucks with hallucination.
+While DiT successfully progress to reduce the LDR, meaning it starts to overfit and memorize the
+dataset. We select timestep _t_ corresponding to _[√]_ _α_ ¯ _t_ _≈_ 0 _._ 1 _,_ 0 _._ 3 _,_ 0 _._ 5 _,_ 0 _._ 7 _,_ 0 _._ 9.
+
+
+To investigate the mechanism behind text hallucination. We propose a novel probe called **Local**
+**Dependency Ratio**, or LDR in abbreviation. LDR quantitatively measures the degree of the diffusion
+network that performs denoising and generation locally. fixed timestep _t_ with corresponding parameter _α_ ¯ _t_ . In the total input space Given a trained network R _[d][×][L]_, denote the region _**s**_ _**θ**_ ( _·_ ) and certain
+of interest as _R_ _⊆_ [ _d × L_ ] referring to the set of entries corresponding to one (or few) symbol’s
+area. Define indicator matrix _**P**_ _R_ = [ _**e**_ _i_ ] _i∈R_ that filters out entries of _R_ . We compute gradient of the
+filtered entries _f_ _R,_ _**θ**_ ( _**x**_ ) := _**P**_ _R_ _[⊤]_ _**[s]**_ _**[θ]**_ [(] _**[x]**_ [)][ and get Jacobian matrix]
+
+_**J**_ _R,_ _**θ**_ ( _**x**_ ) := _[∂][f]_ _∂_ _[R]_ _**x**_ _[,]_ _**[θ]**_ _∈_ R _[|R|×][d]_ _._ (1)
+
+
+Define local Dependency Ratio (LDR) function for model _**s**_ _**θ**_ and region _R_ as
+
+
+
+_LDR_ ( _**θ**_ _, R_ ) = E _**x**_ _∼p_ _t_
+
+
+
+Tr( _**P**_ _⊤R_ _**[J]**_ _[R][,]_ _**[θ]**_ [(] _**[x]**_ [)] _[⊤]_ _**[J]**_ _[R][,]_ _**[θ]**_ [(] _**[x]**_ [)] _**[P]**_ _[R]_ [)]
+� Tr( _**J**_ _R,_ _**θ**_ ( _**x**_ ) _[⊤]_ _**J**_ _R,_ _**θ**_ ( _**x**_ ))
+
+
+
+_._ (2)
+�
+
+
+
+Intuitively, matrix _**J**_ measures dependency of each output’s entry in _R_ with respect to the input,
+which is commonly known as _saliency_ _map_ (Simonyan, 2013). The difference to conventional
+saliency map is that each input dimension _**x**_ [(] _[i]_ [)] receives a gradient vector _**g**_ _i_ _∈_ R _[|R|]_ rather a single
+scalar. It records the sensitivity of output region _R_ with respect to a certain input entry _**x**_ [(] _[i]_ [)] .
+
+
+Therefore, Tr( _**J**_ _[⊤]_ _**J**_ ) computes the Frobenius norm of _**J**_, which is the total sum of all gradient vectors’
+squared norm. Meanwhile, _**JP**_ _R_ filters dependency gradient within _R_ itself, thus Tr( _**P**_ _R_ _[⊤]_ _**[J]**_ _[⊤]_ _**[JP]**_ _[R]_ [)]
+
+measures the total summation of squared gradient norms within the same local region _R_ . The LDR is
+thus within range [0 _,_ 1], where a higher value indicates a more local denoising and generation manner.
+
+
+With LDR, we can probe the model trained on different datasets at various checkpoints. Here
+we mainly present our probing result for Quarter-MNIST dataset. More visualization and other
+experimental detail is left to appendix. We select _R_ to be the top left region, namely the first digit’s
+position, and compute LDR for this region at different denoising steps and training iterations. As
+shown in figure 5, UNet’s LDR remains more than 0 _._ 75 throughout the entire training process, which
+means it highly focuses on region _R_ itself to conduct denoising and generation. This could explain
+why UNet ends up with a much lower accuracy. DiT also presents similar trend, showing a high LDR
+value at initial stage of training, therefore generating hallucinated samples. However, due to strong
+approximation power of transformer architecture, its LDR decreases at 30k to 50k iteration, and this
+synchronizes with the rapid increase of the generated sample’s accuracy (see figure 4).
+
+
+This result provides evidence for the local generation bias. Despite the capacity to modeling global
+long-range relations, both attention version UNet and DiT appears to rely on information confined
+within local regions. This is reasonable because in these symbolic systems _P_ _G_, any two symbol’s
+distribution is independent, namely _P_ _G_ ( _s_ _i_ = _a, s_ _j_ = _b_ ) = _P_ _G_ ( _s_ _i_ = _a_ ) _P_ _G_ ( _s_ _j_ = _b_ ) . Such
+independence leads denoising network to treat symbols as uncorrelated. As a consequence of such
+local generation preference, the denoising network separately learns and samples from each symbol
+token’s marginal distribution at early training stage, resulting in text hallucination.
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+This finding is consistent and universal across different denoising architectures and grammar rules.
+More experiment details for different distributions are left in appendix. We also visualize _**J**_ as
+heatmap of each pixel’s gradient magnitude and verify its concentration near the selected region
+_R_ . For real-world distributions that do not satisfy independent condition, please refer to discussion
+section.
+
+
+5 D ISTRIBUTIONS O N A H YPER C UBE : A T HEORETICAL C ASE S TUDY
+
+
+In this section, we give an instance that illustrates why high LDR values predict hallucinatory
+generations, and why the learned score network is biased towards high LDR scores. We consider
+the case of _|S|_ = 2, e.g. the generation of distributions on the hypercube _{±_ 1 _}_ _[d]_, or equivalently on
+a sequence of _d_ binary tokens. We find that in early training stage neural networks prefer to learn
+the tokens in their marginal distributions and fails to learn correlations that mark the semantic rules.
+The theoretical analysis explains why high LDR can be a signal for bad model and defective training
+process. While the set of score functions with LDR value 1 have restricted generation capacity, under
+certain grammar rules they form an invariant set of the optimization process. Namely, the gradient
+component that lower the LDR value vanishes when LDR approaches 1. Therefore in the view of
+optimization the network will struggle in escaping a high LDR region. Moreover we show that in the
+instance of a two-layer ReLU network, early training dynamic actually biases the network to a LDR
+level close to 1 with small initialization, exhibiting the presence of such a struggle in the training
+process. As a result, the network creates hallucinatory generations.
+
+
+5.1 P RELIMINARIES
+
+
+5.1.1 P ROBABILITY ON THE HYPERCUBE
+
+
+A spelling/grammar rule _P_ _G_ over binary sequences specifies a probability distribution function _p_ 0
+on the hypercube _{±_ 1 _}_ _[d]_ . We can express _p_ 0 in terms of the Fourier expansion on the hypercube, as
+the indicator functions _x_ _I_ = [�] _i∈I_ _[x]_ _[i]_ [for all possible] _[ I]_ _[⊂]_ [[] _[d]_ []] [ forms an orthonormal basis over the]
+
+uniform distribution _D_ over the hypercube (namely, E _x∼D_ _x_ _I_ _x_ _J_ = 1[ _I_ = _J_ ] ). Then we can expand
+_p_ 0 : _{±_ 1 _}_ _[d]_ _→_ R in the Fourier basis as
+
+
+
+_p_ 0 ( _x_ ) =
+
+
+
+�(¯ _p_ 0 ) _I_ _x_ _I_ ( _x_ ) _,_ (¯ _p_ 0 ) _I_ = E _x∼D_ _p_ 0 ( _x_ ) _x_ _I_ ( _x_ ) _._
+
+
+
+As _p_ 0 is a probability function, there is (¯ _p_ 0 ) _∅_ = 2 _[−][d]_ . The set _P_ _S_ = _{_ (¯ _p_ 0 ) _I_ : _I_ _⊂_ _S}_ gives the
+marginal distribution of ( _x_ _i_ : _i ∈_ _S_ ) . For instance, when (¯ _p_ 0 ) _{i,j}_ = (¯ _p_ 0 ) _{i}_ (¯ _p_ 0 ) _{j}_, _x_ _i_ and _x_ _j_ are
+independent in their marginal distribution.
+
+
+5.1.2 D IFFUSION MODELS
+
+
+We adopt the conventions for diffusion models from Ho et al. (2020). Let _p_ 0 be the distribution
+density we wish to sample from. While direct sampling from _p_ 0 is computationally hard, We define a
+forward process _x_ _t_ where the signal gradually shrinks and Gaussian noise is added at each timestep
+for total _T_ steps.
+
+
+_x_ 0 _∼_ _p_ 0 ( _x_ ) _,_ _p_ ( _x_ _t_ _| x_ _t−_ 1 ) = _N_ (�1 _−_ _β_ _t_ _x_ _t−_ 1 _, β_ _t_ _**I**_ ) _,_ _t_ = 1 _,_ 2 _, . . ., T._ (3)
+
+
+Here 0 _<_ _β_ _t_ _<_ 1 is a scale schedule of adding noise. Denote the distribution of _x_ _t_ as _p_ _t_ =
+¯ ¯ ¯ _T_
+_√α_ _t_ _p_ 0 _∗N_ (0 _,_ (1 _−_ _α_ _t_ ) _**I**_ ), _α_ _t_ = 1 _−_ _β_ _t_, _α_ _t_ = � _t_ =1 _[α]_ _[t]_ [.] [We choose the schedule so that] _[α]_ [¯] _[t]_ _[→]_ [0] [ as]
+
+_t →_ _T_, so _p_ _t_ _→N_ (0 _,_ _**I**_ ) . If we can undo the forward noising process, then we can sample from _p_ 0
+by applying the reverse process on the samples from _p_ _T_ = _N_ (0 _,_ _**I**_ ), which is more computationally
+efficient. The reverse process is well-approximated by the following (Ho et al., 2020).
+
+
+
+� _x_ _t_ _−_ ~~_√_~~ [1] 1 _[ −]_ _−_ _[α]_ _α_ ¯ _[t]_ _t_
+
+
+
+_s_ ( _x_ _t_ _, t_ ) _,_ _β_ [˜] _t_ _**I**_
+
+�
+
+
+
+(4)
+�
+
+
+
+_x_ _T_ _∼N_ (0 _,_ _**I**_ ) _,_ _x_ _t−_ 1 _∼N_
+
+
+
+1
+� ~~_√_~~ _α_ _t_
+
+
+
+where _s_ ( _x_ _t_ _, t_ ) = _[x]_ _[t]_ _[−]_ ~~_[√]_~~ ~~_√_~~ _[α]_ [¯] 1 _[t]_ _−_ [E] _α_ [(] ¯ _[x]_ _t_ [0] _[|][x]_ _[t]_ [)] predicts the backwards direction.
+
+
+**Score** **Learning** **Setting.** The backwards direction _s_ ( _x_ _t_ _, t_ ) requires the computation of the term
+E( _x_ 0 _|x_ _t_ ) which may not be tractable in practice. Instead, we approximate the direction with a neural
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+network _s_ _θ_ ( _x_ _t_ _, t_ ) . For any _t >_ 0, the training data is drawn from _p_ _t_ as _x_ _t_ = _[√]_ _α_ ¯ _t_ _· x_ 0 + _[√]_ 1 _−_ _α_ ¯ _t_ _· ξ_,
+where _x_ 0 _∼_ _p_ 0 and _ξ_ _∼N_ (0 _,_ _**I**_ ), and the network is trained by minimizing
+
+
+
+����
+
+
+
+2
+
+
+
+_L_ _t_ ( _θ_ ) = E _x_ 0 _,ξ_ _∥ξ −_ _s_ _θ_ ( _x_ _t_ _, t_ ) _∥_ [2] = E _x_ 0 _,ξ_
+
+
+
+_x_ _t_ _−_ _[√]_ _α_ ¯ _t_ _x_ 0
+���� ~~_√_~~ 1 _−_ _α_ ¯ _t_
+
+
+
+_−_ _s_ _θ_ ( _x_ _t_ _, t_ )
+
+
+
+����
+
+
+
+_√α_ ¯ _t_
+~~_√_~~ 1 _−_ _α_ ¯ _t_
+
+
+
+����
+
+
+
+����
+
+
+
+2
+
+
+
+2
+
++ E _x_ 0 _,ξ_
+
+
+
+( _x_ 0 _−_ E( _x_ 0 _|x_ _t_ ))
+
+
+
+= E _x_ 0 _,ξ_
+
+
+
+_x_ _t_ _−_ _[√]_ _α_ ¯ _t_ E( _x_ 0 _|x_ _t_ )
+���� ~~_√_~~ 1 _−_ _α_ ¯ _t_
+
+
+
+_−_ _s_ _θ_ ( _x_ _t_ _, t_ )
+
+
+
+Therefore the loss can be viewed as the square loss on the target score vector _y_ _t_ ( _x_ ) = _[x]_ _[t]_ _[−]_ ~~_[√]_~~ ~~_√_~~ _[α]_ [¯] 1 _[t]_ _−_ [E] _α_ [(] ¯ _[x]_ _t_ [0] _[|][x]_ _[t]_ [)] .
+In practices like natural images generation where _p_ 0 is approximated by the empirical distribution
+of the training dataset, if the network _s_ _θ_ ( _x, t_ ) overfits by recovering the empirical target, then the
+diffusion model reproduces the training dataset. In this way the model memorizes the training data
+but cannot generate anything outside the training set. While ideal generation require the network to
+generalize properly, improper generalization causes hallucinatory samples. In the remaining part
+of the section, we present an example of such a bad generalization, which is manifested by the
+discrepancy of the LDR values.
+
+
+5.2 LDR OF AN ACTUAL NEURAL NETWORK
+
+
+
+In the following theoretical analysis, we use a two-layer neural network of hidden dimension _m_ as our
+score network. The _i_ -th entry of the network output is _s_ [(] _θ_ _[i]_ [)] [(] _[x, t]_ [)] [=] [�] _j∈_ [ _m_ ] _[a]_ _[i,j,t]_ _[σ]_ [(] _[w]_ _i,j,t_ _[⊤]_ _[x]_ [ +] _[ b]_ _[i,j,t]_ [)]
+
+where _σ_ ( _x_ ) = max( _x,_ 0) is the ReLU function, and the parameters _θ_ = ( _a_ _i,j,t_ _, w_ _i,j,t_ _, b_ _i,j,t_ ) are
+updated via gradient flow (GF) as _ds_ _[d]_ _[θ]_ _[s]_ [=] _[ −∇]_ _[θ]_ _[L]_ _[t]_ [(] _[θ]_ _[s]_ [)][.]
+
+
+Notice that for _t >_ 0, _L_ _t_ is a smooth function as the data _x_ has a smooth probability density function
+over the space. For a starting point _θ_ 0, we use Φ( _θ_ 0 _, s_ ) to denote the endpoint _θ_ _s_ of gradient flow at
+time _s_, which is unique given the smoothness of the loss function. We will show that starting from a
+small initialization, the gradient flow boosts the LDR of the network, crossing the ground-truth LDR,
+and drives the network parameters close to an invariant set of LDR 1. Thereby, the resulting diffusion
+model of high LDR value creates hallucinatory generations.
+
+
+5.3 H IGH LDR I S H ARD T O L OWER F OR O PTIMIZATION
+
+
+
+_j∈_ [ _m_ ] _[a]_ _[i,j,t]_ _[σ]_ [(] _[w]_ _[⊤]_
+
+
+
+_θ_ [(] _[x, t]_ [)] [=] [�]
+
+
+
+_ds_ _[θ]_ _[s]_ [=] _[ −∇]_ _[θ]_ _[L]_ _[t]_ [(] _[θ]_ _[s]_ [)][.]
+
+
+
+The experimental evidence hints a pattern of grammar rules that complicate the training process. We
+summarize such a pattern in Assumption 5.1. By Fourier transformation on the hypercube, we can
+expand the target probability _p_ 0 ( _x_ ) = [�] _I_ _d_ _[p]_ [¯] [0] [(] _[I]_ [)] _[x]_ _[I]_ [where] _[ x]_ _[I]_ [=][ �] _i_ _I_ _[x]_ _[i]_ [are the Fourier basis.]
+
+
+
+_I⊂_ [ _d_ ] _[p]_ [¯] [0] [(] _[I]_ [)] _[x]_ _[I]_ [where] _[ x]_ _[I]_ [=][ �]
+
+
+
+_i∈I_ _[x]_ _[i]_ [are the Fourier basis.]
+
+
+
+**Assumption 5.1.** The grammar rule _p_ 0 satisfies, for any _i, j_ _∈_ [ _d_ ], _p_ ¯ 0 ( _i_ ) = 0 and _p_ ¯ 0 ( _i, j_ ) = 0.
+
+
+
+This means that the marginal distribution for any digit in the sequence is uniform, and for any pair
+of digits is independent. An example of such distributions are valid sequences uniformly drawn
+from a parity rule (e.g. satisfies [�] _i∈I_ _[x]_ _[i]_ [= 1] [ for any] _[ I]_ [that] _[ |][I][|][ >]_ [ 2] [).] [When the pairwise correlation]
+
+disappears, we observe that the network is no longer able to escape an invariant set that has LDR 1.
+**Theorem** **5.2.** _Under_ _Assumption_ _5.1,_ _let_ _M_ = _{θ_ : _a_ _i,j,t_ ( _I_ _−_ _e_ _i_ _e_ _[⊤]_ _i_ [)] _[w]_ _[i,j,t]_ [=] [0] _[}]_ _[,]_ _[then]_ _[M]_ _[is]_ _[an]_
+
+_invariant set under gradient flow._ _Namely, from any_ _θ_ _∈_ _M_ _, gradient flow_ Φ( _θ, t_ ) _∈_ _M_ _,_ _∀t >_ 0 _._ _For_
+_any θ_ _∈_ _M_ _, there is LDR_ ( _θ, R_ ) = 1 _for any R ⊂_ [ _d_ ] _._
+
+
+
+We observe that for any _θ_ _∈_ _M_, _s_ _θ_ [(] _[i]_ [)]
+
+
+
+_j∈_ [ _m_ ] _[a]_ _[i,j,t]_ _[σ]_ [(] _[w]_ _[⊤]_
+
+
+
+_θ_ [(] _[x, t]_ [)] [=] [�]
+
+
+
+We observe that for any _θ_ _∈_ _M_, _s_ _θ_ [(] _[x, t]_ [)] [=] [�] _j∈_ [ _m_ ] _[a]_ _[i,j,t]_ _[σ]_ [(] _[w]_ _i,j,t_ _[x]_ [ +] _[ b]_ _[i,j,t]_ [)] [is] [irrelevant] [to] [the]
+
+dimensions of _x_ other than _x_ [(] _[i]_ [)], therefore it cannot represent the true target score for any distribution
+that involves correlations over multiple dimensions. Actually since the reverse process starts from a
+Gaussian distribution that enjoys independent entries on different dimensions, the denoised sample
+will always have independent entries. For instance, for the generation of the parity rule, the best
+model in _M_ can only generate the uniform distribution over all of the hypercube, giving a half chance
+of hallucination. Therefore it is favorable to avoid optimizing the model into the set _M_ . However,
+we will show that driving towards _M_ is implicitly induced by running gradient flow with small
+initialization.
+
+
+
+5.4 E ARLY T RAINING I S B IASED T OWARDS H IGH LDR
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+A series of previous works (Woodworth et al., 2020; Jin
+et al., 2023) adopts small initialization to assist representation learning for MLP networks, as opposed to the kernel
+regime where the network representations barely changes.
+We adopt the idea to check how network’s representation
+change in the early phase of training. As exhibited in Figure 6, the network parameter will bias towards a 1-sparse
+feature extraction that marks the invariant set _M_ (Theorem 5.2), which we will prove in theory in the remaining
+part of the section.
+
+
+For a small constant _σ_ _init_ and constant _r_ _>_ 0, we use the
+initialization scheme for _θ_ = ( _a_ _i,j,t_ _, w_ _i,j,t_ _, b_ _i,j,t_ ) as
+
+
+
+Figure 6: When learning _s_ _θ_ [(] _[x]_ _[t]_ _[, t]_ [)] [, the]
+
+average norm of neurons’ 1 _st_ dimension
+weight _|aw_ [(1)] _|_ increase much faster than
+_∥a_ ( _w −_ _w_ [(1)] ) _∥_ . It means _s_ [(1)] _θ_ [(] _[x]_ _[t]_ _[, t]_ [)] [ be-]
+
+comes a univariate function in _x_ [(1)] [.]
+
+
+
+Figure 6: When learning _s_ [(1)] _θ_
+
+
+
+_w_ _i,j,t_ (0) _∼N_ (0 _, σ_ [2]
+
+
+
+_init_ [2] [)] _[,]_ _b_ _i,j,t_ (0) _∼N_ (0 _, σ_ [2]
+
+
+
+_init_ [2] _[r]_ [2] [)] _[,]_
+
+
+
+_a_ _i,j,t_ (0) _∼_ Unif( _{±_ 1 _}_ )� _∥w_ _i,j,t_ (0) _∥_ [2] + _b_ _i,j,t_ (0) [2] _._
+
+
+
+_t_ [.]
+
+
+
+Inspired by the G-function (Maennel et al., 2018; Lyu
+et al., 2021), when the initialization is very small, the neural network output _s_ _θ_ ( _x, t_ ) _≈_ 0, so we can
+expand the loss as
+
+
+_L_ _t_ ( _θ_ ) = E _x_ _t_ _∥s_ _θ_ ( _x_ _t_ _, t_ ) _−_ _y_ _t_ ( _x_ _t_ ) _∥_ [2] = E _x_ _t_ [ _∥y_ _t_ ( _x_ _t_ ) _∥_ [2] _−_ 2 _s_ _θ_ ( _x_ _t_ _, t_ ) _[⊤]_ _y_ _t_ ( _x_ _t_ )] + _O_ (E _x_ _t_ ( _s_ [2] _θ_ [(] _[x]_ _[t]_ [)))]
+
+
+So the initial trajectory of the neural network aims to optimize a surrogate loss _L_ [˜] ( _θ_ ) =
+E _x_ _t_ [ _−_ 2 _s_ _θ_ ( _x_ _t_ _, t_ ) _[⊤]_ _y_ _t_ ( _x_ _t_ )] . For the simplicity of reasoning we will consider the trajectory
+(˜ _a_ _i,j,t_ _,_ _w_ ˜ _i,j,t_ _,_ [˜] _b_ _i,j,t_ ) on such a surrogate loss, which can always well-approximate the early trajectory
+
+on the actual loss when _σ_ _init_ is small enough. We observe the following.
+
+
+**Theorem 5.3.** _Under Assumption 5.1, for any_ 0 _<_ _c_ _<_ 1 _, there are real number_ _M_ _c_ _, t_ _c_ _that for a_
+_2-layer ReLU network with width_ _m > M_ _c_ _, with high probability over the initialization, the network_
+_s_ ˜ _θ_ ˜( _τ_ ) ( _x, t_ ) = [�] _i∈_ [ _d_ ] _,j∈_ [ _m_ ] _[a]_ [˜] _[i,j,t]_ _[σ]_ [( ˜] _[w]_ _i,j,t_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[i,j,t]_ [)] _[e]_ _[i]_ _[has]_ _[high]_ _[LDR]_ _[for]_ _[any]_ _[time]_ _[τ]_ _[>]_ _[t]_ _[c]_ _[and]_ _[any]_
+
+
+
+_s_ ˜ _θ_ ˜( _τ_ ) ( _x, t_ ) = [�] _i∈_ [ _d_ ] _,j∈_ [ _m_ ] _[a]_ [˜] _[i,j,t]_ _[σ]_ [( ˜] _[w]_ _i,j,t_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[i,j,t]_ [)] _[e]_ _[i]_ _[has]_ _[high]_ _[LDR]_ _[for]_ _[any]_ _[time]_ _[τ]_ _[>]_ _[t]_ _[c]_ _[and]_ _[any]_
+
+_region R ⊂_ [ _d_ ] _._ _Specifically,_
+
+_LDR_ ( _θ_ [˜] ( _τ_ ) _, R_ ) _>_ 1 _−_ _c._
+
+
+The proof of the theorem actually implies something stronger: not only does the network have LDR
+close to 1, its parameters go arbitrarily close to the set _M_ . For statement conciseness we omit the
+details to Appendix A.2. The theorem depicts the representation learning process in the early phase
+of training: for a neuron along the direction _w_ ˜ _i,j,t_ (0) = _±∥w_ ˜ _i,j,t_ (0) _∥e_ _i_, with proper bias [˜] _b_ _i,j,t_, the
+growth rate of its norm (or ˜ _a_ _i,j,t_ ) is maximal and its direction does not alter, and therefore after a
+fixed training period it will have an exponentially larger impact to the network output than a neuron
+of suboptimal direction. Therefore after a few epochs, a neuron either still has a small magnitude
+( _|a_ _i,j,t_ _|_ ), or its weight will be close to the optimal direction _w_ ˜ _i,j,t_ ( _s_ ) _≃_ _e_ _i_, making the whole network
+close to the saddle set _M_ introduced in Theorem 5.2 and having high LDR. While it may take a
+long time for the network to escape the neighborhood of _M_, the network can operate inside _M_
+to learn denoising functions that recovers each marginal distribution of _p_ 0 . In this way the model
+independently conducts denoising on each individual dimension, performing local generation that
+introduces hallucination in cases like the parity.
+
+
+6 D ISCUSSION
+
+
+**Does local generation bias still hold for real world distribution?** In our analysis and synthetic
+text distribution, the condition that different token symbols are independent plays a critical role. Is
+our discovered bias and mechanism still robust when the distribution does not strictly satisfy this
+requirement? We conduct experiments on real world text distributions to answer these concerns. We
+construct two datasets, one rendering 1,000 common English words and the other contains 1,000
+common Chinese characters. When using diffusion model to learn score matching and generate
+samples, we observe similar phenomenon persists to happen. Both models go through the “fuzzyhallucination-overfitting” three phases, randomly assembling radicals and letters in nonsensical way
+
+
+9
+
+
+
+_i∈_ [ _d_ ] _,j∈_ [ _m_ ] _[a]_ [˜] _[i,j,t]_ _[σ]_ [( ˜] _[w]_ _[⊤]_
+
+
+Published as a conference paper at ICLR 2025
+
+
+at intial stage, and overfit to duplicate training data after long period of training. We also test LDR in
+these scenarios, finding the same decreasing pattern. Note that we selcet _[√]_ _α_ ¯ _t_ = 0 _._ 2 because signalnoise-ratio increase significant at this stage and it is critical for determining the final content. Result
+shows the same local generation bias still exists at early stage of training and leads to hallucination
+for real text distribution. It also confirms that the decrease of LDR implies overfitting.
+
+
+Figure 7: LDR trend for UNet learning Chinese and English texts (left). Hallucination example for
+misspelling words (middle) and Chinese characters (right).
+
+
+Moreover, we also conduct the LDR analysis on real-world models such as FLUX1 (Labs, 2024)
+and StableDiffusion 3.5 (Podell et al., 2023). Since exact calculation the Jacobian matrix _J_ _R,θ_ ( _x_ )
+requires large memory consumption for these enormous models, we use zeroth order approximation
+to calculate LDR. We verify that it also exhibits high LDR in generating images with text content,
+which corroborates our finding. For more details please refer to the appendix.
+
+
+7 C ONCLUSION
+
+
+In this paper, we have presented a detailed investigation into the phenomenon of hallucinations in
+generating text-related contents. By combining empirical observations with theoretical analysis, we
+have demonstrated it to be closely related to the implicit bias of denoising network called localgeneration bias. We find that such bias is not a mere consequence of the model’s architecture but
+rather an inherent property of the training dynamics driven by score matching. It is shown that
+the trained diffusion models, despite their global receptive field capabilities, tend to rely on local
+information during the denoising process, generating symbols independently without capturing the
+global structure. The key to form this bias is the near pairwise independence between marginal
+distributions for each token symbol. We further introduce the Local Dependency Ratio (LDR) as a
+novel metric to quantify the extent of this local generation bias and applied it to various diffusion
+models, showing that this bias emerges early in training and persists through extensive training phases,
+even in real-world distribution where independent condition does not strictly hold. This study may
+shed light on the mechanisms behind hallucinations in diffusion models, highlighting the importance
+of addressing local generation bias for more accurate and coherent generation in tasks requiring
+complex global structure understanding.
+
+
+R EFERENCES
+
+
+Sumukh K Aithal, Pratyush Maini, Zachary C Lipton, and J Zico Kolter. Understanding hallucinations
+
+in diffusion models through mode interpolation. _arXiv preprint arXiv:2406.09358_, 2024.
+
+
+Ali Borji. Qualitative failures of image generation models and their application in detecting deepfakes.
+
+_Image and Vision Computing_, 137:104771, 2023.
+
+
+Tim Brooks, Bill Peebles, Connor Holmes, Will DePue, Yufei Guo, Li Jing, David Schnurr, Joe
+
+Taylor, Troy Luhman, Eric Luhman, Clarence Ng, Ricky Wang, and Aditya Ramesh. Video
+generation models as world simulators. 2024. URL [https://openai.com/research/](https://openai.com/research/video-generation-models-as-world-simulators)
+[video-generation-models-as-world-simulators.](https://openai.com/research/video-generation-models-as-world-simulators)
+
+
+Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, Jonas Muller, Harry Saini, Yam ¨
+
+Levi, Dominik Lorenz, Axel Sauer, Frederic Boesel, et al. Scaling rectified flow transformers for
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+high-resolution image synthesis. In _Forty-first International Conference on Machine Learning_,
+2024.
+
+
+Sicheng Gao, Xuhui Liu, Bohan Zeng, Sheng Xu, Yanjing Li, Xiaoyan Luo, Jianzhuang Liu,
+
+Xiantong Zhen, and Baochang Zhang. Implicit diffusion models for continuous super-resolution.
+In _Proceedings_ _of_ _the_ _IEEE/CVF_ _conference_ _on_ _computer_ _vision_ _and_ _pattern_ _recognition_, pp.
+10021–10030, 2023.
+
+
+Suriya Gunasekar, Yi Zhang, Jyoti Aneja, Caio Cesar Teodoro Mendes, Allie Del Giorno, Sivakanth ´
+
+Gopi, Mojan Javaheripi, Piero Kauffmann, Gustavo de Rosa, Olli Saarikivi, et al. Textbooks are all
+you need. _arXiv preprint arXiv:2306.11644_, 2023.
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. _Advances in_
+
+_neural information processing systems_, 33:6840–6851, 2020.
+
+
+Jikai Jin, Zhiyuan Li, Kaifeng Lyu, Simon Shaolei Du, and Jason D Lee. Understanding incremental
+
+learning of gradient descent: A fine-grained analysis of matrix sensing. In _International Conference_
+_on Machine Learning_, pp. 15200–15238. PMLR, 2023.
+
+
+Zhifeng Kong, Wei Ping, Jiaji Huang, Kexin Zhao, and Bryan Catanzaro. Diffwave: A versatile
+
+diffusion model for audio synthesis. _arXiv preprint arXiv:2009.09761_, 2020.
+
+
+Black Forest Labs. Flux. [https://github.com/black-forest-labs/flux, 2024.](https://github.com/black-forest-labs/flux)
+
+
+Qihao Liu, Adam Kortylewski, Yutong Bai, Song Bai, and Alan Yuille. Intriguing properties of
+
+text-guided diffusion models. _arXiv preprint arXiv:2306.00974_, 2, 2023.
+
+
+Andreas Lugmayr, Martin Danelljan, Andres Romero, Fisher Yu, Radu Timofte, and Luc Van Gool.
+
+Repaint: Inpainting using denoising diffusion probabilistic models. In _Proceedings_ _of_ _the_
+_IEEE/CVF conference on computer vision and pattern recognition_, pp. 11461–11471, 2022.
+
+
+Kaifeng Lyu, Zhiyuan Li, Runzhe Wang, and Sanjeev Arora. Gradient descent on two-layer nets:
+
+Margin maximization and simplicity bias. _Advances in Neural Information Processing Systems_,
+34:12978–12991, 2021.
+
+
+Hartmut Maennel, Olivier Bousquet, and Sylvain Gelly. Gradient descent quantizes relu network
+
+features. _arXiv preprint arXiv:1803.08367_, 2018.
+
+
+William Peebles and Saining Xie. Scalable diffusion models with transformers. In _Proceedings of_
+
+_the IEEE/CVF International Conference on Computer Vision_, pp. 4195–4205, 2023.
+
+
+Dustin Podell, Zion English, Kyle Lacey, Andreas Blattmann, Tim Dockhorn, Jonas Muller, ¨ Joe
+
+Penna, and Robin Rombach. Sdxl: Improving latent diffusion models for high-resolution image
+synthesis, 2023. [URL https://arxiv.org/abs/2307.01952.](https://arxiv.org/abs/2307.01952)
+
+
+Ori Ram, Yoav Levine, Itay Dalmedigos, Dor Muhlgay, Amnon Shashua, Kevin Leyton-Brown, and
+
+Yoav Shoham. In-context retrieval-augmented language models. _Transactions of the Association_
+
+_for Computational Linguistics_, 11:1316–1331, 2023.
+
+
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bjorn ¨ Ommer. High
+resolution image synthesis with latent diffusion models. In _Proceedings of the IEEE/CVF confer-_
+_ence on computer vision and pattern recognition_, pp. 10684–10695, 2022.
+
+
+Olaf Ronneberger, Philipp Fischer, and Thomas Brox. U-net: Convolutional networks for biomedical
+
+image segmentation. In _Medical image computing and computer-assisted intervention–MICCAI_
+_2015:_ _18th international conference, Munich, Germany, October 5-9, 2015, proceedings, part III_
+_18_, pp. 234–241. Springer, 2015.
+
+
+Dvir Samuel, Rami Ben-Ari, Simon Raviv, Nir Darshan, and Gal Chechik. Generating images of rare
+
+concepts using pre-trained diffusion models. In _Proceedings of the AAAI Conference on Artificial_
+_Intelligence_, volume 38, pp. 4695–4703, 2024.
+
+
+Karen Simonyan. Deep inside convolutional networks: Visualising image classification models and
+
+saliency maps. _arXiv preprint arXiv:1312.6034_, 2013.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Jascha Sohl-Dickstein, Eric Weiss, Niru Maheswaranathan, and Surya Ganguli. Deep unsupervised
+
+learning using nonequilibrium thermodynamics. In _International conference on machine learning_,
+pp. 2256–2265. PMLR, 2015.
+
+
+Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models. _arXiv_
+
+_preprint arXiv:2010.02502_, 2020a.
+
+
+Yang Song and Stefano Ermon. Generative modeling by estimating gradients of the data distribution.
+
+_Advances in neural information processing systems_, 32, 2019.
+
+
+Yang Song, Jascha Sohl-Dickstein, Diederik P Kingma, Abhishek Kumar, Stefano Ermon, and Ben
+
+Poole. Score-based generative modeling through stochastic differential equations. _arXiv preprint_
+_arXiv:2011.13456_, 2020b.
+
+
+Yang Song, Conor Durkan, Iain Murray, and Stefano Ermon. Maximum likelihood training of
+
+score-based diffusion models. _Advances in neural information processing systems_, 34:1415–1428,
+2021.
+
+
+A Vaswani. Attention is all you need. _Advances in Neural Information Processing Systems_, 2017.
+
+
+Blake Woodworth, Suriya Gunasekar, Jason D Lee, Edward Moroshko, Pedro Savarese, Itay Golan,
+
+Daniel Soudry, and Nathan Srebro. Kernel and rich regimes in overparametrized models. In
+_Conference on Learning Theory_, pp. 3635–3673. PMLR, 2020.
+
+
+Hongbin Ye, Tong Liu, Aijia Zhang, Wei Hua, and Weiqiang Jia. Cognitive mirage: A review of
+
+hallucinations in large language models. _arXiv preprint arXiv:2309.06794_, 2023.
+
+
+Yue Zhang, Yafu Li, Leyang Cui, Deng Cai, Lemao Liu, Tingchen Fu, Xinting Huang, Enbo Zhao,
+
+Yu Zhang, Yulong Chen, et al. Siren’s song in the ai ocean: a survey on hallucination in large
+
+language models. _arXiv preprint arXiv:2309.01219_, 2023.
+
+
+A A PPENDIX
+
+
+A.1 P ROOF FOR THE SADDLE POINT T HEOREM 5.2
+
+
+For any _θ_ _∈_ _M_, we can set _w_ _i,j,t_ = _c_ _i,j,t_ _e_ _i_ for any neuron that _a_ _i,j,t_ _̸_ = 0, where _c_ _i,j,t_ _∈_ R are
+scalars. Then the network outputs _s_ [(] _θ_ _[i]_ [)] [(] _[x]_ [)] [=] [�] _[a]_ _[i,j,t]_ _[σ]_ [(] _[c]_ _[i,j,t]_ _[x]_ [(] _[i]_ [)] [+] _[ b]_ _[i,j,t]_ [)] [ depend only on the] _[ i]_ [-th]
+
+coordinate of the input _x_ .
+
+
+Now we compute the gradient for _w_ _i,j,t_ as
+
+
+_̸_
+
+
+
+_̸_
+
+
+_d_
+_ds_ _[w]_ _[i,j,t]_ [=] _[ −]_ [2][E] _[x]_ _[t]_ [(] _[s]_ [(] _θ_ _[i]_ [)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+_θ_ _[i]_ [(] _[x]_ _[t]_ [)] _[ −]_ _[y]_ _[i]_ [(] _[x]_ _[t]_ [))] _[a]_ _[i,j,t]_ _[σ]_ _[′]_ [(] _[w]_ _[⊤]_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_i,j,t_ _[x]_ _[t]_ [+] _[ b]_ _[i,j,t]_ [)] _[x]_ _[t]_
+
+
+_̸_
+
+
+
+_̸_
+
+
+= _−_ 2E _x_ 0 _,ξ_ _s_ [(] _θ_ _[i]_ [)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+[(] _θ_ _[i]_ [)] [(] _[x]_ _[t]_ [)] _[a]_ _[i,j,t]_ _[σ]_ _[′]_ [(] _[c]_ _[i,j,t]_ _[x]_ _t_ [(] _[i]_ [)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+_t_ + _b_ _i,j,t_ ) _x_ _t_
+
+
+_̸_
+
+
+
+_̸_
+
+
++ 2E _x_ 0 _,ξ_ _a_ _i,j,t_ _ξ_ [(] _[i]_ [)] _σ_ _[′]_ ( _[√]_ _α_ ¯ _t_ _c_ _i,j,t_ _x_ [(] 0 _[i]_ [)] [+] _√_
+
+
+_̸_
+
+
+
+_̸_
+
+
++ 2E _x_ 0 _,ξ_ _a_ _i,j,t_ _ξ_ [(] _[i]_ [)] _σ_ _[′]_ ( _[√]_ _α_ ¯ _t_ _c_ _i,j,t_ _x_ [(] 0 _[i]_ [)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+1 _−_ _α_ ¯ _t_ _c_ _i,j,t_ _ξ_ [(] _[i]_ [)] + _b_ _i,j,t_ ) _x_ _t_
+
+
+_̸_
+
+
+
+_̸_
+
+
+Now we wish to show that _[d]_
+
+_ds_ _[w]_ _[i,j,t]_ [ is still along the direction of] _[ e]_ _[i]_ [, thereby gradient flow does not]
+escape the region of _M_ . This is done by the following two lemmas.
+
+
+**Lemma A.1.** _For any k̸_ = _i,_
+
+
+
+_̸_
+
+
+_̸_
+
+
+E _x_ 0 _,ξ_ _s_ _θ_ [(] _[i]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+_θ_ [(] _[i]_ [)] [(] _[x]_ _[t]_ [)] _[a]_ _[i,j,t]_ _[σ]_ _[′]_ [(] _[c]_ _[i,j,t]_ _[x]_ _t_ [(] _[i]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+_t_ _[i]_ + _b_ _i,j,t_ ) _e_ _[⊤]_ _k_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_k_ _[x]_ _[t]_ [= 0] _[.]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_Proof._
+
+
+
+_̸_
+
+
+_̸_
+
+
+E _x_ 0 _,ξ_ _s_ _θ_ [(] _[i]_ [)]
+
+
+= E _x_ 0 _,ξ_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_θ_ [(] _[i]_ [)] [(] _[x]_ _[t]_ [)] _[σ]_ _[′]_ [(] _[c]_ _[i,j,t]_ _[x]_ _t_ [(] _[i]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+�
+
+_j_ _[′]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_t_ _[i]_ + _b_ _i,j,t_ ) _e_ _[⊤]_ _k_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_k_ _[x]_ _[t]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+[(] _t_ _[i]_ [)] + _b_ _i,j,t_ ) _x_ [(] _t_ _[k]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+_a_ _i,j_ _[′]_ _,t_ _σ_ ( _c_ _i,j_ _[′]_ _,t_ _x_ [(] _t_ _[i]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+[(] _t_ _[i]_ [)] + _b_ _i,j_ _′_ _,t_ ) _σ_ _[′]_ ( _c_ _i,j,t_ _x_ [(] _t_ _[i]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+_t_
+
+
+
+_̸_
+
+
+_̸_
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+_̸_
+
+
+_̸_
+
+
+
+Notice that by Assumption 5.1, _x_ [(] 0 _[i]_ [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+
+[(] 0 _[i]_ [)] and _x_ [(] 0 _[k]_ [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+Notice that by Assumption 5.1, _x_ 0 and _x_ 0 are independent, and for standard Gaussian _ξ_ [(] _[i]_ [)] and
+
+_ξ_ [(] _[k]_ [)] are independent. Furthermore E _x_ [(] _t_ _[k]_ [)] = _[√]_ _α_ ¯ _t_ E _x_ [(] 0 _[k]_ [)] + _[√]_ 1 _−_ _α_ ¯ _t_ E _ξ_ [(] _[k]_ [)] = 0. Therefore,
+
+
+_̸_
+
+
+_̸_
+
+
+
+
+[(] _t_ _[k]_ [)] = _[√]_ _α_ ¯ _t_ E _x_ [(] 0 _[k]_ [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+0 + _[√]_ 1 _−_ _α_ ¯ _t_ E _ξ_ [(] _[k]_ [)] = 0. Therefore,
+
+
+_̸_
+
+
+_̸_
+
+
+
+E _x_ 0 _,ξ_ _s_ [(] _θ_ _[i]_ [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+
+[(] _θ_ _[i]_ [)] [(] _[x]_ _[t]_ [)] _[σ]_ _[′]_ [(] _[c]_ _[i,j,t]_ _[x]_ _t_ [(] _[i]_ [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+_t_ _[i]_ + _b_ _i,j,t_ ) _e_ _[⊤]_ _k_
+
+
+_̸_
+
+
+_̸_
+
+
+
+_k_ _[x]_ _[t]_
+
+
+_̸_
+
+
+_̸_
+
+
+
+( _tk_ ) _[x]_ _t_ [(] _[k]_ [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+( _ti_ ) _[σ]_ [(] _[c]_ _[i,j]_ _[′]_ _[,t]_ _[x]_ _t_ [(] _[i]_ [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+
+[(] _t_ _[i]_ [)] + _b_ _i,j_ _′_ _,t_ ) _σ_ _[′]_ ( _c_ _i,j,t_ _x_ [(] _t_ _[i]_ [)]
+
+
+_̸_
+
+
+_̸_
+
+
+
+_t_ + _b_ _i,j,t_ )][E _x_ ( _k_ )
+
+
+_̸_
+
+
+_̸_
+
+
+
+=
+
+
+_̸_
+
+
+_̸_
+
+
+
+�
+
+_j_ _[′]_
+
+
+_̸_
+
+
+_̸_
+
+
+
+_a_ _i,j_ _′_ _,t_ [E _x_ ( _i_ )
+
+
+_̸_
+
+
+_̸_
+
+
+
+_t_ ]
+
+
+_̸_
+
+
+_̸_
+
+
+
+= 0 _._
+
+
+**Lemma A.2.** _For any k̸_ = _i,_
+
+
+E _x_ 0 _,ξ_ _ξ_ [(] _[i]_ [)] _σ_ _[′]_ ( _[√]_ _α_ ¯ _t_ _c_ _i,j,t_ _x_ [(] 0 _[i]_ [)] [+] _√_
+
+
+_̸_
+
+
+
+_̸_
+
+
+1 _−_ _α_ ¯ _t_ _c_ _i,j,t_ _ξ_ [(] _[i]_ [)] + _b_ _i,j,t_ ) _e_ _[⊤]_ _k_ _[x]_ _[t]_ [= 0] _[.]_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_Proof._ Similarly, _x_ [(] _t_ _[k]_ [)] = _[√]_ _α_ ¯ _t_ _x_ [(] 0 _[k]_ [)] + _[√]_ 1 _−_ _α_ ¯ _t_ _ξ_ [(] _[k]_ [)] has mean 0. Since ( _x_ [(] 0 _[k]_ [)] _[, ξ]_ [(] _[k]_ [)] [)] [ and] [ (] _[x]_ [(] 0 _[i]_ [)] _[, ξ]_ [(] _[i]_ [)] [)] [ are]
+
+independent, we know
+
+
+_̸_
+
+
+
+_̸_
+
+
+_Proof._ Similarly, _x_ [(] _t_ _[k]_ [)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+[(] _t_ _[k]_ [)] = _[√]_ _α_ ¯ _t_ _x_ [(] 0 _[k]_ [)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+[(] 0 _[k]_ [)] + _[√]_ 1 _−_ _α_ ¯ _t_ _ξ_ [(] _[k]_ [)] has mean 0. Since ( _x_ [(] 0 _[k]_ [)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+E _x_ 0 _,ξ_ _ξ_ [(] _[i]_ [)] _σ_ _[′]_ ( _[√]_ _α_ ¯ _t_ _c_ _i,j,t_ _x_ [(] 0 _[i]_ [)] [+] _√_
+
+
+_̸_
+
+
+
+_̸_
+
+
+E _x_ 0 _,ξ_ _ξ_ [(] _[i]_ [)] _σ_ _[′]_ ( _[√]_ _α_ ¯ _t_ _c_ _i,j,t_ _x_ [(] 0 _[i]_ [)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+1 _−_ _α_ ¯ _t_ _c_ _i,j,t_ _ξ_ [(] _[i]_ [)] + _b_ _i,j,t_ ) _e_ _[⊤]_ _k_ _[x]_ _[t]_
+
+
+_̸_
+
+
+
+_̸_
+
+
+= [E _x_ (0 _i_ ) _[,ξ]_ [(] _[i]_ [)] _[ξ]_ [(] _[i]_ [)] _[σ]_ _[′]_ [(] _[√][α]_ [¯] _[t]_ _[c]_ _[i,j,t]_ _[x]_ 0 [(] _[i]_ [)] [+] _√_
+
+
+_̸_
+
+
+
+_̸_
+
+
+1 _−_ _α_ ¯ _t_ _c_ _i,j,t_ _ξ_ [(] _[i]_ [)] + _b_ _i,j,t_ )][E _x_ ( _tk_ ) _[x]_ _t_ [(] _[k]_ [)] ]
+
+
+_̸_
+
+
+
+_̸_
+
+
+= 0 _._
+
+
+Besides, for a neuron that _a_ _i,j,t_ = 0, from Lemma A.3 we know _w_ _i,j,t_ = 0 and _b_ _i,j,t_ = 0, so
+
+_dsd_ _[a]_ _[i,j,t]_ [= 0] [.] [So] _[ a]_ _[i,j,t]_ [will keep zero along the trajectory.] [Thus] _[ M]_ [is indeed an invariant set under]
+gradient flow.
+
+
+Finally we calculate the LDR value for the network. Notice that
+
+
+_̸_
+
+
+
+_̸_
+
+
+_∂_
+_∂x_ _[s]_ _θ_ [(] _[i]_ [)] [(] _[x]_ [) =] � _a_ _i,j,t_ _σ_ _[′]_ ( _c_ _i,j,t_ _x_ [(] _[i]_ [)] + _b_ _i,j,t_ ) _c_ _i,j,t_ _e_ _i_
+
+
+_̸_
+
+
+
+_̸_
+
+
+is always along the direction _e_ _i_, for any _R ⊂_ [ _d_ ] and _j̸_ _∈R_ there is
+
+
+
+_̸_
+
+
+_̸_
+
+
+( _[∂]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_θ_ ( _x_ )) _[⊤]_ _e_ _j_ = 0 _|R|_ _._
+
+
+
+_̸_
+
+
+_̸_
+
+
+_∂x_ _[s]_ [(] _θ_ _[R]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+Therefore by definition there is _LDR_ ( _θ, R_ ) = 1.
+
+
+A.2 P ROOF FOR THE IMPLICIT TRAINING BIAS T HEOREM 5.3
+
+
+
+_̸_
+
+
+_̸_
+
+
+Here we consider a fixed _t_ and target dimension _i_, and we omit the subscripts of _t_ and _i_ for the
+simplicity of notations. Thus for the network _s_ _θ_ ( _x_ ) = [�] _j∈_ [ _m_ ] _[a]_ _[j]_ _[σ]_ [(] _[w]_ _j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] [, we optimize it via]
+
+GF on the square loss _L_ ( _θ_ ) = E _x_ _t_ = _x_ ( _s_ _θ_ ( _x_ ) _−_ _y_ _i_ ( _x_ )) [2] as
+
+
+
+_̸_
+
+
+_̸_
+
+
+_d_
+_ds_ _[a]_ _[j]_ [=] _[ −]_ [2][E] _[x]_ [(] _[s]_ _[θ]_ [(] _[x]_ [)] _[ −]_ _[y]_ _[i]_ [(] _[x]_ [))] _[σ]_ [(] _[w]_ _j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+_d_
+_ds_ _[w]_ _[j]_ [=] _[ −]_ [2][E] _[x]_ [(] _[s]_ _[θ]_ [(] _[x]_ [)] _[ −]_ _[y]_ _[i]_ [(] _[x]_ [))] _[a]_ _[j]_ _[σ]_ _[′]_ [(] _[w]_ _j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[x]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_d_
+_ds_ _[b]_ _[j]_ [=] _[ −]_ [2][E] _[x]_ [(] _[s]_ _[θ]_ [(] _[x]_ [)] _[ −]_ _[y]_ _[i]_ [(] _[x]_ [))] _[a]_ _[j]_ _[σ]_ _[′]_ [(] _[w]_ _j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)]
+
+
+
+_̸_
+
+
+_̸_
+
+
+We write _θ_ ( _s_ ) to denote the value of the parameters at time _s_ . First we observe that the two layers of
+the network stay balanced throughout the course of the training process.
+
+
+
+_̸_
+
+
+_̸_
+
+
+**Lemma A.3.** _d_
+_ds_ [(] _[a]_ [2] _j_
+
+
+
+_̸_
+
+
+_̸_
+
+
+[2]
+
+_j_ [) = 0] _[.]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+[2] _j_ _[−∥][w]_ _[j]_ _[∥]_ [2] _[ −]_ _[b]_ [2] _j_
+
+
+
+_̸_
+
+
+_̸_
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+_Proof._ This is obtained directly as
+
+
+
+_d_
+_ds_ [(] _[a]_ _j_ [2]
+
+
+
+_d_
+_ds_ _[b]_ _[j]_
+
+
+
+
+[2] _j_ _[−∥][w]_ _[j]_ _[∥]_ [2] _[ −]_ _[b]_ [2] _j_
+
+
+
+_j_ [) = 2] _[a]_ _[j]_
+
+
+
+_d_ _d_
+_ds_ _[a]_ _[j]_ _[−]_ [2] _[w]_ _j_ _[⊤]_ _ds_ _[w]_ _[j]_ _[−]_ [2] _[b]_ _[j]_
+
+
+
+= _−_ 4E _x_ ( _s_ _θ_ ( _x_ ) _−_ _y_ ( _x_ )) _a_ _j_
+
+
+
+� _σ_ ( _w_ _j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)]
+
+
+
+_−σ_ _[′]_ ( _w_ _[⊤]_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)(] _[w]_ _j_ _[⊤]_
+
+
+
+_j_ _[x]_ [ +] _[ b]_ _[j]_ [)]
+
+
+
+�
+
+
+
+= 0 _._
+
+
+
+� _∥w_ _j_ _∥_ [2] + _b_ [2] _j_
+
+
+
+Therefore _a_ _j_ = sgn( _a_ _j_ )
+
+
+
+_j_ [through out the process.]
+
+
+
+A.2.1 G ROWTH R ATE F OR THE F IRST L AYER W EIGHT
+
+
+Inspired by the G-function (Maennel et al., 2018; Lyu et al., 2021), when the initialization is very
+small, the neural network output _s_ _θ_ ( _x_ ) _≈_ 0, so we can expand the loss as
+
+
+_L_ ( _θ_ ) = E _x_ ( _s_ _θ_ ( _x_ ) _−_ _y_ _i_ ( _x_ )) [2] = E _x_ _y_ _i_ ( _x_ ) [2] _−_ 2 _s_ _θ_ ( _x_ ) _y_ _i_ ( _x_ ) + _O_ ( _s_ [2] _θ_ [(] _[x]_ [))]
+
+
+So the initial trajectory of the neural network aims to optimize a surrogate loss _L_ [˜] ( _θ_ ) = E _x_ _−_
+2 _s_ _θ_ ( _x_ ) _y_ _i_ ( _x_ ) . We define the parameters _θ_ [˜] = (˜ _a_ _j_ _,_ _w_ ˜ _j_ _,_ [˜] _b_ _j_ ) to be the parameters run specifically for the
+surrogate loss, namely, let _θ_ [˜] (0) = _θ_ (0) and
+
+
+_d_
+_ds_ _[a]_ [˜] _[j]_ [= 2][E] _[x]_ _[y]_ _[i]_ [(] _[x]_ [)] _[σ]_ [( ˜] _[w]_ _j_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[j]_ [)]
+
+
+_d_
+_ds_ _[w]_ [˜] _[j]_ [= 2][E] _[x]_ _[y]_ _[i]_ [(] _[x]_ [)˜] _[a]_ _[j]_ _[σ]_ _[′]_ [( ˜] _[w]_ _j_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[j]_ [)] _[x]_
+
+
+
+_d_
+
+_ds_
+
+
+
+˜ _b_ _j_ = 2E _x_ _y_ _i_ ( _x_ )˜ _a_ _j_ _σ_ _[′]_ ( ˜ _w_ _j_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[j]_ [)] _[.]_
+
+
+
+_j_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[j]_ [)] _[.]_
+
+
+
+
+[2] _j_ _[−∥][w]_ [˜] _[j]_ _[∥]_ [2] _[ −]_ [˜] _[b]_ [2] _j_
+
+
+
+~~�~~ _∥w_ ˜ _j_ _∥_ [2] + [˜] _b_ [2] _j_
+
+
+
+We will have similarly, _dsd_ [(˜] _[a]_ [2] _j_
+
+
+
+
+[2] _j_ [)] [=] [0] [, so] [ ˜] _[a]_ _[j]_ [=] [sgn(˜] _[a]_ _[j]_ [)]
+
+
+
+
+_[ −]_ _[b]_ ˜
+
+We will have similarly, _ds_ [(˜] _[a]_ _j_ _[−∥][w]_ [˜] _[j]_ _[∥]_ _j_ [)] [=] [0] [, so] [ ˜] _[a]_ _[j]_ [=] [sgn(˜] _[a]_ _[j]_ [)] _∥w_ _j_ _∥_ [2] + _b_ _j_ [through out the]
+
+process. Then we can actually show that the scale of ˜ _a_ _j_ grows exponentially as a function of the
+
+
+
+direction of ( _|wa_ ˜ [˜] _jj_ _|_ _[,]_
+
+
+
+_|a_ ˜˜ _b_ _jj_ _|_ [)][ as]
+
+
+
+**Theorem A.4.** _Under Assumption 5.1, the weight of each neuron_ _|a_ _i,j,t_ _|_ _grows exponentially in time:_
+_for every i, t, there exists a function K_ _i,t_ : _S_ _[d]_ _→_ R _such that_
+
+
+
+�
+
+
+
+_w_ ˜ _i,j,t_ ( _τ_ )
+� _|a_ ˜ _i,j,t_ _|_ ( _τ_ ) _[,]_
+
+
+
+_|a_ ˜ _i,j,t_ ( _s_ ) _|_ = _|a_ ˜ _i,j,t_ (0) _|_ exp
+
+
+
+�
+
+
+
+_s_
+2sgn(˜ _a_ _i,j,t_ (0))
+� 0
+
+
+
+_K_ _i,t_
+0
+
+
+
+�
+
+
+
+˜ _b_ _i,j,t_ ( _τ_ )
+_|a_ ˜ _i,j,t_ _|_ ( _τ_ )
+
+
+
+_dτ_
+
+
+
+_The function K_ _i,t_ _marks the growth rate._ _The rate satisfy_
+
+
+    - 0 _< K_ _i,t_ ( _w, b_ ) _<_ _[√]_ 1 _−_ _α_ ¯ _t_ _when w_ [(] _[i]_ [)] _>_ 0 _;_ 0 _> K_ _i,t_ ( _w, b_ ) _> −_ _[√]_ 1 _−_ _α_ ¯ _t_ _, when w_ [(] _[i]_ [)] _<_ 0 _._
+
+
+    - _When_ _w_ [(] _[i]_ [)] _>_ 0 _,_ _the_ _maximal_ _value_ _of_ _K_ _i,t_ ( _w, b_ ) _is_ _uniquely_ _achieved_ _at_ ( _w, b_ ) =
+~~_√_~~ 1+(1 _D_ _[∗]_ ) [2] [(] _[e]_ _[i]_ _[, D]_ _[∗]_ [)] _[for]_ _[some]_ _[D]_ _[∗]_ _[>]_ [0] _[;]_ _[When]_ _[w]_ [(] _[i]_ [)] _[<]_ [0] _[,]_ _[the]_ _[minimal]_ _[value]_ _[of]_ _[K]_ _[i,t]_ [(] _[w, b]_ [)]
+
+
+
+_is uniquely achieved at_ ( _w, b_ ) = ~~_√_~~ 1+(1 _D_ _[∗]_ ) [2] [(] _[−][e]_ _[i]_ _[, D]_ _[∗]_ [)] _[.]_
+
+- _the maximally-growing neuron directions_ � _|wa_ ˜˜ _i,j,ti,j,t_ _|_ (( _ττ_ )) _[,]_ _|a_ ˜˜ _b_ _ii,j,t,j,t_ ( _|_ ( _ττ_ ))
+
+
+
+= 1
+� ~~_√_~~ 1+( _D_ _[∗]_ ) [2] [(] _[e]_ _[i]_ _[, D]_ _[∗]_ [)] _[ for]_
+
+
+
+_a_ _i,j,t_ _>_ 0 _and_ � _|wa_ ˜˜ _i,j,ti,j,t_ _|_ (( _ττ_ )) _[,]_
+
+_under gradient flow._
+
+
+
+_|a_ ˜˜ _b_ _ii,j,t,j,t_ ( _|_ ( _ττ_ ))
+
+
+
+� = ~~_√_~~ 1+(1 _D_ _[∗]_ ) [2] [(] _[−][e]_ _[i]_ _[, D]_ _[∗]_ [)] _[ for]_ _[a]_ _[i,j,t]_ _[<]_ [0] _[ are invariant]_
+
+
+
+= 1
+� ~~_√_~~ 1+(
+
+
+
+_≥_ 0 _._
+�
+
+
+
+_|a_ ˜˜ _b_ _ii,j,t,j,t_ ( _|_ ( _ττ_ ))
+
+
+
+
+- _a_ _i,j,t_ _dτ_ _[d]_ _[K]_ _[i,t]_
+
+
+
+� _|wa_ ˜˜ _i,j,ti,j,t_ _|_ (( _ττ_ )) _[,]_
+
+
+
+We will break the theorem by parts. First let’s define the function _K_ with the following lemma.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Lemma A.5.** _There exists a function K_ : _S_ _[d]_ _→_ R _such that_
+
+
+
+�
+
+
+
+_|a_ ˜ _j_ ( _s_ ) _|_ = _|a_ ˜ _j_ (0) _|_ exp
+
+
+_when_ ˜ _a_ _j_ (0) _>_ 0 _, and_
+
+
+
+�
+
+
+
+_s_
+
+2
+� 0
+
+
+
+�
+
+
+
+_K_
+
+0
+
+
+
+_w_ ˜ _j_ ( _τ_ )
+� _|a_ ˜ _j_ _|_ ( _τ_ ) _[,]_
+
+
+
+˜ _b_ _j_ ( _τ_ )
+_|a_ ˜ _j_ _|_ ( _τ_ )
+
+
+
+_dτ_
+
+
+
+�
+
+
+
+_w_ ˜ _j_ ( _τ_ )
+� _|a_ ˜ _j_ _|_ ( _τ_ ) _[,]_
+
+
+
+_|a_ ˜ _j_ ( _s_ ) _|_ = _|a_ ˜ _j_ (0) _|_ exp
+
+
+
+_−_ 2
+
+�
+
+
+
+_s_
+
+
+_K_
+
+� 0
+
+
+
+_dτ_
+
+
+
+�
+
+
+
+_when_ ˜ _a_ _j_ (0) _<_ 0 _._
+
+
+_Proof._ We know
+
+
+
+_d_
+_ds_ _[a]_ [˜] _[j]_ [= 2][E] _[x]_ _[y]_ _[i]_ [(] _[x]_ [)] _[σ]_ [( ˜] _[w]_ _j_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[j]_ [)]
+
+
+
+˜ _b_ _j_ ( _τ_ )
+_|a_ ˜ _j_ _|_ ( _τ_ )
+
+
+˜ _b_ _j_
+_|a_ ˜ _j_ _|_ [)]
+
+
+
+= 2 _|a_ ˜ _j_ _|_ E _x_ _y_ _i_ ( _x_ ) _σ_ ( _[w]_ ˜ [˜] _[j]_
+
+_|a_ _j_ _|_
+
+
+
+_⊤_
+
+
+_x_ +
+
+
+
+The proof is then done by taking _K_ ( _w, b_ ) = E _x_ _y_ _i_ ( _x_ ) _σ_ ( _w_ _[⊤]_ _x_ + _b_ ) . Notice that we only query _K_
+when _∥w∥_ [2] + _b_ [2] = 1.
+
+
+_Proof of Theorem A.4._ Now we take a closer examination of the function _K_ . Let _e_ _i_ be the unit vector
+along the _i_ -th dimension and _P_ _i_ = _I −_ _e_ _i_ _e_ _[⊤]_ _i_ [be the projection matrix removing the] _[ i]_ [-th dimension.]
+
+Since the data _x_ is sampled through the process _x_ = _[√]_ _α_ ¯ _t_ _x_ 0 + _[√]_ 1 _−_ _α_ ¯ _t_ _ξ_ for _x_ 0 _∈{±_ 1 _}_ _[d]_ and
+_ξ_ _∼N_ (0 _, I_ ), we know
+
+_K_ ( _w, b_ ) = E _x_ _y_ _i_ ( _x_ ) _σ_ ( _w_ _[⊤]_ _x_ + _b_ )
+
+
+
+= E _x_ 0 _,ξ_ ( _ξ_ [(] _[i]_ [)] _σ_ ( _[√]_ _α_ ¯ _t_ _w_ _[⊤]_ _x_ 0 +
+
+
+
+1 _−_ _α_ ¯ _t_ _w_ _[⊤]_ _P_ _i_ _ξ_ + _√_
+
+
+
+_√_
+
+
+
+1 _−_ _α_ ¯ _t_ _w_ [(] _[i]_ [)] _ξ_ [(] _[i]_ [)] + _b_ ))
+
+
+
+Define _A_ = _[√]_ _α_ ¯ _t_ _w_ _[⊤]_ _x_ 0 + _[√]_ 1 _−_ _α_ ¯ _t_ _w_ _[⊤]_ _P_ _i_ _ξ_ + _b_, _B_ = _[√]_ 1 _−_ _α_ ¯ _t_ _w_ [(] _[i]_ [)] . since both _A, B_ are independent
+to _ξ_ [(] _[i]_ [)],
+
+_K_ ( _w, b_ ) = E _x_ 0 _,ξ_ _ξ_ [(] _[i]_ [)] _σ_ ( _A_ + _Bξ_ [(] _[i]_ [)] )
+
+
+
+
+[1] _A_
+
+2 [E] _[A]_ [(] _[B]_ [ +] _[ |][B][|]_ [erf(] ~~_√_~~ 2
+
+
+
+= [1]
+
+
+
+2 _B_ [))]
+
+
+
+2
+where we use the standard error function as erf( _x_ ) = ~~_√_~~ _π_
+
+
+
+� 0 _x_ _[e]_ _[−][s]_ [2] _[ds][ ∈]_ [[] _[−]_ [1] _[,]_ [ 1]] [.] [Furthermore, define]
+
+
+
+_C_ = ( _[√]_ _α_ ¯ _t_ _w_ _[⊤]_ _P_ _i_ _x_ 0 + _[√]_ 1 _−_ _α_ ¯ _t_ _w_ _[⊤]_ _P_ _i_ _ξ_ + _b_ ) [2] + ( _w_ [(] _[i]_ [)] ) [2], _D_ =
+
+_B_ = sgn( _B_ )�(1 _−_ _α_ ¯ _t_ ) 1+ _CD_ [2] [, and]
+
+
+
+~~_√_~~ _α_ ¯ _t_ _w_ _⊤_ _P_ _i_ _x_ 0 + ~~_√_~~ 1 _−α_ ¯ _t_ _w_ _⊤_ _P_ _i_ _ξ_ + _b_
+
+_w_ [(] _[i]_ [)], we know
+
+
+
+_C_
+� 1 + _D_ [2] [erf]
+
+
+
+_D_
+¯ +
+� �2(1 _−_ _α_ _t_ )
+
+
+
+_α_ ¯ _t_
+
+¯
+~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+�
+
+
+
+_C_ 1
+� 1 + _D_ [2] [+][ E] _[x]_ [(] 0 _[i]_ [)] [=1] 2
+
+
+
+�
+
+
+
+_K_ ( _w, b_ ) =
+
+
+
+_√_ 1 _−_ _α_ ¯ _t_
+
+
+2
+
+
+
+Esgn( _B_ )
+
+
+
+_C_
+~~�~~ 1 + _D_ [2] [erf]
+
+
+
+_D_
+
+_−_
+
+¯
+� �2(1 _−_ _α_ _t_ )
+
+
+
+_α_ ¯ _t_
+
+¯
+~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+��
+
+
+
+1
+
++E _x_ (0 _i_ ) [=] _[−]_ [1] 2
+
+
+
+1
+
+
+( _i_ )
+
+0 [=] _[−]_ [1] 2
+
+
+
+Observe that as _x_ 0 and _ξ_ are independent with E _x_ 0 = E _ξ_ = 0, and _x_ 0 have pairwise independent
+entries,
+
+E _C|x_ [(] 0 _[i]_ [)] = E _α_ ¯ _t_ ( _w_ _[⊤]_ _P_ _i_ _x_ 0 ) [2] + (1 _−_ _α_ ¯ _t_ )( _w_ _[⊤]_ _P_ _i_ _ξ_ ) [2] + ( _w_ [(] _[i]_ [)] ) [2] + _b_ [2] = _∥w∥_ [2] + _b_ [2] = 1 _._
+
+When _w_ [(] _[i]_ [)] _>_ 0, since erf( _x_ ) _∈_ [ _−_ 1 _,_ 1], we always have _K_ ( _w, b_ ) _>_ 0 . In this case, by Jensen’s
+inequality,
+
+
+
+_D_
+¯ +
+� ~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+1
+
+~~_√_~~ 1 + _D_ [2]
+
+
+
+�
+
+
+
+1 + [1]
+2 [erf]
+
+�
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ )
+
+
+
+_K_ ( _w, b_ ) _≤_
+
+
+
+_√_ 1 _−_ _α_ ¯ _t_
+
+sup
+2 _D∈_ R
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ )
+
+
+15
+
+
+
+��
+
+
+
++ [1]
+
+2 [erf]
+
+
+
+_D_
+
+_−_
+
+¯
+� ~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+Published as a conference paper at ICLR 2025
+
+
+Symmetrically as erf is an odd function, when _w_ [(] _[i]_ [)] _<_ 0, there is _K_ ( _w, b_ ) _<_ 0, and
+
+
+
+_D_
+¯ +
+� �2(1 _−_ _α_ _t_ )
+
+
+
+1
+
+~~_√_~~ 1 + _D_ [2]
+
+
+
+�
+
+
+
+1 _−_ [1]
+2 [erf]
+
+�
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ )
+
+
+
+_K_ ( _w, b_ ) _≥−_
+
+
+
+_√_ 1 _−_ _α_ ¯ _t_
+
+sup
+2 _D∈_ R
+
+
+
+_D_
+
+_−_ [1] _−_
+
+2 [erf] � �2(1 _−_ _α_ ¯ _t_ )
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ )
+
+
+
+_._
+
+��
+
+
+
+Since erf is odd, _K_ ( _w, b_ ) = _−K_ ( _−w, b_ ), so we only need to consider the case where _w_ [(] _[i]_ [)] _>_ 0 . In
+this case, the maximum of _|K|_ is achieved when E _C_ = (E _√C_ ) [2] and _D_ = _D_ _[∗]_ _>_ 0 that maximizes
+
+
+
+_√_
+
+
+
+this case, the maximum of _|K|_ is achieved when E _C_ = (E _√C_ ) [2] and _D_ = _D_ _[∗]_ _>_ 0 that maximizes
+
+the above functions, namely when _w_ _[⊤]_ _P_ _i_ = 0 and _|wb_ [(] _[i]_ [)] _|_ [=] _[D]_ _[∗]_ [.] [By] [the] [first-order] [condition] [of]
+optimality, let
+
+
+
+_D_
+¯ +
+� �2(1 _−_ _α_ _t_ )
+
+
+
+�
+
+
+
+��
+
+
+
+1
+_f_ ( _D_ ) =
+~~_√_~~ 1 + _D_ [2]
+
+
+
+1 + [1]
+2 [erf]
+
+�
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ )
+
+
+
++ [1]
+
+2 [erf]
+
+
+
++ [1]
+
+
+
+_D_
+
+_−_
+
+¯
+� ~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ )
+
+
+
+(5)
+then we know _d_
+_dD_ _[f]_ [(] _[D]_ _[∗]_ [) = 0][, namely]
+
+
+
+ _−_
+
+
+
+_D_ _[∗]_
+
+_−_
+
+¯
+� �2(1 _−_ _α_ _t_ )
+
+
+
+_α_ ¯ _t_
+
+¯
+~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+2 []
+
+
++ exp
+
+� 
+
+
+
+1 + ( _D_ _[∗]_ ) [2]
+
+_D_ _[∗]_ ~~[�]~~ 2 _π_ (1 _−_ _α_ ¯ _t_ )
+
+
+
+
+
+exp
+
+
+
+_D_ _[∗]_
+¯ +
+� �2(1 _−_ _α_ _t_ )
+
+
+
+_α_ ¯ _t_
+
+¯
+~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+ _−_
+
+
+
+
+
+
+
+� 2 [] 
+
+
+
+
+
+
+
+
+
+
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ ) �
+
+
+
+_D_ _[∗]_
+¯ +
+� �2(1 _−_ _α_ _t_ )
+
+
+
+��
+
+
+
+_D_ _[∗]_
+
+_−_
+
+¯
+� ~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ )
+
+
+
+=
+
+
+
+1 + [1]
+2 [erf]
+
+�
+
+
+
++ [1]
+
+2 [erf]
+
+
+
+**Lemma A.6.** _|K_ ( _w, b_ ) _| ≤_ _[√]_ 1 _−_ _α_ ¯ _t_ _._
+
+
+_Proof._ By symmetry, WLOG we consider the case where _w_ [(] _[i]_ [)] _>_ 0. Then
+
+
+
+_D_
+¯ +
+� ~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+=
+�
+
+
+
+1
+
+~~_√_~~ 1 + _D_ [2]
+
+
+
+1 + [1]
+2 [erf]
+
+�
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ )
+
+
+
+_K_ ( _w, b_ ) _≤_
+
+
+
+_√_ 1 _−_ _α_ ¯ _t_
+
+sup
+2 _D∈_ R
+
+
+
+_α_ ¯ _t_
+
+¯
+� 2(1 _−_ _α_ _t_ ) ��
+
+
+
++ [1]
+
+2 [erf]
+
+
+
+_D_
+
+_−_
+
+¯
+� ~~�~~ 2(1 _−_ _α_ _t_ )
+
+
+
+
+[1] [1]
+
+2 [+] 2 [)]
+
+
+
+_≤_
+
+
+=
+
+
+
+_√_ 1 _−_ _α_ ¯ _t_
+
+
+
+1 _−_ _α_ ¯ _t_ _._
+
+
+
+¯
+_−_ _α_ _t_
+
+(1 + [1]
+2 2
+
+
+
+_√_
+
+
+
+�
+
+
+_|a_ ˜˜ _b_ _jj_ ( _|_ ( _ττ_ ))
+
+
+
+Next we examine the dynamics of a neuron along this optimal direction
+
+
+
+� _|wa_ ˜˜ _jj_ _|_ (( _ττ_ )) _[,]_
+
+
+
+_w_ ~~_√_~~ ˜ _j_ 1+( is also along the direction of 1 _D_ _[∗]_ ) [2] [(] _[e]_ _[i]_ _[, D]_ _[∗]_ [)] [ with] _[ w]_ _[⊤]_ _[P]_ _[i]_ [= 0] _e_ _i_ [ and] ; furthermore, direct calculation plugging the above first-order _wb_ [(] _[i]_ [)] [=] _[ D]_ _[∗]_ [.] [By Theorem 5.2 we know that the gradient of]
+condition, we arrive at
+
+
+_dsd_ _[b]_ E _x_ 0 _,ξ_ _ξσ_ _[′]_ (( _[√]_ _α_ ¯ _t_ _x_ 0 + _[√]_ 1 _−_ _α_ ¯ _t_ _ξ_ + _D_ _[∗]_ ) _w_ [(] _[i]_ [)] )
+
+_dsd_ _[w]_ [(] _[i]_ [)] [=] E _x_ 0 _,ξ_ _ξ_ ( ~~_[√]_~~ _α_ ¯ _t_ _x_ 0 + ~~_[√]_~~ 1 _−_ _α_ ¯ _t_ _ξ_ ) _σ_ _[′]_ (( ~~_[√]_~~ _α_ ¯ _t_ _x_ 0 + ~~_[√]_~~ 1 _−_ _α_ ¯ _t_ _ξ_ + _D_ _[∗]_ ) _w_ [(] _[i]_ [)] ) [=] _[ D]_ _[∗]_ _[.]_
+
+
+
+_|a_ ˜˜ _b_ _jj_ ( _|_ ( _ττ_ ))
+
+
+
+� = ( _w, b_ ) = ~~_√_~~ 1+(1 _D_ _[∗]_ ) [2] [(] _[e]_ _[i]_ _[, D]_ _[∗]_ [)] [ keeps]
+
+
+
+= ( _w, b_ ) = 1
+� ~~_√_~~ 1+(
+
+
+
+This shows that a neuron along the direction
+
+
+
+� _|wa_ ˜˜ _jj_ _|_ (( _ττ_ )) _[,]_
+
+
+
+the same direction during the course of the dynamics, thus the weight ˜ _a_ _j_ can maintain the maximum
+growing rate.
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+Finally we calculate the rate of change of the function _K_ . Since for the vector _z_ ( _τ_ ) = ( ˜ _w_ _j_ ( _τ_ ) _,_ [˜] _b_ _j_ ( _τ_ )),
+
+
+
+_z_ ( _τ_ ) _w_ ˜ [˜] _j_ ( _τ_ )
+_∥z_ ( _τ_ ) _∥_ [= (] _|a_ _j_ _|_ ( _τ_ ) _[,]_
+
+
+
+_|a_ ˜˜ _b_ _jj_ ( _|_ ( _ττ_ )) [)] _[ ∈]_ _[S]_ _[d]_ [, we know]
+
+
+
+_d_
+
+_dτ_
+
+
+
+_z_ ( _τ_ ) 1
+
+_[−]_ _[zz]_ _[⊤]_
+_∥z_ ( _τ_ ) _∥_ [= (] _[I]_ _z_ _[⊤]_ _z_ [(] _[τ]_ [))] _∥z_ ( _τ_ ) _∥_
+
+
+
+_d_
+_dτ_ _[z]_ [(] _[τ]_ [)]
+
+
+
+= ( _I_ _−_ _[zz]_ _[⊤]_
+
+
+
+˜ _j_
+_|a_ _j_ _|_ [2][E] _[x]_ _[y]_ _[i]_ [(] _[x]_ [)˜] _[a]_ _[j]_ _[σ]_ _[′]_ [( ˜] _[w]_ _[⊤]_
+
+
+
+_j_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[j]_ [)(] _[x,]_ [ 1)] _[.]_
+
+
+
+
+_[zz]_ ˜ [1]
+
+_z_ _[⊤]_ _z_ [)] _a_
+
+
+
+Meanwhile, as we calculate _∇K_ in the tangent space of _z/∥z∥_ on _S_ _[d]_,
+
+
+
+
+_[z]_ [(] _[τ]_ [)] _[−]_ _[zz]_ _[⊤]_
+
+_∥z_ ( _τ_ ) _∥_ [) = (] _[I]_ _z_ _[⊤]_ _z_
+
+
+
+
+_[j]_
+
+_|a_ ˜ _j_ _|_ [)] _[⊤]_ _[x]_ [ +]
+
+
+
+_∇K_ ( _[z]_ [(] _[τ]_ [)]
+
+
+
+
+_[zz]_ _[w]_ ˜ [˜] _[j]_
+
+_z_ _[⊤]_ _z_ [)][E] _[x]_ _[y]_ _[i]_ [(] _[x]_ [)] _[σ]_ _[′]_ [((] _a_
+
+
+
+˜ _b_ _j_
+_|a_ ˜ _j_ _|_ [)(] _[x,]_ [ 1)]
+
+
+
+= ( _I_ _−_ _[zz]_ _[⊤]_
+
+
+
+_j_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[j]_ [)(] _[x,]_ [ 1)]
+
+
+
+_z_ _[⊤]_ _z_ [)][E] _[x]_ _[y]_ _[i]_ [(] _[x]_ [)] _[σ]_ _[′]_ [( ˜] _[w]_ _j_ _[⊤]_
+
+
+
+Therefore
+
+
+
+_z_ ( _τ_ )
+� _∥z_ ( _τ_ ) _∥_
+
+
+
+_z_ ( _τ_ ) _d_
+� _∥z_ ( _τ_ ) _∥_ � _dτ_
+
+
+
+˜
+_a_ _j_ ( _τ_ ) _[d]_
+
+_dτ_ _[K]_
+
+
+
+= ˜ _a_ _j_ ( _τ_ ) _∇K_
+�
+
+
+
+_z_ ( _τ_ )
+_∥z_ ( _τ_ ) _∥_
+
+
+
+_⊤_
+_zz_
+( _I_ _−_
+���� _z_ _[⊤]_ _z_
+
+
+
+2
+
+_≥_ 0 _._
+
+
+
+����
+
+
+
+= 2 _|a_ ˜ _j_ ( _τ_ ) _|_
+
+
+
+_z_ _[⊤]_ _z_ [)][E] _[x]_ _[y]_ _[i]_ [(] _[x]_ [)] _[σ]_ _[′]_ [( ˜] _[w]_ _j_ _[⊤]_
+
+
+
+_j_ _[⊤]_ _[x]_ [ + ˜] _[b]_ _[j]_ [)(] _[x,]_ [ 1)]
+
+
+
+A.2.2 T HE LDR DYNAMICS
+
+
+
+Here we provide a proof for the main theorem Theorem 5.3. First we give a characterization of the
+LDR for models near the invariant set _M_ .
+**Lemma A.7.** _If a network_ _s_ [(] _[i]_ [)] [(] _[x]_ [) =][ �] _[a]_ _[j]_ _[σ]_ [(] _[w]_ _[T]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[ has for]_ _[ k]_ [1] _[>]_ [ 0] _[,]_ _[ k]_ [2] _[> k]_ [0] _[,]_ [ 1] _[ > k]_ [4] _[> k]_ [3] _[>]_ [ 0] _[,]_
+
+
+
+_j_ _[a]_ _[j]_ _[σ]_ [(] _[w]_ _j_ _[T]_
+
+
+
+_θ_ [(] _[x]_ [) =][ �]
+
+
+
+_j_ _[T]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[ has for]_ _[ k]_ [1] _[>]_ [ 0] _[,]_ _[ k]_ [2] _[> k]_ [0] _[,]_ [ 1] _[ > k]_ [4] _[> k]_ [3] _[>]_ [ 0] _[,]_
+
+
+
+
+- _For all j, a_ [2] _j_ [=] _[ ∥][w]_ _[j]_ _[∥]_ [2] [ +] _[ b]_ [2] _j_ _[.]_
+
+
+- _For all j, either |a_ _j_ _| ≤_ _k_ 0 _or |a_ _j_ _|∥w_ _j_ _−_ _w_ _j_ [(] _[i]_ [)] _[e]_ _[i]_ _[∥≤]_ _[k]_ [1] _[a]_ _[j]_ _[w]_ _j_ [(] _[i]_ [)] _[.]_
+
+
+
+
+- _There is j, j_ _[′]_ _such that a_ _j_ _≥_ _k_ 2 _, a_ _j_ _′_ _≤−k_ 2 _,_ _|wb_ _j_ [(] _j_ _[i]_ [)] _|_ _[,]_
+
+
+
+_b_ _j′_
+
+
+
+_jj_ [(] _[i][′]_ [)] _[|]_ _[∈]_ [[] _[k]_ [3] _[, k]_ [4] []] _[.]_
+
+
+
+_|w_ [(] _[i][′]_ [)]
+
+
+
+_Then there is function P_ _such that the LDR for the network can be bounded as_
+
+
+
+_k_ 2 [2] _[−]_ _[mk]_ 0 [2] �1 + _k_ 4 [2]
+
+_k_ [2] _[ k]_ _[ mk]_ [2]
+
+
+
+_LDR_ ( _θ, {i}_ ) _≥_ _P_ ( _k_ 1 _, k_ 3 _, k_ 4 ) max( _k_ 2 [2]
+
+
+
+2 0 4
+
+_,_ 0) [2] _._
+2 [2] [(1 +] _[ k]_ [1] [) +] _[ mk]_ 0 [2] �1 + _k_ 4 [2]
+
+
+
+_Furthermore P_ _is continuous with_ lim _k_ 1 _[′]_ _[to]_ [0] _[ P]_ [(] _[k]_ [1] _[, k]_ [3] _[, k]_ [4] [) = 1] _[.]_
+
+
+Namely, a network will have high LDR when
+
+
+    - any neuron _j_ either has small weight _|a_ _j_ _|_ (thus does not contribute much to the network
+output) or its weight _w_ _i_ align with _e_ _i_ well;
+
+    - for the majority of data, at least one neuron with large weight is activated.
+
+
+Specifically, the first condition states that the network parameter is close to some parameters in
+the invariant set _M_, and the second ensures that such a closeness is on a function level, so that
+the closeness in the parameter space can be converted into the closeness in the function space, and
+eventually into the closeness in the LDR measure which only depends on the functions.
+
+
+_Proof._ We calculate
+
+
+
+_∂_
+_∂x_ _[s]_ _[θ]_ [(] _[x]_ [) =]
+
+
+
+�
+
+_j_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[w]_ _[j]_ _[.]_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_
+
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+Therefore by the definition of LDR, we have for the numerator,
+
+
+_̸_
+
+
+
+_∂_
+_∂x_ _[s]_ _[θ]_ [(] _[x]_ [)] _[∥]_ [2] [= (] �
+
+_j_
+
+
+_̸_
+
+
+
+_∥e_ _[⊤]_ _i_
+
+
+_̸_
+
+
+
+_∥e_ _[⊤]_ _i_
+
+
+_̸_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_
+
+
+_̸_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[w]_ _j_ [(] _[i]_ [)]
+
+
+_̸_
+
+
+
+_j_ [)] [2]
+
+
+_̸_
+
+
+
+�
+
+_|a_ _j_ _|≥k_ 0
+
+
+_̸_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[w]_ _j_ [(] _[i]_ [)]
+
+
+_̸_
+
+
+
+_j_ _−_ _mk_ 0 [2]
+
+
+_̸_
+
+
+
+_≥_ max(
+
+
+_̸_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_
+
+
+_̸_
+
+
+
+0 [2] _[,]_ [ 0)] [2] _[,]_
+
+
+_̸_
+
+
+
+and for the denominator,
+
+
+_̸_
+
+
+
+_∥_ _[∂]_ [=] _[ ∥]_
+
+_∂x_ _[s]_ _[θ]_ [(] _[x]_ [)] _[∥]_ [2]
+
+
+_̸_
+
+
+
+�
+
+_j_
+
+
+_̸_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[w]_ _[j]_ _[∥]_ [2]
+
+
+_̸_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_
+
+
+_̸_
+
+
+
+_≤_ [ _∥_
+
+
+_̸_
+
+
+
+�
+
+
+_̸_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_
+
+
+_̸_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[w]_ _[j]_ _[∥]_ [+] _[ mk]_ 0 [2]
+
+
+_̸_
+
+
+
+0 [2] []] [2]
+
+
+_̸_
+
+
+
+_|a_ _j_ _|≥k_ 0
+
+_≤_ [( �
+
+_|a_ _j_ _|≥k_ 0
+
+
+_̸_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[w]_ _j_ [(] _[i]_ [)]
+
+
+_̸_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_
+
+
+_̸_
+
+
+
+_j_ [)(1 +] _[ k]_ [1] [) +] _[ mk]_ 0 [2]
+
+
+_̸_
+
+
+
+0 [2] []] [2]
+
+
+_̸_
+
+
+
+Furthermore there is
+
+
+_̸_
+
+
+
+2
+
+[ _σ_ _[′]_ ( _w_ _j_ _[⊤]_
+�1 + _k_ 4 [2]
+
+
+_̸_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [) +] _[ σ]_ _[′]_ [(] _[w]_ _j_ _[⊤]_ _[′]_
+
+
+_̸_
+
+
+
+_j_ _[′]_ _[x]_ [ +] _[ b]_ _[j]_ _[′]_ [)]]
+
+
+_̸_
+
+
+
+�
+
+_|a_ _j_ _|≥k_ 0
+
+
+_̸_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ [)] _[w]_ _j_ [(] _[i]_ [)]
+
+
+_̸_
+
+
+
+_a_ _j_ _σ_ _[′]_ ( _w_ _j_ _[⊤]_
+
+
+_̸_
+
+
+
+_j_ [(] _[i]_ [)] _≥_ _k_ 2 [2]
+
+
+_̸_
+
+
+
+Therefore by definition we have
+
+
+_̸_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ _[>]_ [ 0] _[ ∨]_ _[w]_ _j_ _[⊤]_ _[′]_
+
+
+_̸_
+
+
+
+_k_ 2 [2] _[−]_ _[mk]_ 0 [2] ~~�~~ 1 + _k_ 4 [2]
+
+_k_ [2] _[ k]_ _[ mk]_ [2]
+
+
+_̸_
+
+
+
+2 0 4
+
+_,_ 0) [2] _._
+2 [2] [(1 +] _[ k]_ [1] [) +] _[ mk]_ 0 [2] ~~�~~ 1 + _k_ 4 [2]
+
+
+_̸_
+
+
+
+_LDR_ ( _θ, {i}_ ) _≥_ Pr( _w_ _[⊤]_
+
+
+_̸_
+
+
+
+_k_ 2 [2]
+
+_[⊤]_ _[>]_ [ 0) max(]
+
+_j_ _[′]_ _[x]_ [ +] _[ b]_ _[j]_ _[′]_
+
+
+_̸_
+
+
+
+Let the function
+
+
+_P_ ( _k_ 1 _, k_ 3 _, k_ 4 ) = inf _{_ Pr( _w_ _[⊤]_ _x_ + _b >_ 0 _∨_ ( _w_ _[′]_ ) _[⊤]_ _x_ + ( _b_ _[′]_ ) _>_ 0) :
+
+_∥w∥_ = _∥w_ _[′]_ _∥_ = 1 _, ∥w −_ _w_ [(] _[i]_ [)] _e_ _i_ _∥≤_ _k_ 1 _w_ [(] _[i]_ [)] _, ∥w_ _[′]_ _−_ ( _w_ _[′]_ ) [(] _[i]_ [)] _e_ _i_ _∥≤−k_ 1 ( _w_ _[′]_ ) [(] _[i]_ [)] _,_
+
+_b, b_ _[′]_ _∈_ [ _k_ 3 _, k_ 4 ] _}_
+
+
+_̸_
+
+
+
+Then we know Pr( _w_ _[⊤]_
+
+
+_̸_
+
+
+
+_j_ _[′]_ _[x]_ [ +] _[ b]_ _[j]_ _[′]_ _[>]_ [ 0)] _[ ≥]_ _[P]_ [(] _[k]_ [1] _[, k]_ [3] _[, k]_ [4] [)][.]
+
+
+_̸_
+
+
+
+_j_ _[⊤]_ _[x]_ [ +] _[ b]_ _[j]_ _[>]_ [ 0] _[ ∨]_ _[w]_ _j_ _[⊤]_ _[′]_
+
+
+_̸_
+
+
+
+Finally, as _k_ 1 _→_ 0, there is _∥w −_ _w_ [(] _[i]_ [)] _e_ _i_ _∥, ∥w_ _[′]_ _−_ ( _w_ _[′]_ ) [(] _[i]_ [)] _e_ _i_ _∥→_ 0 . Since _b, b_ _[′]_ _, w_ [(] _[i]_ [)] _>_ 0 and ( _w_ _[′]_ ) [(] _[i]_ [)] _<_
+0, so the set
+
+
+_{w_ _[⊤]_ _x_ + _b >_ 0 _∨_ ( _w_ _[′]_ ) _[⊤]_ _x_ + ( _b_ _[′]_ ) _>_ 0 _} →{w_ [(] _[i]_ [)] _x_ [(] _[i]_ [)] + _b >_ 0 _∨_ ( _w_ _[′]_ ) [(] _[i]_ [)] _x_ [(] _[i]_ [)] + ( _b_ _[′]_ ) _>_ 0 _}_ = R _[d]_ _._
+
+
+By the continuity of the probability measure for _x_, we know the function _P_ has limit Pr( _x ∈_ R _[d]_ ) =
+1.
+
+
+_Proof of Theorem 5.3._ Since _LDR_ ( _θ, R_ 1 _∪R_ 2 ) _≥_ _LDR_ ( _θ, R_ 1 ) + _LDR_ ( _θ, R_ 2 ), WLOG we consider the case that _R_ = _{i}_ to be of size 1.
+
+
+_̸_
+
+
+
+~~_√_~~ 1 _−α_ ¯ _t_
+
+_[c]_
+
+8 _[w]_ [(] _[i]_ [)] _[}][,]_ 2
+
+
+_̸_
+
+
+
+For any _c >_ 0, let _K_ 0 = max(sup _{K_ ( _w, b_ ) : _∥w −_ _w_ [(] _[i]_ [)] _e_ _i_ _∥_ _>_ _[c]_
+
+
+_̸_
+
+
+
+For any _c >_ 0, let _K_ 0 = max(sup _{K_ ( _w, b_ ) : _∥w −_ _w_ [(] _[i]_ [)] _e_ _i_ _∥_ _>_ 8 _[c]_ _[w]_ [(] _[i]_ [)] _[}][,]_ _−_ 2 _α_ _t_ ) . From the discussion
+
+of the function _K_ from Theorem A.4, we know 0 _<_ _K_ 0 _<_ _[√]_ 1 _−_ _α_ ¯ _t_ . Since the function _K_ has
+1
+a unique maximum at ~~_√_~~ 1+( _D_ _[∗]_ ) [2] [(] _[e]_ _[i]_ _[, D]_ _[∗]_ [)] [,] [we] [can] [choose] [a] [real] [number] _[δ]_ _[∈]_ [(0] _[,][ √]_ [1] _[ −]_ _[α]_ [˜] _[t]_ _[−]_ _[K]_ [0] [)]
+
+and a neighborhood _O_ _ϵ_ = _{_ ( _w, b_ ) : _∥w −_ _w_ [(] _[i]_ [)] _e_ _i_ _∥_ _<_ _ϵw_ [(] _[i]_ [)] _, |_ _wb_ [(] _[i]_ [)] _[−]_ _[D]_ _[∗]_ _[|]_ _[<]_ _[ϵ][}]_ [such] [that] [for] [all]
+
+¯
+( _w, b_ ) _̸_ _∈_ _O_ _ϵ_, _K_ ( _w, b_ ) _≤_ _[√]_ 1 _−_ _α_ _t_ _−_ _δ_ . Pick _k_ 3 = _D_ _[∗]_ _−_ _ϵ_, _k_ 4 = _D_ _[∗]_ + _ϵ_, and _k_ 1 _<_ 8 _[c]_ [such] [that]
+
+_P_ ( _k_ 1 _, k_ 3 _, k_ 4 ) _>_ 1 _−_ 2 _[c]_ [in Lemma A.7.]
+
+
+Now pick _M_ _c_ so that with high probability, at initialization there are neurons _j_, _j_ _[′]_ such that _a_ _j_ _>_ 0,
+_K_ ( _[w]_ _[j]_ _[,]_ _[b]_ _[j]_ [)] _[>]_ _[√]_ [1] _[ −]_ _[α]_ [˜] _[t]_ _[−]_ _[δ]_ [and] _[a]_ _[j]_ _[′]_ _[<]_ [0] [,] _[K]_ [(] _w_ _j′_ _[,]_ _b_ _j′_ [)] _[<]_ _[−√]_ [1] _[ −]_ _[α]_ [˜] _[t]_ [+] _[δ]_ [.] [Since] [the] [neuron]
+
+
+
+1
+
+1+( _D_ _[∗]_ ) [2] [(] _[e]_ _[i]_ _[, D]_ _[∗]_ [)] [,] [we] [can] [choose] [a] [real] [number] _[δ]_ _[∈]_ [(0] _[,][ √]_ [1] _[ −]_ _[α]_ [˜] _[t]_ _[−]_ _[K]_ [0] [)]
+
+
+_̸_
+
+
+
+_̸_
+
+_[c]_
+
+2 [in Lemma A.7.]
+
+
+
+_̸_
+
+
+_K_ ( _[w]_ _a_ _j_ _[j]_ _[,]_ _a_ _[b]_ _[j]_ _j_ [)] _[>]_ _[√]_ [1] _[ −]_ _[α]_ [˜] _[t]_ _[−]_ _[δ]_ [and] _[a]_ _[j]_ _[′]_ _[<]_ [0] [,] _[K]_ [(] _|wa_ _jj′′_ _|_ _[,]_ _|ab_ _jj′′_ _|_ [)] _[<]_ _[−√]_ [1] _[ −]_ _[α]_ [˜] _[t]_ [+] _[δ]_ [.] [Since] [the] [neuron]
+
+parameters follow i.i.d. initial distributions, this is always possible with enough network width.
+
+
+
+_̸_
+
+
+_[w]_ _[j]_ _[b]_ _[j]_
+
+_a_ _j_ _[,]_ _a_ _j_
+
+
+
+_̸_
+
+
+_w_ _j′_
+_|a_ _j′_ _|_ _[,]_
+
+
+
+_̸_
+
+
+_a_ _[j]_ _j_ [)] _[>]_ _[√]_ [1] _[ −]_ _[α]_ [˜] _[t]_ _[−]_ _[δ]_ [and] _[a]_ _[j]_ _[′]_ _[<]_ [0] [,] _[K]_ [(]
+
+
+
+_̸_
+
+
+From Theorem A.4, we have the following facts:
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+    - _a_ ˜ _j_ ( _τ_ ) _≥_ _a_ ˜ _j_ (0) _e_ [2] _[τ]_ [(] ~~_[√]_~~ [1] _[−][α]_ [¯] _[t]_ _[−][δ]_ [)] ; ˜ _a_ _j_ _′_ ( _τ_ ) _≤_ _a_ ˜ _j_ _′_ (0) _e_ [2] _[τ]_ [(] ~~_[√]_~~ [1] _[−][α]_ [¯] _[t]_ _[−][δ]_ [)] .
+
+
+
+˜
+
+For any neuron _k_, if sgn(˜ _a_ _k_ ( _τ_ )) _K_ ( _|wa_ ˜ [˜] _kk_ _|_ (( _ττ_ )) _[,]_ _|a_ ˜ _b_ _kk_ ( _|_ ( _ττ_ )) [)] _[>]_ _[K]_ [0] [,] [from] [the] [definition] [of] _[K]_ [0]
+
+
+˜ ˜ _c_
+there must be _∥w_ _k_ ( _τ_ ) _−_ _w_ _k_ [(] _[i]_ [)] [(] _[τ]_ [)] _[e]_ _[i]_ _[∥≤]_ _[|][w]_ [ ˜] _k_ [(] _[i]_ [)] [(] _[τ]_ [)] _[|]_ [;] [otherwise] [for] [all] [0] _[≤]_ _[s]_ _[≤]_ _[τ]_ [there]
+
+
+
+
+- For any neuron _k_, if sgn(˜ _a_ _k_ ( _τ_ )) _K_ ( _|wa_ ˜ [˜] _kk_ _|_ (( _ττ_ )) _[,]_
+
+
+
+_k_ [(] _[i]_ [)] [(] _[τ]_ [)] _[e]_ _[i]_ _[∥≤]_ 8 _c_ _[|][w]_ [ ˜] _k_ [(] _[i]_ [)] [(] _[τ]_ [)] _[|]_ [;] [otherwise] [for] [all] [0] _[≤]_ _[s]_ _[≤]_ _[τ]_ [there]
+
+
+
+_|a_ ˜˜ _b_ _kk_ ( _|_ ( _ττ_ )) [)] _[ ≤]_ _[K]_ [0] [, so we will have]
+
+
+
+is sgn(˜ _a_ _k_ ( _s_ )) _K_ ( _|wa_ ˜ [˜] _kk_ _|_ (( _ss_ )) _[,]_
+
+
+
+˜˜ _b_ _k_ ( _s_ ) _w_ ˜ [˜] _k_ ( _τ_ )
+_|a_ _k_ _|_ ( _s_ ) [)] _[ ≤]_ [sgn(˜] _[a]_ _[k]_ [(] _[τ]_ [))] _[K]_ [(] _|a_ _k_ _|_ ( _τ_ ) _[,]_
+
+
+˜ ˜
+_|a_ _j_ ( _τ_ ) _| ≤|a_ _j_ (0) _|e_ [2] _[τK]_ [0] _._
+
+
+
+Now pick _τ_ _c_ so that _τ_ _c_ _>_ 2( ~~_[√]_~~ 1 _−α_ ¯ _t_ 1 _−δ−K_ 0 ) [ln] min( _|a_ _j_ (0)64 _|,m|a_ _j_ su _′_ (0)p _k_ _| |_ )(4 _a_ ˜ _k_ _c_ (+0) _c|_ [2] ) ~~_[√]_~~
+
+
+
+
+[then] [we] [can] [apply]
+1+ _k_ 4 [2] [,]
+
+
+
+Lemma A.7 with _k_ 0 = sup _k_ _|a_ ˜ _k_ (0) _|e_ [2] _[τK]_ [0] and _k_ 2 = min( _|a_ _j_ (0) _|, |a_ _j_ _[′]_ (0) _|_ ) _e_ [2] _[τ]_ [(] ~~_[√]_~~ [1] _[−][α]_ [¯] _[t]_ _[−][δ]_ [)], then the
+LDR score for _τ_ _> τ_ _c_ is
+
+
+
+_c_
+16 _[−]_ 64 _[c]_ [2]
+
+_[c]_ ) [2] _≥_ (1 _−_ _[c]_
+
+2 [)(1] 1 + _[ −]_ 16 [3] _[c]_ [+] 64 _[c]_ [2] 2
+
+
+
+_LDR_ ( _θ, {i}_ ) _≥_ (1 _−_ _[c]_
+
+
+
+
+_[c]_ _[>]_ [ 1] _[ −]_ _[c.]_
+
+2 [)(1] _[ −]_ 4 _[c]_ [)] [2]
+
+
+
+A.3 E XPERIMENTAL D ETAILS
+
+
+The details of experiment formulation is as below. Recall that a text distribution includes a set of
+discrete symbols _S_ = _{s_ 1 _, s_ 2 _, . . ., s_ _K_ _}_ and a spelling/grammar rule _P_ _G_ . A list of symbol tokens are
+further rendered into ambient space by a function _h_ : _S_ _�→_ R _[d]_ which maps each symbol to a vector
+in ambient space like image pixels or a single scalar. The full signal is obtained by concatenating
+these vectors. We describe _S_ and _P_ _G_ we used in experiments.
+
+
+**Parity:** There are only two symbols _S_ = _{_ 1 _, −_ 1 _}_ . The rule is that there needs to be even number of
+symbol _s_ 1 . Namely _P_ _G_ ( _I_ ) = 2 _[L]_ 1 _[−]_ [1] _[·]_ [ I] �� _Lj_ =1 _[s]_ _[i]_ _[j]_ [= 1] � . The ambient space rendering function can
+
+either by a single scalar _h_ ( _s_ _i_ ) = _s_ _i_ . It can also be two pixel image or embedding vector templates in
+ambient observation space _{_ _**o**_ _−_ 1 _,_ _**o**_ 1 _}_ and _h_ ( _s_ _i_ ) = _**o**_ _s_ _i_ .
+
+
+**Quarter-MNIST:** We combine four MNIST digits’ image to become a whole figure. the symbol
+system is all digits _S_ = [9] . We fix the length _L_ = 4 and requires that _s_ 1 + _s_ 2 = _s_ 3 + _s_ 4, and we
+have _P_ _G_ ( _I_ ) = _Z_ 1 _[·]_ [ I][ [] _[s]_ [1] [ +] _[ s]_ [2] [=] _[ s]_ [3] [ +] _[ s]_ [4] []] [,] _[Z]_ [=] [670] [ is some normalization constant.] [The ambient]
+space rendering function is a probabilistic image drawing function _h_ : _{_ 0 _, . . .,_ 9 _} �→_ R _[d]_ which maps
+each digit to its hand-writing image.
+
+
+**Dyck:** We also test dyck grammar, where _S_ = _{_ +1 _, −_ 1 _}_ . A dyck sequence must have even number
+of tokens _s_ 1 _, . . ., s_ 2 _k_, and satisfy [�] _[i]_ _j_ =1 _[s]_ _[i]_ _[≥]_ [0] [ for] _[ i]_ _[∈]_ [[2] _[k]_ []] [.] [Also it requires] [ �] [2] _j_ =1 _[k]_ _[s]_ _[i]_ [=] [0] [.] [This]
+
+can be regarded as a valid operation sequence for a stack where +1 means push and _−_ 1 means pop.
+The requirement essentially means the stack cannot pop if it is empty, also it needs to be empty at
+start and end. The rendering function is similar as parity. In our experiment we use left and right
+parenthesis to represent +1 and _−_ 1, respectively.
+
+
+As for denoising networks, we use attention-augmented UNet, where each block is equipped with
+linear attention and middle bottleneck equipped with full attention. The image size is 64 and the initial
+hidden width is 64, which means the bottleneck dimension is 512 . We also adopted standard DiT-B
+model with hidden size 384 and patch size 8 . We train with Adam optimizer with _lr_ = 8 _×_ 10 _[−]_ [5],
+batch size _bs_ = 16, total schedule ranging from 160k to 700k iterations.
+
+
+**Training** **Schedule** **and** **Model** **Details** We use mainly two types of model for training in our
+experiments, namely DiT and UNet augmented with attention. The DiT is standard DiT-S model,
+with 33 _M_ parameter. The UNet initial channel is 64, and total parameter is _∼_ 35 _._ 7 _M_ . We training
+the score matching objective with equal _λ_ _t_ . The training batch size is 16, 180k iteration for QuaterMNIST and 1 _._ 1 _M_ iteration for parity parathensis images.
+
+
+A.4 T HE R ESULTS ON R ECENT M ODELS
+
+
+We also conduct experiment on most recent models such as StableDiffusion 3.5-medium (Esser et al.,
+2024) and FLUX1-dev. We use prompt that requires the model to generate rich text content without
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+specifying concrete words. For instance, “A piece of calligraphy art”, “A newspaper reporting news”,
+“A blackboard with formulas”. And here are the test results, we can see that text hallucination is still
+
+ubiquitous. The seeds of six images of each model under same prompt are from 0 to 2, so all people
+can reproduce these results.
+
+
+We also tried prompt to specify the content, i.e. “A paper saying ’To be or not to be, it is a question’.”
+The results are plotted below. We can see both SD3.5 and FLUX1 still have text issues. SD3.5 has
+missing words or incorrect spelling more often.
+
+
+Figure 8: Visualizations of StableDiffusion 3.5’s results on prompt “A blackboard with formulas”
+
+
+Figure 9: Visualizations of StableDiffusion 3.5’s results on prompt “A piece of calligraphy art.”
+
+
+Figure 10: Visualizations of StableDiffusion 3.5’s results on prompt “A newspaper reporting news.”
+
+
+A.5 V ISUALIZATIONS
+
+
+In this part, we will show detailed visualizations of our experiments. For each experiment, we
+visualize following
+
+
+ - Generated hallucination samples.
+
+
+ - The trend of LDR along training process.
+
+
+ - The heatmap of LDR at some critical denoising timestep.
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 11: Visualizations of FLUX1’s results on prompt “A blackboard with formulas”
+
+
+Figure 12: Visualizations of FLUX1’s results on prompt “A piece of calligraphy art.”
+
+
+Figure 13: Visualizations of FLUX1’s results on prompt “A newspaper reporting news.”
+
+
+Figure 14: Visualizations of StableDiffusion 3.5’s results on prompt “A paper saying ’To be or not to
+be, it is a question’.”
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 15: Visualizations of FLUX1’s results on prompt “A paper saying ’To be or not to be, it is a
+question’.”
+
+
+A.6 LDR A NALYSIS FOR FLUX-1- DEV AND S TABLE D IFFUSION 3.5
+
+
+we also conduct proposed LDR analysis on current models such as SD3.5 and FLUX1. However,
+Exact calculation the Jacobian matrix _J_ _R,θ_ ( _x_ ) requires large memory consumption for these enormous
+models with billions of parameters. We use zeroth order approximation to test LDR.
+
+
+Note that E _ϵ_ [ _∥f_ ( _x_ 0 + _ϵ_ ) _−_ _f_ ( _x_ 0 ) _∥_ [2] ] _≈_ E _ϵ_ _⟨ϵ, ∇_ _x_ 0 _f_ ( _x_ ) _⟩_ [2] . Therefore, we can set _ϵ_ 1 _∼_
+_N_ (0 _, ϵI_ _d_ ) and get E _ϵ_ 1 _⟨ϵ_ 1 _, ∇_ _x_ 0 _f_ ( _x_ ) _⟩_ [2] = _ϵ_ [2] _d∥∇_ _x_ 0 _f_ ( _x_ ) _∥_ [2] . Then set _ϵ_ 2 _∼N_ (0 _, ϵP_ _R_ _P_ _R_ _[⊤]_ [)] [to] [get]
+
+E _ϵ_ 2 _⟨ϵ_ 2 _, ∇_ _x_ 0 _f_ ( _x_ ) _⟩_ [2] = _ϵ_ [2] _d_ _R_ _∥P_ _R_ _∇_ _x_ 0 _f_ ( _x_ ) _∥_ [2] . Taking ratio of these two terms and multiplying _d/d_ _R_,
+we obtain an approximation of LDR. We test the average LDR with prompting “A blackboard with
+formulas”. Total reverse timesteps are 50. Here are the approximated LDR results:
+
+|Timestep|50|40|30|20|10|
+|---|---|---|---|---|---|
+|**FLUX1**|0.9253|0.8078|0.7992|0.8208|0.7994|
+|**SD3.5**|0.9692|0.8283|0.7912|0.5726|0.4534|
+
+
+
+Table 1: LDR Results for FLUX1 and SD3.5
+
+
+Apart from SD3.5 has a small LDR near the end (we do not know why), most LDR is relatively high,
+which corroborates our finding. This means when generating text content images, the diffusion model
+tend to care only local region for each part, without caring about underlying relation.
+
+
+A.6.1 P ARITY P ARENTHESIS
+
+
+Please refer to figure 7 for details of generated hallucination sample and LDR analysis. The LDR
+heatmap is in figure 8.
+
+
+Figure 16: Some examples of generated hallucination samples at 300k steps. Note that only half of
+them satisfy parity constraint (even number of both parenthesis). The LDR at _[√]_ _α_ ¯ _t_ = 0 _._ 1 is high
+through all training procedure.
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 17: An example of _x_ _t_ _, x_ 0 and LDR heatmap. The LDR in this image is 0.9736 and the
+reference region is the second parenthesis. We can see the denoising model primarily only focues on
+this parenthesis’ region to generate it. Therefore all the symbols are generated independent and fail
+to satisfy parity constraint.
+
+
+A.6.2 D YCK P ARENTHESIS .
+
+
+Perhaps surprisingly, we found that UNet model is capable of generating valid dyck sequences. After
+60k iterations, the UNet model drops down and the accuracy for generated image increases. This can
+also be validated from probing a parenthesis’ region to see which part of input noise the model is
+looking at. We found that model will only focus on local noise at hallucination phase, resulting in a
+high LDR. And when it overfits the data, the saliency map spreads globally and LDR decreases. See
+figure 10 for more details.
+
+
+Figure 18: Generation proportion graph and LDR for _t_ = 96 . The reference region is the position
+at second parenthesis. Although seemed difficult, Dyck grammar is actually much easier to learn
+and extrapolate, since there are strong correlations between parenthesis. Interesting, there is still a
+hallucination phase, and hallucinations fades as LDR decreases.
+
+
+A.6.3 Q UARTER MNIST.
+
+
+The LDR analysis is shown in main content. Here we show some hallucinated generation and heatmap
+of LDR. As shown in figure 11, we can see that both UNet and DiT generate the top-left digit solely
+by local region’s noise. As a consequence, these four digits are generated independently, therefore
+can not capture the innate relationship and rules.
+
+
+A.6.4 E NGLISH WORD AND C HINESE CHARACTERS .
+
+
+Does hallucination in real-world text distribution also stem from local generation bias? We run
+experiments to verify this mechanism with image distribution contains common English words and
+Chinese characters. These English words are
+
+
+[a, abandon, ability, able, about, above, accept, according, account, across, act, action,activity, actually, add, address, administration, admit, adult, affect, after, again,against, age, agency, agent,
+ago, agree, agreement, ahead, air, all, allow, almost, alone,along, already, also, although, always,
+American, among, amount, analysis, and, animal, another, answer, any, anyone, anything, appear,
+apply, approach, area, argue, arm, around,arrive, art, article, artist, as, ask, assume, at, attack, attention,
+attorney, audience,author, authority, available, avoid, away, baby, back, bad, bag, ball, bank, bar, base,
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 19: The LDR analysis for 20 k training steps (first row, in hallucination) and 170 k training
+steps (second row, correctly extrapolate). We can see a discrepancy for model’s behaviors in terms
+of local v.s. global dependency. When model learns to correctly generate symbols, it will attend
+to overall region for coordinating different symbols, which means LDR is low. From left to right
+columns are _x_ _t_ _, x_ 0 and LDR heatmap.
+
+
+Figure 20: DiT generated Hallucinated samples for Quarter-MNIST dataset. Each four digit form a
+sample
+
+
+be,beat,beautiful, because, become, bed, before, begin, behavior, behind, believe, benefit, best,better,
+between, beyond, big, bill, billion, bit, black, blood, blue, board, body,book,born, both, box, boy,
+break, bring, brother, budget, build, building, business, but,buy,by, call, camera, campaign, can,
+cancer, candidate, capital, car, card, care, career,carry,case, catch, cause, cell, center, central, century,
+certain, certainly, chair, challenge,chance, change, character, charge, check, child, choice, choose,
+church, citizen, city,civil,claim, class, clear, clearly, close, coach, cold, collection, college, color,
+come,commercial,common, community, company, compare, computer, concern, condition, conference, Congress,consider,consumer, contain, continue, control, cost, could, country, couple, course,
+court, cover,create, crime, cultural, culture, cup, current, customer, cut, dark, data, daughter,day,dead,
+deal, death, debate, decade, decide, decision, deep, defense, degree, Democrat,democratic,describe,
+design, despite, detail, determine, develop, development, die, difference,different,difficult, dinner,
+direction, director, discover, discuss, discussion, disease, do, doctor,dog, door, down, draw, dream,
+drive, drop, drug, during, each, early, east, easy,eat,economic, economy, edge, education, effect,
+effort, eight, either, election, else,employee,end, energy, enjoy, enough, enter, entire, environment,
+environmental, especially,establish,even, evening, event, ever, every, everybody, everyone, everything,
+evidence, exactly,example,executive, exist, expect, experience, expert, explain, eye, face, fact, factor,
+fail,fall,family, far, fast, father, fear, federal, feel, feeling, few, field, fight, figure,fill,film, final, finally,
+financial, find, fine, finger, finish, fire, firm, first, fish,five,floor, fly, focus, follow, food, foot, for,
+force, foreign, forget, form, former,forward,four, free, friend, from, front, full, fund, future, game,
+garden, gas, general,generation,get, girl, give, glass, go, goal, good, government, great, green, ground,
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 21: The LDR analysis for UNet (top row) and DiT (second) learning Quarter-MNIST dataset.
+_√α_ ¯ _t_ = 0 _._ 1 and the reference region is top-left quarter. From left to right columns are _x_ _t_ _, x_ 0 and
+LDR heatmap.
+
+
+group, grow,growth, guess, gun, guy, hair, half, hand, hang, happen, happy, hard, have, he,head,health,
+hear, heart, heat, heavy, help, her, here, herself, high, him, himself, his,history,hit, hold, home, hope,
+hospital, hot, hotel, hour, house, how, however, huge, human,hundred,husband, I, idea, identify,
+if, image, imagine, impact, important, improve, in, include,including, increase, indeed, indicate,
+individual, industry, information, inside, instead,institution,interest, interesting, international, interview, into, investment, involve, issue, it, item,its,itself, job, join, just, keep, key, kid, kill, kind,
+kitchen, know, knowledge, land,language,large, last, late, later, laugh, law, lawyer, lay, lead, leader,
+learn, least, leave,left,leg, legal, less, let, letter, level, lie, life, light, like, likely, line, list,listen,little,
+live, local, long, look, lose, loss, lot, love, low, machine, magazine, main,maintain,major, majority,
+make, man, manage, management, manager, many, market, marriage, material,matter,may, maybe,
+me, mean, measure, media, medical, meet, meeting, member, memory, mention,message,method,
+middle, might, military, million, mind, minute, miss, mission, model, modern,moment,money, month,
+more, morning, most, mother, mouth, move, movement, movie, Mr, Mrs,much, music,must, my,
+myself, name, nation, national, natural, nature, near, nearly, necessary,need, network,never, new,
+news, newspaper, next, nice, night, no, none, nor, north, not, note,nothing, notice,now, n’t, number,
+occur, of, off, offer, office, officer, official, often, oh, oil,ok, old,on, once, one, only, onto, open,
+operation, opportunity, option, or, order,organization, other,others, our, out, outside, over, own,
+owner, page, pain, painting, paper, parent,part, participant,particular, particularly, partner, party,
+pass, past, patient, pattern, pay, peace,people, per,perform, performance, perhaps, period, person,
+personal, phone, physical, pick, picture,piece, place,plan, plant, play, player, PM, point, police,
+policy, political, politics, poor,popular, population,position, positive, possible, power, practice, prepare, present, president, pressure,pretty, prevent,price, private, probably, problem, process, produce,
+product, production, professional,professor, program,project, property, protect, prove, provide, public, pull, purpose, push, put, quality,question, quickly,quite, race, radio, raise, range, rate, rather,
+reach, read, ready, real, reality,realize, really,reason, receive, recent, recently, recognize, record,
+red, reduce, reflect, region,relate, relationship,religious, remain, remember, remove, report, represent, Republican, require, research,resource, respond,response, responsibility, rest, result, return,
+reveal, rich, right, rise, risk, road,rock, role,room, rule, run, safe, same, save, say, scene, school,
+science, scientist, score, sea,season, seat,second, section, security, see, seek, seem, sell, send, senior,
+sense, series, serious,serve, service,set, seven, several, sex, sexual, shake, share, she, shoot, short,
+shot, should,shoulder, show, side,sign, significant, similar, simple, simply, since, sing, single, sister,
+sit, site,situation, six, size,skill, skin, small, smile, so, social, society, soldier, some, somebody,
+someone,something, sometimes,son, song, soon, sort, sound, source, south, southern, space, speak,
+special, specific,speech, spend,sport, spring, staff, stage, stand, standard, star, start, state, statement, station,stay, step, still,stock, stop, store, story, strategy, street, strong, structure, student, study,
+stuff,style, subject, success,successful, such, suddenly, suffer, suggest, summer, support, sure, surface,
+system,table, take, talk, task,tax, teach, teacher, team, technology, television, tell, ten, tend, term,
+test, than,thank, that, the, their,them, themselves, then, theory, there, these, they, thing, think, third,
+this, those,though, thought, thousand,threat, three, through, throughout, throw, thus, time, to, today,
+
+
+25
+
+
+Published as a conference paper at ICLR 2025
+
+
+together, tonight,too, top, total, tough, toward,town, trade, traditional, training, travel, treat, treatment,
+tree, trial, trip, trouble,true, truth, try, turn,TV, two, type, under, understand, unit, until, upon, use,
+usually, value, various,very, victim, view, violence,visit, voice, vote, wait, walk, wall, want, war,
+watch, water, way, we, weapon,wear, week, weight, well, west,western, what, whatever, when, where,
+whether, which, while, white, who, whole, whom,whose, why, wide, wife, will,win, wind, window,
+wish, with, within, without, woman, wonder, word, work, worker,world, worry, would, write,writer,
+wrong, yard, yeah, year, yes, yet, you, young, your, yourself].
+
+
+Figure 22: Diffusion generated results when trained on English common words’ image (first row) and
+Chinese characters (second row). We find similar misspelling phenomenon for English generation
+and glyph by randomly assembling radicals in Chinese characters.
+
+
+Also we construct a dataset using 3,000 common Chinese characters and render them in Kai font
+images. We use UNet to learn to generate images of these texts. The early stage generation results are
+shown in figure 14. Interestingly, we observe very similar pattern as in modern large scale diffusion
+models like StableDiffusion and Midjourney in our synthetic experiment. We probe denoising model
+at stage when it has hallucination, and finds that they all have very high LDR, indicating they generate
+letter or radicals independently and combine them.
+
+
+A.7 V ALIDATION OF T HEORETICAL F INDINGS
+
+
+In this section, we corroborate our theoretical findings by experiments. We set _d_ = 8 _,_ 16 and learn
+just the first dimension of score function for parity points using a two-layer ReLU-activated MLP.
+The model has 2000 hidden neurons and we set initialization scheme _σ_ _init_ = 1 _e −_ 3 _, b_ _i_ (0) = 0 _, a_ _i_ =
+_∥w_ _i_ _∥_ [2] . We train with small learning rate _η_ = 1 _e −_ 6 and discover following interesting phenomena.
+
+
+    - The loss curves exhibit a stair-like shape, meaning it has three phases.
+
+
+26
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 23: The LDR analysis for model at 20k steps (first row) and 200k steps (second row) learning
+on common English words dataset. _[√]_ _α_ ¯ _t_ = 0 _._ 1 and the reference region is the first and second letter.
+We can see that when model hallucinates, it only attends to local region, therefore randomly spelling
+the letters. It will account globally when overfitting to reproduce words within the training dataset.
+From left to right columns are _x_ _t_ _, x_ 0 and LDR heatmap.
+
+
+    - These three phases correspond to best linear interpolation, best univariate interpolation, and
+optimal approximator.
+
+
+    - At initial stage, the network’s weight _w_ _i_ aligns well with _e_ 1, and stick with this state through
+the first and second stage.
+
+
+
+(a) Three stairs shape loss. Each stage represents a
+saddle point.
+
+
+
+(b) The average norm for the first dimension and the
+rest of weight parameter among hidden neurons. In
+the first stage, the model only extracts the input’s
+first dimension’s information, resulting in a local and
+sparse input dependency.
+
+
+
+As shown in figure 17. While the ground truth score function is not a univariate function of _x_ [(1)] as in
+left. The shaded area near the origin means the score function has also dependency on other input
+dimensions _x_ [(] _[j]_ [)] _, j_ _>_ 1 . However,The MLP is biased towards learning a univariate function. Even
+though MLP has access to value from all input dimensions. This results in a local generation bias and
+let the model independently sample each dimension. Therefore this model essentially samples on all
+vertices on hypercube rather than parity points.
+
+
+27
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+(c) Phase 1: optimal linear interpolation.
+
+
+
+(d) Phase 2: optimal univariate interpolation.
+
+
+
+(e) Phase 3: global optimal multivariate approximation.
+
+
+
+Figure 24: Three-phase functionality of learned MLP score network. The x-axis is _x_ [(1)] . The MLP
+performs local generation, if its output against _x_ [(] _[i]_ [)] is nearly a function curve with no ambiguity in
+mapping.
+
+
+Figure 25: The local generation bias in MLP.
+
+
+28
+
+

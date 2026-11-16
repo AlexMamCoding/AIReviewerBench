@@ -1,0 +1,1705 @@
+Published as a conference paper at ICLR 2024
+
+# D OMAIN CONSTRAINTS IMPROVE RISK PREDICTION
+
+## WHEN OUTCOME DATA IS MISSING
+
+
+
+**Sidhika Balachandar** _[∗]_
+
+Cornell Tech
+
+
+
+**Nikhil Garg**
+Cornell Tech
+
+
+A BSTRACT
+
+
+
+**Emma Pierson**
+
+Cornell Tech
+
+
+
+Machine learning models are often trained to predict the outcome resulting from a
+human decision. For example, if a doctor decides to test a patient for disease, will
+the patient test positive? A challenge is that historical decision-making determines
+whether the outcome is observed: we only observe test outcomes for patients
+doctors historically tested. Untested patients, for whom outcomes are unobserved,
+may differ from tested patients along observed and unobserved dimensions. We
+propose a Bayesian model class which captures this setting. The purpose of
+the model is to accurately estimate risk for both tested and untested patients.
+Estimating this model is challenging due to the wide range of possibilities for
+untested patients. To address this, we propose two domain constraints which are
+plausible in health settings: a _prevalence_ _constraint_, where the overall disease
+prevalence is known, and an _expertise constraint_, where the human decision-maker
+deviates from purely risk-based decision-making only along a constrained feature
+set. We show theoretically and on synthetic data that domain constraints improve
+parameter inference. We apply our model to a case study of cancer risk prediction,
+showing that the model’s inferred risk predicts cancer diagnoses, its inferred testing
+policy captures known public health policies, and it can identify suboptimalities
+in test allocation. Though our case study is in healthcare, our analysis reveals a
+general class of domain constraints which can improve model estimation in many
+settings.
+
+
+1 I NTRODUCTION
+
+
+Machine learning models are often trained to predict outcomes in settings where a human makes
+a high-stakes decision. In criminal justice, a judge decides whether to release a defendant prior to
+trial, and models are trained to predict whether the defendant will fail to appear or commit a crime if
+released (Lakkaraju et al., 2017; Jung et al., 2020a; Kleinberg et al., 2018). In lending, a creditor
+decides whether to grant an applicant a loan, and models are trained to predict whether the applicant
+will repay (Björkegren & Grissen, 2020; Crook & Banasik, 2004). In healthcare—the setting we
+focus on in this paper—a doctor decides whether to test a patient for disease, and models are trained
+to predict whether the patient will test positive (Jehi et al., 2020; McDonald et al., 2021; Mullainathan
+& Obermeyer, 2022). Machine learning predictions help guide decision-making in all these settings.
+A model which predicts a patient’s risk of disease can help allocate tests to the highest-risk patients,
+and also identify suboptimalities in human decision-making: for example, testing patients at low risk
+of disease, or failing to test high risk patients (Mullainathan & Obermeyer, 2022).
+
+
+A fundamental challenge in all these settings is that historical decision-making determines whether
+the outcome is observed. In criminal justice, release outcomes are only observed for defendants
+judges have historically released. In lending, loan repayments are only observed for applicants
+historically granted loans. In healthcare, test outcomes are only observed for patients doctors have
+historically tested. This is problematic because the model must make accurate predictions for the
+entire population, not just the historically tested population. Learning only from the tested population
+also risks introducing bias against underserved populations who are less likely to get medical tests
+partly due to worse healthcare access (Chen et al., 2021; Pierson, 2020; Servik, 2020; Jain et al.,
+2023). Thus, there is a challenging distribution shift between the tested and untested populations. The
+
+
+_∗_ Correspondence to: sidhikab@cs.cornell.edu
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+two populations may differ both along _observables_ recorded in the data and _unobservables_ known to
+the human decision-maker but unrecorded in the data. For example, tested patients may have more
+symptoms recorded than untested patients—but they may also differ on unobservables, like how
+much pain they are in or how sick they look, which are known to the doctor but are not available for
+the model. This setting, referred to as the _selective labels_ setting (Lakkaraju et al., 2017), occurs in
+high-stakes domains including healthcare, hiring, insurance, lending, education, welfare services,
+government inspections, tax auditing, recommender systems, wildlife protection, and criminal justice
+and has been the subject of substantial academic interest (see §6 for related work).
+
+
+Without further constraints on the data generating process, there is a wide range of possibilities
+for the untested patients. They could all have the disease or never have the disease. However,
+selective labels settings often have _domain-specific constraints_ which would allow us to limit the
+range of possibilities. For example, in medical settings, we might know the prevalence of a disease
+in the population. Recent distribution shift literature has shown that generic methods generally
+do not perform well across all distribution shifts and that domain-specific constraints can improve
+generalization (Gulrajani & Lopez-Paz, 2021; Koh et al., 2021; Sagawa et al., 2022; Gao et al.,
+2023; Kaur et al., 2022; Tellez et al., 2019; Wiles et al., 2022). This suggests the utility of domain
+constraints in improving generalization from the tested to untested population.
+
+
+Motivated by this reasoning, we make the following contributions:
+
+
+1. We propose a Bayesian model class which captures the selective labels setting and nests
+classic econometric models. We model a patient’s risk of disease as a function of observables
+and unobservables. The probability of testing a patient increases with disease risk and other
+factors (e.g., bias). The purpose of the model is to accurately estimate risk for both the tested
+and untested patients and to quantify deviations from purely risk-based test allocation.
+
+
+2. We propose two constraints informed by the medical domain to improve model estimation: a
+_prevalence constraint_, where disease prevalence is known, and an _expertise constraint_, where
+the decision-maker deviates from risk-based decision-making along a constrained feature
+set. We show theoretically and on synthetic data that the constraints improve inference.
+
+
+3. We apply our model to a breast cancer risk prediction case study. We conduct a suite of
+validations, showing that the model’s (i) inferred risks predict cancer diagnoses, (ii) inferred
+unobservables correlate with known unobservables, (iii) inferred predictors of cancer risk
+correlate with known predictors, and (iv) inferred testing policy correlates with public health
+policies. We also show that our model identifies deviations from risk-based test allocation
+and that the prevalence constraint increases the plausibility of inferences.
+
+
+Though our case study is in healthcare, our analysis reveals a general class of domain constraints
+which can improve model estimation in many selective labels settings.
+
+
+2 M ODEL
+
+
+We now describe our Bayesian model class. Following previous work (Mullainathan & Obermeyer,
+2022), our underlying assumption is that whether a patient is tested for a disease should be determined
+primarily by their risk of disease. Thus, the purpose of the model is to accurately estimate risk for both
+the tested and untested patients and to quantify deviations from purely risk-based test allocation. The
+latter task relates to literature on diagnosing factors affecting human decision-making (Mullainathan
+& Obermeyer, 2022; Zamfirescu-Pereira et al., 2022; Jung et al., 2018).
+
+
+Consider a set of people indexed by _i_ . For each person, we see observed features _X_ _i_ _∈_ R _[D]_
+(e.g., demographics and symptoms in an electronic health record). We observe a _testing decision_
+_T_ _i_ _∈{_ 0 _,_ 1 _}_, where _T_ _i_ = 1 indicates that the _i_ th person was tested. If the person was tested ( _T_ _i_ = 1),
+we observe an outcome _Y_ _i_ . _Y_ _i_ might be a binary indicator (e.g. _Y_ _i_ = 1 means that the person tests
+positive), or _Y_ _i_ might be a numeric outcome of a medical test (e.g. T cell count or oxygen saturation
+levels). Throughout, we generally refer to _Y_ _i_ as a binary indicator, but our framework extends to
+non-binary _Y_ _i_, and we derive our theoretical results in this setting. If _T_ _i_ = 0 we do not observe _Y_ _i_ .
+
+
+There are _unobservables_ (Angrist & Pischke, 2009; Rambachan et al., 2022), denoted by _Z_ _i_ _∈_ R, that
+affect _both_ _T_ _i_ and _Y_ _i_ but are not recorded in the dataset – e.g., whether the doctor observes that the
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+person is in pain. Consequently, the risk of the tested population differs from the untested population
+even conditional on observables _X_ _i_ : i.e. _p_ ( _Y_ _i_ _|T_ _i_ = 1 _, X_ _i_ ) = _̸_ _p_ ( _Y_ _i_ _|T_ _i_ = 0 _, X_ _i_ ).
+
+
+A person’s risk of disease is captured by their _risk score_ _r_ _i_ _∈_ R, which is a function of _X_ _i_ and _Z_ _i_ .
+Whether the person is tested ( _T_ _i_ = 1 ) depends on their risk score _r_ _i_, but also factors like screening
+policies or socioeconomic disparities. More formally, our data generating process is
+
+
+Unobservables: _Z_ _i_ _∼_ _f_ ( _·|σ_ [2] )
+
+
+
+_̸_
+
+
+Risk score: _r_ _i_ = _X_ _i_ _[T]_ _**[β]**_ _**[Y]**_ [+] _[ Z]_ _[i]_
+
+Test outcome: _Y_ _i_ _∼_ _h_ _Y_ ( _·|r_ _i_ )
+
+
+
+_̸_
+
+
+(1)
+
+
+
+_̸_
+
+
+Testing decision: _T_ _i_ _∼_ _h_ _T_ ( _·|αr_ _i_ + _X_ _i_ _[T]_ _**[β]**_ **[∆]** [)] _[ .]_
+
+
+
+_̸_
+
+
+In words, _Z_ _i_ is drawn from a distribution _f_ with parameter
+_σ_ [2], which captures the relative importance of the unobserved versus observed features. The disease risk score
+_r_ _i_ _∈_ R is modeled as a linear function of observed features
+(with unknown coefficients _**β**_ _**Y**_ _∈_ R _[D]_ ) and the unobserved
+_Z_ _i_ . _Y_ _i_ is drawn from a distribution _h_ _Y_ parameterized by
+_r_ _i_ – e.g., _Y_ _i_ _∼_ Bernoulli(sigmoid( _r_ _i_ )) . Analogously, the
+testing decision _T_ _i_ is drawn from a distribution _h_ _T_ parameterized by a linear function of the true disease risk score
+and other factors, with unknown coefficients _α_ _∈_ R and
+_**β**_ **∆** _∈_ R _[D]_ . Because _T_ _i_ depends on _r_ _i_, and _r_ _i_ is a function
+of _Z_ _i_, _T_ _i_ depends on _Z_ _i_ . Figure 1 illustrates the effect of
+_α_ and _**β**_ **∆** . A larger _α_ indicates that testing probability increases more steeply in risk. _**β**_ **∆** captures human or policy
+factors which affect a patient’s probability of being tested
+beyond disease risk. In other words, _**β**_ **∆** captures deviations from purely risk-based test allocation. Putting things
+together, the model parameters are _θ_ ≜ ( _α, σ_ [2] _,_ _**β**_ **∆** _,_ _**β**_ _**Y**_ ).
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+0 _._ 0
+
+0 _._ 0 0 _._ 5 1 _._ 0
+Probability of disease _p_ ( _Y_ )
+
+
+Figure 1: Effect of _α_ and _X_ _**β**_ **∆** : _α_
+controls how steeply testing probability _p_ ( _T_ _i_ ) increases in disease risk _p_ ( _Y_ _i_ ),
+while _X_ _**β**_ **∆** captures factors which affect _p_ ( _T_ _i_ ) when controlling for _p_ ( _Y_ _i_ ).
+
+
+
+_̸_
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+**Medical domain knowledge:** Besides the observed data, in medical settings we often have constraints to aid model estimation. We consider two constraints.
+
+
+  - **Prevalence constraint:** The average value of _Y_ across the entire population is known ( E[ _Y_ ] ).
+When _Y_ is a binary indicator of whether a patient has a disease, this corresponds to assuming that
+the _disease prevalence_ is known. This assumption is plausible because estimating prevalence
+has been the focus of substantial public health research, and estimates thus exist in many
+medical settings; for more details see appendix A. For example, this information is available
+for cancer (Cancer Research UK), COVID-19 (NIH National Cancer Institute, 2023), and heart
+disease (CDC, 2007). In some cases, the prevalence is only _approximately_ known (Manski &
+Molinari, 2021; Manski, 2020; Mullahy et al., 2021); our Bayesian formulation can incorporate
+such soft constraints as well.
+
+  - **Expertise** **constraint:** Because doctors and patients are informed decision-makers, we can
+assume that tests are allocated _mostly_ based on disease risk. Specifically, we assume that there
+are some features which do not affect a patient’s probability of receiving a test when controlling
+for their risk: i.e., that _**β**_ **∆** _d_ = 0, for at least one dimension _d_ . For example, we may assume
+that when controlling for disease risk, a patient’s height does not affect their probability of being
+tested for cancer, and thus _**β**_ **∆** height = 0.
+
+
+3 T HEORETICAL A NALYSIS
+
+
+In this section, we prove why our proposed constraints improve parameter inference by analyzing a
+special case of our general model in equation 1. In Proposition 3.1, we show that this special case
+is equivalent to the Heckman model (Heckman, 1976; 1979), which is used to correct bias from
+non-randomly selected samples. In Proposition 3.2, we analyze this model to show that constraints
+can improve the precision of parameter inference. The full proofs are in Appendix B. In Sections 4
+and 5 we empirically generalize our theoretical results beyond the special Heckman case.
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+3.1 D OMAIN CONSTRAINTS CAN IMPROVE THE PRECISION OF PARAMETER INFERENCE
+
+
+We start by defining the Heckman model and showing it is a special case of our general model.
+
+
+**Definition** **1** (Heckman correction model) **.** _The_ _Heckman_ _model_ _can_ _be_ _written_ _in_ _the_ _following_
+_form (Hicks, 2021):_
+
+
+_T_ _i_ = 1 [ _X_ _i_ _[T]_ _**[β]**_ [˜] _**[T]**_ [+] _[ u]_ _[i]_ _[>]_ [ 0]]
+
+
+
+_Y_ _i_ = _X_ _i_ _[T]_ _**[β]**_ [˜] _**[Y]**_ [+] _[ Z]_ _[i]_
+
+
+_u_ _i_ _∼_ _Normal_ 0
+� _Z_ _i_ � ��0
+
+
+
+_Y_ _i_ = _X_ _[T]_
+
+
+
+(2)
+
+
+
+1 _ρ_ ˜
+� _ρ_ ˜ _σ_ ˜ [2]
+
+
+
+_._
+��
+
+
+
+_∼_ _Normal_
+�
+
+
+
+0
+
+0
+��
+
+
+
+_,_
+�
+
+
+
+**Proposition 3.1.** _The Heckman model (Definition 1) is equivalent to the following special case of the_
+_general model in equation 1:_
+
+
+_Z_ _i_ _∼N_ (0 _, σ_ [2] )
+
+
+
+_r_ _i_ = _X_ _[T]_
+
+
+
+(3)
+
+
+
+_r_ _i_ = _X_ _i_ _**[β]**_ _**[Y]**_ [+] _[ Z]_ _[i]_
+
+
+_Y_ _i_ = _r_ _i_
+
+_T_ _i_ _∼_ _Bernoulli_ (Φ( _αr_ _i_ + _X_ _i_ _[T]_
+
+
+
+_i_ _**[β]**_ **[∆]** [))] _[ .]_
+
+
+
+It is known that the Heckman model is identifiable (Lewbel, 2019), and thus the special case of
+our model is identifiable (i.e., distinct parameter sets correspond to distinct observed expectations)
+without further constraints. However, past work has often placed constraints on the Heckman model
+(though different constraints from those we propose) to improve parameter inference. Without
+constraints, the model is only weakly identified by functional form assumptions (Lewbel, 2019). This
+suggests that our proposed constraints could also improve model estimation. In Proposition 3.2, we
+make this intuition precise by showing that our proposed constraints improve the _precision_ of the
+parameter estimates as measured by the _variance_ of the parameter posteriors.
+
+
+In our Bayesian formulation, we estimate a posterior distribution for parameter _θ_ given the observed
+data: _g_ ( _θ_ ) ≜ _p_ ( _θ|X, T, Y_ ) . Let Var( _θ_ ) denote the variance of _g_ ( _θ_ ) . We show that constraining the
+value of any one parameter _will not worsen_ the precision with which other parameters are inferred. In
+particular, constraining a parameter _θ_ con to a value drawn from its posterior distribution will not in
+expectation increase the posterior variance of any other unconstrained parameters _θ_ unc . To formalize
+this, we define the _expected conditional variance_ :
+
+
+**Definition 2** (Expected conditional variance) **.** _Let the distribution over model parameters_ _g_ ( _θ_ ) ≜
+_p_ ( _θ|X, T, Y_ ) _be the posterior distribution of the parameters_ _θ_ _given the observed data_ _{X, T, Y }_ _._
+_We define the expected conditional variance of an unconstrained parameter_ _θ_ _unc_ _, conditioned on the_
+
+_value of a constrained parameter θ_ _con_ _, to be_ E[ _Var_ ( _θ_ _unc_ _|θ_ _con_ )] ≜ E _θ_ _con∗_ _∼g_ [ _Var_ ( _θ_ _unc_ _|θ_ _con_ = _θ_ _con_ _[∗]_ [)]] _[.]_
+
+
+**Proposition 3.2.** _In expectation, constraining the parameter_ _θ_ _con_ _does not increase the variance of_
+_any other parameter_ _θ_ _unc_ _._ _In other words,_ E[ _Var_ ( _θ_ _unc_ _|θ_ _con_ )] _≤_ _Var_ ( _θ_ _unc_ ) _._ _Moreover, the inequality is_
+_strict as long as_ E[ _θ_ _unc_ _|θ_ _con_ ] _is non-constant in θ_ _con_ _(i.e., Var_ (E[ _θ_ _unc_ _|θ_ _con_ ]) _>_ 0 _)._
+
+
+
+In other words, we reason about the effects of fixing a parameter _θ_ con to its true value _θ_ con _[∗]_ [.] [That value]
+
+_θ_ con _[∗]_ [is distributed according to the posterior distribution] _[ g]_ [, and so we reason about expectations over]
+
+_g_ . In expectation, fixing the value of _θ_ con does not increase the variance of any other parameter _θ_ unc,
+and strictly reduces it as long as the expectation of _θ_ unc is non-constant in _θ_ con .
+
+
+Both the expertise and prevalence constraints fix the value of at least one parameter. The expertise
+constraint fixes the value of _**β**_ **∆** _d_ for some _d_ . For the Heckman model, the prevalence constraint fixes
+the value of the intercept _**β**_ _**Y**_ 0 (assuming the standard condition that columns of _X_ are zero-mean
+except for an intercept column of ones). Thus, Proposition 3.2 implies that both constraints will not
+increase the variance of other model parameters, and will strictly reduce it as long as the posterior
+expectations of the unconstrained parameters are non-constant in the constrained parameters. In
+Appendix B we prove Proposition 3.2 and provide conditions under which the constraints strictly
+reduce the variance of other model parameters. We also verify and extend these theoretical results on
+synthetic data (Appendix D.1 Figure S1).
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+20%
+
+
+
+
+
+0%
+
+
+-20%
+
+
+-40%
+
+
+-60%
+β Y β ∆ σ
+
+
+
+20%
+
+
+0%
+
+
+-20%
+
+
+-40%
+
+
+-60%
+β Y β ∆ σ
+
+
+
+Figure 2: The prevalence and expertise constraints each produce more precise and accurate inferences
+on synthetic data drawn from the Bernoulli-sigmoid model with uniform noise (equation 4). To
+quantify precision (left), we report the percent reduction in 95% confidence interval width as compared
+to the unconstrained model. To quantify accuracy (right), we report the percent reduction in posterior
+mean error — i.e., the absolute difference between the posterior mean and the true parameter value —
+as compared to the unconstrained model. We plot the median across 200 synthetic datasets. Error
+bars denote the bootstrapped 95% confidence interval on the median.
+
+
+3.2 E MPIRICAL EXTENSION BEYOND THE H ECKMAN SPECIAL CASE
+
+
+While we derive our theoretical results for a special case of our general model class, in our experiments
+(§4 and §5) we validate they hold beyond this special case by using a Bernoulli-sigmoid model:
+
+
+_Z_ _i_ _∼_ Uniform(0 _, σ_ [2] )
+
+
+
+_r_ _i_ = _X_ _i_ _[T]_ _**[β]**_ _**[Y]**_ [+] _[ Z]_ _[i]_
+
+_Y_ _i_ _∼_ Bernoulli(sigmoid( _r_ _i_ ))
+
+
+
+(4)
+
+
+
+_T_ _i_ _∼_ Bernoulli(sigmoid( _αr_ _i_ + _X_ _i_ _[T]_ _**[β]**_ **[∆]** [))] _[ .]_
+
+
+
+We note two ways in which this model differs from the Heckman model. First, it uses a _binary_
+disease outcome _Y_ because this is an appropriate choice for our breast cancer case study (§5). With a
+binary outcome, models are known to be more challenging to fit: one cannot simultaneously estimate
+_α_ and _σ_, and models fit without constraints may fail to recover the correct parameters (StataCorp,
+2023; Van de Ven & Van Praag, 1981; Toomet & Henningsen, 2008). Even in this more challenging
+case, we show that our proposed constraints improve model estimation. Second, this model uses a
+uniform distribution of unobservables instead of a normal distribution of unobservables. As we show
+in Appendix C, this choice allows us to marginalize out _Z_ _i_, greatly accelerating model-fitting.
+
+
+4 S YNTHETIC EXPERIMENTS
+
+
+We now validate our proposed approach on synthetic data. Our theoretical results imply that our
+proposed constraints should reduce the variance of parameter posteriors (improving precision). We
+verify that this is the case. We also show empirically that the proposed constraints produce posterior
+mean estimates which lie closer to the true parameter values (improving accuracy).
+
+
+In Appendix D.1, we show experimentally that these results hold for the Heckman special case of
+our general model. Here we show that our theoretical results apply beyond the Heckman special
+case by conducting experiments on models with binary outcomes and multiple noise distributions.
+For all experiments, we use the Bayesian inference package Stan (Carpenter et al., 2017), which
+uses the Hamiltonian Monte Carlo algorithm (Betancourt, 2017). We report results across 200 trials.
+For each trial, we generate a new dataset from the data generating process the model assumes; fit
+the model to that dataset; and evaluate model fit using two metrics: _precision_ (width of the 95%
+confidence interval) and _accuracy_ (difference between the posterior mean and the true parameter
+value). We wish to assess the effect of the constraints on model inferences. Thus, we compare
+inferences from models with: (i) no constraints (unconstrained); (ii) a prevalence constraint; and
+(iii) an expertise constraint on a subset of the features. Details are in Appendix D and the code is at
+[https://github.com/sidhikabalachandar/domain_constraints.](https://github.com/sidhikabalachandar/domain_constraints)
+
+
+Figure 2 shows results for the Bernoulli-sigmoid model with uniform unobservables (equation 4).
+Both constraints generally produce more precise and accurate inferences for all parameters relative to
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+the unconstrained model. The one exception is that the expertise constraint does not improve accuracy
+for _σ_ [2] . Overall, the synthetic experiments corroborate and extend the theoretical analysis, showing
+that the proposed constraints improve precision and accuracy of parameter estimates for several
+variants of our general model. (In Appendix D, we also provide results for other variants of our general
+model, including alternate distributions of unobservables (Figures S2 and S3); higher-dimensional
+features (Figure S4); and non-linear interactions between features (Figure S5).)
+
+
+5 R EAL - WORLD CASE STUDY : B REAST CANCER TESTING
+
+
+To demonstrate our model’s applicability to healthcare settings, we apply it to a breast cancer testing
+dataset. In this setting, _X_ _i_ consists of features capturing the person’s demographics, genetics, and
+medical history; _T_ _i_ _∈{_ 0 _,_ 1 _}_ denotes whether a person has been tested for breast cancer; and
+_Y_ _i_ _∈{_ 0 _,_ 1 _}_ denotes whether the person is diagnosed with breast cancer. Our goal is to learn each
+person’s risk of cancer—i.e., _p_ ( _Y_ _i_ = 1 _|X_ _i_ ) . We focus on a younger population (age _≤_ 45) because it
+creates a challenging distribution shift between the tested and untested populations. Younger people
+are generally not tested for cancer (Cancer Research UK, 2023), so the tested population ( _T_ _i_ = 1)
+may differ from the untested population, including on unobservables.
+
+
+In the following sections, we describe our experimental set up and the model we fit (§5.1), we conduct
+four validations on the fitted model (§5.2), we use the model to assess historical testing decisions
+(§5.3), and we compare to a model fit without a prevalence constraint (§5.4).
+
+
+5.1 E XPERIMENTAL SETUP
+
+
+Our data comes from the UK Biobank (Sudlow et al., 2015), which contains information on health,
+demographics, and genetics for the UK (see Appendix E for details). We analyze 54,746 people by
+filtering for women under the age of 45 (there is no data on breast cancer tests for men). For each
+person, _X_ _i_ consists of 7 health, demographic, and genetic features found to be predictive of breast
+cancer (NIH National Cancer Institute, 2017; Komen, 2023; Yanes et al., 2020). _T_ _i_ _∈{_ 0 _,_ 1 _}_ denotes
+whether the person receives a mammogram (the most common breast cancer test) in the 10 years
+following measurement of features. _Y_ _i_ _∈{_ 0 _,_ 1 _}_ denotes whether the person is diagnosed with breast
+cancer in the 10 year period. _p_ ( _T_ = 1) = 0 _._ 51 and _p_ ( _Y_ = 1 _|T_ = 1) = 0 _._ 03. [1]
+
+
+As in the synthetic experiments, we fit the Bernoulli-sigmoid model with uniform unobservables
+(equation 4). We include a prevalence constraint E[ _Y_ ] = 0 _._ 02, based on previously reported breast
+cancer incidence statistics (Cancer Research UK). We also include an expertise constraint by allowing
+_**β**_ **∆** to deviate from 0 only for features which plausibly influence a person’s probability of being tested
+beyond disease risk. We do not place the expertise constraint on (i) racial/socioeconomic features,
+due to disparities in healthcare access (Chen et al., 2021; Pierson, 2020; Shanmugam & Pierson,
+2021); (ii) genetic features, since genetic information may be unknown or underused (Samphao et al.,
+2009); and (iii) age, due to age-based breast cancer testing policies (Cancer Research UK, 2023). In
+Appendix F.2 Figures S7, S8, and S9, we run robustness experiments.
+
+
+In Figure 3, we plot the inferred coefficients for the fitted model. The model infers a large _σ_ [2] = 5 _._ 1
+(95% CI, 3.7-6.8), highlighting the importance of unobservables. In Appendix F.1 Figure S6, we also
+compare our model’s performance to a suite of additional baselines, including (i) baselines trained
+solely on the tested population, (ii) baselines which treat the untested population as negative, and (iii)
+additional baselines commonly used in selective labels settings (Rastogi et al., 2023). Collectively,
+these baselines all suffer from various issues our model does not, including learning implausible age
+trends inconsistent with prior literature or worse predictive performance.
+
+
+5.2 V ALIDATING THE MODEL
+
+
+Validating models in real-world selective labels settings is difficult because outcomes are not observed
+for the untested. Still, we leverage the rich data in the UK Biobank to validate our model in four
+
+ways.
+
+
+1 We verify that very few people in the dataset have _T_ = 0 and _Y_ = 1 (i.e., are diagnosed with no record of a
+test): _p_ ( _Y_ = 1 _|T_ = 0) = 0 _._ 0005 . We group these people with the untested _T_ = 0 population, since they did
+not receive a breast cancer test.
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.2
+
+
+0.4
+
+
+0.6
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.2
+
+
+0.4
+
+
+0.6
+
+
+
+0.30
+
+
+0.25
+
+
+0.20
+
+
+0.15
+
+
+0.10
+
+
+0.05
+
+
+0.00
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+
+30 35 40 45
+Age at beginning of study period
+
+
+
+0.0
+
+
+30 35 40 45
+Age at beginning of study period
+
+
+Figure 3: Estimated _**β**_ _**Y**_ (top) capture known cancer risk factors: genetic risk, previous biopsy, age at
+first period (menarche), and age (NIH National Cancer Institute, 2017; Yanes et al., 2020). Estimated
+_**β**_ **∆** (bottom) capture the underuse of genetic information (left) and known age-based testing policies
+(right). Points indicate posterior means and vertical lines indicate 95% confidence intervals. Gray
+asterisks indicate coefficients set to 0 by the expertise constraint.
+
+
+**Inferred risk predicts breast cancer diagnoses:** Verifying that inferred risk predicts diagnoses
+among the _tested_ population is straightforward. Since _Y_ is observed for the tested population, we
+check (on a test set) whether people with higher inferred risk ( _p_ ( _Y_ _i_ = 1 _|X_ _i_ ) ) are more likely to be
+diagnosed with cancer ( _Y_ _i_ = 1 ). People in the highest inferred risk quintile [2] have 3 _._ 3 _×_ higher true
+risk of cancer than people in the lowest quintile (6.0% vs 1.8%). Verifying that inferred risk predicts
+diagnoses among the _untested_ population is less straightforward because _Y_ _i_ is not observed. We
+leverage that a subset have a _follow-up_ visit (i.e., an observation after the initial 10-year study period)
+to show that inferred risk predicts cancer diagnosis at the follow-up. For the subset of the untested
+population who attend a follow-up visit, people in the highest inferred risk quintile have 2 _._ 5 _×_ higher
+true risk of cancer during the follow-up period than people in the lowest quintile (4.1% vs 1.6%). [3]
+
+
+**Inferred unobservables correlate with known unobservables:** For each person, our model infers
+a posterior over unobservables _p_ ( _Z_ _i_ _|X_ _i_ _, T_ _i_ _, Y_ _i_ ) . We confirm that the inferred posterior mean of
+unobservables correlates with a true unobservable—whether the person has a family history of breast
+cancer. This is an unobservable because it influences both _T_ _i_ and _Y_ _i_ but is not included in the data
+given to the model. [4] People in the highest inferred unobservables quintile are 2 _._ 1 _×_ likelier to have a
+family history of cancer than people in the lowest quintile (15.6% vs 7.5%).
+
+
+_**β**_ _**Y**_ **captures known cancer risk factors:** _**β**_ _**Y**_ measures each feature’s contribution to risk. The
+top left plot in Figure 3 shows that the inferred _**β**_ _**Y**_ captures known cancer risk factors. Cancer risk
+is strongly correlated with genetic risk, and is also correlated with previous breast biopsy, age, and
+younger age at first period (menarche) (NIH National Cancer Institute, 2017; Yanes et al., 2020).
+
+
+2 Reporting outcome rates by inferred risk quintile or decile is a common metric in health risk prediction
+settings (Mullainathan & Obermeyer, 2022; Einav et al., 2018; Obermeyer et al., 2019).
+
+3 AUC amongst the tested population is 0.63 and amongst the untested population that attended a followup is
+0.63. These AUCs are similar to past predictions which use similar feature sets (Yala et al., 2021). For instance,
+the Tyrer-Cuzick (Tyrer et al., 2004) and Gail (Gail et al., 1989) models achieved AUCs of 0.62 and 0.59.
+
+4 Although UKBB has family history data, we do not include it as a feature both so we can use it as validation
+and because we do not have information on _when_ family members are diagnosed. So we cannot be sure that the
+measurement of family history precedes the measurement of _T_ _i_ and _Y_ _i_, as is desirable for features in _X_ _i_ .
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+_**β**_ **∆** **captures** **known** **public** **health** **policies:** In the UK, all women aged 50-70 are invited for breast cancer testing every 3 years (Cancer Research UK, 2023). Our study period spans 10 years, so we expect women who are 40 or older at the start of the study
+period (50 or older at the end) to have an increased probability of testing when controlling for true cancer risk. The bottom right plot in Figure 3 shows this is the case, since
+the _**β**_ **∆** indicator for ages 40-45 is greater than the indicators for ages _<_ 35 and 35-39.
+
+
+
+5.3 A SSESSING HISTORICAL
+
+TESTING DECISIONS
+
+
+Non-zero components of _**β**_ **∆** indicate features
+that affect a person’s probability of being tested
+even when controlling for their disease risk. The
+bottom left plot in Figure 3 plots the inferred
+_**β**_ **∆**, revealing that genetic information is underused. While genetic risk is strongly predictive of
+_Y_ _i_, its negative _**β**_ **∆** indicates that people at high
+genetic risk are tested less than expected given
+their risk. This is plausible, given that their genetic information may not have been available
+to guide decision-making. The model also infers
+negative point estimates for _**β**_ **∆** for Black and
+Asian women, consistent with known racial disparities in breast cancer testing (Makurumidze
+et al., 2022) as well as broader racial inequality
+in healthcare and other domains (Nazroo et al.,
+2007; Zink et al., 2023; Movva et al., 2023;
+Obermeyer et al., 2019; Franchi et al., 2023;
+Otu et al., 2020; Devonport et al., 2023). However, both confidence intervals overlap zero (due
+to the small size of these groups in our dataset).
+
+
+
+30 35 40 45
+Age at beginning
+
+of study period
+
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+0.1
+
+
+0.2
+
+
+
+with prevalence
+
+without prevalence
+
+
+30 35 40 45
+Age at beginning
+
+of study period
+
+
+
+0.07
+
+
+0.06
+
+
+0.05
+
+
+0.04
+
+
+0.03
+
+
+0.02
+
+
+
+Figure 4: Without the prevalence constraint, the
+model learns that cancer risk first increases and
+then decreases with age (left orange), contradicting prior literature (Komen, 2023; Cancer Research UK; US Cancer Statistics Working Group
+et al., 2013; Campisi, 2013). This incorrect inference occurs because the tested population has the
+same misleading age trend (right). In contrast, the
+prevalence constraint encodes that the (younger)
+untested population has lower risk, allowing the
+model to learn a more accurate age trend (left blue).
+
+
+
+5.4 C OMPARISON TO MODEL WITHOUT PREVALENCE CONSTRAINT
+
+
+The prevalence constraint also guides the model to more plausible inferences. We compare the
+model fit with and without a prevalence constraint. As shown in the left plot in Figure 4, without
+the prevalence constraint, the model learns that cancer risk first increases with age and then falls,
+contradicting prior epidemiological and physiological evidence (Komen, 2023; Cancer Research
+UK; US Cancer Statistics Working Group et al., 2013; Campisi, 2013). This is because, due to the
+age-based testing policy in the UK (Cancer Research UK, 2023), being tested for breast cancer before
+age 50 is unusual. Thus, the tested population under age 50 is non-representative because their risk
+is much higher than the corresponding untested population. The prevalence constraint guides the
+model to more plausible inferences by preventing the model from predicting that a large fraction of
+the untested (younger) population has the disease.
+
+
+6 R ELATED WORK
+
+
+Selective labels problems occur in many domains, including hiring, insurance, government inspections, tax auditing, recommender systems, lending, healthcare, education, welfare services, wildlife
+protection, and criminal justice (Lakkaraju et al., 2017; Jung et al., 2020a; Kleinberg et al., 2018;
+Björkegren & Grissen, 2020; Jung et al., 2018; Jehi et al., 2020; McDonald et al., 2021; Laufer et al.;
+McWilliams et al., 2019; Crook & Banasik, 2004; Hong et al., 2018; Parker et al., 2019; Sun et al.,
+2011; Kansagara et al., 2011; Waters & Miikkulainen, 2014; Bogen, 2019; Jawaheer et al., 2010; Wu
+et al., 2017; Coston et al., 2020; De-Arteaga et al., 2021; Pierson, 2020; Pierson et al., 2020; Simoiu
+et al., 2017; Mullainathan & Obermeyer, 2022; Henderson et al., 2022; Gholami et al., 2019; Farahani
+et al., 2020; Liu & Garg, 2022; Cai et al., 2020; Daysal et al., 2022; Guerdan et al., 2023; Chan et al.,
+2022; Jiang et al., 2021; Chien et al., 2023; Jia et al., 2019). As such, there are related literatures
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+in machine learning and causal inference (Coston et al., 2020; Schulam & Saria, 2017; Lakkaraju
+et al., 2017; Kleinberg et al., 2018; Shimodaira, 2000; De-Arteaga et al., 2021; Levine et al., 2020;
+Koh et al., 2021; Sagawa et al., 2022; Kaur et al., 2022; Sahoo et al., 2022; Cortes-Gomez et al.,
+2023), econometrics (Mullainathan & Obermeyer, 2022; Rambachan et al., 2022; Heckman, 1976;
+Hull, 2021; Künzel et al., 2019; Shalit et al., 2017; Wager & Athey, 2018; Alaa & Schaar, 2018),
+statistics and Bayesian models (Ilyas et al., 2020; Daskalakis et al., 2021; Mishler & Kennedy, 2022;
+Jung et al., 2020b), and epidemiology (Groenwold et al., 2012; Perkins et al., 2018). We extend
+this literature by providing constraints which both theoretically and empirically improve parameter
+inference. We now describe the three lines of work most closely related to our modeling approach.
+
+
+**Generalized linear mixed models (GLMMs):** Our model is closely related to GLMMs (Gelman
+et al., 2013; Stroup, 2012; Lum et al., 2022), which model observations as a function of both
+observed features _X_ _i_ and unobserved “random effects” _Z_ _i_ . We extend this literature by (i) proposing
+and analyzing a novel model to capture our selective labels setting; (ii) incorporating the uniform
+distribution of unobservables, as opposed to the normal distribution typically used in GLMMs, to
+yield more tractable inference; and most importantly (iii) incorporating healthcare domain constraints
+into GLMMs to improve model estimation.
+
+
+**Improving** **robustness** **to** **distribution** **shift** **using** **domain** **information:** The selective labels
+setting represents a specific type of distribution shift from the tested to untested population. Previous
+work shows that generic methods often fail to perform well across all types of distribution shifts (Gulrajani & Lopez-Paz, 2021; Koh et al., 2021; Sagawa et al., 2022; Wiles et al., 2022; Kaur et al., 2022)
+and that incorporating domain information can improve performance. Gao et al. (2023) proposes
+_targeted augmentations_, which augment the data by randomizing known spurious features while
+preserving robust ones. Tellez et al. (2019) presents an example of this strategy for histopathology
+slide analysis. Kaur et al. (2022) shows that modeling the data generating process is necessary for
+generalizing across distribution shifts. Motivated by this, we propose a data generating process
+suitable for selective labels settings and show that using domain information improves performance.
+
+
+**Breast** **cancer** **risk** **estimation:** There are many related works on estimating breast cancer
+risk (Daysal et al., 2022; Yala et al., 2019; 2021; 2022; Shen et al., 2021). Our work complements this literature by proposing a Bayesian model which captures the selective labels setting
+and incorporating domain constraints to improve model estimation. While a linear model suffices
+for the low-dimensional features used in our case study, our approach naturally extends to more
+complex inputs (e.g., medical images) and deep learning models sometimes used in breast cancer risk
+prediction (Yala et al., 2019; 2021; 2022).
+
+
+7 D ISCUSSION
+
+
+We propose a Bayesian model class to infer risk and assess historical human decision-making in
+selective labels settings, which commonly occur in healthcare and other domains. We propose the
+prevalence and expertise constraints which we show both theoretically and empirically improve
+parameter inference. We apply our model to cancer risk prediction, validate its inferences, show it
+can identify suboptimalities in test allocation, and show the prevalence constraint prevents misleading
+inferences.
+
+
+A natural future direction is applying our model to other healthcare settings, where a frequent practice
+is to train risk-prediction models only on the tested population (Jehi et al., 2020; McDonald et al., 2021;
+Farahani et al., 2020). This is far from optimal both because only a small fraction of the population is
+tested, increasing variance, and because the tested population is highly non-representative, increasing
+bias. The paradigm we propose offers a solution to both problems. Using data from the entire
+population reduces variance, and modeling the distribution shift and constraining inferences on the
+untested population reduces bias. Beyond healthcare, other selective labels domains may have other
+natural domain constraints: for example, randomly assigned human decision-makers (Kleinberg et al.,
+2018) or repeated measurements of the same individual (Lum et al., 2022). Beyond selective labels,
+our model represents a concrete example of how domain constraints can improve inference in the
+presence of distribution shift.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+A CKNOWLEDGMENTS
+
+
+The authors thank Gabriel Agostini, Sivaramakrishnan Balachandar, Serina Chang, Erica Chiang,
+Avi Feller, Eran Halperin, Andrew Ilyas, Pang Wei Koh, Ben Laufer, Zhi Liu, Smitha Milli, Sendhil
+Mullainathan, Josue Nassar, Kenny Peng, Ashesh Rambachan, Richa Rastogi, Evan Rose, Shuvom
+Sadhuka, Jacob Steinhardt, Robert Tillman, and Manolis Zampetakis for helpful conversations.
+This research was supported by a Google Research Scholar award, NSF CAREER #2142419, a
+CIFAR Azrieli Global scholarship, Optum, a LinkedIn Research Award, the Abby Joseph Cohen
+Faculty Fund, and NSF GRFP Grant DGE #2139899. This research has been conducted using the
+UK Biobank Resource under Application Number 72589. Any opinions, findings, conclusions, or
+recommendations expressed in this material are those of the authors and do not necessarily reflect the
+views of the funders.
+
+
+R EFERENCES
+
+
+Ahmed Alaa and Mihaela Schaar. Limits of estimating heterogeneous treatment effects: Guidelines
+
+for practical algorithm design. In _International Conference on Machine Learning_, pp. 129–138.
+PMLR, 2018.
+
+
+Joshua D Angrist and Jörn-Steffen Pischke. _Mostly_ _Harmless_ _Econometrics:_ _An_ _Empiricist’s_
+_Companion_ . Princeton University Press, 2009.
+
+
+Katy J.L. Bell, Chris Del Mar, Gordon Wright, James Dickinson, and Paul Glasziou. Prevalence
+
+of incidental prostate cancer: A systematic review of autopsy studies. _International Journal of_
+_Cancer_, 137(7):1749–1757, 2015.
+
+
+Michael Betancourt. A conceptual introduction to Hamiltonian Monte Carlo. _arXiv_ _preprint_
+_arXiv:1701.02434_, 2017.
+
+
+Daniel Björkegren and Darrell Grissen. Behavior revealed in mobile phone usage predicts credit
+
+repayment. _The World Bank Economic Review_, 34(3):618–634, 2020.
+
+
+Miranda Bogen. All the ways hiring algorithms can introduce bias. _Harvard Business Review_, 6,
+
+2019.
+
+
+William Cai, Johann Gaebler, Nikhil Garg, and Sharad Goel. Fair allocation through selective
+
+information acquisition. In _Proceedings of the AAAI/ACM Conference on AI, Ethics, and Society_,
+pp. 22–28, 2020.
+
+
+Judith Campisi. Aging, cellular senescence, and cancer. _Annual Review of Physiology_, 75:685–705,
+
+2013.
+
+
+Cancer Research UK. Breast cancer statistics. [https://www.cancerresearchuk.org/](https://www.cancerresearchuk.org/health-professional/cancer-statistics/statistics-by-cancer-type/breast-cancer)
+
+[health-professional/cancer-statistics/statistics-by-cancer-type/](https://www.cancerresearchuk.org/health-professional/cancer-statistics/statistics-by-cancer-type/breast-cancer)
+[breast-cancer.](https://www.cancerresearchuk.org/health-professional/cancer-statistics/statistics-by-cancer-type/breast-cancer)
+
+
+Cancer Research UK. Breast screening. [https://www.cancerresearchuk.](https://www.cancerresearchuk.org/about-cancer/breast-cancer/getting-diagnosed/screening/breast-screening)
+[org/about-cancer/breast-cancer/getting-diagnosed/screening/](https://www.cancerresearchuk.org/about-cancer/breast-cancer/getting-diagnosed/screening/breast-screening)
+[breast-screening, 2023.](https://www.cancerresearchuk.org/about-cancer/breast-cancer/getting-diagnosed/screening/breast-screening)
+
+
+Bob Carpenter, Andrew Gelman, Matthew D Hoffman, Daniel Lee, Ben Goodrich, Michael Be
+tancourt, Marcus Brubaker, Jiqiang Guo, Peter Li, and Allen Riddell. Stan: A probabilistic
+programming language. _Journal of Statistical Software_, 76(1), 2017.
+
+
+CDC. Prevalence of heart disease–United States, 2005. _MMWR. Morbidity and Mortality Weekly_
+
+_Report_, 56(6):113–118, 2007.
+
+
+David C. Chan, Matthew Gentzkow, and Chuan Yu. Selection with variation in diagnostic skill:
+
+Evidence from radiologists. _The Quarterly Journal of Economics_, 137(2):729–783, 2022.
+
+
+Irene Y Chen, Emma Pierson, Sherri Rose, Shalmali Joshi, Kadija Ferryman, and Marzyeh Ghassemi.
+
+Ethical machine learning in healthcare. _Annual Review of Biomedical Data Science_, 4:123–144,
+2021.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Jennifer Chien, Margaret Roberts, and Berk Ustun. Algorithmic censoring in dynamic learning sys
+tems. In _Proceedings of the 3rd ACM Conference on Equity and Access in Algorithms, Mechanisms,_
+_and Optimization_, EAAMO ’23. Association for Computing Machinery, 2023.
+
+
+Santiago Cortes-Gomez, Mateo Dulce, Carlos Patino, and Bryan Wilder. Statistical inference under
+
+constrained selection bias. _arXiv preprint arXiv:2306.03302_, 2023.
+
+
+Amanda Coston, Alan Mishler, Edward H Kennedy, and Alexandra Chouldechova. Counterfactual
+
+risk assessments, evaluation, and fairness. In _Proceedings of the 2020 Conference on Fairness,_
+_Accountability, and Transparency_, pp. 582–593, 2020.
+
+
+Jonathan Crook and John Banasik. Does reject inference really improve the performance of application
+
+scoring models? _Journal of Banking & Finance_, 28(4):857–874, 2004.
+
+
+Constantinos Daskalakis, Patroklos Stefanou, Rui Yao, and Emmanouil Zampetakis. Efficient trun
+cated linear regression with unknown noise variance. _Advances in Neural Information Processing_
+_Systems_, 34:1952–1963, 2021.
+
+
+N. Meltem Daysal, Sendhil Mullainathan, Ziad Obermeyer, Suproteem K Sarkar, and Mircea Trandafir.
+
+An economic approach to machine learning in health policy. _Univ._ _of_ _Copenhagen_ _Dept._ _of_
+_Economics Discussion, CEBI Working Paper_, (24), 2022.
+
+
+Maria De-Arteaga, Vincent Jeanselme, Artur Dubrawski, and Alexandra Chouldechova. Leveraging
+
+expert consistency to improve algorithmic decision support. _arXiv preprint arXiv:2101.09648_,
+2021.
+
+
+Tracey J. Devonport, Gavin Ward, Hana Morrissey, Christine Burt, J. Harris, S. Burt, R. Patel,
+
+R. Manning, R. Paredes, and W. Nicholls. A systematic review of inequalities in the mental health
+experiences of Black African, Black Caribbean and Black-mixed UK populations: Implications for
+action. _Journal of Racial and Ethnic Health Disparities_, 10(4):1669–1681, 2023.
+
+
+Liran Einav, Amy Finkelstein, Sendhil Mullainathan, and Ziad Obermeyer. Predictive modeling of
+
+US health care spending in late life. _Science_, 360(6396):1462–1465, 2018.
+
+
+Nasibeh Zanjirani Farahani, Divaakar Siva Baala Sundaram, Moein Enayati, Shivaram Poigai
+
+Arunachalam, Kalyan Pasupathy, and Adelaide M Arruda-Olson. Explanatory analysis of a
+machine learning model to identify hypertrophic cardiomyopathy patients from EHR using diagnostic codes. In _2020 IEEE International Conference on Bioinformatics and Biomedicine (BIBM)_,
+pp. 1932–1937. IEEE, 2020.
+
+
+Matt Franchi, J.D. Zamfirescu-Pereira, Wendy Ju, and Emma Pierson. Detecting disparities in police
+
+deployments using dashcam data. In _Proceedings_ _of_ _the_ _2023_ _ACM_ _Conference_ _on_ _Fairness,_
+_Accountability, and Transparency_, pp. 534–544, 2023.
+
+
+Mitchell H Gail, Louise A Brinton, David P Byar, Donald K Corle, Sylvan B Green, Catherine
+
+Schairer, and John J Mulvihill. Projecting individualized probabilities of developing breast cancer
+for white females who are being examined annually. _JNCI:_ _Journal_ _of_ _the_ _National_ _Cancer_
+_Institute_, 81(24):1879–1886, 1989.
+
+
+Irena Gao, Shiori Sagawa, Pang Wei Koh, Tatsunori Hashimoto, and Percy Liang. Out-of-domain
+
+robustness via targeted augmentations. In _International Conference on Machine Learning_, pp.
+10800–10834. PMLR, 2023.
+
+
+Andrew Gelman, John B. Carlin, Hal S. Stern, David B. Dunson, Aki Vehtari, and Donald B. Rubin.
+
+_Bayesian Data Analysis_ . CRC Press, 2013.
+
+
+Shahrzad Gholami, Lily Xu, Sara Mc Carthy, Bistra Dilkina, Andrew Plumptre, Milind Tambe, Rohit
+
+Singh, Mustapha Nsubuga, Joshua Mabonga, Margaret Driciru, et al. Stay ahead of poachers:
+Illegal wildlife poaching prediction and patrol planning under uncertainty with field test evaluations.
+2019.
+
+
+Rolf H.H. Groenwold, A. Rogier T. Donders, Kit C.B. Roes, Frank E. Harrell Jr, and Karel G.M.
+
+Moons. Dealing with missing outcome data in randomized trials and observational studies.
+_American Journal of Epidemiology_, 175(3):210–217, 2012.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Luke Guerdan, Amanda Coston, Kenneth Holstein, and Zhiwei Steven Wu. Counterfactual prediction
+
+under outcome measurement error. In _Proceedings of the 2023 ACM Conference on Fairness, Ac-_
+_countability, and Transparency_, FAccT ’23, pp. 1584–1598. Association for Computing Machinery,
+2023.
+
+
+Ishaan Gulrajani and David Lopez-Paz. In search of lost domain generalization. In _International_
+
+_Conference on Learning Representations_, 2021.
+
+
+James J. Heckman. The common structure of statistical models of truncation, sample selection and
+
+limited dependent variables and a simple estimator for such models. In _Annals of Economic and_
+_Social Measurement_, volume 5, pp. 475–492. National Bureau of Economic Research, 1976.
+
+
+James J. Heckman. Sample selection bias as a specification error. _Econometrica:_ _Journal of the_
+
+_Econometric Society_, pp. 153–161, 1979.
+
+
+Peter Henderson, Ben Chugg, Brandon Anderson, Kristen Altenburger, Alex Turk, John Guyton, Ja
+cob Goldin, and Daniel E. Ho. Integrating reward maximization and population estimation: Sequential decision-making for internal revenue service audit selection. _arXiv preprint arXiv:2204.11910_,
+2022.
+
+
+Rob Hicks. The Heckman sample selection model. [https://econ.pages.code.wm.edu/](https://econ.pages.code.wm.edu/407/notes/docs/index.html)
+
+[407/notes/docs/index.html, 2021.](https://econ.pages.code.wm.edu/407/notes/docs/index.html)
+
+
+Woo Suk Hong, Adrian Daniel Haimovich, and R. Andrew Taylor. Predicting hospital admission at
+
+emergency department triage using machine learning. _PLOS One_, 13(7), 2018.
+
+
+Peter Hull. What marginal outcome tests can tell us about racially biased decision-making. Technical
+
+report, National Bureau of Economic Research, 2021.
+
+
+Andrew Ilyas, Emmanouil Zampetakis, and Constantinos Daskalakis. A theoretical and practical
+
+framework for regression and classification from truncated samples. In _International Conference_
+_on Artificial Intelligence and Statistics_, pp. 4463–4473. PMLR, 2020.
+
+
+Simon Jackman. _Bayesian analysis for the social sciences_ . John Wiley & Sons, 2009.
+
+
+Sneha S. Jain, Tony Sun, Kathleen Brown, Vijendra Ramlall, Nicholas Tatonetti, Noémie Elhadad,
+
+Fatima Rodriguez, Ronald Witteles, Mathew S. Maurer, Timothy Poterucha, et al. Antiracist AI: A
+machine learning model using electrocardiograms and echocardiograms can detect transthyretin
+cardiac amyloidosis and decrease racial bias in diagnostic testing. _Journal of the American College_
+_of Cardiology_, 81:338–338, 2023.
+
+
+Gawesh Jawaheer, Martin Szomszor, and Patty Kostkova. Comparison of implicit and explicit
+
+feedback from an online music recommendation service. In _Proceedings of the 1st International_
+_Workshop on Information Heterogeneity and Fusion in Recommender Systems_, pp. 47–51, 2010.
+
+
+Lara Jehi, Xinge Ji, Alex Milinovich, Serpil Erzurum, Brian P. Rubin, Steve Gordon, James B. Young,
+
+and Michael W. Kattan. Individualizing risk prediction for positive coronavirus disease 2019
+testing: Results from 11,672 patients. _Chest_, 158(4):1364–1375, 2020.
+
+
+Xiwen Jia, Allyson Lynch, Yuheng Huang, Matthew Danielson, Immaculate Lang’at, Alexander
+
+Milder, Aaron E. Ruby, Hao Wang, Sorelle A. Friedler, Alexander J. Norquist, et al. Anthropogenic
+biases in chemical reaction data hinder exploratory inorganic synthesis. _Nature_, 573(7773):
+251–255, 2019.
+
+
+Heinrich Jiang, Qijia Jiang, and Aldo Pacchiano. Learning the truth from only one side of the story.
+
+In _International Conference on Artificial Intelligence and Statistics_, pp. 2413–2421. PMLR, 2021.
+
+
+Lawrence Joseph, Theresa W. Gyorkos, and Louis Coupal. Bayesian estimation of disease prevalence
+
+and the parameters of diagnostic tests in the absence of a gold standard. _American Journal of_
+_Epidemiology_, 141(3):263–272, 1995.
+
+
+Jongbin Jung, Sam Corbett-Davies, Ravi Shroff, and Sharad Goel. Omitted and included variable
+
+bias in tests for disparate impact. _arXiv preprint arXiv:1809.05651_, 2018.
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+Jongbin Jung, Connor Concannon, Ravi Shroff, Sharad Goel, and Daniel G. Goldstein. Simple rules
+
+to guide expert classifications. _Journal_ _of_ _the_ _Royal_ _Statistical_ _Society:_ _Series_ _A_ _(Statistics_ _in_
+_Society)_, 183(3):771–800, 2020a.
+
+
+Jongbin Jung, Ravi Shroff, Avi Feller, and Sharad Goel. Bayesian sensitivity analysis for offline
+
+policy evaluation. In _Proceedings of the AAAI/ACM Conference on AI, Ethics, and Society_, AIES
+’20, pp. 64–70. Association for Computing Machinery, 2020b.
+
+
+Devan Kansagara, Honora Englander, Amanda Salanitro, David Kagen, Cecelia Theobald, Michele
+
+Freeman, and Sunil Kripalani. Risk prediction models for hospital readmission: A systematic
+review. _JAMA_, 306(15):1688–1698, 2011.
+
+
+Jivat Neet Kaur, Emre Kiciman, and Amit Sharma. Modeling the data-generating process is neces
+sary for out-of-distribution generalization. In _ICML 2022:_ _Workshop on Spurious Correlations,_
+_Invariance and Stability_, 2022.
+
+
+Jon Kleinberg, Himabindu Lakkaraju, Jure Leskovec, Jens Ludwig, and Sendhil Mullainathan.
+
+Human decisions and machine predictions. _The Quarterly Journal of Economics_, 133(1):237–293,
+2018.
+
+
+Wei-Yin Ko, Konstantinos C Siontis, Zachi I Attia, Rickey E Carter, Suraj Kapa, Steve R Om
+men, Steven J Demuth, Michael J Ackerman, Bernard J Gersh, Adelaide M Arruda-Olson, et al.
+Detection of hypertrophic cardiomyopathy using a convolutional neural network-enabled electrocardiogram. _Journal of the American College of Cardiology_, 75(7):722–733, 2020.
+
+
+Pang Wei Koh, Shiori Sagawa, Henrik Marklund, Sang Michael Xie, Marvin Zhang, Akshay Bal
+subramani, Weihua Hu, Michihiro Yasunaga, Richard Lanas Phillips, Irena Gao, et al. WILDS: A
+benchmark of in-the-wild distribution shifts. In _International Conference on Machine Learning_,
+pp. 5637–5664. PMLR, 2021.
+
+
+Susan G. Komen. Factors linked to breast cancer risk. [https://www.komen.org/](https://www.komen.org/breast-cancer/risk-factor/factors-that-affect-risk/)
+[breast-cancer/risk-factor/factors-that-affect-risk/, 2023.](https://www.komen.org/breast-cancer/risk-factor/factors-that-affect-risk/)
+
+
+Sören R. Künzel, Jasjeet S. Sekhon, Peter J. Bickel, and Bin Yu. Metalearners for estimating
+
+heterogeneous treatment effects using machine learning. _Proceedings of the National Academy of_
+_Sciences_, 116(10):4156–4165, 2019.
+
+
+Himabindu Lakkaraju, Jon Kleinberg, Jure Leskovec, Jens Ludwig, and Sendhil Mullainathan. The
+
+selective labels problem: Evaluating algorithmic predictions in the presence of unobservables. In
+_Proceedings of the 23rd ACM SIGKDD International Conference on Knowledge Discovery and_
+_Data Mining_, pp. 275–284, 2017.
+
+
+Benjamin Laufer, Emma Pierson, and Nikhil Garg. End-to-end auditing of decision pipelines.
+
+
+Dong-Hyun Lee. Pseudo-label : The simple and efficient semi-supervised learning method for deep
+
+neural networks. _ICML 2013 Workshop :_ _Challenges in Representation Learning (WREPL)_, 07
+2013.
+
+
+Sergey Levine, Aviral Kumar, George Tucker, and Justin Fu. Offline reinforcement learning: Tutorial,
+
+review, and perspectives on open problems. _arXiv preprint arXiv:2005.01643_, 2020.
+
+
+Arthur Lewbel. The identification zoo: Meanings of identification in econometrics. _Journal_ _of_
+
+_Economic Literature_, 57(4):835–903, 2019.
+
+
+Zhi Liu and Nikhil Garg. Equity in resident crowdsourcing: Measuring under-reporting without
+
+ground truth data. In _Proceedings of the 23rd ACM Conference on Economics and Computation_,
+EC ’22, pp. 1016–1017. Association for Computing Machinery, 2022.
+
+
+Kristian Lum, David B. Dunson, and James Johndrow. Closer than they appear: A Bayesian
+
+perspective on individual-level heterogeneity in risk assessment. _Journal of the Royal Statistical_
+_Society Series A: Statistics in Society_, 185(2):588–614, 2022.
+
+
+Getrude Makurumidze, Connie Lu, and Babagbemi Kemi. Addressing disparities in breast cancer
+
+screening: A review. _Applied Radiology_, 51(6):24–28, 2022.
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+Charles F. Manski. Bounding the accuracy of diagnostic tests, with application to COVID-19 antibody
+
+tests. _Epidemiology_, 32(2):162–167, 2020.
+
+
+Charles F. Manski and Francesca Molinari. Estimating the COVID-19 infection rate: Anatomy of an
+
+inference problem. _Journal of Econometrics_, 220(1):181–192, 2021.
+
+
+Samuel A. McDonald, Richard J. Medford, Mujeeb A. Basit, Deborah B. Diercks, and D. Mark
+
+Courtney. Derivation with internal validation of a multivariable predictive model to predict COVID19 test results in emergency department patients. _Academic Emergency Medicine_, 28(2):206–214,
+2021.
+
+
+Michael P. McLaughlin. _A compendium of common probability distributions_ . Michael P. McLaughlin,
+
+2001.
+
+
+Christopher S. McMahan, Stella Self, Lior Rennert, Corey Kalbaugh, David Kriebel, Duane Graves,
+
+Cameron Colby, Jessica A. Deaver, Sudeep C. Popat, Tanju Karanfil, et al. COVID-19 wastewater
+epidemiology: A model to estimate infected populations. _The Lancet Planetary Health_, 5(12),
+2021.
+
+
+Christopher J. McWilliams, Daniel J. Lawson, Raul Santos-Rodriguez, Iain D. Gilchrist, Alan
+
+Champneys, Timothy H. Gould, Mathew J.C. Thomas, and Christopher P. Bourdeaux. Towards a
+decision support tool for intensive care discharge: Machine learning algorithm development using
+electronic healthcare data from MIMIC-III and Bristol, UK. _BMJ Open_, 9(3), 2019.
+
+
+Alan Mishler and Edward H. Kennedy. FADE: Fair double ensemble learning for observable and
+
+counterfactual outcomes. In _2022 ACM Conference on Fairness, Accountability, and Transparency_,
+pp. 1053. Association for Computing Machinery, 2022.
+
+
+Rajiv Movva, Divya Shanmugam, Kaihua Hou, Priya Pathak, John Guttag, Nikhil Garg, and Emma
+
+Pierson. Coarse race data conceals disparities in clinical risk score performance. _arXiv preprint_
+_arXiv:2304.09270_, 2023.
+
+
+John Mullahy, Atheendar Venkataramani, Daniel L. Millimet, and Charles F. Manski. Embracing
+
+uncertainty: The value of partial identification in public health and clinical research. _American_
+_Journal of Preventive Medicine_, 61(2), 2021.
+
+
+Sendhil Mullainathan and Ziad Obermeyer. Diagnosing physician error: A machine learning approach
+
+to low-value health care. _The Quarterly Journal of Economics_, 137(2):679–727, 2022.
+
+
+James Nazroo, James Jackson, Saffron Karlsen, and Myriam Torres. The Black diaspora and health
+
+inequalities in the US and England: Does where you go and how you get there make a difference?
+_Sociology of Health & Illness_, 29(6):811–830, 2007.
+
+
+NIH National Cancer Institute. The breast cancer risk assessment tool. [https://bcrisktool.](https://bcrisktool.cancer.gov/)
+
+[cancer.gov/, 2017.](https://bcrisktool.cancer.gov/)
+
+
+NIH National Cancer Institute. COVID-19 SeroHub. [https://covid19serohub.nih.gov/](https://covid19serohub.nih.gov/),
+
+2023.
+
+
+Ziad Obermeyer, Brian Powers, Christine Vogeli, and Sendhil Mullainathan. Dissecting racial bias in
+
+an algorithm used to manage the health of populations. _Science_, 366(6464):447–453, 2019.
+
+
+Akaninyene Otu, Bright Opoku Ahinkorah, Edward Kwabena Ameyaw, Abdul-Aziz Seidu, and Sanni
+
+Yaya. One country, two crises: What COVID-19 reveals about health inequalities among BAME
+
+communities in the United Kingdom and the sustainability of its health system? _International_
+_Journal for Equity in Health_, 19(1):1–6, 2020.
+
+
+Clare Allison Parker, Nan Liu, Stella Xinzi Wu, Yuzeng Shen, Sean Shao Wei Lam, and Marcus
+
+Eng Hock Ong. Predicting hospital admission at the emergency department triage: A novel
+prediction model. _The American Journal of Emergency Medicine_, 37(8):1498–1504, 2019.
+
+
+Neil J. Perkins, Stephen R. Cole, Ofer Harel, Eric J. Tchetgen Tchetgen, BaoLuo Sun, Emily M.
+
+Mitchell, and Enrique F. Schisterman. Principled approaches to missing data in epidemiologic
+studies. _American Journal of Epidemiology_, 187(3):568–575, 2018.
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+Emma Pierson. Assessing racial inequality in COVID-19 testing with Bayesian threshold tests.
+
+_Machine Learning for Health (ML4H) at NeurIPS 2020 - Extended Abstract_, 2020.
+
+
+Emma Pierson, Sam Corbett-Davies, and Sharad Goel. Fast threshold tests for detecting discrimi
+nation. In _International Conference on Artificial Intelligence and Statistics_, pp. 96–105. PMLR,
+2018.
+
+
+Emma Pierson, Camelia Simoiu, Jan Overgoor, Sam Corbett-Davies, Daniel Jenson, Amy Shoemaker,
+
+Vignesh Ramachandran, Phoebe Barghouty, Cheryl Phillips, Ravi Shroff, et al. A large-scale
+analysis of racial disparities in police stops across the United States. _Nature Human Behaviour_, 4
+(7):736–745, 2020.
+
+
+Ashesh Rambachan, Amanda Coston, and Edward H. Kennedy. Counterfactual risk assessments
+
+under unmeasured confounding. 2022.
+
+
+Richa Rastogi, Michela Meister, Ziad Obermeyer, Jon Kleinberg, Pang Wei Koh, and Emma Pier
+son. Learn from the patient, not the doctor: Predicting downstream outcomes versus specialist
+labels. 2023. URL [https://github.com/RichRast/Predicting_downstream_](https://github.com/RichRast/Predicting_downstream_outcomes_vs_specialist_labels)
+[outcomes_vs_specialist_labels.](https://github.com/RichRast/Predicting_downstream_outcomes_vs_specialist_labels)
+
+
+Shiori Sagawa, Pang Wei Koh, Tony Lee, Irena Gao, Sang Michael Xie, Kendrick Shen, Ananya
+
+Kumar, Weihua Hu, Michihiro Yasunaga, Henrik Marklund, Sara Beery, Etienne David, Ian
+Stavness, Wei Guo, Jure Leskovec, Kate Saenko, Tatsunori Hashimoto, Sergey Levine, Chelsea
+Finn, and Percy Liang. Extending the WILDS benchmark for unsupervised adaptation. In
+_International Conference on Learning Representations_, 2022.
+
+
+Roshni Sahoo, Lihua Lei, and Stefan Wager. Learning from a biased sample. _CoRR_, abs/2209.01754,
+
+2022.
+
+
+Srila Samphao, Amanda J. Wheeler, Elizabeth Rafferty, James S. Michaelson, Michelle C. Specht,
+
+Michele A. Gadd, Kevin S. Hughes, and Barbara L. Smith. Diagnosis of breast cancer in women
+age 40 and younger: Delays in diagnosis result from underuse of genetic testing and breast imaging.
+_The American Journal of Surgery_, 198(4):538–543, 2009.
+
+
+Steven J. Schrodi, Andrea DeBarber, Max He, Zhan Ye, Peggy Peissig, Jeffrey J. Van Wormer, Robert
+
+Haws, Murray H. Brilliant, and Robert D. Steiner. Prevalence estimation for monogenic autosomal
+recessive diseases using population-based genetic data. _Human Genetics_, 134:659–669, 2015.
+
+
+Peter Schulam and Suchi Saria. Reliable decision support using counterfactual models. _Advances in_
+
+_Neural Information Processing Systems_, 30, 2017.
+
+
+Kelly Servik. Huge hole in COVID-19 testing data makes it harder to study racial disparities. _Science_,
+
+2020.
+
+
+Uri Shalit, Fredrik D. Johansson, and David Sontag. Estimating individual treatment effect: General
+ization bounds and algorithms. In _International Conference on Machine Learning_, pp. 3076–3085.
+PMLR, 2017.
+
+
+Divya Shanmugam and Emma Pierson. Quantifying inequality in underreported medical conditions.
+
+_arXiv preprint arXiv:2110.04133_, 2021.
+
+
+Yiqiu Shen, Farah E. Shamout, Jamie R. Oliver, Jan Witowski, Kawshik Kannan, Jungkyu Park,
+
+Nan Wu, Connor Huddleston, Stacey Wolfson, Alexandra Millet, et al. Artificial intelligence
+system reduces false-positive findings in the interpretation of breast ultrasound exams. _Nature_
+_Communications_, 12(1):1–13, 2021.
+
+
+Hidetoshi Shimodaira. Improving predictive inference under covariate shift by weighting the log
+likelihood function. _Journal of Statistical Planning and Inference_, 90(2):227–244, 2000.
+
+
+Camelia Simoiu, Sam Corbett-Davies, and Sharad Goel. The problem of infra-marginality in outcome
+
+tests for discrimination. _The Annals of Applied Statistics_, 11(3):1193–1216, 2017.
+
+
+StataCorp. _Stata 18 Base Reference Manual_, pp. 1089–1097. Stata Press, 2023.
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+
+Walter W. Stroup. _Generalized Linear Mixed Models:_ _Modern Concepts, Methods and Applications_ .
+
+CRC Press, 2012.
+
+
+Cathie Sudlow, John Gallacher, Naomi Allen, Valerie Beral, Paul Burton, John Danesh, Paul Downey,
+
+Paul Elliott, Jane Green, Martin Landray, et al. UK Biobank: An open access resource for
+identifying the causes of a wide range of complex diseases of middle and old age. _PLOS Medicine_,
+12(3), 2015.
+
+
+Yan Sun, Bee Hoon Heng, Seow Yian Tay, and Eillyne Seow. Predicting hospital admissions at
+
+emergency department triage using routine administrative data. _Academic Emergency Medicine_,
+18(8):844–850, 2011.
+
+
+David Tellez, Geert Litjens, Péter Bándi, Wouter Bulten, John-Melle Bokhorst, Francesco Ciompi, and
+
+Jeroen Van Der Laak. Quantifying the effects of data augmentation and stain color normalization in
+convolutional neural networks for computational pathology. _Medical Image Analysis_, 58:101544,
+2019.
+
+
+Ott Toomet and Arne Henningsen. Sample selection models in R: Package sampleselection. _Journal_
+
+_of Statistical Software_, 27:1–23, 2008.
+
+
+Peter Townsend, Peter Phillimore, and Alastair Beattie. _Health and Deprivation:_ _Inequality and the_
+
+_North_ . Routledge, 1988.
+
+
+Jonathan Tyrer, Stephen W Duffy, and Jack Cuzick. A breast cancer prediction model incorporating
+
+familial and personal risk factors. _Statistics in Medicine_, 23(7):1111–1130, 2004.
+
+
+US Cancer Statistics Working Group et al. US cancer statistics: 1999–2009 incidence and mortality
+
+web-based report. _Atlanta GA: USDHHS, CDC and National Cancer Institute_, 2013.
+
+
+Wynand P.M.M. Van de Ven and Bernard M.S. Van Praag. The demand for deductibles in private
+
+health insurance: A probit model with sample selection. _Journal of Econometrics_, 17(2):229–252,
+1981.
+
+
+Stefan Wager and Susan Athey. Estimation and inference of heterogeneous treatment effects using
+
+random forests. _Journal of the American Statistical Association_, 113(523):1228–1242, 2018.
+
+
+Martin J Wainwright and Michael I Jordan. Graphical models, exponential families, and variational
+
+inference. _Foundations and Trends in Machine Learning_, 1(1–2):1–305, 2008.
+
+
+Austin Waters and Risto Miikkulainen. GRADE: Machine learning support for graduate admissions.
+
+_AI Magazine_, 35(1):64–64, 2014.
+
+
+Olivia Wiles, Sven Gowal, Florian Stimberg, Sylvestre-Alvise Rebuffi, Ira Ktena, Krishnamurthy
+
+Dvijotham, and Ali Taylan Cemgil. A fine-grained analysis on distribution shift. In _International_
+_Conference on Learning Representations_, 2022.
+
+
+Ann-Britt E. Wiréhn, H. Mikael Karlsson, and John M. Carstensen. Estimating disease prevalence
+
+using a population-based administrative healthcare database. _Scandinavian_ _Journal_ _of_ _Public_
+_Health_, 35(4):424–431, 2007.
+
+
+Mike Wu, Marzyeh Ghassemi, Mengling Feng, Leo A. Celi, Peter Szolovits, and Finale Doshi-Velez.
+
+Understanding vasopressor intervention and weaning: Risk prediction in a public heterogeneous
+clinical time series database. _Journal of the American Medical Informatics Association_, 24(3):
+488–495, 2017.
+
+
+Adam Yala, Constance Lehman, Tal Schuster, Tally Portnoi, and Regina Barzilay. A deep learning
+
+mammography-based model for improved breast cancer risk prediction. _Radiology_, 292(1):60–66,
+2019.
+
+
+Adam Yala, Peter G. Mikhael, Fredrik Strand, Gigin Lin, Kevin Smith, Yung-Liang Wan, Leslie Lamb,
+
+Kevin Hughes, Constance Lehman, and Regina Barzilay. Toward robust mammography-based
+models for breast cancer risk. _Science Translational Medicine_, 13(578), 2021.
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+Adam Yala, Peter G. Mikhael, Constance Lehman, Gigin Lin, Fredrik Strand, Yung-Liang Wan,
+
+Kevin Hughes, Siddharth Satuluru, Thomas Kim, Imon Banerjee, et al. Optimizing risk-based
+breast cancer screening policies with reinforcement learning. _Nature Medicine_, 28(1):136–143,
+2022.
+
+
+Tatiane Yanes, Mary-Anne Young, Bettina Meiser, and Paul A. James. Clinical applications of
+
+polygenic breast cancer risk: A critical review and perspectives of an emerging field. _Breast_
+_Cancer Research_, 22(21), 2020.
+
+
+J.D. Zamfirescu-Pereira, Jerry Chen, Emily Wen, Allison Koenecke, Nikhil Garg, and Emma Pierson.
+
+Trucks don’t mean trump: Diagnosing human error in image analysis. In _Proceedings of the 2022_
+_ACM Conference on Fairness, Accountability, and Transparency_, pp. 799–813, 2022.
+
+
+Anna Zink, Ziad Obermeyer, and Emma Pierson. Race corrections in clinical models: Examining
+
+family history and cancer risk. _medRxiv_, pp. 2023–03, 2023.
+
+
+17
+
+

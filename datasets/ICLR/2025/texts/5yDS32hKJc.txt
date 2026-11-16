@@ -1,0 +1,1459 @@
+Published as a conference paper at ICLR 2025
+
+# T IME A FTER T IME : D EEP -Q E FFECT E STIMATION FOR I NTERVENTIONS ON W HEN AND W HAT TO DO
+
+
+**Yoav Wald** [1] **Mark Goldstein** [1] **Yonathan Efroni** [2] **Wouter A.C. van Amsterdam** [3]
+
+yoav.wald@nyu.edu
+
+
+**Rajesh Ranganath** [1]
+
+
+A BSTRACT
+
+
+Problems in fields such as healthcare, robotics, and finance requires reasoning about
+the value both of what decision or action to take and when to take it. The prevailing
+hope is that artificial intelligence will support such decisions by estimating the
+causal effect of policies such as how to treat patients or how to allocate resources
+over time. However, existing methods for estimating the effect of a policy struggle
+with _irregular time_ . They either discretize time, or disregard the effect of timing
+policies. We present a new deep-Q algorithm that estimates the effect of both
+when and what to do called Earliest Disagreement Q-Evaluation (EDQ). EDQ
+makes use of recursion for the Q-function that is compatible with flexible sequence
+models, such as transformers. EDQ provides accurate estimates under standard
+assumptions. We validate the approach through experiments on survival time and
+tumor growth tasks.
+
+
+1 I NTRODUCTION
+
+
+Sequential decision-making is common in healthcare, finance, and beyond (Chen et al., 2021a;
+Upadhyay et al., 2018). In hospitals, medical professionals administer treatments at different times
+based on the evolving observations of a patient’s condition; in financial markets, traders execute orders
+based on sequential information flows. Algorithmic decision support systems can optimize these
+processes by evaluating different _policies_ with respect to their expected outcomes. Estimating the
+difference in expected outcomes between various policies is a causal effect estimation question (Chen
+et al., 2021a; Joshi et al., 2025; van Amsterdam et al., 2024). This question involves several future
+treatment decisions taken at varying time points, hence it is a sequential decision-making problem.
+
+
+Formally, this problem falls within the framework of off-policy evaluation (Fu et al., 2021; Uehara
+et al., 2022). A defining feature is that timings of observations and treatments are irregularly spaced,
+represented by a stochastic point process with intensity _ω_, whereas the _type_ of the treatments at those
+times are specified as the marks of this process, governed by a distribution _ε_ . Unlike traditional
+formulations of off-policy evaluation that focus on action types, here the times must be accounted for,
+as they have a large effect on the outcome. This formulation is relevant to many decision-making
+scenarios, for example, in transplants, where it is often desirable to delay treatment as much as
+possible to lower the risk of complications. However, delaying too much can result in a deterioration
+in the patient’s condition. Here, the type of treatment is fixed and what matters is the timing.
+
+
+_Estimating the effect of intervention on treatment timing_ is a crucial part of evaluating sequential
+policies. With irregular times, frameworks for sequential decision-making that discretize time can be
+problematic, as discretization can be inaccurate or inefficient and requires choosing appropriate time
+scales. Further, length scales for decision-making within a single trajectory can vary dramatically.
+Consider for example a patient with heart failure; such a patient may be stable for months or years
+with occasional treatment adjustments made during visits to the cardiologist. However, at some point,
+they may experience acute decompensation (Felker et al., 2011), which requires rapid treatment and
+
+
+1 New York University
+2 Meta
+3 University Medical Center Utrecht
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 1: A summary of EDQ. Conditional expectations of the outcome, E _P_ [ _Y |H_ _t_ ], are estimated
+by _Q_ _t_ ( _H_ _t_ ; _**ω**_ ) . Given an observed trajectory _H_ _i_ sampled under the training policy _ω_ obs (bottom
+trajectory), we fit values _Q_ _t_ ( _H_ _i,t_ ; _**ω**_ ) by regressing them on a label _y_ ˆ := _Q_ _t_ + _ω_ ( _H_ [�] _i,t_ + _ω_ ) determined
+by a “counterfactual" trajectory _H_ [�] sampled from the target policy _ω_ . _ϑ_ is the earliest disagreement
+time between the observed and counterfactual trajectories. It is either the time of the next observed
+treatment (counterfactual 1) or that of the treatment under the target policy (counterfactual 2).
+
+
+intensive monitoring during hospitalization. Existing methods for continuous-time causal inference
+do not scale gracefully, since they solve complex estimation problems, such as integrating importance
+weights across time (Røysland, 2011). Those methods that scale to high-capacity models and large
+datasets do not handle dynamic policies (i.e., policies that take past states into account) and are
+implemented with differential equation solvers (Seedat et al., 2022), restricting architectural choices.
+
+
+In this work, we give two methods for off-policy evaluation with irregularly sampled data. Our
+contributions are as follows:
+
+
+  - We define off-policy evaluation with _decision point processes_ and develop Earliest Disagreement
+Q-Evaluation (EDQ), a model-free solution to the problem. While other methods are intractable
+in high dimensions or are limited to static treatments, EDQ eliminates these restrictions. EDQ
+is based on direct regressions and dynamic programming, which makes it easily applicable to
+flexible architectures including sequence models such as transformers.
+
+
+  - In Theorem 1, we prove that EDQ is an empirical estimator of the correct policy value. The
+estimator produces accurate causal effects under assumptions on causal validity based on
+Røysland (2011); Røysland et al. (2022).
+
+  - We validate the efficacy of EDQ through an experimental demonstration on time-to-failure
+prediction and tumor growth simulation tasks. For these tasks, we implement a transformer-based
+solution. The results show EDQ’s advantage relative to baselines that rely on discretization.
+
+We define the estimation problem, develop a solution, discuss related work and validate empirically.
+
+
+2 O FF -P OLICY E VALUATION WITH D ECISION P OINT P ROCESSES
+
+
+Consider a decision process defined by a marked point process _P_ (Andersen et al., 2012; Snyder and
+Miller, 2012) over observations (which take values in _X_ ), treatments (in _A_ respectively) and real
+outcomes. We are interested in estimating an overall quantity _Y_ _→_ R that is a function of a sequence
+_Y_ 1 _, Y_ 2 _. . ._ of observed rewards. For convenience, we let _Y_ = [�] _[→]_ _k_ =1 _[Y]_ _[k]_ [,] [where] _[k]_ [is] [an] [index] [for]
+
+observed outcomes along the trajectory. [1] Though, the methods extend to other outcome functions
+like discounted future outcomes. We assume the number of rewards in the segment [0 _, T_ ] is finite.
+
+
+1 We define _Y_ _k_ ( _ω_ ) = 0 for an event _ω_ where _k_ is larger than the number of outcomes in the trajectory.
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Marked point processes.** A marked point process is a distribution over event times, along with
+distributions over _marks_, or details of the events at each time (i.e. treatment times and which treatment
+was given). We consider multivariate counting processes _N_ ( _t_ ) = ( _N_ _[a]_ ( _t_ ) _, N_ _[b]_ ( _t_ ) _, . . ._ ) on the time
+interval [0 _, T_ ] . For a univariate process, e.g. _N_ _[b]_, _N_ _[b]_ ( _t_ ) is the number of events of type _b_ until time _t_ .
+A trajectory of event times and their marks is a set _H_ = _{_ ( _t_ 0 _,_ **e** 0 ) _,_ ( _t_ 1 _,_ **e** 1 ) _, . . .,_ ( _t_ _n_ _,_ **e** _n_ ) _}_ . We denote
+events up to time _t_ by _H_ _t_ = _{_ ( _t_ _k_ _,_ **e** _k_ ) _→H_ : _t_ _k_ _↑_ _t}_ and _H_ ( _t,t_ + _ω_ ] for events in the interval ( _t, t_ + _ϑ_ ] .
+We use _H_ _[b]_ to refer to events of type _b_ on the trajectory and _H_ _[\][b]_ for events of all types other than _b_ .
+
+
+Finally, we assume intensity functions _ω_ ( _t|H_ _t_ ) = E[ _dN_ ( _t_ ) _|H_ _t_ ] for processes exist, _N_ ( _t_ ) is almost
+surely finite for any _t_ _→_ [0 _, T_ ], and that the process can depend on its own history. That is, the
+filtration is the _ϖ_ -algebra generated by random variables _N_ ( _t_ ) and their marks (Aalen et al., 2008).
+
+
+2.1 P ROBLEM D EFINITION
+
+
+We follow notation from the RL literature (Upadhyay et al., 2018). We begin with the data generating
+process and then summarize our goal of inferring causal effects. This involves off-policy evaluation
+under a distribution _P_, while observing samples from _P_ obs .
+
+**Definition 1.** _A marked decision point process_ _P_ _is a marked point process with observed components_
+_N_ _[e]_ _for e →{x, y, a} that have corresponding intensity functions ω_ _[e]_ _, and mark spaces X_ _,_ R _, A, and_
+_a multivariate unobserved process with intensity_ _ω_ _[u]_ _._ _By default, we omit unobserved events from the_
+_trajectories_ _H_ _, hence_ _H_ = _{_ ( _t_ 0 _,_ **e** 0 ) _,_ ( _t_ 1 _,_ **e** 1 ) _, . . .,_ ( _t_ _n_ _,_ **e** _n_ ) _}_ _where_ **e** _k_ _→{X_ _↓A ↓_ R _}_ _._ _The intensity_
+_function and mark distribution_ _ω_ _[a]_ ( _t|H_ _t_ ) _, ε_ ( _A_ _t_ _|H_ _t_ ) _are called the policy._ _The mark distributions for_
+_X, Y_ _are denoted by P_ _X_ ( **x** _t_ _|H_ _t_ ) _, P_ _Y_ ( _y_ _t_ _|H_ _t_ ) _._
+
+
+
+**Off-policy** **evaluation.** We are given a dataset of _m_ trajectories, where trajectory _H_ _i_ has _n_ _i_ observations: _{_ ( _t_ _i,k_ _,_ **e** _i,k_ ) _}_ _i↑_ [ _m_ ] _,k↑_ [ _n_ _i_ ] . These are sampled from an observed decision process _P_ obs
+with policy ( _ω_ _[a]_ obs _[, ε]_ [obs] [)] [.] [Treatment times are samples from a counting process with intensity] _[ ω]_ _[a]_ obs
+
+and treatments at those times are sampled from _ε_ obs . We reason about outcomes when ( _ω_ _[a]_ obs _[, ε]_ [obs] [)]
+
+is replaced with a target policy ( _ω_ _[a]_ _, ε_ ), with other processes in _P_ obs fixed. The resulting decision
+process is denoted _P_, and our goal is to estimate the expected future outcome E _P_ [ _Y |H_ _t_ ] for all
+_t →_ [0 _, T_ ) and _H_ _t_ in the natural filtration associated with the point process.
+
+
+**When to treat.** To simplify notation, we omit the marks _ε_ ( _A_ _t_ _|H_ _t_ ) and focus on intensities _ω_ _[a]_ ( _t|H_ _t_ ) .
+That is, we explore interventions on when to treat ( _medicine weekly or monthly?_ ) instead of how to
+treat ( _which medication?_ ). Technically, “when" is the more challenging and underexplored part of
+the problem, and solutions can be easily extended to incorporate interventions on _ε_ using existing
+methods (Chakraborty and Murphy, 2014; Li et al., 2021). In the ASCVD example, this corresponds
+to reasoning about questions like: “Consider prescribing statins to patients with characteristics _H_ _t_,
+whose LDL cholesterol is below 180 mg/dl up to time _t_ . What would be the expected change in
+10-year ASCVD risk if going forward, we prescribe a daily dose of statins for patients whose LDL
+cholesterol goes above 180 mg/dL, instead of the existing policy followed in the population?".
+
+
+2.2 R OADMAP TO IDENTIFIABILITY VIA L OCAL I NDEPENDENCES
+
+
+
+The goal of this section is to elucidate the con
+_U_ 1 ditionsin sectionunder 3 estimates valid causal effects.which the algorithm we presentWe
+
+briefly summarize the essential conditions and
+
+_N_ _[x]_ _N_ _[y]_ supplement this summary in appendix D. Our
+
+assumptions to ensure identifiability of causal
+estimands follow Didelez (2008); Røysland
+(2011); Røysland et al. (2022), who study
+
+_U_ 2 _N_ _[a]_ graphical models for point processes. In this
+
+setting, where the goal is to intervene on _N_ _[a]_
+
+Figure 2: The assumed local independence graph and estimate _E_ _P_ [ _Y |H_ _t_ ] under _P_ rather than
+for a decision point processes, where our estimand _P_ obs, in the presence of unobserved processes
+is identifiable from observed data ( _N_ _[x]_ _, N_ _[a]_ _, N_ _[y]_ ). _U_, Røysland (2012) define and analyze the
+
+following notions:
+
+
+
+_U_ 1
+
+
+
+_N_ _[x]_ _N_ _[y]_
+
+
+
+_U_ 2 _N_ _[a]_
+
+
+
+Figure 2: The assumed local independence graph
+for a decision point processes, where our estimand
+is identifiable from observed data ( _N_ _[x]_ _, N_ _[a]_ _, N_ _[y]_ ).
+
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+  - A graphical condition called _causal validity_ ensures that changing the treatment intensity from
+_ω_ _[a]_ obs [to the interventional] _[ ω]_ _[a]_ [, while changing no other intensities, changes the joint distribution]
+
+from _P_ obs to _P_ . A graph may not be causally valid when it contains unobserved variables _U_ .
+
+  - _Local independence_ (Aalen, 1987; Schweder, 1970) adapts sequential exchangeability (Hernan
+and Robins, 2023; Robins, 1986) to continuous time. It is an asymmetric form of independence
+where one process’ intensity may depend on the history of another, but not vice versa.
+
+  - A certain set of local independences together are referred to as _eliminability_ (a generalization of
+the backdoor criterion), which implies casual validity, even with unobserved variables _U_ .
+
+
+Consider the graph in Figure 2, where an edge means that the history of the source node affects the
+future of the target node (Didelez, 2008). It is possible to show that it satisfies eliminability (see
+appendix D). To understand this condition, we start with the basic local independence requirements.
+**Definition 2.** _For a multivariate process_ _N_ ( _t_ ) = ( _N_ _[a]_ ( _t_ ) _, N_ _[b]_ ( _t_ ) _, . . ._ ) _on variables_ _V_ _we say that_ _N_ _[a]_
+
+_is locally independent of_ _N_ _[b]_ _given_ _N_ _[\][b]_ _, or_ _N_ _[b]_ _↔↗_ _N_ _[a]_ _|N_ _[\][b]_ _, if_ _ω_ _[a]_ ( _t|H_ _t_ ) = _ω_ _[a]_ ( _t|H_ _t_ _[\][b]_ [)] _[.]_ _[A graphical]_
+
+_local independence model_ ( _P, G_ ) _is a class of processes_ _P_ _on_ _V_ _and directed graph_ _G_ = ( _V, E_ ) _,_
+_such that_ ( _b ↗_ _a_ ) _→/_ _E_ _↘_ _N_ _[b]_ _↔↗_ _N_ _[a]_ _|N_ _[\][b]_ _holds for all P_ _→P._
+
+
+This condition means that the intensity of a process only makes use of certain information from
+other processes. Røysland et al. (2022) package together the set of local independences that imply
+causal validity under the name _eliminability_, defined below. They use a graphical criterion that is
+akin to using d-separation in graphical models, while we state the conditions in terms of the implied
+functional independencies of intensities. We expand on this in appendix D.
+**Definition 3.** _Let_ _U_ _be the set of unobserved variables._ _Suppose_ _U_ _can be written as a sequence_
+( _U_ 1 _, . . ., U_ _K_ ) _such that for each k, either_
+
+
+  - ( _N_ _[y]_ _, N_ _[x]_ _, U_ _>k_ ) _is locally independent of U_ _k_ _given_ ( _N_ _[x]_ _, N_ _[y]_ _, N_ _[a]_ _, U_ _>k_ ) _, or_
+
+
+  - _N_ _[a]_ _is locally independent of U_ _k_ _given_ ( _N_ _[x]_ _, N_ _[y]_ _, N_ _[a]_ _, U_ _>k_ ) _._
+
+
+_Then the graph is said to satisfy Eliminability._ _Here, for sets_ _A, C_ _and variable_ _b_ _we say_ _A_ _is locally_
+
+_independent of b given A ↓_ _C_ _if each a →_ _A is locally independent of b given A ↓_ _C \ {a}._
+
+
+We summarize that _causal validity_ holds under the _local independences_ that satisfy _eliminability_ . We
+assume the graph in Figure 2, which satisfies these assumptions. We also assume mutual independence
+of increments of all processes at a one time to rule out instantaneous effects. We refer to validity and
+this independence together as **ignorability**, in accordance with existing terminology on confounding.
+**Assumption 1.** _Ignorability (in continuous time) is satisfied when:_
+
+
+_1._ _the graph satisfies causal validity,_
+
+
+_2._ _the increments of features, treatments, and outcome are mutually independent given the history,_
+_i.e.,_ (( _dN_ _[x]_ ( _t_ ) _, X_ _t_ ) _≃≃_ ( _dN_ _[a]_ ( _t_ ) _, A_ _t_ ) _≃≃_ ( _dN_ _[y]_ ( _t_ ) _, Y_ _t_ )) _|H_ _t_ _._
+
+
+In addition to ignorability, we require a second, standard assumption, **overlap**, for the conditional
+expectations we estimate to be well-defined. Recall that the interventional distribution _P_ is defined
+by replacing the treatment distribution in _P_ obs, i.e., replacing _ω_ _[a]_ obs [with] _[ ω]_ _[a]_ [.]
+
+**Assumption 2.** _Overlap is said to hold between the observational and interventional distributions,_
+_P_ obs _and P_ _, if P_ _is absolutely continuous with respect to P_ obs _, denoted by P_ _⇐_ _P_ obs _._
+
+
+Ignorability and overlap are the core assumptions that allow identification in our setting. Under these
+assumptions, we can now present algorithms for estimating causal effects in continuous time.
+
+
+3 M ODEL F REE O FF -P OLICY E VALUATION FOR D ECISION P OINT P ROCESSES
+
+
+To estimate E _P_ [ _Y |H_ _t_ ] for times _t_ and _H_ _t_ that overlap with _P_ obs, we express the expectation _H_ � . Then,recursivelyassumingas a thatfunctionexpectationsof expectationsat times E larger _P_ [ _Y |H_ than [�] _t_ + _ω_ ] _t_ forhavesomebeen _ϑ_ learned _>_ 0 andcorrectly,trajectorythis
+recursive expression allows us to propagate information for conditioning on earlier histories.
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+_↔_
+
+
+
+Let us describe this solution in more detail,
+as applied in the context of _Q_ -evaluation.
+
+
+**Fitted** **Q** **evaluation** **(FQE)** **in** **discrete**
+**time.** Q-evaluation relies on the tower property of conditional expectations, given below in eq. (1). In discrete time decision
+processes, where we consider _ϑ_ = 1, the
+property suggests a dynamic programming
+solution that we lay out in algorithm 1 (Le
+et al., 2019; Watkins and Dayan, 1992).
+Here, _H_ _t_ includes all treatments and observations up to and including time _t_, and
+since they occur simultaneously, there are
+exactly _t_ of each. _H_ [�] _t_ +1 is defined in the
+same manner, except that it includes ˜ _a_ _t_ +1
+sampled from the target policy _ε_ .
+
+
+_↔_
+
+
+
+**Algorithm 1** Fitted Q-Evaluation (discrete time)
+
+
+1: **Input** : Trajectories _{H_ _i_ _}_ _[m]_ _i_ =1 [,]
+2: Policy _ε_ : _↓_ _[T]_ _t_ =1 _[X]_ _[ t]_ _[ ⇒A]_ _[t][↓]_ [1] _[↗]_ [!] _[|A|]_
+
+3: Model class _F_ where _f_ : _↓_ _[T]_ _t_ =1 _[X]_ _[ t]_ _[ ⇒A]_ _[t]_ _[↗]_ [R]
+
+4: Initialize _Q_ randomly
+5: Set _T_ _i_ _⇑_ max _{t_ : ( _t,_ **z** ) _→H_ _i_ _}_ _⇓i →_ [ _m_ ]
+6: **for** _N_ rounds **do**
+7: Draw� ˜ _a_ _t_ +1 _⇔_ _ε_ ( _·|H_ _i,t_ _,_ **x** _i,t_ +1 ) _⇓i, t →_ [ _T_ _i_ ]
+
+8: _H_ _i,t_ +1 _⇑H_ _i,t_ _↓{_ ( _t_ + 1 _,_ **x** _t_ +1 ) _,_ ( _t_ + 1 _,_ ˜ _a_ _t_ +1 ) _}_
+
+
+ˆ
+9: Set _y_ _i,t_ = _y_ _i,t_ + _Q_ ( _H_ [�] _i,t_ +1 ) _⇓i, t →_ [ _T_ _i_ ]
+
+
+_↔_
+
+
+
+ˆ
+( _f_ ( _H_ _i,t_ ) _↖_ _y_ _i,t_ ) [2]
+
+
+_↔_
+
+
+
+10: _Q ⇑_ arg min
+
+_f_ _↑F_
+
+
+11: **end for**
+12: **Return** _Q_
+
+
+_↔_
+
+
+
+�
+
+_i↑_ [ _m_ ] _,t↑_ [ _T_ _i_ ]
+
+
+_↔_
+
+
+
+_Y |H_ [�] _t_ + _ω_
+�
+
+
+_↔_
+
+
+
+_,_ (1)
+��
+
+
+_↔_
+
+
+
+E _P_ [ _Y |H_ _t_ ] = E � _H_ _t_ + _ω_ _↔P_ ( _·|H_ _t_ )
+
+
+_↔_
+
+
+
+E _P_
+�
+
+
+_↔_
+
+
+
+ˆ
+An attractive property of this algorithm is that it is _model-free_ . That is, to form the label _y_ _i_ we only
+need to sample ˜ _a_ _t_ +1 from our target policy _ε_, while a model of _P_ ( **x** _t_ +1 _|H_ _t_ ) is not necessary.
+
+With accurate optimization over a sufficiently expressive hypothesis class and arbitrarily large
+datasets, algorithm 1 returns correct estimates. This is because if we fix _Q_ _t_ +1 ( _H_ _t_ +1 ) and assume that
+it accurately estimates E _P_ [ [�] _s↗t_ +1 _[Y]_ _[s]_ _[|H]_ _[t]_ [+1] []] [, then the minimizer of the regression is the conditional]
+
+expectation, equal to E _P_ [ [�] _s↗t_ _[Y]_ _[s]_ _[|H]_ _[t]_ []] [ according to eq. (][1][).] [The model-free solution is enabled by]
+
+the equality _P_ ( **x** _t_ +1 _|H_ _t_ ) = _P_ obs ( **x** _t_ +1 _|H_ _t_ ), which validates the use of **x** _i,t_ +1 to form _y_ ˆ _i_ . In practice,
+we take gradient steps on randomly drawn times and training samples instead of walking backward
+from _T_ to 1 . Crucially, for _ϑ_ _>_ 1, e.g. _ϑ_ = 2, we have _P_ ( **x** _t_ +2 _|H_ _t_ ) = _↔_ _P_ obs ( **x** _t_ +2 _|H_ _t_ ) . Hence, an
+algorithm using eq. (1) must either be model-based, or resort to solutions such as importance weights
+that suffer high variance (Hallak et al., 2016; Precup et al., 2000), or restrict the problem, e.g., by
+discounting rewards (Harutyunyan et al., 2016; Munos et al., 2016; Precup et al., 2000).
+
+
+**Challenges** **in** **application** **to** **continuous** **time.** Moving to continuous time, the tower property
+turns into a differential equation, and solving it requires tools that go beyond common FQE (e.g., Jia
+and Zhou (2023)). Regressing to an outcome that is arbitrarily close to the observation at time _t_ is
+ill-defined. While we may work under a fine discretization of time, this approach is wasteful, as a
+single update in the minimization for estimating _Q_ _t_ takes into account the development of the process
+in the interval [ _t, t_ + _ϑ_ ], and for small values of _ϑ_ this will usually yield a very small change to the
+estimate. Hence, intuitively, when updating _Q_ _t_, we would like to use estimates of _Q_ _t_ + _ω_ for a large _ϑ_ .
+As explained above, this is seemingly difficult to achieve in a model-free fashion. However, for point
+processes, since the number of decisions over [0 _, T_ ] is countable, it seems plausible that a simple and
+efficient dynamic programming solution can be devised. In what follows, this is what we present.
+
+
+3.1 EDQ: F ITTED Q-E VALUATION FOR D ECISION P OINT P ROCESSES VIA E ARLIEST
+D ISAGREEMENT T IMES
+
+
+We wish to reason about what the outcome would have been for an observed trajectory sampled under
+policy _ω_ _[a]_ obs [, had we treated it with policy] _[ ω]_ _[a]_ [from time] _[ t]_ [ onward.] [Intuitively, it seems plausible that]
+
+we can use a similar approach to FQE, but instead of going one time unit forward, we can move to the
+first time _t_ + _ϑ_ where the two policies differ in their treatments. That is, we will sample alternative
+treatment trajectories, asking what the target policy _ω_ _[a]_ would have done at each time, given the
+observed history up until that time and find the earliest disagreement. The resulting algorithm is
+rather simple, and we summarize it graphically in fig. 1. The attractive property of this approach is
+that the “lookahead" time _ϑ_ is adaptive. It will likely be short when applied in parts of trajectories
+where many treatments are applied, and longer when treatments are scarce.
+
+
+To formalize the method, we present some additional notation, prove an appropriate variation of the
+tower property, and explain how it is operationalized by the implementation in algorithm 2.
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+˜
+**Definition** **4.** _For_ _process_ _P_ obs _and_ _policy_ ( _ω_ _[a]_ _, ε_ ) _,_ _define_ _an_ _augmented_ _process_ _N_ =
+( _N_ _[a]_ [obs] _, N_ _[y]_ _, N_ _[x]_ _, N_ _[a]_ ) _where intensities are independent of the history of_ _N_ _[a]_ [obs] _:_ _(1) the intensity of_
+
+
+
+_N_ _[a]_ _is_ _ω_ _[a]_ ( _t|H_ _t_ _[\][a]_
+
+
+
+_t_ _, H_ _t_ _[a]_
+
+
+
+_t_ _[a]_ [) :=] _[ ω]_ _[a]_ [(] _[t][|H]_ _t_ _[x,y]_
+
+
+
+_t_ _[a]_ [=] _[ H]_ _t_ _[a]_ [obs]
+
+
+
+_t_ _[a]_ [obs] ) _, i.e._ _ω_ _[a]_ _where history of treatments is given by_ _H_ _t_ _[a]_ [obs]
+
+
+
+_t_ _t_ _,_ _t_ _t_ _t_ _,_
+
+2 _and (2)_ _ω_ _e_ ( _t|H_ _t_ ) = _ω_ _e_ obs [(] _[t][|H]_ _t_ _[\][a]_ [)] _[ for]_ _[ e][ →{][a]_ [obs] _[, x, y][}]_ _[.]_ _[For a trajectory]_ _H ⇔_ [�] _P_ [˜] _and time_ _t →_ [0 _, T_ ) _,_
+
+
+
+2 _and (2)_ _ω_ _e_ ( _t|H_ _t_ ) = _ω_ _e_ obs [(] _[t][|H]_ _t_ _[\][a]_ [)] _[ for]_ _[ e][ →{][a]_ [obs] _[, x, y][}]_ _[.]_ _[For a trajectory]_ _H ⇔_ [�] _P_ [˜] _and time_ _t →_ [0 _, T_ ) _,_
+
+_define ϑ_ � _H_ [(] _[t]_ [) = min] _[{][u][ ↖]_ _[t]_ [ :] _[ u > t,]_ [ (] _[u,][ ·]_ [)] _[ →]_ _H_ [�] _[a,a]_ [obs] _}, where ϑ_ � _H_ [(] _[t]_ [) =] _[ T]_ _[↖]_ _[t][ when the set is empty.]_
+
+
+The augmented process maintains an additional treatment trajectory, _H_ [�] _[a]_, as an alternative to _H_ [�] _[a]_ [obs],
+the one observed under _ω_ obs . From definition 4, we observe that the intensities of the augmented
+process _H_ � _[a]_ has _N_ a [˜] similar do not depend on role to the _N_ alternative _[a]_ ’s history. treatment It follows that the marginal over _a_ ˜ _t_ +1 in algorithm 1. This _{x, a, y_ notation _}_ is _P_ obs is helpful, while
+
+for denoting sampled alternative trajectories over time intervals. Finally, _ϑ_ � _H_ [(] _[t]_ [)] [ denotes the earliest]
+disagreement between observed and target treatments after time _t_ . [3] Our model-free evaluation method
+is based on the following result, which expresses our estimand as an expectation over trajectories _H_ [�] .
+
+**Theorem 1.** _Let_ _P_ obs _be a marked decision point processes,_ _P_ _the process obtained by replacing the_
+_policy with_ ( _ω_ _[a]_ _, ε_ ) _, and_ _P_ [˜] _the augmented process obtained from_ _P, P_ obs _in definition 4._ _Further, let_
+_t →_ [0 _, T_ ) _, and H_ _t_ _measurable w.r.t P_ _._ _Under Assumption 2, we have that_
+
+
+
+_Y_
+�
+
+
+
+_._ (2)
+��
+
+
+
+E _P_ [ _Y |H_ _t_ ] = E � _H↔P_ [�] ( _·|H_ _t_ )
+
+
+
+E _P_
+�
+
+
+
+��� _H_ _t_ + _ω_ � _H_ [(] _[t]_ [)] [=] _[ H]_ _[t]_ _[ ↓]_ _H_ [�] ( _[\][t,t][a]_ [obs] [+] _[ω]_ _H_ � [(] _[t]_ [)] []]
+
+
+
+**Takeaways from Theorem 1 and derivation of EDQ.** Equation (2) suggests a method to calculate
+expectations E _P_ [ _Y |H_ _t_ ], similar to how FQE follows from eq. (1). The practical version of the
+resulting method, EDQ, is given in algorithm 2. To arrive at the method from eq. (2), let us examine
+the regressions solved in algorithm 2. Taking a random variable _Y_ _>s_ which is the sum of all outcomes
+after some time _s_, eq. (2) can be rewritten as follows (see Appendix A for a detailed derivation).
+
+
+
+��� _H_ _t_ + _ω_ � _H_ [(] _[t]_ [)] [=] _[ H]_ _[t]_ _[ ↓]_ _H_ [�] ( _[\][t,t][a]_ [obs] [+] _[ω]_ _H_ � [(] _[t]_ [)] []]
+
+
+
+�
+
+
+
+(3)
+�
+
+
+
+E _P_ [ _Y |H_ _t_ ] _↖_ �
+
+
+
+_y_ _k_
+
+
+_[y]_ _t_
+
+
+
+��
+
+
+
+_y_ _k_ + E _P_
+
+
+
+� _Y_ _>t_ + _ω_ � _H_ [(] _[t]_ [)]
+
+
+
+= E � _H|H_ _t_
+
+
+
+( _t_ _k_ _,y_ _k_ ) _↑H_ [�] _[y]_ :
+_t_ _k_ _↑_ ( _t,t_ + _ω_ � _H_ [(] _[t]_ [)]]
+
+
+
+( _t_ _k_ _,y_ _k_ ) _↑H_ _[y]_ _t_
+
+
+
+~~�~~ �� �
+_Q_ ( _H_ _t_ + _ω_ � _H_ [(] _[t]_ [)] [)]
+
+
+
+~~�~~ ~~�~~ � ~~�~~
+_Q_ ( _H_ _t_ )
+
+
+
+Algorithm 2 uses gradient descent to fit _Q_ functions that, at optimality, satisfy a self-consistency
+condition that appears in the equation above,solves regression problems where _Q_ ( _H_ _i,t_ ) is fitted to a label _Q_ ( _H_ _t_ ) = E � _H_ [[][�] _y_ ˆ _i_ . _[y]_ _[k]_ This label is defined in line [+] _[ Q]_ [(] _[H]_ _[t]_ [+] _[ω]_ _H_ � [(] _[t]_ [)] [)]] [.] [To this end, it] 7 and
+coincides with the term in the expectation E � _H|H_ _t_ [[] _[·]_ []] [ above.] [To conclude that the algorithm estimates]
+the effect of interest, two simple arguments suffice: (1) a uniqueness argument showing that the
+self-consistency equation holds only when _Q_ ( _H_ _t_ ) matches E _P_ [ _Y_ _>t_ _|H_ _t_ ], and (2) that despite ignoring
+the unobserved process _ω_ _[u]_, the estimation yields the desired causal effect due to the ignorability
+assumption. We summarize the conclusion below and provide detailed steps in appendix D.
+
+**Corollary** **1.** _Under_ _assumption_ _1,_ _a_ _Q_ _-function_ _satisfying_ _eq._ (3) _yields_ _the_ _causal_ _effect_ _of_ _the_
+_intervention that replaces_ ( _ω_ _[a]_ obs _[, ε]_ [obs] [)] _[ with]_ [ (] _[ω]_ _[a]_ _[, ε]_ [)] _[.]_
+
+
+An analogue of eq. (2) holds for discrete-time decision processes, where EDQ bears some resemblance
+to the eligibility traces approach of Precup et al. (2000). We provide this result in appendix B.3 for
+completeness but focus here on the point process case, as this is our main motivation and where the
+earliest disagreement approach is most fruitful.
+
+
+4 R ELATED W ORK
+
+
+Our coverage of related work is divided into an overview of works that solve adjacent tasks to ours,
+before transitioning into a detailed discussion in section 4.1 about techniques more closely aligned
+with our goal of large scale causal inference in sequential decision making.
+
+
+**Causal** **inference** **with** **sequential** **decisions.** Causal effect estimation for sequential treatments
+is usually studied in discrete time under the sequential exchangeability assumption (Hernan and
+
+
+2 Note that this is a slight abuse of notation, since _H_ _ta_ [is not a random variable.]
+3 The minimum treatment time is also the earliest disagreement, since under some regularity conditions, the
+processes _N_ _[a]_ and _N_ _[a]_ [obs] have probability 0 of jumping simultaneously.
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Algorithm 2** Earliest Disagreement Fitted Q-Evaluation
+
+
+1: **Input** : Trajectories _{H_ _i_ _}_ _[m]_ _i_ =1 [,]
+2: Policy _ω_ _a_ ( _·|H_ _t_ ) _, ε_ ( _·|H_ _t_ )
+3: Initialize _**ω**_ randomly
+4: **for** _N_ rounds **do**
+5: Draw _t ⇔_ Unif([0 _, T_ ]) and _i ⇔_ Unif([ _m_ ])
+
+
+
+_i,t_ _[↘]_ + _ω_ � _H_ [(] _[t]_ [)] [=] _[ H]_ _[t]_ _[ ↓]_ _H_ [�] _[\][t,t][a]_ [obs] [+]
+
+
+
+6: Draw _H ⇔_ [�] _P_ [�] ( _·|H_ _i,t_ ) and set _H_ _[↘]_
+
+
+
+_i,t_ + _ω_ � _H_ [(] _[t]_ [)] ( _[t,t]_ [+] _[ω]_ _H_ � [(] _[t]_ [)] []]
+
+
+ˆ
+7: _y_ _i_ = [�] [�] _[y]_ _y_ _k_ + _Q_ ( _H_ _[↘]_ _ω_ _[t]_ [;] _**[ ω]**_ [)]
+
+
+
+( _t_ _k_ _,y_ _k_ ) _↑H_ [�] _[y]_ :
+_t_ _k_ _↑_ ( _t,t_ + _ω_ � _H_ [(] _[t]_ [)]]
+
+
+
+_y_ _k_ + _Q_ ( _H_ _[↘]_
+
+
+
+_i,t_ _[↘]_ + _ω_ � _H_ [(] _[t]_ [)] [;] _**[ ω]**_ [)]
+
+
+
+ˆ
+8: _**ω**_ _⇑_ _**ω**_ _↖_ _ϱ↙_ _**ω**_ ( _Q_ ( _H_ _i,t_ ; _**ω**_ ) _↖_ _y_ _i_ ) [2]
+
+9: **end for**
+10: **Return** _Q_ ( _·_ ; _**ω**_ )
+
+
+Robins, 2023; Robins, 1986). Addressing unobserved confounders is of interest (Namkoong et al.,
+2020; Tennenholtz et al., 2020), but this is beyond our scope here. As described in section 2.2, the
+framework of Røysland et al. (2022) draws a parallel to sequential exchangeability for continuous
+time, which we adopt here. For estimation in these continuous-time problems, several methods have
+been explored (Lin et al., 2004; Lok, 2008; Røysland, 2011; Rytgaard et al., 2022; Zhang et al.,
+2011). Most do not scale to large and high-dimensional datasets. For instance, Røysland (2011)
+requires estimating an integral of propensity weights over time; Rytgaard et al. (2022) propose a
+targeted estimator that fits each process in _P_ obs, but it is limited to interventions at fixed times (i.e. no
+interventions on treatment schedules) and it is unclear how to implement it with expressive models.
+Nie et al. (2021) study the effect of timing _t_ when applying a fixed policy from time _t_ onward.
+However, they do not discuss interventions on all treatment timings, as we do here.
+
+
+**Reinforcement** **learning** **(RL)** **techniques.** As discussed in section 3, EDQ is related to FQE
+and Q-learning (Le et al., 2019; Murphy, 2005; Watkins and Dayan, 1992), and to _n_ -step methods
+from RL (De Asis et al., 2018; Munos et al., 2016; Precup et al., 2000). In the causality literature,
+Q-learning often appears in the context of dynamic treatment regimes (Chakraborty and Moodie,
+2013; Chakraborty and Murphy, 2014), where discrete-time policies are learned off-policy. All
+these methods are not applicable to irregularly sampled times. Works in RL that consider irregularly
+sampled times, either do not intervene on treatment times, or operate in the on-policy setting (Qu
+et al., 2023; Upadhyay et al., 2018), or incorporate continuous-time positional embeddings into
+decision transformers (Chen et al., 2021b). The latter facilitates the recommendation of sets of actions
+to arrive at a desired outcome (Zhang et al., 2023) rather than evaluating a policy of interest. Recent
+work suggests that goal-conditioned imitation learning methods such as decision transformers may
+fail to estimate the causal effect of actions (Malenica and Murphy, 2023) in some scenarios where
+there are no unobserved confounders, whereas _Q_ -learning methods produce correct estimates.
+
+
+We next discuss _scalable_ causal estimation methods for sequential treatments. We delineate assumptions, implementation choices, and subsequent properties of solutions from recent work.
+
+
+4.1 L ARGE S CALE E STIMATION A PPROACHES FOR S EQUENTIAL T REATMENTS
+
+
+Notable early work on machine learning for estimating counterfactual quantities related to treatment
+timelines, Schulam and Saria (2017), used Gaussian Processes for estimation. Limitations such as
+scalability and incorporating various features prompted the development of deep learning approaches.
+
+
+**Large scale models.** One family of solutions (Bica et al., 2020; Lim, 2018; Melnychuk et al., 2022)
+took an important step forward by using RNNs and transformers for estimation. All of these methods
+build on the idea of learning balancing representations (Johansson et al., 2016). Roughly, these
+are representations under which the treatment is randomly assigned. This facilitates the training of
+high-capacity effect estimators on large datasets, but these works are restricted to discrete times.
+
+
+**Dynamic policies.** The above methods can only estimate effects of _static_ treatments, meaning the
+treatment plan cannot dynamically depend on future observations. For instance, consider a policy
+that prescribes a daily dose of statins, and if the patient develops side effects in the future, switches
+
+
+4 We mark TE-CDE with as non-scalable, since the algorithm relies on differential equation solvers which
+limits the scalability of methods one can use.
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 1: Qualitative comparison of estimation methods under sequential treatments, compatible with
+large scale ML. Our method EDQ is marked in bold, while others can be found in (Bica et al., 2020;
+Chakraborty and Moodie, 2013; Le et al., 2019; Li et al., 2021; Lim, 2018; Melnychuk et al., 2022;
+Schulam and Saria, 2017; Seedat et al., 2022). The acronym DP stands for Dynamic Programming.
+
+
+**Properties** **Estimation Method**
+
+
+
+Irregular
+
+Times
+
+
+
+Large
+
+Scale
+
+
+
+Prop.
+Weights
+
+
+
+Balancing
+
+DP
+Rep.
+
+
+
+Dynamic
+
+Policy
+
+
+
+Model
+
+
+Based
+
+
+## CGP ✁ ✁ ✂ • CRN, CT ✁ ✂ ✁ • R-MSN ✁ ✂ ✁ • TE-CDE ✂ ✁ [4] ✁ • • G-Net ✁ ✂ ✂ • FQE ✁ ✂ ✂ • EDQ ✂ ✂ ✂ •
+
+to another medication. This policy depends on possible future states, which the above methods do
+not accommodate. G-Net (Li et al., 2021; Xiong et al., 2024) takes a model-based approach, where
+models are fit for both _ε_ obs ( _A_ ( _t_ ) _|H_ _t↓_ 1 _, X_ ( _t_ )), and _P_ obs ( _X_ ( _t_ ) _, Y_ ( _t_ ) _|H_ _t↓_ 1 ) . Then at inference time,
+a dynamic policy is estimated when _ε_ obs is replaced with the desired policy _ε_ and conditional
+expectations of _Y_ are estimated with Monte-Carlo simulations.
+
+
+**Irregular** **times.** None of the above solutions address irregular observation and action times, a
+key focus of this paper. Some steps in this direction have been taken by Seedat et al. (2022);
+Vanderschueren et al. (2023). Past work on irregular times includes Seedat et al. (2022), who combine
+balanced representations with a neural controlled differential equation architecture suited for irregular
+sampling, while Vanderschueren et al. (2023) use reweighting to adjust for sampling times that are
+informative of the outcome. However, these methods mitigate sampling-induced bias rather than
+estimate outcomes under interventions on treatment times. We further discuss them in appendix C.
+
+
+Table 1 summarizes the above techniques, along with FQE and EDQ. Notably, EDQ possesses the
+desirable qualities mentioned here and handles interventions on _ω_ _[a]_, which other solutions do not.
+
+
+5 I MPLEMENTATION AND E XPERIMENTS
+
+
+
+To implement EDQ for experimentation we use the GPT-2 architecture. Each token is a concatenation
+of embeddings of time _t_ _i_, value **z** _i_ and event type _e_ _i_ _→{A, X, Y,_ ! _T_ _}_ . The event types _A, X, Y_ correspond to actions, features, and outcomes, while ! _T_ is introduced for convenience to represent cases
+where time passes but no events occur. Both absolute times _t_ _i_ and time gaps ! _T_ use continuous time
+positional embeddings: the _k_ -th dimension is sin � _tC_ _[↓][k/d]_ [time] [�] for even _k_, and cos � _tC_ _[↓]_ [(] _[k][↓]_ [1)] _[/d]_ [time] [�]
+
+for odd _k_ . Here _C_ = 10 [5] and _d_ time is the embedding dimension. We also keep a target network and
+update it with soft-Q updates, as is common in Deep Q-Networks, e.g., Van Hasselt et al. (2016).
+
+
+5.1 B ASELINES
+
+
+We are unaware of baselines for effect estimation on treatment timing with high-dimensional or
+long-sequence data. Thus, we implement two baselines that let us glean important aspects of EDQ.
+
+
+**ERM / MC** is an Empirical Risk Minimizer (ERM) trained to predict observed outcomes, which,
+also known as Monte-Carlo (MC) prediction in RL and policy evaluation. We use the same GPT-2
+architecture and data representation as EDQ, but instead of running algorithm 2, we train _f_ _**ω**_ ( _H_ _t_ ) by
+minimizing prediction loss on observed data. Given each training trajectory _H_ _i_ with an outcome
+label _y_ _i_, we solve min _ε_ � _i,_ ( _t_ _i_ _,_ **z** _i_ ) _↑H_ _i_ [(] _[ς]_ [(] _[f]_ _**[ω]**_ [(] _[H]_ _[i,t]_ [)] _[, y]_ _[i]_ [)] [, where] _[ ς]_ [(] _[·][,][ ·]_ [)] [ is the squared loss.] [This method]
+
+estimates outcomes under _ω_ obs, therefore we expect it to perform as well as or better than off-policy
+evaluation methods, including EDQ, when _ω_ = _ω_ obs, and to suffer a drop otherwise.
+
+
+**FQE** is implemented following section 3, but with discretized time and Q-updates using one timestep
+
+ˆ
+forward. At each iteration, we draw training example _i_ _→_ [ _m_ ] and time _t_ _→_ [0 _, T_ ], define _y_ _i_ =
+_y_ _t_ +1 + _Q_ _t_ +1 ( _H_ [�] _t_ +1 ; _**ω**_ ) ), and take a gradient step on loss _ς_ ( _Q_ _t_ ( _H_ _i,t_ ) _,_ ˆ _y_ _i_ ) . Similarly, we define
+discrete-time approximations of our policies of interest, described later. The positional embeddings
+
+
+8
+
+
+
+� _tC_ _[↓][k/d]_ [time] [�]
+
+
+
+for even _k_, and cos
+
+
+
+� _tC_ _[↓]_ [(] _[k][↓]_ [1)] _[/d]_ [time] [�]
+
+
+
+�
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+ERM / MC FQE EDQ
+
+
+_ω_ int = 0 _._ 1
+_ω_ obs = 0 _._ 1 0 _._ 20 _±_ 0 _._ 007 0 _._ 21 _±_ 0 _._ 02 0 _._ 20 _±_ 0 _._ 005
+_ω_ obs = 0 _._ 5 0 _._ 38 _±_ 0 _._ 011 0 _._ 23 _±_ 0 _._ 04 **0** _._ **20** _±_ **0** _._ **006**
+
+
+_ω_ int = 0 _._ 5
+_ω_ obs = 0 _._ 5 0 _._ 11 _±_ 0 _._ 004 0 _._ 197 _±_ 0 _._ 013 0 _._ 10 _±_ 0 _._ 003
+_ω_ obs = 0 _._ 1 0 _._ 28 _±_ 0 _._ 004 0 _._ 31 _±_ 0 _._ 01 **0** _._ **11** _±_ **0** _._ **006**
+
+
+
+0
+0 10 20 30 40 50 60 70
+
+
+_t_
+
+Figure 3: **Left.** An example of a trajectory from our simulation. The blue curve denotes the value
+of the vital _x_ _t_ and red dots mark treatment times. **Right.** Normalized RMSE under the different
+simulation settings. The mean is taken over all points in the history of patients in the test data.
+Rows colored blue have _ω_ obs = _ω_ int, and we expect all methods to perform well since train and test
+distributions match. Red rows are those where the effect of an intervention needs to be estimated.
+
+
+correspond to discrete times, and the representations of actions, features and outcomes at each time
+are concatenated. Other than this, we use the same architecture and hyperparameters of EDQ. This
+baseline examines the effects of time discretization on estimation and optimization.
+
+
+_Computational complexity:_ The per-iteration runtime of EDQ is similar to FQE, which is a common
+tool for large-scale offline RL problems, e.g. Paine et al. (2020); Voloshin et al. (2021). EDQ and
+FQE differ in computation times due to sampling methods from the target policy used to draw the
+treatments used in the _Q_ -update. We discuss this in appendix A.
+
+
+5.2 S IMULATIONS ON T IME TO F AILURE AND C ANCER T UMOR G ROWTH P REDICTION
+
+
+To validate our method, we construct two settings. The first is to predict the effect of treatment timing
+policies on patients’ time-to-event. The second uses a cancer tumor growth simulator from Geng et al.
+(2017) to form a policy evaluation problem on applications of chemotherapy and radiotherapy.
+
+
+**Simulators.** We use two simulators. **(i) Time-to-failure:** In this setting, each data point simulates the
+vital of a patient _x_ _t_ _→_ R + measured regularly at a frequency of one time unit, and treatments _a_ _t_ _→_ R +
+are assigned irregularly in time according to an observational policy. Without treatment, the vital
+drops linearly _dx_ _t_ _/dt_ = _↖_ ( _φ_ + _↼_ _t_ ) where _φ_ _>_ 0 and _↼_ _t_ _⇔N_ (0 _, ϖ_ ) is a noise term drawn at each
+time unit. Upon receiving treatment, the vital rises by an amount inversely proportional to the number
+of treatments, 1 _↑_ _k_ _↑_ _m_, applied up until that time, where _m_ is the maximal number of treatments
+that a patient can receive. That is, the efficacy of treatment reduces with repeated applications. We
+also inject small noise terms into the treatment dosage that a patient receives, which further affect the
+vital and add randomness to the problem. Section 5.2 shows an example simulated patient trajectory.
+**(ii) Tumor growth:** We use the experimental setting from Bica et al. (2020), which other works use
+to study irregular sampling (Seedat et al., 2022; Vanderschueren et al., 2023). As this is a commonly
+used simulator, we defer its details to appendix A and focus on the type of irregular sampling and
+policies we use. The simulator works in discrete time _t →_ [ _T_ ], and irregular sampling is induced by
+the features being unobserved at certain times. Namely, the covariate _x_ _t_ _→_ R + which represents
+
+¯
+tumor volume is observed with probability _ϖ_ ((¯ _x_ _t↓d_ : _t↓_ 1 _/d_ max ) _↖_ 1 _._ 5), where _x_ _t↓d_ : _t↓_ 1 is the average
+tumor volume over the last _d_ timesteps, and _d_ max is the maximum considered volume.
+
+
+**Outcomes and policies.** For **(i) time-to-failure**, our outcome of interest is failure time _y_ _→_ R +,
+where a patient dies if the vital drops to a value of 0 . [5] We focus on effect estimation for interventions
+on a rate parameter _ω_ _[a]_ that controls the timing of treatment. At each time _t_ where the observed vital
+crosses a threshold, i.e. _x_ _t_ _<_ _r_ for some predetermined _r_ _→_ R +, a random time is drawn from an
+exponential distribution _ϑ_ _⇔_ exp( _ω_ _[a]_ ) and treatment is applied at _t_ + _ϑ_ . The threshold _r_ and the
+dosage of treatment given are also part of the policy _ε_, yet to focus on the effects of timing we do
+not intervene on them in this experiment. At each experiment we observe _m_ patients treated under a
+policy with _ω_ _[a]_ = _ω_ obs and aim to reason about the expected failure times under the interventional _ω_ int .
+In **(ii) tumor-growth**, the goal is to predict _x_ _T_, where _T_ = 20, under a policy that at time _t_ assigns
+treatment _a_ _t_ from four possible options: no-treatment, radiotherapy, chemotherapy, or combined
+
+
+5 Note that the vital changes outside measurement times, hence death time does not generally coincide with
+vital measurement times.
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+ERM / MC FQE EDQ
+
+
+( _↽, ⇀_ ) int = (6 _,_ 0 _._ 75)
+( _↽, ⇀_ ) obs = (6 _,_ 0 _._ 75) **0** _._ **034** _±_ **0** _._ **001** 0 _._ 048 _±_ 0 _._ 001 0 _._ 037 _±_ 0 _._ 001
+( _↽, ⇀_ ) obs = (10 _,_ 0 _._ 5) 0 _._ 07 _±_ 0 _._ 004 0 _._ 080 _±_ 0 _._ 013 **0** _._ **052** _±_ **0** _._ **006**
+
+
+_↔_
+_↔_
+
+_↔_
+
+
+
+ERM / MC FQE EDQ
+
+
+_ω_ int = 0 _._ 2
+_ω_ obs = 0 _._ 2 **0** _._ **17** _±_ **0** _._ **01** 0 _._ 18 _±_ 0 _._ 004 0 _._ 178 _±_ 0 _._ 01
+_ω_ obs = 2 0 _._ 28 _±_ 0 _._ 01 0 _._ 20 _±_ 0 _._ 03 **0** _._ **178** _±_ **0** _._ **01**
+
+
+_ω_ int = 2
+_ω_ obs = 2 0 _._ 22 _±_ 0 _._ 01 **0** _._ **197** _±_ **0** _._ **013** 0 _._ 22 _±_ 0 _._ 004
+_ω_ obs = 0 _._ 2 0 _._ 32 _±_ 0 _._ 02 0 _._ 31 _±_ 0 _._ 01 **0** _._ **22** _±_ **0** _._ **007**
+
+
+_↔_
+_↔_
+
+_↔_
+
+
+
+Figure 4: **Left.** Normalized RMSE on the **tumor-growth** simulation. All methods are affected by
+distribution shift. EDQ is the most robust out of the methods considered. **Right.** Normalized RMSE
+for **time-to-failure** simulation on short trajectories.
+
+
+therapy. Therefore, the estimation here is both on “when" and “what" to do. Policies are determined
+by two parameters ( _↽, ⇀_ ) and assign each type of treatment with probability _ϖ_ ( _↽_ ( _x_ last _↖⇀_ )+ _t↖t_ last ) .
+Here, _x_ last is the last observed volume and _⇀_ is an intercept controlling how often treatments are
+applied, while _↽_ controls the dependence of treatment assignment on tumor volume. Finally _t_ last is
+the time of the last treatment, and the term _t ↖_ _t_ last induces a lag between consecutive treatments.
+
+**Experiments.** We perform two sets of experiments for **time-to-failure** . In the first set, trajectory
+lengths range in 10 _↖_ 100, and there are 5 treaments. In the second set (results in Figure 4, right), we
+change the parameters of the problem by taking a high slope _φ_ and capping at one treatment. This
+creates short trajectories of length between 3 and 10 . To evaluate the performance of the estimator,
+we sample trajectories ( _H_ _i_ _, y_ _i_ ) _⇔_ _P_ _ϑ_ int under the target policy and treat every ( _H_ _i,t_ _i_ _, y_ _i_ ) as a labeled
+data point. We then evaluate normalized RMSE between _f_ _**ω**_ ( _H_ _i,t_ _i_ ) and the true labels _y_ _i_ . For **tumor**
+**growth**, we evaluate a policy that increases the likelihood of treatments (i.e increases _⇀_ ) and reduces
+_↽_, the correlation to the observed volume. Error is also calculated with normalized RMSE.
+
+**Results.** The tables in fig. 3 and fig. 4 present results. They show that for **time-to-failure**, EDQ solves
+the estimation problem both when _ω_ obs = _ω_ int (blue rows, no intervention performed), and when
+_ω_ obs = _↔_ _ω_ int (red rows). This is evident by comparing to ERM under the setting where _ω_ obs = _ω_ int,
+where ERM should be nearly optimal. [6] ERM takes a significant performance drop when _ω_ obs = _↔_ _ω_ int,
+as expected. For FQE, while in the first set of experiments (fig. 3), discretization should not result in
+significant information loss, it does create a more difficult optimization problem. This is because
+the updates to _Q_ ( _H_ _t_ ) need to propagate backwards and most updates get noisy gradient signals by
+fitting to the _Q_ value of a trajectory sampled one time step ahead, _Q_ ( _H_ [�] _t_ +1 ) . This challenge for
+FQE is most evident in Figure 3, where _ω_ int = 0 _._ 5 and FQE incurs a significant loss both when
+_ω_ obs = _ω_ int and when _ω_ obs = _↔_ _ω_ int . The results in Figure 4 (right) demonstrate the potential effects
+of information loss due to discretization. Here, since trajectories are short, the optimization problem
+of losses propagating is likely less pronounced. However, we see that there is still a significant drop
+when _ω_ int = 2 and _ω_ obs = 0 _._ 2 (approximating a high rate of treatment when data was sampled
+under low rates). Taken together, these two experiments demonstrate two possible drawbacks of
+discretization. For **tumor-growth**, EDQ still outperforms the alternatives but suffers a decrease in
+performance due to distribution shift between observational and interventional distributions.
+
+
+6 L IMITATIONS AND F UTURE W ORK
+
+
+We have developed a method for off-policy evaluation with irregular treatment and observation times,
+which facilitates interventions on treatment intensities. We connected the setting to identifiability
+results from causal inference to highlight the conditions under which the estimates are meaningful,
+and proved the estimator’s correctness. EDQ is a “direct" method based on regression and, as
+demonstrated in experiments, is readily applicable to high-capacity sequence modeling architectures.
+To the best of our knowledge, it is the first available solution to this estimation problem that is applied
+with such architectures. Several limitations motivate exciting future research. Empirically, we plan
+to apply the method to large real-world datasets and additional simulators (Namkoong et al., 2020;
+Oberst and Sontag, 2019). The method does not handle censoring, which is required for reliable
+application in survival analysis and real trial data. Further developements include policy optimization
+in the setting we studied here and deriving bounds on errors due to unobserved confounding.
+
+
+6 this is up to numerical optimization issues, as we see FQE can outperform it in certain cases
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGMENTS
+
+
+We thank Stefan Groha for helpful discussion in early stages of the project. This work was supported
+by National Science Foundation Award 1922658, NIH/NHLBI Award R01HL148248, NSF CAREER
+Award 2145542, NSF Award 2404476, ONR N00014-23-1-2634, IITP with a grant from ROK-MSIT
+in connection with the Global AI Frontier Lab International Collaborative Research, Apple, and
+Optum.
+
+
+R EFERENCES
+
+
+Aalen, O., Borgan, O., and Gjessing, H. (2008). _Survival and event history analysis:_ _a process point_
+
+_of view_ . Springer Science & Business Media.
+
+
+Aalen, O. O. (1987). Dynamic modelling and causality. _Scandinavian Actuarial Journal_, 1987(3
+4):177–190.
+
+
+Andersen, P. K., Borgan, O., Gill, R. D., and Keiding, N. (2012). _Statistical models based on counting_
+
+_processes_ . Springer Science & Business Media.
+
+
+Bica, I., Alaa, A. M., Jordon, J., and van der Schaar, M. (2020). Estimating counterfactual treatment
+
+outcomes over time through adversarially balanced representations. In _International Conference_
+_on Learning Representations_ .
+
+
+Chakraborty, B. and Moodie, E. E. (2013). Statistical methods for dynamic treatment regimes.
+
+_Springer-Verlag. doi_, 10(978-1):4–1.
+
+
+Chakraborty, B. and Murphy, S. A. (2014). Dynamic treatment regimes. _Annual review of statistics_
+
+_and its application_, 1:447–464.
+
+
+Chen, I. Y., Joshi, S., Ghassemi, M., and Ranganath, R. (2021a). Probabilistic machine learning for
+
+healthcare. _Annual review of biomedical data science_, 4(1):393–415.
+
+
+Chen, L., Lu, K., Rajeswaran, A., Lee, K., Grover, A., Laskin, M., Abbeel, P., Srinivas, A., and
+
+Mordatch, I. (2021b). Decision transformer: Reinforcement learning via sequence modeling.
+_Advances in neural information processing systems_, 34:15084–15097.
+
+
+De Asis, K., Hernandez-Garcia, J., Holland, G., and Sutton, R. (2018). Multi-step reinforcement
+
+learning: A unifying algorithm. In _Proceedings of the AAAI Conference on Artificial Intelligence_,
+volume 32.
+
+
+Didelez, V. (2008). Graphical models for marked point processes based on local independence.
+
+_Journal of the Royal Statistical Society Series B: Statistical Methodology_, 70(1):245–264.
+
+
+Felker, G. M., Lee, K. L., Bull, D. A., Redfield, M. M., Stevenson, L. W., Goldsmith, S. R., LeWinter,
+
+M. M., Deswal, A., Rouleau, J. L., Ofili, E. O., et al. (2011). Diuretic strategies in patients with
+acute decompensated heart failure. _New England Journal of Medicine_, 364(9):797–805.
+
+
+Fu, J., Norouzi, M., Nachum, O., Tucker, G., Wang, Z., Novikov, A., Yang, M., Zhang, M. R.,
+
+Chen, Y., Kumar, A., et al. (2021). Benchmarks for deep off-policy evaluation. _arXiv preprint_
+_arXiv:2103.16596_ .
+
+
+Geng, C., Paganetti, H., and Grassberger, C. (2017). Prediction of treatment response for combined
+
+chemo-and radiation therapy for non-small cell lung cancer patients using a bio-mathematical
+model. _Scientific reports_, 7(1):13542.
+
+
+Hallak, A., Tamar, A., Munos, R., and Mannor, S. (2016). Generalized emphatic temporal difference
+
+learning: Bias-variance analysis. In _Proceedings of the AAAI Conference on Artificial Intelligence_,
+volume 30.
+
+
+Harutyunyan, A., Bellemare, M. G., Stepleton, T., and Munos, R. (2016). Q () with off-policy correc
+tions. In _International Conference on Algorithmic Learning Theory_, pages 305–320. Springer.
+
+
+Hernan, M. and Robins, J. (2023). _Causal Inference:_ _What If_ . Chapman & Hall/CRC Monographs
+
+on Statistics & Applied Probab. CRC Press.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Jia, Y. and Zhou, X. Y. (2023). q-learning in continuous time. _Journal of Machine Learning Research_,
+
+24(161):1–61.
+
+
+Johansson, F., Shalit, U., and Sontag, D. (2016). Learning representations for counterfactual inference.
+
+In _International conference on machine learning_, pages 3020–3029. PMLR.
+
+
+Joshi, S., Urteaga, I., van Amsterdam, W. A., Hripcsak, G., Elias, P., Recht, B., Elhadad, N., Fackler,
+
+J., Sendak, M. P., Wiens, J., et al. (2025). Ai as an intervention: improving clinical outcomes
+relies on a causal approach to ai development and validation. _Journal of the American Medical_
+_Informatics Association_, page ocae301.
+
+
+Le, H., Voloshin, C., and Yue, Y. (2019). Batch policy learning under constraints. In _International_
+
+_Conference on Machine Learning_, pages 3703–3712. PMLR.
+
+
+Lewis, P. W. and Shedler, G. S. (1979). Simulation of nonhomogeneous poisson processes by thinning.
+
+_Naval research logistics quarterly_, 26(3):403–413.
+
+
+Li, R., Hu, S., Lu, M., Utsumi, Y., Chakraborty, P., Sow, D. M., Madan, P., Li, J., Ghalwash, M.,
+
+Shahn, Z., and Lehman, L.-w. (2021). G-net: a recurrent network approach to g-computation for
+counterfactual prediction under a dynamic treatment regime. In Roy, S., Pfohl, S., Rocheteau,
+E., Tadesse, G. A., Oala, L., Falck, F., Zhou, Y., Shen, L., Zamzmi, G., Mugambi, P., Zirikly, A.,
+McDermott, M. B. A., and Alsentzer, E., editors, _Proceedings of Machine Learning for Health_,
+volume 158 of _Proceedings of Machine Learning Research_, pages 282–299. PMLR.
+
+
+Lim, B. (2018). Forecasting treatment responses over time using recurrent marginal structural
+
+networks. _Advances in neural information processing systems_, 31.
+
+
+Lin, H., Scharfstein, D. O., and Rosenheck, R. A. (2004). Analysis of longitudinal data with irregular,
+
+outcome-dependent follow-up. _Journal_ _of_ _the_ _Royal_ _Statistical_ _Society_ _Series_ _B:_ _Statistical_
+_Methodology_, 66(3):791–813.
+
+
+Lok, J. J. (2008). Statistical modeling of causal effects in continuous time. _The Annals of Statistics_,
+
+pages 1464–1507.
+
+
+Malenica, I. and Murphy, S. (2023). Causality in goal conditioned rl: Return to no future? In _NeurIPS_
+
+_2023 Workshop on Goal-Conditioned Reinforcement Learning_ .
+
+
+McDermott, M., Nestor, B., Argaw, P., and Kohane, I. (2023). Event stream gpt: A data pre-processing
+
+and modeling library for generative, pre-trained transformers over continuous-time sequences of
+complex events. _arXiv preprint arXiv:2306.11547_ .
+
+
+Melnychuk, V., Frauen, D., and Feuerriegel, S. (2022). Causal transformer for estimating coun
+terfactual outcomes. In _International_ _Conference_ _on_ _Machine_ _Learning_, pages 15293–15329.
+PMLR.
+
+
+Munos, R., Stepleton, T., Harutyunyan, A., and Bellemare, M. (2016). Safe and efficient off-policy
+
+reinforcement learning. _Advances in neural information processing systems_, 29.
+
+
+Murphy, S. A. (2005). A generalization error for q-learning. _Journal of Machine Learning Research_ .
+
+
+Nagpal, C., Jeanselme, V., and Dubrawski, A. (2021). Deep parametric time-to-event regression with
+
+time-varying covariates. In _Survival Prediction-Algorithms, Challenges and Applications_, pages
+184–193. PMLR.
+
+
+Namkoong, H., Keramati, R., Yadlowsky, S., and Brunskill, E. (2020). Off-policy policy evaluation for
+
+sequential decisions under unobserved confounding. _Advances in Neural Information Processing_
+_Systems_, 33:18819–18831.
+
+
+Nie, X., Brunskill, E., and Wager, S. (2021). Learning when-to-treat policies. _Journal of the American_
+
+_Statistical Association_, 116(533):392–409.
+
+
+Oberst, M. and Sontag, D. (2019). Counterfactual off-policy evaluation with gumbel-max structural
+
+causal models. In _International Conference on Machine Learning_, pages 4881–4890. PMLR.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Ogata, Y. (1981). On lewis’ simulation method for point processes. _IEEE transactions on information_
+
+_theory_, 27(1):23–31.
+
+
+Paine, T. L., Paduraru, C., Michi, A., Gulcehre, C., Zolna, K., Novikov, A., Wang, Z., and de Fre
+itas, N. (2020). Hyperparameter selection for offline reinforcement learning. _arXiv_ _preprint_
+_arXiv:2007.09055_ .
+
+
+Precup, D., Sutton, R. S., and Singh, S. P. (2000). Eligibility traces for off-policy policy evaluation.
+
+In _Proceedings of the Seventeenth International Conference on Machine Learning_, pages 759–766.
+
+
+Qu, C., Tan, X., Xue, S., Shi, X., Zhang, J., and Mei, H. (2023). Bellman meets hawkes: Model-based
+
+reinforcement learning via temporal point processes. In _Proceedings of the AAAI Conference on_
+_Artificial Intelligence_, volume 37, pages 9543–9551.
+
+
+Robins, J. (1986). A new approach to causal inference in mortality studies with a sustained exposure
+
+period—application to control of the healthy worker survivor effect. _Mathematical modelling_,
+7(9-12):1393–1512.
+
+
+Røysland, K. (2011). A martingale approach to continuous-time marginal structural models. _Bernoulli_,
+
+17(3):895 – 915.
+
+
+Røysland, K. (2012). Counterfactual analyses with graphical models based on local independence.
+
+_The Annals of Statistics_, 40(4):2162 – 2194.
+
+
+Røysland, K., Ryalen, P., Nygaard, M., and Didelez, V. (2022). Graphical criteria for the identification
+
+of marginal causal effects in continuous-time survival and event-history analyses. _arXiv preprint_
+_arXiv:2202.02311_ .
+
+
+Rytgaard, H. C., Gerds, T. A., and van der Laan, M. J. (2022). Continuous-time targeted minimum
+
+loss-based estimation of intervention-specific mean outcomes. _The Annals of Statistics_, 50(5):2469–
+2491.
+
+
+Schulam, P. and Saria, S. (2017). Reliable decision support using counterfactual models. _Advances_
+
+_in neural information processing systems_, 30.
+
+
+Schweder, T. (1970). Composable markov processes. _Journal of applied probability_, 7(2):400–410.
+
+
+Seedat, N., Imrie, F., Bellot, A., Qian, Z., and van der Schaar, M. (2022). Continuous-time mod
+eling of counterfactual outcomes using neural controlled differential equations. _arXiv preprint_
+_arXiv:2206.08311_ .
+
+
+Snyder, D. L. and Miller, M. I. (2012). _Random point processes in time and space_ . Springer Science
+
+& Business Media.
+
+
+Tennenholtz, G., Shalit, U., and Mannor, S. (2020). Off-policy evaluation in partially observable
+
+environments. In _Proceedings of the AAAI Conference on Artificial Intelligence_, volume 34, pages
+10276–10283.
+
+
+Uehara, M., Shi, C., and Kallus, N. (2022). A review of off-policy evaluation in reinforcement
+
+learning. _arXiv preprint arXiv:2212.06355_ .
+
+
+Upadhyay, U., De, A., and Gomez Rodriguez, M. (2018). Deep reinforcement learning of marked
+
+temporal point processes. _Advances in neural information processing systems_, 31.
+
+
+van Amsterdam, W. A., de Jong, P. A., Verhoeff, J. J., Leiner, T., and Ranganath, R. (2024). From
+
+algorithms to action: improving patient care requires causality. _BMC Medical Informatics and_
+_Decision Making_, 24(1):111.
+
+
+Van Hasselt, H., Guez, A., and Silver, D. (2016). Deep reinforcement learning with double q-learning.
+
+In _Proceedings of the AAAI conference on artificial intelligence_, volume 30.
+
+
+Vanderschueren, T., Curth, A., Verbeke, W., and van der Schaar, M. (2023). Accounting for
+informative sampling when learning to forecast treatment outcomes over time. _arXiv preprint_
+_arXiv:2306.04255_ .
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Voloshin, C., Le, H. M., Jiang, N., and Yue, Y. (2021). Empirical study of off-policy policy evaluation
+
+for reinforcement learning. In _Thirty-fifth Conference on Neural Information Processing Systems_
+_Datasets and Benchmarks Track (Round 1)_ .
+
+
+Watkins, C. J. and Dayan, P. (1992). Q-learning. _Machine learning_, 8:279–292.
+
+
+Xiong, H., Wu, F., Deng, L., Su, M., and Lehman, L.-w. H. (2024). G-transformer: Counter
+factual outcome prediction under dynamic and time-varying treatment regimes. _arXiv preprint_
+_arXiv:2406.05504_ .
+
+
+Zhang, M., Joffe, M. M., and Small, D. S. (2011). Causal inference for continuous-time processes
+
+when covariates are observed only at discrete times. _Annals of statistics_, 39(1).
+
+
+Zhang, Z., Mei, H., and Xu, Y. (2023). Continuous-time decision transformer for healthcare
+applications. In _International Conference on Artificial Intelligence and Statistics_, pages 6245–
+6262. PMLR.
+
+
+14
+
+

@@ -1,0 +1,5737 @@
+Published as a conference paper at ICLR 2025
+
+# - BANGS: G AME THEORETIC N ODE S ELECTION FOR G RAPH S ELF -T RAINING
+
+
+**Fangxin Wang, Kay Liu, Sourav Medya, Philip S. Yu**
+Department of Computer Science
+University of Illinois Chicago
+fwang51, zliu234, medya, psyu@uic.edu
+
+
+A BSTRACT
+
+
+Graph self-training is a semi-supervised learning method that iteratively selects
+a set of unlabeled data to retrain the underlying graph neural network (GNN)
+model and improve its prediction performance. While selecting highly confident nodes has proven effective for self-training, this pseudo-labeling strategy
+ignores the combinatorial dependencies between nodes and suffers from a local view of the distribution. To overcome these issues, we propose B ANGS, a
+novel framework that unifies the labeling strategy with conditional mutual information as the objective of node selection. Our approach—grounded in game
+theory—selects nodes in a combinatorial fashion and provides theoretical guarantees for robustness under noisy objective. More specifically, unlike traditional
+methods that rank and select nodes independently, B ANGS considers nodes as
+a collective set in the self-training process. Our method demonstrates superior
+performance and robustness across various datasets, base models, and hyperparameter settings, outperforming existing techniques. The codebase is available on
+[https://github.com/fangxin-wang/BANGS.](https://github.com/fangxin-wang/BANGS)
+
+
+1 I NTRODUCTION AND R ELATED W ORK
+
+
+Self-training is a widely adopted strategy in semi-supervised graph learning (Lee et al., 2013) to
+transform a weak initial model into a stronger one (Frei et al., 2022). This approach enhances the
+base model’s performance with reduced labeling effort and ensures the model’s robustness against
+noisy or drifting data (Carmon et al., 2019; Wei et al., 2020). The iterative method is a common technique in self-training, where an initial teacher model—trained on labeled data—generates pseudolabels for the unlabeled data. A student model is then trained to minimize empirical risk using both
+the labeled and pseudo-labeled data. Subsequently, the student model takes the role of the teacher,
+updating the pseudo-labels for the unlabeled data. This iterative process is repeated multiple times
+to progressively improve the final student model.
+
+
+Existing research in graph self-training mainly focuses on solving three different aspects of the problem. _First, confirmation bias_, which refers to the phenomenon where the model overfits to incorrect
+pseudo-labels, is considered the main reason for the underperformance of naive self-training (Arazo
+et al., 2020). To tackle this issue in graph setting, current works generally rely on the confidence,
+i.e., probabilities of the most likely class, to select nodes for pseudo-labels. Common strategies
+include selecting the top _k_ nodes (Sun et al., 2020; Botao et al., 2023), or nodes with confidence
+surpassing a given threshold (Wang et al., 2021; Liu et al., 2022a). _Second, confidence calibration_
+refers to aligning the confidence of model predictions with the actual likelihood of those predictions being correct. Due to the neighborhood aggregation mechanism of Graph Neural Networks
+(GNNs), GNNs are often under-confident (Wang et al., 2021), which may lead to nodes with correctly predicted labels being excluded from the selection set. Therefore, GNN self-training is an
+important downstream task of GNN calibration, and the self-training performance is utilized as an
+evaluation metric of calibration (Liu et al., 2022b; Hsu et al., 2022; Li et al., 2023). _Third,_ _infor-_
+_mation redundancy_, a concept from active learning (Li et al., 2024), has an important role in graph
+self-training. Nodes selected solely based on high confidence often carry similar information, which
+can lead to slow convergence and biased learning in the student model, even when the labels are correctly predicted. To address this, Liu et al. (2022a) select and pseudo-label high-confidence nodes
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+but reduce the weight of low-information nodes in the training loss to mitigate the redundancy in a
+post-hoc process. Similarly, as a pre-processing step, Li et al. (2023) employs mutual information
+maximization (Velickovic et al., 2019) to select more representative unlabeled nodes from their local
+neighborhoods.
+
+
+All the works described above suffer from a few key limitations.
+(1) _Non-unified methods:_ Graph self-training is a sequential decision problem with multiple components, e.g., the selection and label criterion, the design of the teacher and the student model training
+framework. Due to the complexity of self-training problem, current works tend to treat these issues
+by proposing individual frameworks with different focuses.
+(2) _Independent_ _and_ _iterative_ _selection:_ The self-training strategies require to use a set of points
+for pseudolabels. Most current graph self-training strategies only select nodes by ranking them independently based on some value such as confidence. The node selection process is a combinatorial
+problem, where the dependency between the candidate nodes is important in graphs.
+(3) _Local_ _view_ _of_ _distribution:_ In each iteration, the student models learn from only labeled and
+pseudo-labeled data. Generalization over the entire distribution is hampered by the noisy or incorrect pseudo-label and possible distribution shifts.
+
+
+**Our contributions.** Towards this end, we address these limitations by designing a framework that
+unifies several key insights for self-training. Our contribution can be summarized as follows.
+
+
+    - _Novel formulation._ To systematically address the graph self-training problem, we propose a
+novel objective for node selection based on the conditional mutual information. We demonstrate that this objective can be approximated using predictions on unlabeled samples, and
+leverage the feature influence from already labeled nodes to estimate the predictions of the
+student model for unlabeled samples.
+
+    - _Novel_ _framework_ _with_ _theoretical_ _support._ We introduce a game-theoretic framework,
+B ANGS, which incorporates our designed objective as a utility function and select nodes in
+a combinatorial manner. We also show the limitations and non-optimality of independent
+selection, meanwhile providing theoretical support that B ANGS can optimally select node
+sets even under a noisy utility function.
+
+    - _Experiments._ Experimental results validate the effectiveness of B ANGS across various
+datasets and base models. By theoretically linking random walk and feature propagation,
+we enhance the scalability of our approach. Additionally, we demonstrate the effectiveness
+of B ANGS under noisy labels and varying portion of training data.
+
+
+2 P ROBLEM D EFINITION
+
+
+Consider a graph _G_ containing a size- _N_ node set V where _v_ _i_ denotes the _i_ -th node in _G_ . _**X**_ and _**A**_
+denote the feature and adjacency matrix respectively in _G_, where _**x**_ _i_ represents the feature vector of
+the _i_ -th node. _A_ _i,j_, the _i_ -th row and _j_ -th column element in _**A**_, represents whether _i_ -th node and
+_j_ -th node is connected by an edge. We consider three different sets of nodes based on the labels:
+labeled nodes V _[l]_, pseudo-labeled nodes V _[p]_, and unlabeled nodes V _[u]_ . We denote the ground truth
+and pseudo-labels of node _v_ _i_ as _y_ _i_ and _y_ ˆ _i_ respectively. The node labels are from a set of _C_ classes,
+i.e., _y_ _i_ _,_ ˆ _y_ _i_ _∈{_ 1 _,_ 2 _, ..., C}_ . Table 4 provides an overview of the frequently used notations in this
+paper along with their corresponding explanations.
+
+
+**Self-training.** In the iterative self-training procedure, the idea is to start with training a teacher
+model _f_ 0 (at 0-th step) with _G_ = _{_ _**A**_ _,_ _**X**_ _,_ _**y**_ _[l]_ _}_, where _**y**_ _[l]_ denote the ground truth labels of V _[l]_ _⊂_ V.
+Initially, at 0-th step, the set of nodes with pseudo labels is empty, i.e., V _[p]_ 0 [=] _[∅]_ [.] [The] [teacher]
+
+model _f_ 0 generates pseudo-labels for all nodes in V _[u]_ 0 [.] [At each iteration] _[ r]_ _[∈{]_ [1] _[, ..., R][}]_ [, a subset of]
+
+the unlabeled set V _[u]_ _r−_ 1 [in] [the] [previous] [step,] [V] _[p]_ _r_ _[′]_ [is] [selected] [based] [on] [a] [specific] [criteria.] [Thus,] [the]
+
+pseudo-labeled set at _r_ -the step becomes V _[p]_ _r_ [=][ V] _[p]_ _r−_ 1 _[∪]_ [V] _r_ _[p]_ _[′]_ [, and unlabeled set][ V] _[u]_ _r_ [=][ V] _[u]_ _r−_ 1 _[\]_ [V] _[p]_ _r_ _[′]_ [. The]
+
+pseudo-labels for these newly added samples are decided by the teacher model _f_ _r−_ 1 . Subsequently,
+at the _r_ -the step, the augmented V _[p]_ _r_ [along] [with] [the] [originally] [labeled] [nodes] [V] _[l]_ [are] [used] [to] [train]
+
+
+
+
+_[u]_ _r−_ 1 [in] [the] [previous] [step,] [V] _[p]_ _r_ _[′]_
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [V] _r_ _[p]_ _[′]_
+
+
+
+
+_[p]_ _r_ [=][ V] _[p]_ _r_
+
+
+
+
+_[p]_ _r_ [, and unlabeled set][ V] _[u]_ _r_
+
+
+
+
+_[u]_ _r_ [=][ V] _[u]_ _r_
+
+
+
+
+_[u]_ _r−_ 1 _[\]_ [V] _[p]_ _r_ _[′]_
+
+
+
+at the _r_ -the step, the augmented V _[p]_ _r_ [along] [with] [the] [originally] [labeled] [nodes] [V] _[l]_ [are] [used] [to] [train]
+
+a new student model _f_ _r_, which uses additional pseudo-labels to improve its performance. In our
+setting, the student model _f_ _r_ in the _r_ -th step is utilized as the teacher model in the ( _r_ + 1)-th step,
+allowing the framework to iteratively refine pseudo-labels based on the student model’s improved
+understanding. We use step, round, and iteration interchangeably.
+
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+_̸_
+
+
+
+In previous self-training procedures, the goal for the student model _f_ _r_ at round _r_ is to minimize the
+loss function _L_ _r_ (V _[l]_ _∪_ V _[p]_ _r−_ 1 [)][.] [This loss captures the classification error of] _[ f]_ _[r]_ [in predicting only the]
+
+currently available labels, including _**y**_ _[l]_ for V _[l]_, and _**y**_ ˆ _r_ _[p]_ _−_ 1 [for][ V] _[p]_ _r−_ 1 [.] [Note that] _**[ y]**_ _[l]_ [is the ground-truth]
+
+
+_̸_
+
+
+
+currently available labels, including _**y**_ _[l]_ for V _[l]_, and _**y**_ ˆ _r_ _[p]_ _−_ 1 [for][ V] _[p]_ _r−_ 1 [.] [Note that] _**[ y]**_ _[l]_ [is the ground-truth]
+
+
+ˆ
+labels, while _**y**_ _s_ _[p]_ _[′]_ _[⊂]_ _**[y]**_ [ˆ] _r_ _[p]_ _−_ 1 [is predicted and determined by the corresponding teacher model] _[ f]_ _[s]_ [ for all]
+
+_s ≤_ _r−_ 1. Minimizing this loss function is considered as an approximation of the original goal which
+is to compute the prediction loss over the entire data distribution _V_, i.e., _L_ _r_ ( _V_ ), V _∼_ _V_ . However,
+the existing self-training frameworks use _L_ _r_ (V _[l]_ _∪_ V _[p]_ _r−_ 1 [)][ as an intermediate approximate loss which]
+
+often deviates from _L_ _r_ ( _V_ ) due to two major reasons: (i) the noisy pseudo-labels _**y**_ _r_ _[p]_ _−_ 1 _̸_ [=] _**[y]**_ [ˆ] _r_ _[p]_ _−_ 1 [,]
+
+and (ii) the non-random label selection strategy where the distribution of labeled nodes V _[l]_ _∪_ V _[p]_ _r−_ 1
+
+gradually shifts from the underlying distribution _V_ . _To mitigate these, we design a framework where_
+_the student model learns from the pseudo-labels that are not only correct but also help in reducing_
+_the uncertainty of the model over the entire data distribution._
+
+
+**Entropy** **as** **a** **measure** **of** **uncertainty.** Shannon Entropy _H_ ( _·_ ) is commonly used to measure the
+uncertainty in a set of labeled nodes S and denoted as: _H_ (S) = _−_ [�] _[C]_ _c_ =1 _[p]_ _[c]_ [ log] _[ p]_ _[c]_ [, where] _[ p]_ _[c]_ [is the]
+
+probability of class _c_ on S. Besides node set, we also use Entropy to measure the uncertainty of a
+single node _v_ _i_ : _H_ ( _v_ _i_ ) = _−_ [�] _[C]_ _c_ =1 _[p]_ _[c]_ [ log] _[ p]_ _[c]_ [, where] _[ p]_ _[c]_ [ is the probability for the label of] _[ v]_ _[i]_ [ being class]
+
+_c_ (Wang et al., 2024; Zou et al., 2025b). When _p_ _c_ of unlabeled nodes is estimated from the model
+predictions rather than being accessed from the ground-truth, _H_ ( _v_ _i_ ) is refereed to as the _individual_
+_prediction entropy_ of node _v_ _i_ .
+
+
+**Our problem.** We aim to quantify the following: _After selecting pseudo-label node set in the r-th_
+_iteration,_ _how_ _much_ _information do_ _we gain about the unlabeled data?_ Formally, let _I_ ( **x** 1 ; **x** 2 ) =
+_H_ ( **x** 1 ) _−_ _H_ ( **x** 1 _|_ **x** 2 ) denote the expected mutual information (information gain) between variables
+**x** 1 and **x** 2 . In the _r_ -th round, we choose only _k_ nodes to allocate pseudo-labels. Our aim is to select
+a node set V _[p]_ _r_ _[′]_ [of] [size] _[k]_ [,] [such] [that] [the] [future] [pseudo-labels] [(] _**[y]**_ [ˆ] _r_ _[p]_ _[′]_ [)] [maximize] [information] [between]
+
+_**y**_ _r_ _[u]_ _−_ 1 [,] [the] [ground-truth] [labels] [of] [unlabeled] [nodes] [and] [the] [prediction] _**[y]**_ [ˆ] _r_ _[u]_ _−_ 1 [by] [the] [student] [model]
+
+_f_ _r_ . Mathematically, considering _y_ _r_ _[u]_ _−_ 1 [and] _[y]_ [ˆ] _r_ _[u]_ _−_ 1 [, the ground-truth and prediction distribution of the]
+
+unlabeled data respectively, our goal is as follows:
+
+
+
+_r_ _[p]_ _−_ 1 [for][ V] _[p]_ _r_
+
+
+_̸_
+
+
+
+_s_ _[p]_ _[⊂]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+_̸_
+
+
+
+_r_ _[p]_ _−_ 1 _̸_ [=] _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+_̸_
+
+
+_[p]_ _r_ _[′]_ [of] [size] _[k]_ [,] [such] [that] [the] [future] [pseudo-labels] [(] _**[y]**_ [ˆ] _r_ _[p]_ _[′]_
+
+
+
+_̸_
+
+
+_r_ _[u]_ _−_ 1 [,] [the] [ground-truth] [labels] [of] [unlabeled] [nodes] [and] [the] [prediction] _**[y]**_ [ˆ] _r_ _[u]_
+
+
+
+_̸_
+
+
+_r_ _[u]_ _−_ 1 [and] _[y]_ [ˆ] _r_ _[u]_
+
+
+
+_̸_
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)]] _[,]_ [s.t.] _[|]_ [V] _[p]_ _r_
+
+
+
+_̸_
+
+
+_r_ _[u]_ _−_ 1 [; ˆ] _[y]_ _r_ _[u]_
+
+
+
+_̸_
+
+
+_r_
+
+
+
+_̸_
+
+
+_′_
+_|_ = _k._ (1)
+
+
+
+_̸_
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_ _[′]_
+
+
+
+_̸_
+
+
+_r_ _[p]_ _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+_̸_
+
+
+max
+V _[p][′]_ _[⊂]_ [V] _[u]_
+
+
+
+_̸_
+
+
+_O_ (ˆ _**y**_ _r_ _[p]_ _[′]_
+
+
+
+_̸_
+
+
+_r_ _[p]_ [) =] _[ I]_ [(] _[y]_ _r_ _[u]_
+
+
+
+_̸_
+
+
+_r_ _[⊂]_ [V] _[u]_
+
+
+
+_̸_
+
+
+_r−_ 1
+
+
+
+_̸_
+
+
+**Lemma 2.1.** _Maximizing the mutual information between unlabeled data distribution and its pre-_
+_diction distribution is roughly equivalent to simultaneously maximizing entropy over the unlabeled_
+_dataset and minimizing the sum of individual prediction entropy over all unlabeled nodes._
+
+
+This lemma allows us to estimate unknown distribution with samples from data. Therefore, our new
+objective—which depends on entropy—becomes the following:
+
+
+
+_̸_
+
+
+_[u]_ _r−_ 1 _[|]_
+
+
+
+_̸_
+
+
+�
+
+
+
+_̸_
+
+
+_v_ _i_ _∈_ V _[u]_
+
+
+
+_̸_
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[,]_
+
+
+
+_̸_
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[ −]_ _[H]_ [(ˆ] _[y]_ _r_ _[u]_
+
+
+
+_̸_
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_ _[′]_
+
+
+
+_̸_
+
+
+_r_ _[p]_ _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+_̸_
+
+
+max
+V _[p][′]_ _[⊂]_ [V] _[u]_
+
+
+
+_̸_
+
+
+_O_ (ˆ _**y**_ _r_ _[p]_ _[′]_
+
+
+
+_̸_
+
+
+_H_ (ˆ _y_ _i_ _|_ _**y**_ ˆ _r_ _[p]_ _[′]_
+
+
+
+_̸_
+
+
+_r_ _[p]_ _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+_̸_
+
+
+_r_ _[⊂]_ [V] _[u]_
+
+
+
+_̸_
+
+
+_r−_ 1
+
+
+
+_̸_
+
+
+1
+_r_ _[p]_ _[′]_ [)] _[ ≈]_ _|_ V _[u]_ _r_
+
+
+
+_̸_
+
+
+_r−_ 1
+
+
+
+_̸_
+
+
+(2)
+
+
+
+_̸_
+
+
+_′_ ˆ _u_
+_|_ = _k,_ _y_ _r_
+
+
+
+_̸_
+
+
+_[u]_ _r−_ 1 _[|]_
+
+
+
+_̸_
+
+
+_v_ _i_ _∈_ V _[u]_
+
+
+
+_̸_
+
+
+s.t. _|_ V _[p]_ _r_
+
+
+
+_̸_
+
+
+s.t. _|_ V _[p]_ _r_
+
+
+
+_̸_
+
+
+_u_ 1
+
+_r−_ 1 [=] _|_ V _[u]_ _r_
+
+
+
+_̸_
+
+
+�
+
+
+
+_̸_
+
+
+ˆ
+_y_ _i_ _._
+
+
+
+_̸_
+
+
+_r−_ 1
+
+
+
+_̸_
+
+
+The proof is in Appendix B.1. In other words, to let predicted labels have more information about
+ground-truth, the first term demands confident prediction on each sample, while the second term
+encourage diversity of prediction label distribution of unlabeled data. Solving this objective is nontrivial and has specific challenges as follows.
+**C1.** The ground-truth distribution of labels _y_ _r_ _[u]_ _−_ 1 [is unknown for estimating the problem objective in]
+
+Equation 1. We estimate it with the unlabeled samples by Equation 2.
+**C2.** At the _r_ -th round, we only have the predictions on the unlabeled data from the teacher model,
+
+ˆ
+_f_ _r−_ 1 . In Equation 2, _y_ _r_ _[u]_ _−_ 1 [represents the predictions made by the student model] _[ f]_ _[r]_ [, which may be]
+
+inconsistent when compared to the teacher model’s predictions, _f_ _r−_ 1, since the teacher model has
+not been trained on the newly added labels, _**y**_ ˆ _r_ _[p]_ _[′]_ [.] [Thus,] [a] [key] [challenge] [is] [to] [estimate] [the] [student]
+
+model’s predictions based on the current teacher model efficiently and accurately (Section 3.1).
+**C3.** How do we account for the dependency between _**y**_ ˆ _r_ _[p]_ _[′]_ [, nodes that are being selected during each]
+
+round? This dependency comes from the combinatorial nature of the objective and the graph—how
+much information the selected nodes _collectively_ provide about the unlabeled ones (Section 3.2).
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+3 O UR M ETHOD : B ANGS
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 1: The workflow of B ANGS . We utilize the teacher model’s predictions to propagate features from both labeled nodes and candidate set S, estimating the logits of unlabeled nodes and the
+Banzhaf value of set S (Equation 3). For simplicity, only the first step of feature propagation is
+shown. Using Banzhaf values we rank the individual contributions of unlabeled nodes and add the
+top _k_ into the pseudo-label set. The student model is subsequently retrained using this updated set.
+
+
+In this section, we introduce our framework B ANGS **(BAnzhaf** **value-based** **Node-selection** **for**
+**Graph** **Self** **training)**, which consists of three major components unifying several concepts for
+self-training. _First,_ we propose to measure the mutual information between labels and predictions
+through feature propagation from currently available labels and pseudo-labels to all the unlabeled
+nodes. _Second,_ we apply Banzhaf values (Owen, 1975) from the co-operative game theory literature
+to compute the pseudo-label contribution for our self-training objective, taking into account the
+combinatorial dependencies of the nodes (Medya et al., 2020). _Third,_ we provide scalability design
+and complexity analysis of B ANGS . The pseudo-code and implementation details are in Appendix
+C and E.
+
+
+3.1 F EATURE E STIMATION WITH P ROPAGATION
+
+
+
+A major challenge in selecting node at round _r_ is having access to only the teacher model _f_ _r−_ 1 but
+not the student model _f_ _r_ . An alternative is to estimate the true utility (information gain) of selecting
+
+_′_
+
+the node set V _[p]_ _r_ to train _f_ _r_ using the predictions from _f_ _r−_ 1 . First, we introduce a feature propagation
+
+mechanism to estimate the unknown student model predictions accurately and efficiently.
+
+
+In a _L_ -layer GNN, labeled node _v_ _i_ can propagate its label information to _l_ -hop neighbors, _l_ _≤_
+_L_ (Wang & Leskovec, 2020; Zou et al., 2025a). Therefore, pseudo-labeling node _v_ _i_ will influence
+the distribution and entropy of its neighbor nodes. In message-passing GNNs (Kipf & Welling,
+2016; Velickovic et al., 2017), the influence of node _v_ _i_ on its neighbor _v_ _j_ depends on the graph
+structure. We measure the influence by computing how much the change in the input feature of node
+_v_ _i_, _**x**_ [(0)] _i_ [,] [affects the learned hidden feature of node] _[ v]_ _[j]_ [,] [i.e.,] _**[x]**_ [(] _j_ _[l]_ [)] after _l_ -step propagation (Xu et al.,
+
+2018b).
+
+
+**Definition** **3.1** (Feature influence distribution) **.** The influence score of node _v_ _i_ on node _v_ _j_ after _l_ step propagation, _I_ [ˆ] _f_ ( _i →_ _j, l_ ), is defined as the sum of the absolute values of the expected Jacobian
+
+
+
+_r_
+
+
+
+
+[(0)] _i_ [,] [affects the learned hidden feature of node] _[ v]_ _[j]_ [,] [i.e.,] _**[x]**_ [(] _[l]_ [)]
+
+
+
+matrix [ _|_ E[
+
+
+
+_∂_ _**x**_ [(] _[l]_ [)]
+
+_j_ [The feature influence distribution of node] _[ v]_ _[j]_ [is defined by normalizing over all]
+_∂_ _**x**_ [(0)] _i_ []] _[|]_ []][.]
+
+
+
+nodes that affect node _v_ _j_ as follows: _I_ _f_ ( _i →_ _j, l_ ) =
+
+
+4
+
+
+
+_I_ ˆ _f_ ( _i→j,l_ )
+� _vz_ _∈_ V _[I]_ [ˆ] _[f]_ [ (] _[z][→][j,l]_ [)] [.]
+
+
+Published as a conference paper at ICLR 2025
+
+
+Under certain assumptions, the feature influence magnitude depends only on the graph structure and
+independent of the GNN model architecture, and it can be estimated via random walks.
+_Assumption_ 1 _._ The _L_ -layer GNNs have linear and graph structure dependent aggregation mechanism, and ReLU activation. All paths in the computation graph of the model are activated with the
+same probability of success.
+
+**Theorem 3.1** (Feature influence computation via random walk) **.** _With Assumption 1, I_ _f_ ( _i →_ _j, L_ ) _,_
+_the_ _influence_ _distribution_ _of_ _any_ _node_ _v_ _i_ _∈_ V _is_ _nearly_ _equivalent,_ _in_ _expectation_ _to,_ _the_ _L-step_
+_random walk distribution on G_ _starting at node v_ _j_ _._
+
+
+
+The proof is in Appendix B.4. Theorem 3.1 implies that the more likely _v_ _j_ walks to _v_ _i_ after _L_
+steps, the stronger raw features _**x**_ [(0)] _i_ will influence the final representation _**x**_ [(] _j_ _[l]_ [)] in a _L_ -layer GNN.
+
+During the forward propagation, node features are distributed across _L_ steps by the _L_ -layer GNN,
+while the GNN is also trained via backpropagation. In this process, the gradient flows through the
+propagation mechanism, effectively accounting for an infinite number of neighborhood aggregation
+layers during the weight update. When _L_ _→∞_, the random walk distribution is equivalent to
+personalized PageRank (PPR) (Gasteiger et al., 2018; 2022). Next, using PPR, we estimate the
+student model output by summing up the feature influence of all labeled V _l_, pseudo-labeled nodes
+V _[p]_ _r−_ 1 [, and the new selection set][ V] _r_ _[p]_ _′_ at round _r_ .
+
+**Definition 3.2** _f_ _r_ logit estimation (Output feature estimation with propagation) _**H**_ [ˆ] (V _[p]_ _r_ _′_ ) = _α_ ( _**I**_ _−_ (1 _−α_ ) _**A**_ ˜) _[−]_ [1] _**X**_ [ˆ], where _α_ **.** _∈_ With(0 V _,_ 1] _[p]_ _r_ is a teleportation probability, _′_ selected, the student model
+
+
+
+
+[(0)] _i_ will influence the final representation _**x**_ [(] _[l]_ [)]
+
+
+
+_r−_ 1 [, and the new selection set][ V] _r_ _[p]_
+
+
+
+_r_
+
+
+
+_′_ at round _r_ .
+
+
+
+**Definition 3.2** (Output feature estimation with propagation) **.** With V _[p]_ _r_
+
+
+
+_r_
+
+
+
+_f_ _r_ logit estimation _**H**_ [ˆ] (V _[p]_ _r_ _′_ ) = _α_ ( _**I**_ _−_ (1 _−α_ ) _**A**_ ˜) _[−]_ [1] _**X**_ [ˆ], where _α ∈_ (0 _,_ 1] is a teleportation probability,
+
+and _**A**_ [˜] _∈_ R _[N]_ _[×][N]_ is the normalized adjacency matrix with added self-loop. Further, _**X**_ [ˆ] _∈_ R _[N]_ _[×][C]_ is
+
+_′_
+
+a matrix that stores prediction logits of the teacher model _f_ _r−_ 1 : for _v_ _j_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [V] _r_ _[p]_, the _j_ -th
+
+
+
+_r_
+
+
+
+_′_
+
+a matrix that stores prediction logits of the teacher model _f_ _r−_ 1 : for _v_ _j_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [V] _r_ _[p]_, the _j_ -th
+
+row _**X**_ [ˆ] _j,_ : stores logits of _f_ _r−_ 1 for _v_ _j_ ; otherwise, _**X**_ [ˆ] _j,_ : = **0** .
+
+
+
+_r−_ 1 _[∪]_ [V] _r_ _[p]_
+
+
+
+_r_
+
+
+
+We only propagate labeled and pseudo-labeled node logits to simulate back-propagation, as the loss
+function involves only the already labeled nodes in our framework. A theoretical case study on
+1-layer GNN is provided in Appendix B.5. Based on this definition, we derive the final output
+feature estimation for the unlabeled nodes by student model _f_ _r_, which is subsequently processed
+through the softmax function (Equation 16) followed by the entropy function to produce the final
+entropy. Then, we can easily estimate the conditional mutual information between _y_ ˆ _r_ _[u]_ _−_ 1 [and] _[y]_ _r_ _[u]_ _−_ 1
+
+through Equation 2. This estimation captures the contribution of pseudo-labels to all unlabeled
+data, providing a global perspective and fast approximation without requiring model retraining.
+Relying on the relation between the PPR and the random walk, the output feature estimation can be
+implemented efficiently. A detailed complexity analysis is provided in Section 3.3.
+
+
+3.2 M ODELING I NTERDEPENDENCIES THROUGH B ANZHAF V ALUES
+
+
+To select a potentially good labeling set of nodes for self-training, it is crucial to compute the importance of the set based on the individual contribution of the nodes towards the final classification
+objective. However, the confidence of a node computed by the model might be dependent on the
+confidence of other nodes (Liu et al., 2022b). Intuitively, as a generalization, adding a pseudolabeled node to the labeling set would affect the contribution of its neighborhood nodes. We show
+that the independent node selection procedure does not provide the optimal solution for Equation 1
+both theoretically (Appendix B.2) and empirically (Section 4.3).
+
+
+To capture the combinatorial dependency of the contributions of the nodes, we adopt a game theorybased measure, namely Banzhaf value (Wang & Jia, 2023; Chhablani et al., 2024). It assesses the
+contribution of each player (node) to the success of a coalition (node set), by measuring how pivotal
+their presence is for achieving a specific outcome, i.e., accuracy improvement in the next round. As
+we only select a set of size _k_, we define a variant of Banzhaf values where we consider the coalitions
+of size up to _k_ :
+
+**Definition 3.3** (k-Bounded Banzhaf value) **.** The k-Bounded Banzhaf value for node _i ∈_ V _[u]_ _r−_ 1 [with]
+
+utility function _U_ (S) is defined as:
+
+
+
+(3)
+
+_[u]_ _r−_ 1 _[\][v]_ _[i]_ _[,][|]_ [S] _[|]_ [=] _[m][−]_ [1] [[] _[U]_ [(][S] _[ ∪]_ _[v]_ _[i]_ [)] _[ −]_ _[U]_ [(][S][)]] _[,]_
+
+
+
+
+_[u]_ _r−_ 1 [) :=] _[ n]_ _[−]_ _s_ [1]
+
+
+
+�
+
+
+
+S _⊆_ V _[u]_
+
+
+
+_ϕ_ ( _i_ ; _U,_ V _[u]_ _r_
+
+
+
+_s_
+
+
+
+where _n_ _s_ = [�] _[k]_ _m_ =1
+
+
+
+� _|_ V _ur_ _m_ _−_ _−_ 1 _[|−]_ 1 [1] � denotes the number of all possible coalitions up to size _k_ .
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+Here S is a subset of nodes of V _[u]_ _r−_ 1 [excluding node] _[ v]_ _[i]_ [,][ S] _[∪]_ _[v]_ _[i]_ [denotes the union set of][ S][ and node] _[ v]_ _[i]_ [.]
+
+_U_ (S) denotes the utility function of S, which maps the set S to an importance score of the subset S.
+Breaking down into individual nodes, the value of _ϕ_ ( _i_ ; _U,_ V _[u]_ _r−_ 1 [)][ measures the marginal contribution]
+
+of node _v_ _i_ and can be used to ranks all the candidate nodes.
+
+
+**Designing utility function.** Next, we design a relevant utility function to measure the total contribution of pseudo-labels in S. A common choice for the utility function _U_ (S) is the prediction accuracy
+on a random hold-out subset of labeled nodes, which is an approximation of the contribution of
+subset S to the overall accuracy on V (Wang & Jia, 2023). However, this utility function is often
+neither effective nor efficient. _First_, the self-training task allows for only a few labels for validation;
+and _second_, accessing accuracy requires either retraining the model or approximating the influence
+function, which is time-consuming due to the exponential number of possible combinatorial sets.
+
+
+To reflect the contribution of a subset to the overall performance in the _next_ round of the self-training
+procedure, we follow the definition from the previous section. Specifically,
+
+
+_U_ ˆ (S) = _O_ ( _Softmax_ ( _**H**_ ˆ (S))) _−L_ _CE_ ( _Softmax_ ( _**H**_ [ˆ] (V _[l]_ )) _,_ _**y**_ _[l]_ ) (4)
+
+
+where in the first term, _O_ is illustrated in Equation 2 and prediction logits of unlabeled nodes are
+estimated through Def 3.2. The second term captures the cross-entropy loss (see _L_ _CE_ in Table
+4) between estimated probability and true label for all labeled data, preventing the confirmation
+bias. The ground-truth utility function _U_ (S) is defined in the same form, except using ground-truth
+student model logits _**X**_ [˜] and not _**H**_ [ˆ] . _U_ [ˆ] (S) measures the total information propagated to unlabeled
+nodes by already labeled nodes V _l_ _∪_ V _[p]_ _r−_ 1 [and pseudo-labels of sampled set][ S][.]
+
+
+**Robust ranking under noisy utility function** . Ideally a method should preserve the optimal ranking
+order of nodes even with noisy utility function _U_ [ˆ] ( _·_ ). Here, the noise arises due to the difference
+between our estimation _**H**_ [ˆ] (S) and the ground-truth student model logits _**X**_ [˜] . Let _ϕ_ and _ϕ_ [ˆ] denote
+the Banzhaf values from the ground truth utility _U_ ( _·_ ) and the approximated (or noisy) utility _U_ [ˆ] ( _·_ ),
+respectively. In the following, we prove that our computation of Banzhaf values preserve the ranking
+of nodes under noisy utility function _U_ [ˆ] ( _·_ ).
+
+
+According to Def. 3.3, the difference between the Banzhaf value of node _v_ _i_ and _v_ _j_ is given by
+_D_ _i,j_ ( _U_ ) = _k_ ( _ϕ_ ( _i_ ) _−_ _ϕ_ ( _j_ )). _U_ and _U_ [ˆ] will produce reverse order of Banzhaf value for node _v_ _i_ and
+_v_ _j_ if and only if _D_ _i,j_ ( _U_ ) _D_ _i,j_ ( _U_ [ˆ] ) _≤_ 0. We can view _U_ _∈_ R _[n]_ _[s]_ as a vector that maps all coalitions
+to corresponding utility values. Further, using the definition of _ϕ_ in Def. 3.3, we can rewrite the
+following:
+
+
+
+_D_ _i,j_ ( _U_ ) = _[k]_
+
+_n_ _s_
+
+
+
+_k−_ 1
+�
+
+
+_m_ =1
+
+
+
+_|_ V _ur−_ 1 _[| −]_ [2]
+� _m −_ 1
+
+
+
+∆ [(] _[m]_ [)]
+
+_i,j_
+
+�
+
+
+
+_i,j_ [(] _[U]_ [)] _[,]_ (5)
+
+
+
+where ∆ [(] _[m]_ [)]
+
+
+
+S _⊆_ V _[u]_
+
+
+
+where ∆ _i,j_ [(] _[U]_ [)] [:=] � _r_ _m_ _−_ _−_ 1 1 � � S _⊆_ V _[u]_ _r−_ 1 _[\{][v]_ _[i]_ _[,v]_ _[j]_ _[}][,][|]_ [S] _[|]_ [=] _[m][−]_ [1] [[] _[U]_ [(][S] _[ ∪]_ _[v]_ _[i]_ [)] _[ −]_ _[U]_ [(][S] _[ ∪]_ _[v]_ _[j]_ [)]][ represents the]
+
+average distinguishability between any unlabeled node _v_ _i_ and _v_ _j_ on size _m_ selection sets using the
+original utility function _U_ .
+
+
+In the next theorem, we show that when the value of utility between adding _v_ _i_ and _v_ _j_ is sufficiently
+large, and the estimation error in our utility function is moderate, the ranking of _v_ _i_ and _v_ _j_ remains
+robust even under noisy utility estimation _U_ [ˆ] . The proof is in Appendix B.6.
+
+**Theorem** **3.2.** _When_ _the_ _distinguishability_ _of_ _ground-truth_ _utility_ _between_ _v_ _i_ _and_ _v_ _j_ _on_ _coali-_
+_tions_ _less_ _than_ _size_ _k_ _is_ _large_ _enough,_ min _m≤k−_ 1 ∆ [(] _i,j_ _[m]_ [)] [(] _[U]_ [)] _[≥]_ _[τ]_ _[,]_ _[and]_ _[the]_ _[perturbation]_ _[in]_ _[util-]_
+
+
+
+_i,j_ [(] _[U]_ [)] [:=]
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+_−_ 1
+� �
+
+
+
+In the next theorem, we show that when the value of utility between adding _v_ _i_ and _v_ _j_ is sufficiently
+large, and the estimation error in our utility function is moderate, the ranking of _v_ _i_ and _v_ _j_ remains
+robust even under noisy utility estimation _U_ [ˆ] . The proof is in Appendix B.6.
+
+**Theorem** **3.2.** _When_ _the_ _distinguishability_ _of_ _ground-truth_ _utility_ _between_ _v_ _i_ _and_ _v_ _j_ _on_ _coali-_
+_tions_ _less_ _than_ _size_ _k_ _is_ _large_ _enough,_ min _m≤k−_ 1 ∆ [(] _i_ _[m]_ [)] [(] _[U]_ [)] _[≥]_ _[τ]_ _[,]_ _[and]_ _[the]_ _[perturbation]_ _[in]_ _[util-]_
+
+
+
+_ity_ _functions_ _is_ _small_ _such_ _that_
+
+( _ϕ_ [ˆ] ( _i_ ) _−_ _ϕ_ [ˆ] ( _j_ ))( _ϕ_ ( _i_ ) _−_ _ϕ_ ( _j_ )) _≥_ 0 _._
+
+
+
+��� _U_ ˆ _−_ _U_ ��� 2 _[≤]_ _[τ]_ �� _km−_ =11
+
+
+
+� _|_ V _ur_ _m_ _−_ _−_ 1 _[|−]_ 1 [2] � _,_ _then_ _D_ _i,j_ ( _U_ ) _D_ _i,j_ ( _U_ [ˆ] ) =
+
+
+
+**Ranking** **nodes** **for** **self-training** **selection** . Recall that our goal is to select a set of _k_ nodes
+that maximizes the objective in Equation 2, approximated by our utility function _U_ [ˆ] . Next we
+guarantee that our selection of top-k nodes even with _U_ [ˆ] is within an error bound. Let us denote **Top** ( _ϕ, k_ ) as the top _k_ node set ranked with _ϕ_ . Based on our objective, we only require
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+_D_ _i,j_ ( _U_ ) _D_ _i,j_ ( _U_ [ˆ] ) _≥_ 0 for top- _k_ node _v_ _i_ and non-top- _k_ node _v_ _j_ . According to Theorem 3.2, be
+
+
+_i,j_ [(] _[U]_ [)] _[≥]_ _[τ]_ [for node pairs in]
+
+
+
+sides
+
+
+
+��� _U_ ˆ _−_ _U_ ��� 2 _[≤]_ _[τ]_ �� _km−_ =11
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+�, we only need min _m≤k_ ∆ [(] _i,j_ _[m]_ [)]
+
+
+
+_{_ ( _v_ _i_ _, v_ _j_ ) _|v_ _i_ _∈_ **Top** ( _ϕ, k_ ) _, v_ _j_ _∈/_ **Top** ( _ϕ, k_ ) _}_ to ensure **Top** ( _ϕ, k_ ) = **Top** ( _ϕ, k_ [ˆ] ). This is a less stricter
+condition, which only requires the utility function to distinguish between selected nodes and nonselected nodes, instead of any two nodes.
+
+
+In conclusion, our Banzhaf value is tailored for the node self-training setting: 1) it adjusts the
+threshold for the size of coalitions based on the number of pseudo-labels to add, and 2) it relaxes the
+condition for ranking preservation without requiring comparison between all pairs of nodes.
+
+
+3.3 C OMPLEXITY A NALYSIS
+
+
+
+We use Maximum Sample Reuse (MSR) Monte Carlo estimation (Wang & Jia, 2023) to calculate
+Equation 3 to speed up node selection. In expectation, _ϕ_ ( _i_ ; _U, V_ ) = _n_ _[−]_ _s_ [1] [(][E] _[S]_ [[] _[U]_ [(][S] _[∪][v]_ _[i]_ [)]] _[−]_ [E] _[S]_ [[] _[U]_ [(][S][)])][,]
+
+where _S_ _∼_ S _⊆_ V _[u]_ _r−_ 1 _[\][v]_ _[i]_ _[,][ |]_ [S] _[|]_ [=] _[m]_ _[−]_ [1][.] [Draw] _[B]_ [samples] [of] [node] [sets] [independently] [from]
+
+distribution, denoted as _S_ = _{_ S 1 _, ...,_ S _b_ _}_ . In terms of node _v_ _i_, the samples could be categorized into two classes: the samples including _v_ _i_, _S_ _∈i_ = _{_ S _∈S_ : _v_ _i_ _∈_ S _}_ ; and the samples not containing _v_ _i_, _S_ _∈/i_ = _{_ S _∈S_ : _v_ _i_ _∈/_ S _}_ . Then _ϕ_ ( _i_ ; _U,_ V) can be approximated by
+
+
+
+_ϕ_ ˆ _MSR_ ( _i_ ; _U,_ V) = _|S_ 1 _∈i_ _|_
+
+
+
+� _S∈S_ _∈i_ _[U]_ [(][S][)] _[ −]_ _|S_ 1 _∈/i_ _[|]_
+
+
+
+� _S∈S_ _∈/i_ _[U]_ [(][S][)][.]
+
+
+
+Further, the utility function design involves PPR matrix. The computation of inverse _**A**_ [ˆ] _[−]_ [1] in Def.
+3.2 is difficult in space for large graph. We instead use _H_ -step power iteration, _**X**_ [ˆ] [(] _[h]_ [)] = (1 _−_
+_α_ _**H**_ ˆ) _**A**_ ( [ˆ] V _**X**_ _[p]_ _r_ [ˆ] _′_ ) := [(] _[h][−]_ [1)] _**X**_ ˆ+ [(] _α_ _[H]_ [)] _**X**_ [ˆ] is the final estimation. [(0)] for _h_ _≤_ _H_, which is initialized by _**X**_ [ˆ] [(0)] = _**X**_ [ˆ] . The _L_ -layer representation
+
+
+_Total Time and Space Complexity_ . We provide a detailed analysis in Appendix C. The final running
+time mainly depends on the selection of GNN architecture (e.g., type, the number of layers) in
+model retraining, along with Banzhaf sampling number and selected node set size. In practice, the
+model retraining step usually will take more time than the node selection step. Given _R_ self-training
+rounds, the total complexity is _O_ ( _R|_ V _|_ ( _H_ ( _|_ V _|_ + _Bk_ ) _C_ + _Ln_ _u_ _n_ _e_ _|_ V _|_ )) where _H_, _B_, _L_, _n_ _u_, _n_ _e_ denote
+the PPR power iteration number, the sample number, and the number of layers, hidden units, and
+training epochs in training model. We also provide running time analysis in Appendix E.
+
+
+The space bottleneck mainly lies in storing and multiplying _**A**_ [ˆ] with intermediate state _**X**_ [ˆ] [(] _[h][−]_ [1)] . Since
+the final logits are added influence from every available labels, it is suitable for batch computing.
+Further, by storing with a sparse matrix, the space complexity at most _O_ ( _|E_ _[b]_ _||V_ _[b]_ _|C_ ) at the _r_ -th
+iteration, where _V_ _[b]_ means the batch of labeled nodes, and _E_ _[b]_ denotes edges connected to _V_ _[b]_ in _**A**_ [ˆ] .
+
+
+4 E XPERIMENTS
+
+
+In this section, we conduct experiments on 1) comparing our methods and baselines on the base
+GNN model across different datasets; 2) ablation studies; 3) hyperparameter analysis on the number
+of candidate and selected nodes; 4) robustness under noisy labels, different portions of training
+data, and different base GNN models. The experimental results demonstrate the effectiveness of our
+framework, particularly the integration of Banzhaf values and calibration.
+
+
+4.1 S ETTINGS
+
+
+We test baseline methods and our method on five graph datasets: for Cora, Citeseer, and
+PubMed (Yang et al., 2016), we follow their official split; as for LastFM (Rozemberczki & Sarkar,
+2020), Flickr (Zeng et al., 2019), we split them in a similar portion that training, validation, and test
+data take 5%, 15%, and 80%, respectively. The base model is set to Graph Convolutional Network
+(GCN) (Kipf & Welling, 2016) by default, while we also include results for other GNN models. The
+performance is evaluated on the best prediction accuracy of official test data; otherwise, we use all
+of the 80% unlabeled test data for evaluation. For each experiment, we select 10 different seeds and
+display their mean and standard deviation values. The best and second-best results are emphasized
+in bold and with underlines, respectively. More implementation details are in Appendix D.
+
+
+7
+
+
+
+_r_
+
+
+
+_′_ ) := _**X**_ ˆ [(] _[H]_ [)] is the final estimation.
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 1: Node classification accuracy (%) with graph self-training strategies on different datasets.
+Mean, standard deviation, and single-side t-test on our method and second-best methods are demonstrated. Significance levels of 0.10 and 0.05 are indicated by "*" and "**".
+
+
+**Baselines**
+**Dataset** **BANGS**
+**Raw** **M3S** **CaGCN** **DR-GST** **Random** **CPL**
+
+
+**Cora** 80.82±0.14 81.40±0.29 83.06±0.11 83.04±0.38 83.16±0.10 83.72±0.52 **84.23±0.62***
+
+**Citeseer** 70.18±0.27 72.00±0.21 72.84±0.07 72.50±0.26 73.38±0.13 73.63±0.19 **73.96±0.29****
+
+**PubMed** 78.40±0.11 79.21±0.17 81.16±0.10 78.10±0.39 79.48±0.32 81.00±0.24 **81.60±0.34****
+
+**LastFM** 78.07±0.31 79.49±0.43 79.60±1.02 79.31±0.55 79.42±0.07 80.69±1.11 **83.27±0.48****
+
+**Flickr** 49.53±0.11 49.73±0.20 49.81±0.28 49.67±0.10 50.10±0.18 50.02±0.22 **50.23±0.25**
+
+
+_Baselines._ We compare our methods with the following baselines.
+1) **Raw** GNN is the base model without self-training; 2) **M3S** (Sun et al., 2020) uses deep-clustering
+to label nodes and selects top _k_ confident nodes; 3) **CaGCN** (Wang et al., 2021) calibrates confidence
+and selects nodes surpassing a pre-defined threshold; 4) **DR-GST** (Liu et al., 2022a) selects nodes
+surpassing a given threshold and reweights pseudo-labels in the loss of training student models
+with information gain; 5) **Random** selection shares the same hyperparamters with CPL Botao et al.
+(2023) and the nodes are selected randomly; 6) **CPL** (Botao et al., 2023) computes the multi-view
+confidence with dropout techniques and selects the top _k_ confident nodes. We employ cross entropy
+loss Cover et al. (1991) on the already pseudo-labeled and labeled data as the loss function in model
+re-training for all methods. For a fair comparison, we select the suggested hyperparameters for all
+baseline methods, especially in the node selection criterion. For instance, we use the suggested
+confidence threshold by CaGCN, e.g., 0.8 for Cora and 0.9 for Citeseer. We set the max iteration
+number as 40, and use validation data to early stop. For node selection, we sample 500 times for
+calculating Banzhaf values. The two varying hyperparameters are the number of candidate nodes _K_
+and selected nodes _k_ in each iteration. The value of _k_ is set as 100 for small-scale graphs, i.e., Cora,
+Citeseer and PubMed, and 400 for other larger graphs; _K_ = _k_ + 100.
+_Calibration._ Confidence calibration refers to aligning the confidence with the prediction accuracy,
+such that high confidence nodes have correct labels at a high probability. Before node selection, we
+apply confidence calibration to reduce noise in pseudo-labels and alleviate confirmation bias (Wang
+et al., 2021; Radhakrishnan et al., 2024). Further, calibration can reduce noise in utility function
+estimation, which is based on output logits propagation. Here, we use ETS (Zhang et al., 2020) for
+calibration, except CaGCN for PubMed. We also provide a case study on calibration in App. E.
+
+
+4.2 P ERFORMANCE E VALUATION
+
+
+We select a 2-layer GCN as the base model and compared the node classification accuracy using
+various strategies. Notably, previous methods do not clearly define a stopping criterion, instead using the number of iterations as a hyperparameter. Therefore, we provide two fair comparisons. (1)
+Table 1 presents the best test accuracy achieved within the same 40 iterations for all methods. (2) In
+Table 6 of Appendix E.1, we also report the final test accuracy in the last round based on the number
+of suggested iterations for baselines. For our method, we present the test accuracy obtained by early
+stopping using validation data. Additionally, we performed a t-test to determine whether the mean
+accuracy of our methods is significantly greater than that of the second-best method. Significance
+levels of 0.10 and 0.05 are marked with "*" and "**", respectively. Our methods consistently outperform other confidence-based methods across most of the datasets. This supports that our framework,
+B ANGS —especially combining Banzhaf value and information gain—is effective in practice.
+
+
+4.3 A BLATION S TUDIES
+
+
+In this set of experiments, we explore how different parts of node selection design help enhance performance in Table 2. Note that for a fair comparison, all experiments are under the same self-training
+framework and parameter. We compare with 1) **Random** selection, and 2) **Conf(Uncal)**, selecting
+the top _k_ most confident ones using uncalibrated confidence. To show that our performance gain
+does not depend only on confidence calibration, we compare with both 3) **Conf(CaGCN)** (Wang
+et al., 2021) and 4) **Conf(GATS)** (Hsu et al., 2022), which also select top confident _k_ nodes but
+calibrate confidence with CaGCN and GAT, respectively. Compared with CaGCN, GATS advances
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 2: Ablation study of prediction accuracy (%) on different datasets.
+
+
+**Dataset** **Random** **Conf(Uncal)** **Conf(CaGCN)** **Conf(GATS)** **BANGS(Uncal)** **BANGS(No Banzhaf)** **BANGS**
+
+
+**Cora** 83.16±0.10 83.70±0.56 83.72±0.49 83.76±0.18 83.73±0.43 83.03±0.66 **84.23±0.62**
+
+**Citeseer** 73.38±0.13 73.74±0.19 74.02±0.52 **74.18±0.38** 73.64±0.33 72.75±0.50 73.96±0.29
+
+**PubMed** 79.48±0.32 80.00±0.36 80.13±1.16 80.25±0.37 80.13±0.34 78.42±0.61 **81.60±0.34**
+
+**LastFM** 79.42±0.07 80.69±1.11 83.23±0.25 80.31±0.78 80.77±1.10 82.62±0.44 **83.27±0.48**
+
+**Flickr** 50.10±0.18 50.02±0.22 50.00±0.25 49.90±0.32 50.01 ± 0.26 49.98±0.17 **50.23±0.25**
+
+
+graph calibration method through identifying and addressing multiple miscalibration-related factors.
+Though GATS is not designed for graph self-traning task, we adapt it to the same framework similar
+to Conf(CaGCN); We also explore whether each component is contributing to the final combination
+by removing each component respectively: 4) **BANGS(Uncal)** : our strategy without calibration; 5)
+**BANGS(No Banzhaf)** : directly selecting the top _k_ informative nodes from top _k_ + 100 confident
+ones; and 6) **BANGS**, the proposed strategy.
+
+
+Banzhaf value is an indispensable part of our methods: without it, the overlap in information propagated by previously selected nodes would be ignored. This is supported by our theoretical evidence
+(please see Appendix B.2 and B.6) and the significant decrease in performance in our experiments.
+On the other hand, calibration is effective in lifting the accuracy of both confidence-based methods
+and our methods, preventing noisy pseudo-labels from misguiding the training process. Except in
+Citeseer, our method benefits from calibration in getting correct and informative pseudo-labels.
+
+
+4.4 H YPERPARAMETER A NALYSIS
+
+
+Figure 2a show analysis of two hyperparameters collectively. In the first set of experiments, we set
+_k_, the number of nodes selected in iteration as 0, 5, 20, 50, 100, 200, 300, 400, 500, respectively,
+where 0 equals to raw GCN. The candidate nodes for _k_ smaller than 100 is set as 2 _k_, otherwise
+_k_ + 100. The best number of added labels is around 50, with a balance between exploit and exploration – fewer nodes discourages student model from effectively and efficiently learns pseudo-label
+information, while more nodes tend to bring noisy and biased information to misguide model before
+it generalizes well. Though our method is more sensitive to the number of selected nodes in each
+iteration, the performance always outperform raw GCN. In the second set, we fixed _k_ as 100, and
+_K_ as 100, 125, 150, 175, 200, 250, 300, 400, 500. The more candidate nodes allows more possibly
+informative nodes to be included, while also have the risk of including noisy labels. This concern
+seems unnecessary in our experiments on Cora – on one hand, nodes generally have high confidence
+and therefore high accuracy after calibration; on the other hand, though including some more incorrect pseudo-labels, our selected correct nodes can effectively propagate maximized information
+benefiting both current and future iterations.
+
+
+4.5 R OBUSTNESS
+
+
+**Noisy Data** . We randomly select _σ_ portion of the training and validation nodes, and flip each label
+to another uniformly sampled different labels. The test accuracy of raw GCN, CPL (confidence
+only), and our methods on Cora are shown in Figure 2b. Though the initial performance is close,
+our methods significantly remain more robust on more noisy data. Interestingly, with a small portion
+(5%) of noise, our model would generalize better than on clean labels.
+
+
+**Different Portions of Data** . In this set of experiments, we randomly select _β_ % portion of training
+data and 15% validation data and show the test accuracy of raw GCN, CPL, and our methods.
+Different from official split that selects equal number of labels across all classes, uniform sampling
+leads to imbalanced labels and decreased performance. In this case, information redundancy is more
+of a problem – confidence based methods tend to select majority class to pseudo-label. As shown in
+Figure 2c, our methods consistently outperform other methods, especially with fewer training labels.
+
+
+**Different** **Base** **Models** . Note that we have assumed the base model to be a _L_ -layer GNN with a
+graph structure dependent linear aggregation mechanism and ReLU activation. Besides GCN, this
+assumption is often not strictly satisfied, but we demonstrate that our strategy can still preserve its
+validity, as shown in Table 3. Specifically, The aggregation mechanism of GraphSAGE (Hamilton
+et al., 2017) sums neighboring node features followed by normalization based on the degree of the
+nodes. GAT (Velickovic et al., 2017) places different weights on neighbors during aggregation ac
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+(a) Impact of #selected and #candidate nodes
+
+
+
+(b) Impact of noisy labels (c) Impact of training labels
+
+
+
+Figure 2: Plots of hyperparameter and robustness analysis on Cora dataset. Our method retains the
+validity and superiority over baselines under different settings and hyperparameters.
+
+
+Table 3: Test accuracy (%) on Cora dataset with different base models. Our method outperforms the
+baselines across different GNN models in most settings.
+
+
+
+**Base**
+
+**Model**
+
+
+
+**Baselines**
+**BANGS**
+**Raw** **M3S** **CaGCN** **DR-GST** **Random** **CPL**
+
+
+
+**GCN** 80.82±0.14 81.40±0.29 83.06±0.11 83.04±0.38 83.16±0.10 83.72±0.52 **84.23±0.62**
+**GraphSAGE** 81.50±0.03 82.86±0.72 83.04±0.36 83.50±0.21 83.01±0.38 83.43±0.15 **83.94±0.32**
+**GAT** 81.13±0.32 82.80±1.88 81.70±0.28 83.33±1.14 83.10±0.22 83.65±0.35 **83.86±0.50**
+
+**GIN** 77.47±0.57 **81.35±0.21** 80.75±0.44 78.56±0.55 78.72±0.37 80.01±0.51 80.77±0.68
+
+
+cording to self-attention. Despite non-linearity of aggregation in GraphSAGE and GAT, our method
+preserves its best performance compared to baselines. With the base model as GIN (Xu et al., 2018a)
+with max aggregation, our method demonstrates the second-best performance.
+
+
+5 C ONCLUSIONS
+
+
+In this paper, we have addressed the limitations in graph self-training by introducing a comprehensive framework that systematically tackles the node selection problem using a novel formulation
+with mutual information. We have proposed B ANGS which is a game theory-based method with the
+utility function based on feature propagation. While B ANGS exploits the combinatorial structure
+among the nodes, we have demonstrated the suboptimality of independent selection both theoretically and empirically. Additionally, we have shown that B ANGS is able to preserve correct ranking
+even with noisy utility function. Extensive experiments validate the effectiveness and robustness of
+B ANGS across different datasets, base models, and hyperparameter settings. These findings underscore the potential of our approach to advance graph-based learning models.
+
+
+_Limitations and Future Work._ The setting of current self-training methods including ours has simplified assumptions. For example, the pseudo-labels selected in previous rounds are not considered
+to updated, and the teacher model in the next round are the same as the student model in the previous
+round. An interesting future direction would be designing methods under more general or different
+settings, e.g., on heterophilic (Chen et al., 2025) and large-scale graphs. Another future direction is
+to improve the efficiency of the utility function. One potential solution is through the use of influence functions, which, in current research, have been primarily explored on specific networks, e.g.,
+GCNs (Chen et al., 2019; Kang et al., 2022). We believe extending this approach to more complex
+GNNs could lead us to a more efficient framework.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGMENTS
+
+
+This work is supported in part by NSF under grants III-2106758, and POSE-2346158.
+
+
+R EFERENCES
+
+
+Eric Arazo, Diego Ortego, Paul Albert, Noel E O’Connor, and Kevin McGuinness. Pseudo-labeling
+
+and confirmation bias in deep semi-supervised learning. In _2020 International Joint Conference_
+_on Neural Networks (IJCNN)_, pp. 1–8. IEEE, 2020.
+
+
+David Berthelot, Nicholas Carlini, Ekin D Cubuk, Alex Kurakin, Kihyuk Sohn, Han Zhang, and
+
+Colin Raffel. Remixmatch: Semi-supervised learning with distribution alignment and augmentation anchoring. _arXiv preprint arXiv:1911.09785_, 2019.
+
+
+WANG Botao, Jia Li, Yang Liu, Jiashun Cheng, Yu Rong, Wenjia Wang, and Fugee Tsung. Deep
+
+insights into noisy pseudo labeling on graph data. In _Thirty-seventh Conference on Neural Infor-_
+_mation Processing Systems_, 2023.
+
+
+John Bridle, Anthony Heading, and David MacKay. Unsupervised classifiers, mutual information
+
+and’phantom targets. _Advances in neural information processing systems_, 4, 1991.
+
+
+Yair Carmon, Aditi Raghunathan, Ludwig Schmidt, John C Duchi, and Percy S Liang. Unlabeled
+
+data improves adversarial robustness. _Advances_ _in_ _neural_ _information_ _processing_ _systems_, 32,
+2019.
+
+
+Yankai Chen, Taotao Wang, Yixiang Fang, and Yunyu Xiao. Semi-supervised node importance
+
+estimation with informative distribution modeling for uncertainty regularization. In _Proceedings_
+_of the ACM on Web Conference 2025_, pp. 3108–3118, 2025.
+
+
+Zizhang Chen, Peizhao Li, Hongfu Liu, and Pengyu Hong. Characterizing the influence of graph
+
+elements. In _The Eleventh International Conference on Learning Representations_, 2019.
+
+
+Chirag Chhablani, Sarthak Jain, Akshay Channesh, Ian A Kash, and Sourav Medya. Game-theoretic
+
+counterfactual explanation for graph neural networks. In _Proceedings of the ACM Web Conference_
+_2024_, pp. 503–514, 2024.
+
+
+Anna Choromanska, Mikael Henaff, Michael Mathieu, Gérard Ben Arous, and Yann LeCun. The
+
+loss surfaces of multilayer networks. In _Artificial intelligence and statistics_, pp. 192–204. PMLR,
+2015.
+
+
+Thomas M Cover, Joy A Thomas, et al. Entropy, relative entropy and mutual information. _Elements_
+
+_of information theory_, 2(1):12–13, 1991.
+
+
+Matthias Fey and Jan E. Lenssen. Fast graph representation learning with PyTorch Geometric. In
+
+_ICLR Workshop on Representation Learning on Graphs and Manifolds_, 2019.
+
+
+Spencer Frei, Difan Zou, Zixiang Chen, and Quanquan Gu. Self-training converts weak learners
+
+to strong learners in mixture models. In _International Conference_ _on Artificial_ _Intelligence and_
+_Statistics_, pp. 8003–8021. PMLR, 2022.
+
+
+Johannes Gasteiger, Aleksandar Bojchevski, and Stephan Günnemann. Predict then propagate:
+Graph neural networks meet personalized pagerank. In _International_ _Conference_ _on_ _Learning_
+_Representations_, 2018.
+
+
+Johannes Gasteiger, Chendi Qian, and Stephan Günnemann. Influence-based mini-batching for
+graph neural networks. In _Learning on Graphs Conference_, pp. 9–1. PMLR, 2022.
+
+
+Will Hamilton, Zhitao Ying, and Jure Leskovec. Inductive representation learning on large graphs.
+
+_Advances in neural information processing systems_, 30, 2017.
+
+
+Hans Hao-Hsun Hsu, Yuesong Shen, Christian Tomani, and Daniel Cremers. What makes graph
+
+neural networks miscalibrated? _Advances in Neural Information Processing Systems_, 35:13775–
+13786, 2022.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Weihua Hu, Matthias Fey, Marinka Zitnik, Yuxiao Dong, Hongyu Ren, Bowen Liu, Michele Catasta,
+
+and Jure Leskovec. Open graph benchmark: Datasets for machine learning on graphs. _Advances_
+_in neural information processing systems_, 33:22118–22133, 2020.
+
+
+Jian Kang, Qinghai Zhou, and Hanghang Tong. Jurygcn: quantifying jackknife uncertainty on graph
+
+convolutional networks. In _Proceedings_ _of_ _the_ _28th_ _ACM_ _SIGKDD_ _Conference_ _on_ _Knowledge_
+_Discovery and Data Mining_, pp. 742–752, 2022.
+
+
+Thomas N Kipf and Max Welling. Semi-supervised classification with graph convolutional net
+works. In _International Conference on Learning Representations_, 2016.
+
+
+Dong-Hyun Lee et al. Pseudo-label: The simple and efficient semi-supervised learning method for
+
+deep neural networks. In _Workshop_ _on_ _challenges_ _in_ _representation_ _learning,_ _ICML_, volume 3,
+pp. 896. Atlanta, 2013.
+
+
+Dongyuan Li, Zhen Wang, Yankai Chen, Renhe Jiang, Weiping Ding, and Manabu Okumura. A
+
+survey on deep active learning: Recent advances and new frontiers. _IEEE Transactions on Neural_
+_Networks and Learning Systems_, 2024.
+
+
+Yayong Li, Jie Yin, and Ling Chen. Informative pseudo-labeling for graph neural networks with
+
+few labels. _Data Mining and Knowledge Discovery_, 37(1):228–254, 2023.
+
+
+Hongrui Liu, Binbin Hu, Xiao Wang, Chuan Shi, Zhiqiang Zhang, and Jun Zhou. Confidence may
+
+cheat: Self-training on graph neural networks under distribution shift. In _Proceedings of the ACM_
+_Web Conference 2022_, pp. 1248–1258, 2022a.
+
+
+Tong Liu, Yushan Liu, Marcel Hildebrandt, Mitchell Joblin, Hang Li, and Volker Tresp. On calibra
+tion of graph neural networks for node classification. In _2022 International Joint Conference on_
+_Neural Networks (IJCNN)_, pp. 1–8. IEEE, 2022b.
+
+
+Sourav Medya, Tiyani Ma, Arlei Silva, and Ambuj Singh. A game theoretic approach for core
+
+resilience. In _International Joint Conferences on Artificial Intelligence Organization_, 2020.
+
+
+Guillermo Owen. Multilinear extensions and the banzhaf value. _Naval research logistics quarterly_,
+
+22(4):741–750, 1975.
+
+
+Aswathnarayan Radhakrishnan, Jim Davis, Zachary Rabin, Benjamin Lewis, Matthew Scherreik,
+
+and Roman Ilin. Design choices for enhancing noisy student self-training. In _Proceedings of the_
+_IEEE/CVF Winter Conference on Applications of Computer Vision_, pp. 1926–1935, 2024.
+
+
+Benedek Rozemberczki and Rik Sarkar. Characteristic Functions on Graphs: Birds of a Feather,
+
+from Statistical Descriptors to Parametric Models. In _Proceedings of the 29th ACM International_
+_Conference_ _on_ _Information_ _and_ _Knowledge_ _Management_ _(CIKM_ _’20)_, pp. 1325–1334. ACM,
+2020.
+
+
+Ke Sun, Zhouchen Lin, and Zhanxing Zhu. Multi-stage self-supervised learning for graph convo
+lutional networks on graphs with few labeled nodes. In _Proceedings of the AAAI conference on_
+_artificial intelligence_, volume 34, pp. 5892–5899, 2020.
+
+
+Petar Velickovic, Guillem Cucurull, Arantxa Casanova, Adriana Romero, Pietro Lio, Yoshua Ben
+gio, et al. Graph attention networks. _stat_, 1050(20):10–48550, 2017.
+
+
+Petar Velickovic, William Fedus, William L Hamilton, Pietro Liò, Yoshua Bengio, and R Devon
+
+Hjelm. Deep graph infomax. _ICLR (Poster)_, 2(3):4, 2019.
+
+
+Mai Vu. Entropy and mutual information. [https://www.ece.tufts.edu/ee/194NIT/](https://www.ece.tufts.edu/ee/194NIT/lect01.pdf)
+
+[lect01.pdf, 2024.](https://www.ece.tufts.edu/ee/194NIT/lect01.pdf)
+
+
+Fangxin Wang, Yuqing Liu, Kay Liu, Yibo Wang, Sourav Medya, and Philip S Yu. Uncertainty in
+
+graph neural networks: A survey. _arXiv preprint arXiv:2403.07185_, 2024.
+
+
+Hongwei Wang and Jure Leskovec. Unifying graph convolutional neural networks and label propa
+gation. _arXiv preprint arXiv:2002.06755_, 2020.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Jiachen T Wang and Ruoxi Jia. Data banzhaf: A robust data valuation framework for machine
+
+learning. In _International_ _Conference_ _on_ _Artificial_ _Intelligence_ _and_ _Statistics_, pp. 6388–6421.
+PMLR, 2023.
+
+
+Xiao Wang, Hongrui Liu, Chuan Shi, and Cheng Yang. Be confident! towards trustworthy graph
+
+neural networks via confidence calibration. _Advances in Neural Information Processing Systems_,
+34:23768–23779, 2021.
+
+
+Colin Wei, Kendrick Shen, Yining Chen, and Tengyu Ma. Theoretical analysis of self-training
+
+with deep networks on unlabeled data. In _International Conference on Learning Representations_,
+2020.
+
+
+Keyulu Xu, Weihua Hu, Jure Leskovec, and Stefanie Jegelka. How powerful are graph neural
+networks? _arXiv preprint arXiv:1810.00826_, 2018a.
+
+
+Keyulu Xu, Chengtao Li, Yonglong Tian, Tomohiro Sonobe, Ken-ichi Kawarabayashi, and Stefanie
+
+Jegelka. Representation learning on graphs with jumping knowledge networks. In _International_
+_conference on machine learning_, pp. 5453–5462. PMLR, 2018b.
+
+
+Zhilin Yang, William Cohen, and Ruslan Salakhudinov. Revisiting semi-supervised learning with
+
+graph embeddings. In _International conference on machine learning_, pp. 40–48. PMLR, 2016.
+
+
+Hanqing Zeng, Hongkuan Zhou, Ajitesh Srivastava, Rajgopal Kannan, and Viktor Prasanna. Graph
+saint: Graph sampling based inductive learning method. _arXiv preprint arXiv:1907.04931_, 2019.
+
+
+Jize Zhang, Bhavya Kailkhura, and T Yong-Jin Han. Mix-n-match: Ensemble and compositional
+
+methods for uncertainty calibration in deep learning. In _International_ _conference_ _on_ _machine_
+_learning_, pp. 11117–11128. PMLR, 2020.
+
+
+Zhen Zhao, Meng Zhao, Ye Liu, Di Yin, and Luping Zhou. Entropy-based optimization on in
+dividual and global predictions for semi-supervised learning. In _Proceedings_ _of_ _the_ _31st_ _ACM_
+_International Conference on Multimedia_, pp. 8346–8355, 2023.
+
+
+Ziang Zhou, Jieming Shi, Shengzhong Zhang, Zengfeng Huang, and Qing Li. Effective stabilized
+
+self-training on few-labeled graph data. _Information Sciences_, 631:369–384, 2023.
+
+
+Henry Peng Zou, Zhengyao Gu, Yue Zhou, Yankai Chen, Weizhi Zhang, Liancheng Fang, Yibo
+
+Wang, Yangning Li, Kay Liu, and Philip S Yu. Testnuc: Enhancing test-time computing approaches through neighboring unlabeled data consistency. _arXiv_ _preprint_ _arXiv:2502.19163_,
+2025a.
+
+
+Henry Peng Zou, Siffi Singh, Yi Nian, Jianfeng He, Jason Cai, Saab Mansour, and Hang Su. Glean:
+
+Generalized category discovery with diverse and quality-enhanced llm feedback. _arXiv preprint_
+_arXiv:2502.18414_, 2025b.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+A N OTATION T ABLE
+
+
+Table 4: Frequently used notations and their explanations
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Notation|Explanation|
+|---|---|
+|_G_<br>**_A_**<br>**_X_**<br>_r_<br>V_l_<br>V_p_<br>_r_<br>V_u_<br>_r_<br>V_p′_<br>_r_<br>**_y_**_l,_**_ y_**_p_<br>_r,_**_ y_**_u_<br>_r_<br>_fr_<br>_l_<br>ˆ_If_(_i →j, l_)<br>_H_(_vi_)<br>_O_(V_p′_<br>_r_ )<br>S<br>_U_(_·_)<br>ˆ_U_(_·_)<br>_ϕ_(_i_;_ U,_ V)<br>_k_<br>_K_<br>_LCE_(ˆ**_y_**_,_**_ y_**)|Graph,_ G_ =_ {_**_A_**_,_**_ X_**_,_**_ y_**_l}_<br>Adjacency matrix of graph_ G_<br>Feature matrix of nodes<br>Iteration round number<br>Set of labeled nodes<br>Set of all pseudo-labeled nodes<br>Set of unlabeled nodes in_ r_-th round<br>Set of newly added pseudo-labeled nodes in_ r_-th round<br>Ground-truth Labels of labeled, pseudo-labeled and unlabeled nodes in_ r_-th round<br>Student model at_ r_-th round, also equivalent to the teacher model at (_r_ + 1)-th round<br>Infuence propagation step number<br>The feature infuence of node_ vi_ on node_ vj_ after_ l_-steps<br>Entropy (uncertainty) of (in) a node_ vi_<br>The goal of self-training with V_p′_<br>_r_ selected in the_ r_-th round<br>Sampled node set<br>The noiseless utility function<br>The estimated utility function<br>Banzhaf value of node_ vi_ in candidate set V<br>The number of selected nodes in each round<br>The number of candidate nodes in each round<br>The cross-entropy loss between ˆ**_y_** and**_ y_**, calculated by_ −_1<br>_|_**_y_**_|_<br>P_|_**_y_**_|_<br>_i_=1<br>P_C_<br>_c_=1 _yi,c_ log(ˆ_yi,c_)|
+
+
+
+B P ROOFS
+
+
+B.1 M UTUAL INFORMATION E STIMATION
+
+
+This section proves Lemma 2.1. Denote the distribution of unlabeled data as _y_ and its prediction
+as _u_ . Following Bridle et al. (1991); Berthelot et al. (2019); Zhao et al. (2023), the objective of
+semi-supervised learning is formalized as
+
+
+
+_I_ ( _y_ ; _u_ ) =
+
+
+=
+
+
+
+_p_ ( _y, u_ ) log _[p]_ [(] _[y,][ u]_ [)]
+�� _p_ ( _y_ ) _p_ ( _u_ ) _[dydu]_
+
+
+
+_p_ ( _y_ ) _dy_
+�
+
+
+
+_p_ ( _u|y_ )
+� _p_ ( _u|y_ ) log � _p_ ( _y_ ) _p_ ( _u|y_ ) _dy_ _[du.]_
+
+
+
+Given we have _N_ samples. Writing with integrals, we obtain
+
+
+_p_ ( _u|y_ )
+
+_I_ ( _y_ ; _u_ ) =E _y_ [� _p_ ( _u|y_ ) log E _y_ [ _p_ ( _u|y_ )] _[du]_ []][ (Taking expectation over] _[ y]_ [)]
+
+
+
+_N_
+
+=E _y_ [�
+
+
+_i_
+
+
+_N_
+
+=E _y_ [�
+
+
+_i_
+
+
+
+_p_ ( _u_ _i_ _|y_ )
+_p_ ( _u_ _i_ _|y_ ) log
+E _y_ [ _p_ ( _u_ _i_ _|y_ )] []][ (Taking expectation over] _[ u]_ [)]
+
+
+
+(6)
+
+
+(7)
+
+
+
+_p_ ( _u_ _i_ _|y_ ) log _p_ ( _u_ _i_ _|y_ )] _−_
+
+
+
+_N_
+� E _y_ [ _p_ ( _u_ _i_ _|y_ )] log E _y_ [ _p_ ( _u_ _i_ _|y_ )] (Log rule)
+
+
+_i_
+
+
+
+= _H_ (E _y_ [ _f_ ( _u|y_ )]) _−_ E _y_ [ _H_ ( _f_ ( _u|y_ ))] _._
+
+
+In the last line, the first term is entropy of the unlabeled dataset prediction distribution, and the
+second term equals to the sum of individual prediction entropy.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+Next, we connect this lemma with our objective function design. In the _r_ _−_ 1 round, _u_ is the
+prediction distribution of teacher model _f_ _r−_ 1, previous works that employ Equation 7 to optimize
+parameters of teacher prediction model _f_ _r−_ 1 in the current round. In our model, _u_ is the student
+model prediction distribution. While we fix the teacher model, and use Equation 7 to select nodes,
+such that the student model _f_ _r_ in the next round is improved. In a nutshell, we do not aim to optimize
+the current model but to let student model learn maximal mutual information about unlabeled data.
+
+
+According to Equation 1, the goal can be approximated by an average over the unlabeled data set:
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)]
+
+
+
+_I_ ( _y_ _r_ _[u]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_ _[′]_
+
+
+
+_r_ _[u]_ _−_ 1 [; ˆ] _[y]_ _r_ _[u]_
+
+
+
+_r_ _[p]_ _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+_C_
+�
+
+
+_c_ =1
+
+
+
+1
+_f_ _r_ ( _u_ )) log(
+_|_ V _[u]_ _r−_ 1 _[|]_
+
+
+
+_C_
+�
+
+
+
+_c_ =1
+
+
+
+1
+_≈_
+_|_ V _[u]_ _r−_ 1 _[|]_
+
+
+
+_|_ V _[u]_ _r−_ 1 _[|]_
+
+�
+
+
+
+_|_ V _[u]_ _r_
+
+
+
+_|_ V _[u]_ _r−_ 1 _[|]_
+
+�
+
+
+
+_|_ V _[u]_ _r_
+
+
+
+_|_ V _[u]_ _r−_ 1 _[|]_
+
+�
+
+
+_i_ =1
+
+
+
+_f_ _r_ ( _u_ ) log _f_ _r_ ( _u_ ) _−_
+
+
+
+1
+(
+_|_ V _[u]_ _r_
+
+
+
+(8)
+
+
+
+_i_ =1
+
+
+
+_f_ _r_ ( _u_ ))
+
+
+
+
+_[u]_ _r−_ 1 _[|]_
+
+
+
+1
+_≈_
+_|_ V _[u]_ _r−_ 1 _[|]_
+
+
+
+_v_ _i_ _∈_ V _[u]_ _r−_ 1
+
+
+
+_i_ =1
+
+
+�
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[,]_
+
+
+
+_H_ (ˆ _y_ _i_ _|_ _**y**_ ˆ _r_ _[p]_ _[′]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[ −]_ _[H]_ [(ˆ] _[y]_ _r_ _[u]_
+
+
+
+_r_ _[p]_ _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_ _[′]_
+
+
+
+_r_ _[p]_ _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+_r_
+
+_r_ _[u]_ _−_ 1 _[≈]_ [�] _[|]_ _i_ [V] =1 _[u]_
+
+
+
+where _y_ ˆ _r_ _[u]_
+
+
+
+
+_[|]_ _i_ [V] =1 _r_ _[u]_ _−_ 1 _[|]_ _f_ _r_ ( _u_ ), is approximated by unlabeled data.
+
+
+
+B.2 W HY INDEPENDENT SELECTION IS NOT OPTIMAL ?
+
+
+In this section, we prove that independent selection is not optimal from two perspectives: the nonsubmodularity of the optimization problem, and the inequality of information gain.
+
+
+By conditional information, our objective can be converted to
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[ −]_ _[I]_ [(] _[y]_ _r_ _[u]_
+
+
+
+_I_ ( _y_ _r_ _[u]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_ _[′]_
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_ _[′]_
+
+
+
+_r_ _[u]_ _−_ 1 [; ˆ] _[y]_ _r_ _[u]_
+
+
+_r_ _[u]_ _−_ 1 [; ˆ] _[y]_ _r_ _[u]_
+
+
+
+_r_ _[p]_ _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+_r_ _[p]_ _[′]_ _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)]
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[.]_
+
+
+
+(9)
+
+
+
+_r_ _[p]_ _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+= _I_ ( _y_ _r_ _[u]_
+
+
+
+_r_ _[u]_ _−_ 1 [; ˆ] _**[y]**_ _r_ _[p]_ _[′]_
+
+
+
+**Non-submodularity** . Interestingly, this objective function does not satisfy submodularity property,
+thus, a greedy algorithm does not guarantee approximation via submodularity. In graph learning,
+the logits are predicted by GNN fitted on node features, labels, and graph structure. Submodularity
+requires that for each _S_ _⊂_ _T_ and every node _v_ _∈/_ _T_, _U_ ( _S ∪_ _v_ ) _−_ _U_ ( _S_ ) _> U_ ( _T ∪_ _v_ ) _−_ _U_ ( _T_ ). We can
+provide a simple counterexample to prove that the objective function is not submodular. Consider
+a graph with node _v_ 1, _v_ 2, _v_ 3, _v_ 4, and edge between ( _v_ 1 _, v_ 2 ), ( _v_ 2 _, v_ 3 ), and ( _v_ 3 _, v_ 4 ). Node _v_ 2 have two
+neighbors, Node _v_ 1 and _v_ 3 . For simplicity, consider binary classification, node _v_ 1, _v_ 2, _v_ 4 belong to
+class 0, and _v_ 3 is class 1. Suppose an initial model can predict each node to the right class with 0.8.
+Let _S_ = ∅, _T_ = _{v_ 1 _}_, and _v_ = _v_ 3 . When adding _v_ 3 of class 1, the uncertainty over all other nodes
+will increase. This is because most GNNs have homophily assumption, and the other nodes are from
+a different class as _v_ 3 . Therefore, _U_ ( _S_ _∪_ _v_ ) _−_ _U_ ( _T_ ) will be negative. When we have _T_ = _{v_ 1 _}_,
+adding a _v_ 3 from class 1 would still raise uncertainty over the unlabeled _v_ 2 and _v_ 4 . But since GNNs
+aggregate information from neighbors, the influence from _v_ 3 of different class is partially offset by
+_v_ 1 of the correct class. Therefore, _U_ ( _T_ _∪_ _v_ ) _−_ _U_ ( _T_ ) _> U_ ( _S ∪_ _v_ ) _−_ _U_ ( _S_ ).
+
+
+_′_ ˆ _p_ _[′]_
+
+**Inequality of Information** . Denote the pseudo-labels of _n_ nodes in V _[p]_ _r_ as _{y_ 1 _[, . . .]_ [ ˆ] _[y]_ _n_ _[p]_ _[′]_ _[}]_ [. According]
+
+to chain rule of mutual information, the first item
+
+
+
+**Inequality of Information** . Denote the pseudo-labels of _n_ nodes in V _[p]_ _r_
+
+
+
+_r_
+
+
+
+_′_ ˆ _p_ _[′]_
+as _{y_ 1
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)]
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [) =] _[I]_ [(] _[y]_ _r_ _[u]_
+
+
+
+_r_ _[u]_ _−_ 1 [; ˆ] _[y]_ _r_ _[u]_
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ 1 _[p]_ _[′]_
+
+
+
+_I_ ( _y_ _r_ _[u]_
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_ _[′]_
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ 1 _[p]_ _[′]_
+
+
+
+_r_ _[u]_ _−_ 1 [; ˆ] _[y]_ _r_ _[u]_
+
+
+
+_r_ _[p]_ _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+1 _[p]_ _[, . . .]_ [ ˆ] _[y]_ _n_ _[p]_ _[′]_ _[,][ |]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [) +] _[ I]_ [(ˆ] _[y]_ _r_ _[u]_
+
+
+
+1 _[p]_ _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_ _−_ 1 _[,][ G]_ [) +] _[ . . .]_
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ 2 _[p]_ _[′]_
+
+
+
+= _I_ (ˆ _y_ _r_ _[u]_
+
+
+
+1 _[p]_ [;] _[ y]_ _r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+2 _[p]_ _[′]_ [;] _[ y]_ _r_ _[u]_ _−_ 1 _[|][y]_ [ˆ] 1 _[p]_ _[′]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)]
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ _n_ _[p]_ _[′]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|][y]_ [ˆ] 1 _[p]_ _[′]_
+
+
+
++ _I_ (ˆ _y_ _r_ _[u]_
+
+
+
+_n_ _[p]_ [;] _[ y]_ _r_ _[u]_
+
+
+
+1 _[p]_ _[′]_ _[, . . .]_ [ ˆ] _[y]_ _n_ _[p]_ _[′]_ _−_ 1 _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+(10)
+
+
+
+While previous independent selection usually implictly optimize for a different goal:
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [) +] _[ I]_ [(ˆ] _[y]_ 2 _[p]_ _[′]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [) +] _[ · · ·]_ [ +] _[ I]_ [(ˆ] _[y]_ _n_ _[p]_ _[′]_
+
+
+
+_n_ _[p]_ [;] _[ y]_ _r_ _[u]_
+
+
+
+2 _[p]_ [;] _[ y]_ _r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[,]_ (11)
+
+
+
+max
+_V_ _[p]_ _′_ _⊂_ V _u_
+
+
+
+_I_ (ˆ _y_ 1 _[p]_ _[′]_
+
+
+
+1 _[p]_ [;] _[ y]_ _r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+_r_
+
+
+
+_′_ _⊂_ V _u_
+
+
+
+_r−_ 1
+
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+or, considering the correlation with other labels,
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [) +] _[ I]_ [(ˆ] _[y]_ _r_ _[u]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [) +] _[ . . .]_
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ 2 _[p]_ _[′]_
+
+
+
+1 _[p]_ [;] _[ y]_ _r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+2 _[p]_ [;] _[ y]_ _r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+max
+_V_ _[p]_ _′_ _⊂_ V _u_
+
+
+
+_I_ (ˆ _y_ _r_ _[u]_
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ 1 _[p]_ _[′]_
+
+
+
+_r_
+
+
+
+_′_ _⊂_ V _u_
+
+
+
+_r−_ 1
+
+
+
+(12)
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ _n_ _[p]_ _[′]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
++ _I_ (ˆ _y_ _r_ _[u]_
+
+
+
+_n_ _[p]_ [;] _[ y]_ _r_ _[u]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[,]_
+
+
+
+Specifically, the matched items in Equation 10 and 11 or 12 usually do **not** equal to each other.
+Take the _j_ -th item and one node _v_ _i_ _∈_ V _[u]_ _r−_ 1 [as] [an] [example.] [Their] [difference,] [namely] **[interation]**
+
+**information** in information theory, is formulated as
+
+
+
+_r_ _[u]_ _−_ 1 _[|][y]_ [ˆ] 1 _[p]_ _[′]_
+
+
+
+_j_ _[p]_ _−_ 1 _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] _[ −]_ _[I]_ [(ˆ] _[y]_ _r_ _[u]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+∆ [1]
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ _[p]_ _[′]_
+
+
+
+_r_ _[u]_ _−_ 1 _[,]_ [ ˆ] _[y]_ _[p]_ _[′]_
+
+
+
+_j_ [=] _[ I]_ [(ˆ] _[y]_ _r_ _[u]_
+
+
+
+_j_ _[p]_ [;] _[ y]_ _r_ _[u]_
+
+
+
+_j_ _[p]_ [;] _[ y]_ _r_ _[u]_
+
+
+
+1 _[p]_ _[′]_ _[, . . .]_ [ ˆ] _[y]_ _[p]_ _[′]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] (13)
+
+
+
+Nonetheless, by the non-monotonicity of conditional mutual information, conditioning can either
+increase, preserve, or decrease the mutual information between two variables (Vu, 2024). This is the
+case even when random variables are pairwise independent.
+
+
+Similarly, we can derive the interaction information for the second item in Equation 9 that:
+
+
+
+
+[2] _j_ [=] _[ −][I]_ [(ˆ] _[y]_ _j_ _[p]_ _[′]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|][y]_ [ˆ] 1 _[p]_ _[′]_
+
+
+
+_j_ _[p]_ _−_ 1 _[,]_ [ ˆ] _**[y]**_ _r_ _[p]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [) +] _[ I]_ [(ˆ] _[y]_ _[p]_ _[′]_
+
+
+
+∆ [2]
+
+
+
+_j_ _[p]_ [;] _[ y]_ _r_ _[u]_
+
+
+
+_j_ _[p]_ [;] _[ y]_ _r_ _[u]_
+
+
+
+_r_ _[u]_ _−_ 1 _[|]_ _**[y]**_ [ˆ] _r_ _[p]_
+
+
+
+1 _[p]_ _[′]_ _[, . . .]_ [ ˆ] _[y]_ _[p]_ _−_ _[′]_
+
+
+
+_r_ _[p]_ _−_ 1 _[,][ G]_ [)] (14)
+
+
+
+
+_[n]_ _j_ =1 [(∆] [1] _j_
+
+
+
+Only when [�] _[n]_
+
+
+
+
+[1] _j_ [+ ∆] [2] _j_
+
+
+
+Only when [�] _[n]_ _j_ =1 [(∆] [1] _j_ [+ ∆] [2] _j_ [)] [=] [0][,] [independent] [selection] [provides] [the] [optimal] [estimation] [of] [goal.]
+
+However, this is not guaranteed in practice without further assumption. Therefore, a combinatorial
+selection method would be more effective than the independent selection procedure.
+
+
+
+B.3 P RELIMINARY : G RAPH N EURAL N ETWORKS
+
+
+
+To start proof, we first formally formulate Graph Neural Networks (GNN). For node _v_ _i_, GNNs
+utilize its feature _**x**_ _i_ _∈_ R _[D]_ of _D_ size as the initial embedding _**x**_ [(0)] _i_ and adjacency matrix between
+
+_v_ _i_ and its neighborhood nodes _N_ _i_ . Similarly, GNNs use _A_ _i,j_ to create inital edge embedding _**e**_ [(0)] _i_ [.]
+
+Denote the embedding in layer _l_ (i.e., after _l_ -th propagation) as _**x**_ [(] _i_ _[l]_ [)] [, and its value at the] _[ d]_ [’th position]
+
+as _**x**_ [(] _id_ _[l]_ [)] [.] [Commonly, GNNs can be described through:]
+
+
+
+_**x**_ [(] _i_ _[l]_ [)]
+
+
+_**e**_ [(] _[l]_ [)]
+
+
+
+
+[(] _i_ _[l]_ [)] = _f_ _node_ ( _**x**_ [(] _i_ _[l][−]_ [1)]
+
+
+
+
+[(] _i_ _[l][−]_ [1)] _, AGG_ _v_ _j_ _∈N_ _i_ [ _f_ _msg_ ( _**x**_ [(] _i_ _[l][−]_ [1)]
+
+
+
+
+[(] _i_ _[l]_ [)] _[,]_ _**[ x]**_ [(] _[l]_ [)]
+
+
+
+
+[(] _i_ _[l][−]_ [1)] _,_ _**x**_ [(] _[l][−]_ [1)]
+
+
+
+_j_ _[−]_ _, A_ _i,j_ )]) _,_
+
+
+
+(15)
+
+
+
+
+[(] _i_ _[l]_ [)] = _f_ _edge_ ( _**x**_ [(] _i_ _[l]_ [)]
+
+
+
+
+[(] _j_ _[l]_ [)] _[,]_ _**[ e]**_ [(] _i_ _[l][−]_ [1)]
+
+
+
+
+_[−]_
+
+_i_ ) _._
+
+
+
+Here, _AGG_ [ _·_ ] is a function to aggregate the node and its neighborhood embeddings, and _f_ _node_, _f_ _edge_
+and _f_ _msg_ are functions, which can be linear layers or models with skip connections.
+
+Deonote the output logit value at dimension _d_ in the last _L_ layer as _x_ [(] _i,d_ _[l]_ [)] [.] [The final predicted proba-]
+
+bility of class _d_ is often calculated through softmax function:
+
+
+
+_e_ _[x]_ _i,d_ [(] _[L]_ [)]
+
+[(] _i,d_ _[L]_ [)] [) =]
+
+
+
+_P_ _i,d_ = Softmax( _x_ [(] _[L]_ [)]
+
+
+
+_e_ _i,d_
+
+
+_C_
+� _c_ =1 _[e]_ _[x]_ _i,d_ [(] _[L]_ [)]
+
+
+
+_._ (16)
+
+
+
+_i,d_
+
+
+
+In a semi-supervised setting, we have access to ground-truth labels _**y**_ _[l]_ of a few nodes V _[l]_ . In back
+propagation, the labels influence the weight and bias of _f_ _node_ and _f_ _edge_ through gradient descent.
+
+
+B.4 C ONNECTION BETWEEN F EATURE I NFLUENCE AND R ANDOM W ALK
+
+
+
+_Proof._ In a general neural network with ReLU activation, the _d_ 1 -th output logit can be written as
+_x_ [(] _[L]_ [)] = 1 _ϕ_ _[z]_ _[x]_ _L_ _[W]_ [ (] _[l]_ [)] [(Choromanska] [et] [al.,] [2015).] _[λ]_ [is] [a] [constant] [related]
+
+
+
+� _Ll_ =1 _[W]_ [ (] _d_ _[l]_ [)]
+
+
+
+_d_ 1 _,q_ [(Choromanska] [et] [al.,] [2015).] _[λ]_ [is] [a] [constant] [related]
+
+
+
+_d_ 1 = _λ_ [(] _[L][−]_ 1 [1)] _[/]_ [2]
+
+
+
+� _ϕq_ =1 _[z]_ _[d]_ [1] _[,q]_ _[x]_ _[d]_ [1] _[,q]_
+
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+to the size of neural network, and _L_ is the hidden layer number. Here, _ϕ_ denotes the total number
+of paths, _z_ _d_ 1 _,q_ _∈_ 0 _,_ 1 denotes whether computational path _p_ is activated, _x_ _d_ 1 _,q_ represents the input
+feature used in the _q_ -th path of logit _d_ 1, and _W_ _d_ [(] 1 _[l]_ [)] _,q_ [is the used entry of weight matrix at layer] _[ l]_ [.] [By]
+
+assuming equal activation probability of _ρ_, we get:
+
+
+
+_ρ_
+
+_**x**_ [(] _d_ _[L]_ 1 [)] [=]
+
+_λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_**x**_ _d_ 1 _,q_
+
+
+
+_W_ _d_ [(] 1 _[l]_ [)] _,q_ _[.]_ (17)
+
+
+
+_W_ [(] _[l]_ [)]
+
+
+
+Under Assumption 1, the _l_ layer feature updating equation in Equation 15 can be rewritten as
+
+
+
+_**x**_ [(] _[l]_ [)]
+
+
+
+
+[(] _i_ _[l]_ [)] = _ReLU_ ( _**W**_ [(] _[l][−]_ [1)] _· AGG_ _v_ _j_ _∈N_ _i_ [ _f_ _msg_ ( _**x**_ [(] _i_ _[l][−]_ [1)] _,_
+
+
+
+
+[(] _i_ _[l][−]_ [1)] _,_ _**x**_ [(] _[l][−]_ [1)]
+
+
+
+_j_ _[−]_ _, A_ _i,j_ )]) _,_ (18)
+
+
+
+where _**W**_ [(] _[l]_ [)] is a trainable weight matrix in the _l_ -th layer of GNN.
+
+
+
+According to Gasteiger et al. (2022), from the view of path, the feature of starting node _i_ is influenced by ending node _j_ by all _ϕ_ activated paths _q_ through the acyclic _computational_ graph structure, derived from the GNN structure. The activation status of path _q_ depends on ReLU function.
+Therefore, _**x**_ [(] _[l]_ [)] [the] _[ d]_ [-th logit of] _**[ x]**_ [(] _[l]_ [)] [, could also be expressed as]
+
+
+
+
+[(] _i,d_ _[l]_ [)] [the] _[ d]_ [-th logit of] _**[ x]**_ _i_ [(] _[l]_ [)]
+
+
+
+_i_ [, could also be expressed as]
+
+
+
+_ϕ_
+� _z_ _i,d,p,q_ _x_ _i,d,p,q_
+
+_q_ =1
+
+
+
+1
+
+_**x**_ [(] _j,d_ _[l]_ [)] [=] _λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+�
+
+_v_ _i_ _∈_ V
+
+
+
+_d,q_ _[,]_ (19)
+
+
+
+_ψ_
+�
+
+_p_ =1
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_a_ [(] _[l]_ [)]
+
+
+
+
+[(] _[l]_ [)]
+
+_i,p_ _[W]_ [ (] _d,q_ _[l]_ [)]
+
+
+
+Here, we introduce _data-based_ graph path _q_, which is decided by _G_ . _z_ _i,d,p,q_ _∈{_ 0 _,_ 1 _}_ is a indicator
+of whether the graph path _q_ is active with the ReLU in the _computational_ graph. Note that _p_ is
+counted to _ψ_ separately for each combination of the output(ending) node _v_ _i_, logit position _d_ and
+the _computational_ graph path _q_ . Similarly, define _x_ _i,d,p,q_ is the input feature of _v_ _i_ used in the _q_ -th
+computational path, for graph path _p_ at output logit _d_ . _a_ [(] _i,p_ _[l]_ [)] [denotes the normalized graph-dependent]
+
+
+
+Here, we introduce _data-based_ graph path _q_, which is decided by _G_ . _z_ _i,d,p,q_ _∈{_ 0 _,_ 1 _}_ is a indicator
+of whether the graph path _q_ is active with the ReLU in the _computational_ graph. Note that _p_ is
+counted to _ψ_ separately for each combination of the output(ending) node _v_ _i_, logit position _d_ and
+the _computational_ graph path _q_ . Similarly, define _x_ _i,d,p,q_ is the input feature of _v_ _i_ used in the _q_ -th
+computational path, for graph path _p_ at output logit _d_ . _a_ [(] _i,p_ _[l]_ [)] [denotes the normalized graph-dependent]
+
+aggregation weights of edges, parameter of _AGG_ [ _·_ ]. _W_ _d,q_ [(] _[l]_ [)] [is the entry for layer] _[ l]_ [ and logit] _[ d]_ [ in the]
+
+weight matrix _**W**_, decided by the GNN structure.
+
+
+
+aggregation weights of edges, parameter of _AGG_ [ _·_ ]. _W_ [(] _[l]_ [)]
+
+
+
+According to Definition 3.1, the _L_ -step influence score of node _v_ _i_ on _v_ _j_ is computed by
+
+
+
+_∂x_ [(] _j,_ _[L]_ _d_ [)] 1
+
+_∂x_ [(0)]
+
+
+
+_i,d_ 2
+
+
+
+_I_ ˆ _f_ ( _i →_ _j, L_ ) =
+
+
+
+� �
+
+_d_ 1 _d_ 2
+
+
+
+_|_ E[
+
+
+
+] _|._ (20)
+
+
+
+Under a _L_ -layer GNN, we calculate the derivative of Equation 19:
+
+
+
+_∂x_ [(] _j,_ _[L]_ _d_ [)] 1
+
+_∂x_ [(0)]
+
+_i,d_ 2
+
+
+
+_ϕ_ _[′]_
+�
+
+_q_ =1
+
+
+
+1
+
+=
+_λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+_ψ_
+�
+
+_p_ =1
+
+
+
+_d_ 1 _,q_ _[,]_ (21)
+
+
+
+_z_ _i,d_ 1 _,p,q_
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_a_ [(] _[l]_ [)]
+
+
+
+
+[(] _i,p_ _[l]_ [)] _[W]_ [ (] _d_ 1 _[l]_ [)]
+
+
+
+where the _**x**_ [(] _[L]_ [)]
+
+
+
+
+[(] _j,d_ _[L]_ [)] 1 [represents the output feature of] _[ v]_ _[j]_ [at] _[ d]_ [1] [position,] _**[ x]**_ [(0)] _i,d_
+
+
+
+where the _**x**_ _j,d_ 1 [represents the output feature of] _[ v]_ _[j]_ [at] _[ d]_ [1] [position,] _**[ x]**_ _i,d_ 2 [represents the input feature]
+
+of _v_ _i_ at _d_ 2 position. _ϕ_ _[′]_ denotes the number of _computational_ paths related to input dimension _d_ 2 and
+output dimension _d_ 1 . In Assumption 1, all paths in the computation graph of the model are activated
+with the same probability of success _ρ_, i.e., E[ _z_ _i,d_ 1 _,p,q_ ] = _ρ_, then the expectation of Equation 21
+can be written as follows. The second line in this equation holds, as _a_ [(] _[l]_ [)] [only depends on the path]
+
+
+
+_i,p_ [only depends on the path]
+
+
+
+in graph _G_, independent of _W_ _d,q_ [(] _[l]_ [)] [.]
+
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+_ψ_
+�
+
+_p_ =1
+
+
+_ψ_
+�
+
+_p_ =1
+
+
+
+_ϕ_ _[′]_
+�
+
+_q_ =1
+
+
+
+_d_ 1 _,q_
+
+
+
+E[
+
+
+
+_∂x_ [(] _j,_ _[L]_ _d_ [)] 1
+
+_∂x_ [(0)]
+
+_i,d_ 2
+
+
+
+1
+] =
+_λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+_ρ_
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_a_ [(] _[l]_ [)]
+
+
+
+
+[(] _i,p_ _[l]_ [)] _[W]_ [ (] _d_ 1 _[l]_ [)]
+
+
+
+(22)
+
+
+
+_ρ_
+=
+
+[(]
+_λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_a_ [(] _[l]_ [)]
+
+
+
+_ϕ_ _[′]_
+�
+
+_q_ =1
+
+
+
+_i,p_ [)(]
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_W_ _d_ [(] 1 _[l]_ [)] _,q_ [)] _[.]_
+
+
+
+Here, item [�] _[ψ]_
+
+
+
+Here, item [�] _p_ =1 � _l_ =1 _[a]_ _i,p_ [sums over probabilities of all possible paths of length] _[ L]_ [ from node] _[ v]_ _[j]_
+
+to _v_ _i_, which is also the probability that a random walk starting at _v_ _i_ and ending at _v_ _j_ after taking
+_L_ steps. Denote this probability as _P_ _L_ _[j][→][i]_ . Since this random walk item is independent of feature
+
+dimension _d_ 1 and _d_ 2, summing up Equation 22, we get another expression of Equation 20:
+
+
+
+_p_ =1
+
+
+
+� _Ll_ =1 _[a]_ [(] _[l]_ [)]
+
+
+
+ˆ _ρ_
+_I_ _f_ ( _i →_ _j, L_ ) = _[P]_ _L_ _[ j][→][i]_
+_λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+�
+
+
+
+� _|_
+
+_d_ 2
+
+
+
+_ϕ_ _[′]_
+�
+
+_q_ =1
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_W_ _d_ [(] 1 _[l]_ [)] _,q_ _[|]_ [)] _[.]_ (23)
+
+
+
+_L_ (
+
+
+
+_d_ 1
+
+
+
+Note that _**W**_ [(] _[l]_ [)], as trainable weight matrix in layer _l_, shares the same value for all nodes. Except
+_P_ _L_ _[j][→][i]_, all other items are independent on nodes. Therefore, the expectation of _I_ [ˆ] _f_ ( _i_ _→_ _j, L_ ), the
+
+influence distribution of any nodedistribution on _G_ starting at node _v v_ _ji_ . _∈_ SinceV is in proportion to the expectation of _I_ _f_ ( _i →_ _j, L_ ) = � _vz_ _I_ ˆ _∈f_ ( V _i_ _[I]_ [ˆ] _→_ _[f]_ [ (] _j,_ _[z]_ _L_ _[→]_ ) _[j,L]_ [)] [is normalized over all] _L_ -step random walk
+
+nodes, the influence distribution is equivalent in expectation to random walk distribution. Formally,
+Equation 23 can be simplified to
+
+
+
+_I_ ˆ _f_ ( _i→j,L_ )
+� V _[I]_ [ˆ] _[f]_ [ (] _[z][→]_
+
+
+
+_vz_ _∈f_ V _[I]_ [ˆ] _[f]_ [ (] _[z][→][j,L]_ [)] [is normalized over all]
+
+
+
+_I_ _f_ ( _i →_ _j, L_ ) _∼_ _P_ _L_ _[j][→][i]_ (24)
+
+
+Theorem proved.
+
+
+B.5 C ASE STUDY : 1- LAYER GNN
+
+
+B.5.1 B OUNDING E STIMATION E RROR OF E NTROPIES BY L OGITS
+
+
+**Lemma B.1.** _Given two distributions P_ 1 = _{p_ 1 _,d_ _} and P_ 2 = _{p_ 2 _,d_ _}, the probabilities are obtained_
+_from_ _logits_ _using_ _the_ _softmax_ _function_ _in_ _Equation_ _16,_ _and_ _assume_ _the_ _difference_ _in_ _logits_ _x_ 1 _,d_ =
+_x_ 2 _,d_ + _c_ _j_ _for every dimension d._ _Then the final probability distribution P_ 1 _is a reweighted version_
+_of P_ 2 _:_
+
+_e_ _[c]_ _[j]_
+_p_ 1 _,j_ = � _k∈C_ _[e]_ _[c]_ _[k]_ _[·][ p]_ [2] _[,j]_ _[.]_
+
+
+_Proof._ To make _P_ 1 and _P_ 2 identical, we require _p_ 1 _,j_ = _p_ 2 _,j_ for all _j_ _∈_ _C_ . This implies:
+
+
+
+_e_ _[x]_ [1] _[,j]_
+
+_e_ _[x]_ [2] _[,j]_ [=]
+
+
+
+�
+
+
+
+� _k∈C_ _[e]_ _[x]_ [1] _[,k]_
+
+� _k_ _C_ _[e]_ _[x]_ [2] _[,k]_
+
+
+
+_k∈C_ _[e]_ _[x]_ [2] _[,k]_
+
+
+
+Taking log on both sides:
+
+
+_x_ 1 _,j_ _−_ _x_ 2 _,j_ = some constant _c_
+
+
+This shows that _x_ 1 _,j_ and _x_ 2 _,j_ must differ by the same constant across all classes _j_, i.e., for all _j_ _∈_ _C_,
+where _c_ is a constant independent of _j_ .
+
+
+Now, if the difference between the logits _x_ 1 _,j_ and _x_ 2 _,j_ is not constant but depends on the class _j_ as
+_c_ _j_, then we have:
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+_x_ 1 _,j_ = _x_ 2 _,j_ + _c_ _j_
+
+
+In this case, the probabilities _p_ 1 _,j_ can be expressed as:
+
+
+
+_e_ _[x]_ [1] _[,j]_ _e_ _[x]_ [2] _[,j]_ [+] _[c]_ _[j]_
+
+[=]
+_k∈C_ _[e]_ _[x]_ [1] _[,k]_ � _k∈C_ _[e]_ _[x]_ [2] _[,k]_
+
+
+
+
+_[·][ p]_ [2] _[,j]_
+_k∈C_ _[e]_ _[c]_ _[k]_
+
+
+
+_e_ _[x]_ [1] _[,j]_
+_p_ 1 _,j_ = � _k_ _C_ _[e]_
+
+
+
+_e_ _[x]_ [2] _[,j]_ _[c]_ _[j]_ _e_ _[c]_ _[j]_
+
+[=]
+_k∈C_ _[e]_ _[x]_ [2] _[,k]_ [+] _[c]_ _[k]_ � _k∈C_
+
+
+
+Thus, the final probability distribution _P_ 1 is a reweighted version of _P_ 2, where each probability _p_ 2 _,j_
+is scaled by a factor _e_ _[c]_ _[j]_ and then normalized across all classes _C_ .
+
+
+**Lemma B.2.** _When c_ _j_ _in Lemma B.1 is small enough, and for any class i, j, |c_ _i_ _−_ _c_ _j_ _| ≤_ _δ, then the_
+_absolute entropy difference between P_ 1 _and P_ 2 _:_
+
+_|H_ ( _P_ 1 ) _−_ _H_ ( _P_ 2 ) _| ≤_ _[δ]_
+
+2 _[.]_
+
+
+_Proof._ According to definition of Shannon entropy,
+
+
+
+_H_ ( _P_ 1 ) _−_ _H_ ( _P_ 2 ) = _−_
+
+
+
+�
+
+_j∈C_
+
+
+
+_p_ 1 _,j_ log _p_ 1 _,j_ +
+
+
+
+�
+
+_j∈C_
+
+
+
+_p_ 2 _,j_ log _p_ 2 _,j_ _._
+
+
+
+By substituting with relationship between _p_ 1 _,j_ and _p_ 2 _,j_ in Lemma B.1, we get
+
+
+
+� _e_ _[c]_ _[k]_
+
+_k∈C_
+
+
+
+_c_ _j_ _−_ log
+
+� [�]
+
+
+
+�
+
+
+
+�
+
+
+
+_e_ _[c]_ _[j]_
+� � _k∈C_ _[e]_ _[c]_ _[k]_ _[·][ p]_ [2] _[,j]_
+
+
+
+_H_ ( _P_ 1 ) _−H_ ( _P_ 2 ) = _−_
+
+
+
+�
+
+_j∈C_
+
+
+
+�
+
+
+
+�
+
+_k∈C_
+
+
+
+_e_ _[c]_ _[k]_
+
+
+
+_c_ _j_ _−_ log
+
+
+
+= _−_
+
+
+
+�
+
+_j∈C_
+
+
+
+_p_ 1 _,j_ _·_
+
+
+
+For small _c_ _j_, an approximation could be:
+
+
+_H_ ( _P_ 1 ) _−_ _H_ ( _P_ 2 ) _≈−_
+
+
+
+¯
+
+� _p_ 1 _,j_ _·_ ( _c_ _j_ _−_ _c_ )
+
+_j∈C_
+
+
+
+where ¯ _c_ is the average of _c_ _j_ . This shows that the entropy difference is a weighted sum of deviations
+of _c_ _j_ from its mean, weighted by the probabilities _p_ 1 _,j_ .
+
+
+Further, if for any class _i, j_, _|c_ _i_ _−_ _c_ _j_ _| ≤_ _δ_, then
+
+
+¯
+_|c_ _j_ _−_ _c| ≤_ _[δ]_
+
+2 _[.]_
+
+
+
+Therefore, the entropy estimation error
+
+
+_|H_ ( _P_ 1 ) _−_ _H_ ( _P_ 2 ) _| ≤_
+
+
+B.5.2 P REDICT THEN PROPAGATE
+
+
+
+�
+
+_j∈C_
+
+
+
+_p_ 1 _,j_ = _[δ]_
+
+2 _[.]_
+
+
+
+�
+
+_j∈C_
+
+
+
+_p_ 1 _,j_
+
+
+
+_δ_ _[δ]_
+2 [=] 2
+
+
+
+Comparing with Equation 22, we are interested in the logit value E[ _**x**_ [(] _j,d_ _[L]_ [)] 1 []][,] [instead] [of] [derivative]
+
+
+
+E[
+
+
+
+_∂_ _**x**_ [(] _j,_ _[L]_ _d_ [)] 1
+
+_∂_ _**x**_ [(0)]
+
+_i,d_ 2
+
+
+
+]. Therefore, the computational paths are not only those connected to input feature dimen
+
+
+sion at _d_ 2 position and output at _d_ 1, but all activated computational paths that output at _d_ 1 . Thus,
+from Equation 21, we get:
+
+
+
+_ϕ_
+� _x_ _i,d_ 1 _,p,q_
+
+_q_ =1
+
+
+
+_ρ_
+
+E[ _x_ [(] _j,d_ _[L]_ [)] 1 [] =] _λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+�
+
+_v_ _i_ _∈_ V
+
+
+
+_d_ 1 _,q_ _[.]_ (25)
+
+
+
+_ψ_
+�
+
+_p_ =1
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_a_ [(] _[l]_ [)]
+
+
+
+
+[(] _i,p_ _[l]_ [)] _[W]_ [ (] _d_ 1 _[l]_ [)]
+
+
+
+Further, we assume E[ _x_ _i,d_ 1 _,p,q_ ] = _X_ _d_ 1 _,q_, which means the expectation of input feature only depends
+on output position _d_ 1 and computational path _q_ . Thus, Equation 25 is converted to:
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_ρ_
+
+E[ _x_ [(] _j,d_ _[L]_ [)] 1 [] =] _λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+_ρ_
+=
+_λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+�
+
+_v_ _i_ _∈_ V
+
+
+�
+
+_v_ _i_ _∈_ V
+
+
+
+_ψ_
+�
+
+_p_ =1
+
+
+_ϕ_
+
+(�
+
+
+
+_d_ 1 _,q_
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_X_ _d_ 1 _,q_
+
+
+
+_a_ [(] _[l]_ [)]
+
+
+
+
+[(] _i,p_ _[l]_ [)] _[W]_ [ (] _d_ 1 _[l]_ [)]
+
+
+
+(26)
+
+
+
+_ψ_
+�
+
+_p_ =1
+
+
+
+_L_
+�
+
+
+_l_ =1
+
+
+
+_a_ [(] _[l]_ [)]
+
+_i,p_ [)]
+
+
+
+_X_ _d_ 1 _,q_
+
+
+
+_W_ [(] _[l]_ [)]
+
+
+
+_d_ 1 _,q_ [)(]
+
+
+
+_L_ _._
+
+
+
+_W_ [(] _[l]_ [)]
+
+
+
+_d_ [(] 1 _[l]_ [)] _,q_ [)] _[P]_ _L_ _[ j][→][i]_
+
+
+
+=
+
+
+=
+
+
+
+�
+
+_v_ _i_ _∈_ V
+
+
+
+�
+
+_v_ _i_ _∈N_ ( _j_ )
+
+
+
+_ρ_
+(
+_λ_ [(] _[L][−]_ [1)] _[/]_ [2]
+
+
+
+E[ _x_
+
+
+
+_X_ _d_ 1 _,q_
+
+
+
+_′_
+_d_ 1 []] _[P]_ _L_ _[ j][→][i]_
+
+
+
+_L_ _._
+
+
+
+
+[ (] _d_ 1 _[l]_ [)] _,q_ [,] [and] _[P]_ _[ j]_ _L_ _[→][i]_
+
+
+
+_′_ _d_ 1 []] [=] _λ_ [(] _[L][−]_ _ρ_ [1)] _[/]_ [2]
+
+
+
+_ϕ_
+� _q_ =1 _[X]_ _[d]_ 1 _[,q]_
+
+
+
+� _Ll_ =1 _[W]_ [ (] _d_ _[l]_ [)]
+
+
+
+The final line is due to E[ _x_
+
+
+
+The final line is due to E[ _x_ _d_ 1 []] [=] _λ_ [(] _[L][−]_ _ρ_ [1)] _[/]_ [2] � _q_ =1 _[X]_ _[d]_ 1 _[,q]_ � _l_ =1 _[W]_ _d_ 1 _,q_ [,] [and] _[P]_ _L_ = 0 for any node
+
+except neighborhoods of _v_ _j_, _N_ ( _j_ ). E[ _x_ _′_ _d_ []][ is the expectation of final output for node] _[ v]_ _[i]_ [ at dimension]
+
+
+
+except neighborhoods of _v_ _j_, _N_ ( _j_ ). E[ _x_ _′_ _d_ 1 []][ is the expectation of final output for node] _[ v]_ _[i]_ [ at dimension]
+
+_d_ 1 by a standard neural network, **without** **neighborhood** **information** **aggregation** as in GNNs.
+This means each node’s features are processed independently through the layers.
+
+By Definition 3.2 and Theorem 3.1, we estimate _x_ [(] _j,d_ _[L]_ [)] 1 [with][ ˆ] _[h]_ _[j,d]_ [1] [, which can be calculated through]
+
+random walk:
+
+
+
+By Definition 3.2 and Theorem 3.1, we estimate _x_ [(] _[L]_ [)]
+
+
+
+_∞_ _,_ (27)
+
+
+
+_h_ ˆ [(] _[L]_ [)]
+
+
+
+_r_
+
+
+
+_x_ ˆ [(] _[L]_ [)]
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ S _∪_ V _[p]_
+
+
+
+_j,d_ 1 [(][V] _r_ _[p]_
+
+
+
+_′_ ) =
+
+
+
+�
+
+
+
+_i,d_ 1 _[P]_ _∞_ _[ j][→][i]_
+
+
+
+_r−_ 1
+
+
+
+where ˆ _x_ [(] _i,d_ _[L]_ [)] 1 [enote the output logit by trained teacher model] _[ f]_ _[r][−]_ [1] [, while][ ˆ] _[h]_ _[j,d]_ [1] [denotes our estimation]
+
+
+
+for _x_ ˜ [(] _[L]_ [)] [As defined, compared with Equation 26,]
+
+_j,d_ 1 [, the true logit by the untrained student model] _[ f]_ _[r]_ [.]
+we only estimate with logits of **labeled or pseudo-labeled nodes** in Equation 27.
+
+
+
+As all logits will go through Equation 16, which convert them to class probabilities by softmax
+
+
+_′_
+
+function. By Lemma B.1, if the logit estimation error, _δ_ _j,d_ 1 = _x_ [(] _[L]_ [)] _[−]_ _[h]_ [ˆ] [(] _[L]_ [)] [(][V] _r_ _[p]_ ), is small for all
+
+
+
+
+[(] _[L]_ [)]
+
+_j,d_ 1 _[−]_ _[h]_ [ˆ] [(] _j,d_ _[L]_ [)]
+
+
+
+_j,d_ 1 [(][V] _r_ _[p]_
+
+
+
+_r_
+
+
+
+_′_ ), is small for all
+
+
+
+dimensions _d_ 1, then the final probabilities computed from _h_ [ˆ] [(] _[L]_ [)]
+
+
+
+_r_
+
+
+
+dimensions _d_ 1, then the final probabilities computed from _h_ _j,d_ 1 [(][V] _r_ _[p]_ _′_ ) are not far from ground-truth
+
+probabilities. Thus, the entropy estimation of node _v_ _j_ is still accurate.
+
+
+
+_j,d_ 1 [(][V] _r_ _[p]_
+
+
+
+B.5.3 1 L AYER GNN
+
+
+Now we consider a 1-layer GNN, such that _L_ = 1. Recall Equation 17, the output for node _v_ _j_ by a
+standard neural network (NN) without aggregation can be represented as:
+
+
+
+_x_ [(1)]
+
+_j,d_ 1 [=] _[ ρ]_
+
+
+
+_x_ [(1)]
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+_x_ _j,d_ 1 _,q_ _W_ _d_ [(1)] 1 _,q_ _[.]_ (28)
+
+
+
+Now, since only 1 layer is employed, we simply the notation to distinguish variables from ( _r −_ 1)th and _r_ -th round. Denote _x_ _[r][−]_ [1] _[′]_ _[x]_ _[r]_ _[′]_ [the] [output] [logits] [by] [standard] [NN] [at] [(] _[r]_ _[−]_ [1)][-th] [and]
+
+_i,d_ 1 [and] _i,d_ 1 [as]
+
+_r_ -th round, and similarly, _W_ _d_ _[r]_ 1 _[−]_ _,q_ [1] [for] [weights] [at] [(] _[r][ −]_ [1)][-th] [round] [and] _[W]_ _[ r]_ _d_ 1 _[−]_ _,q_ [1] [for] _[r]_ [-th] [round.] [Since]
+
+we assume initial feature _X_ _d_ 1 _,q_ only depends on _q_ and _d_ 1, and input feature _**x**_ _d_ 1 _,q_ is fixed, the
+expectation of output _x_ _[r][−]_ [1] _[′]_ [is]
+
+
+
+
+_[r][−]_ [1] _[x]_ _[r]_ _[′]_
+
+_i,d_ 1 [and] _i,d_
+
+
+
+_d_ _[r]_ 1 _[−]_ _,q_ [1] [for] [weights] [at] [(] _[r][ −]_ [1)][-th] [round] [and] _[W]_ _[ r]_ _d_ 1 _[−]_ _,q_ [1]
+
+
+
+
+_[r][−]_
+
+_i,d_ 1 [is]
+
+
+
+E[ _x_ _[r]_ _j,d_ _[−]_ 1 [1] _[′]_ [] =] _[ ρ]_
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+20
+
+
+
+_X_ _d_ 1 _,q_ _W_ _d_ _[r]_ 1 _[−]_ _,q_ [1] _[,]_ (29)
+
+
+Published as a conference paper at ICLR 2025
+
+
+where no right-hand item is related with node _j_ . Similarly, the expectation of output _x_ _[r]_ _i,d_ _[′]_ 1 [is]
+
+
+
+E[ _x_ _[r]_ _j,d_ _[′]_ 1 [] =] _[ ρ]_
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+_X_ _d_ 1 _,q_ _W_ _d_ _[r]_ 1 _,q_ _[.]_ (30)
+
+
+
+_X_ _d_ 1 _,q_ _W_ _d_ _[r]_ 1
+
+
+
+In Definition 3.3, the sampled nodes are in set S. Denote _η_ _j,d_ 1 (S) as the logit estimation error
+of node _v_ _j_ at _d_ 1 using S. Note that by softmax conversion, for any _C_ dimensional variable _X_,
+_H_ ( _X_ ) = _H_ ( _aX_ ), where _a_ is a constant for every dimension. Let _a_ = 1 . Then
+� _[p]_ _[P]_ _[ j]_ _∞_ _[→][i]_
+
+
+
+V _[p]_ _r−_ 1 _[P]_ _[ j]_ _∞_ _[→][i]_
+
+
+
+_vi∈_ V _l_ _∪_ V _[p]_
+
+
+
+
+_[ j]_ _∞_ _[→][i]_ . Then
+
+
+
+expanded by Equation 26, the logit estimation error of node _v_ _j_ at dimension _d_ 1 :
+
+
+
+
+[(1)]
+
+_j,d_ 1 _[−]_ _[a][h]_ [ˆ] [(1)] _j,d_
+
+
+
+E[ _δ_ _j,d_ 1 (S)] = E[ _x_ [(1)]
+
+
+
+_j,d_ 1 [(][S][)]]
+
+
+
+= E[ _x_ [(1)] _j,d_ 1 []] _[ −]_ _[a]_
+
+
+
+�
+
+
+
+_∞_
+
+
+
+E[ˆ _x_ [(1)]
+
+
+
+_i,d_ 1 []] _[P]_ _∞_ _[ j][→][i]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [S]
+
+
+
+1
+
+
+
+1 _−_ _a_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [S]
+
+
+
+E[ _x_ _[r][−]_ [1] _[′]_
+
+
+
+
+_[r]_ _k,d_ _[−]_ [1] 1 _[′]_ []] _[P]_ 1 _[ k][→][j]_
+
+
+
+�
+
+_v_ _k_ _∈N_ ( _i_ )
+
+
+
+�
+
+
+
+_P_ _∞_ _[j][→][i]_
+
+
+
+=
+
+
+
+�
+
+_v_ _i_ _∈N_ ( _j_ )
+
+
+
+E[ _x_ _[r]_ _[′]_
+
+
+
+
+_[r]_ _i,d_ _[′]_ 1 []] _[P]_ 1 _[ j][→][i]_
+
+
+
+(31)
+
+
+
+E[ _x_ _[r]_ _k,d_ _[−]_ [1] 1 _[′]_ []] _[.]_
+
+
+
+= E[ _x_ _[r]_ _i,d_ _[′]_ 1 []] _[ −]_
+
+
+
+� _v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _∞_ _[ j][→]_
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _∞_ _[ j][→][i]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_∞_
+
+
+
+The first to third line is expansion by prior definitions. The fourth line is according to Equation 29, that feature expectation only depends on output dimension _d_ 1, and [�] _v_ _i_ _∈N_ ( _j_ ) _[P]_ 1 _[ j][→][i]_ =
+
+� _v_ _∈N_ _i_ _[P]_ _[ k]_ 1 _[→][j]_ = 1. Assume that activation paths remain the same in both round,
+
+
+
+_v_ _i_ _∈N_ ( _j_ ) _[P]_ 1 _[ j][→][i]_
+
+
+
+_v_ _k_ _∈N_ ( _i_ ) _[P]_ _[ k]_ 1 _[→][j]_
+
+
+
+1 = 1. Assume that activation paths remain the same in both round,
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+_X_ _d_ 1 _,q_ _W_ _d_ _[r]_ 1 _,q_ [)]
+
+
+
+(32)
+
+
+
+_ϕ_
+
+E[ _δ_ _j,d_ 1 (S)] = _ρ_ (�
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+_X_ _d_ 1 _,q_ _W_ _d_ _[r]_ 1 _[−]_ _,q_ [1] _[−]_
+
+
+
+_X_ _d_ 1 _,q_ _W_ _d_ _[r][−]_ [1]
+
+
+
+�
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _[ j]_ _∞_ _[→]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _[ j]_ _∞_ _[→][i]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_∞_
+
+
+
+_W_ _d_ _[r]_ 1 _,q_ [)] _[.]_
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+�
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _∞_ _[ j][→]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _∞_ _[ j][→][i]_
+
+
+
+= _ρ_
+
+
+
+_X_ _d_ 1 _,q_ ( _W_ _d_ _[r]_ 1 _[−]_ _,q_ [1] _[−]_
+
+
+
+_X_ _d_ 1 _,q_ ( _W_ _d_ _[r][−]_ [1]
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_∞_
+
+
+
+Though we can initialize network weights as the same, the loss function is computed differently,
+resulting difference in _W_ _d_ _[r]_ 1 _[−]_ _,q_ [1] [and] _[W]_ _[ r]_ _d_ 1 _,q_ [.] [Therefore,] [we] [need] [to] [further] [discuss] [the] [weight] [update]
+
+equation. The loss function, e.g., cross-entropy loss, is set as the sum of prediction error on each
+labeled sample. That is, for _n_ samples, we have the loss at dimension _d_ 1 :
+
+
+
+_′_
+_i,d_ 1 [)] _[,]_ (33)
+
+
+
+_L_ _d_ 1 =
+
+
+
+�
+
+
+_v_ _i_
+
+
+
+_′_
+
+_L_ _i,d_ 1 ( _y_ _i,d_ 1 _,_ ˆ _y_ _i,d_ 1 ) _,_ ˆ _y_ _i,d_ 1 = _Softmax_ ( _x_ _i,d_ 1 [)] _[,]_ (33)
+
+
+
+where _L_ _[r]_ _d_ _[−]_ 1 [1] is the loss at _d_ 1 position.
+
+
+Therefore, consider the classic gradient descent with one step _η_, we can update initial weight _W_ _d_ 1 _,q_
+in ( _r −_ 1)-th round through:
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+_[r][−]_ [1] _[∂L]_ _d_ _[r][−]_ 1 [1]
+
+_d_ 1 _,q_ [=] _[ W]_ _[d]_ [1] _[,q]_ _[ −]_ _[η]_
+
+
+
+_W_ _[r][−]_ [1]
+
+
+
+_d_ 1
+_∂W_ _d_ 1 _,q_
+
+
+
+_,_
+
+
+
+_∂L_ _[r]_ _d_ _[−]_ 1 [1]
+
+_∂W_ _d_ 1 _,q_
+
+
+
+=
+
+
+=
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1
+
+
+�
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1
+
+
+
+_∂L_ _[r][−]_ [1]
+
+
+
+�
+
+
+
+_∂L_ _[r]_ _i,_ _[−]_ _d_ 1 [1] _[′]_
+
+_∂x_ _[r][−]_ [1] _[′]_
+
+_i,d_ 1
+
+
+
+(Eq. 33)
+
+
+
+(chain rule)
+
+
+
+_∂L_ _i_ _[r]_ _,_ _[−]_ _d_ 1 [1]
+
+_∂W_ _d_ 1 _,q_
+
+
+
+_∂x_ _[r]_ _i,_ _[−]_ _d_ 1 [1] _[′]_
+
+_∂W_ _d_ 1 _,q_
+
+
+
+(34)
+
+
+(35)
+
+
+
+= _ρ_
+
+
+
+�
+
+
+
+_x_ _i,d_ 1 _,q_ (Eq. 28)
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1
+
+
+
+_∂L_ _i,d_ 1
+
+_∂x_ _′_
+
+_i,d_ 1
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+Similarly, we derive weight update for _r_ -th round:
+
+
+
+_d_
+
+_d_ _[r]_ 1 _,q_ [=] _[ W]_ _[d]_ 1 _[,q]_ _[−]_ _[η]_ _[∂L]_ _[r]_
+
+
+
+_W_ _[r]_
+
+
+
+_d_ 1
+_∂W_ _d_ 1 _,q_
+
+
+
+_,_
+
+
+
+_∂L_ _[r]_ _d_ 1
+
+_∂W_ _d_ 1 _,q_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [S]
+
+
+
+=
+
+
+
+�
+
+
+
+_∂L_ _[r]_ _i,d_ 1
+
+_∂W_ _d_ 1 _,q_
+
+
+
+_ϕ_
+� _x_ _i,d_ 1 _,q_ _._
+
+_q_ =1
+
+
+
+= _ρ_
+
+
+
+�
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [S]
+
+
+
+_∂L_ _i,d_ 1
+
+_∂x_ _′_
+
+_i,d_ 1
+
+
+
+Note that as both equations are initialized with the same weight matrix _**W**_ and activation path,
+according to Equation 28, _x_ _[r][−]_ [1] _[′]_ = _x_ _[r]_ _[′]_ [.] [Further,] [since] [labels] [are] [fixed] [for] [V] _[l]_ _[∪]_ [V] _[p]_ _r−_ 1 [,] [so] _∂L_ _i,d_ 1
+
+
+
+according to Equation 28, _x_ _[r]_ _i,d_ _[−]_ 1 [1] _[′]_ = _x_ _[r]_ _i,d_ _[′]_ 1 [.] [Further,] [since] [labels] [are] [fixed] [for] [V] _[l]_ _[∪]_ [V] _[p]_ _r−_ 1 [,] [so] _∂L∂x_ _i,di,d_ 11
+
+is also the same. Therefore, in the final line of both equations, we remove _r_ or _r_ _−_ 1 from the
+superscripts. Substituting Equation 34 and 35 into 32, we get:
+
+
+
+
+_[r][−]_ [1] = _x_ _[r]_ _[′]_
+
+_i,d_ 1
+
+
+
+
+_[r]_ _i,d_ 1 [.] [Further,] [since] [labels] [are] [fixed] [for] [V] _[l]_ _[∪]_ [V] _[p]_ _r_
+
+
+
+_r−_ 1 [,] [so]
+
+
+
+_ϕ_
+
+E[ _δ_ _j,d_ 1 (S)] = _ρ_ �
+
+_q_ =1
+
+
+_ϕ_
+
+= _ρ_ �
+
+_q_ =1
+
+
+_−_ _ηρ_ (
+
+
+
+�
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+_X_ _d_ 1 _,q_ [( _W_ _d_ 1 _,q_ _−_ _η_ _∂W_ _[∂L]_ _d_ _[r]_ _d_ _[−]_ 11 _,q_ [1]
+
+
+
+_X_ _d_ 1 _,q_ [( _W_ _d_ 1 _,q_ _−_ _η_ _[∂L]_ _d_ _[r][−]_ 1 [1]
+
+
+
+�
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+)]
+
+
+(36)
+
+
+
+) _−_
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _∞_ _[ j][→]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _∞_ _[ j][→][i]_
+
+
+
+_d_ 1
+
+( _W_ _d_ 1 _,q_ _−_ _η_ _∂W_ _[∂L]_ _d_ _[r]_ 1 _,q_
+
+
+
+_d_
+
+( _W_ _d_ 1 _,q_ _−_ _η_ _[∂L]_ _[r]_
+
+
+
+_∞_
+
+
+
+_X_ _d_ 1 _,q_ [(1 _−_
+
+
+
+� _v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _[ j]_ _∞_ _[→]_
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _[ j]_ _∞_ _[→][i]_
+
+
+
+) _W_ _d_ 1 _,q_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_∞_
+
+
+
+_X_ _d_ 1 _,q_
+
+
+�
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1
+
+
+
+_∂L_ _i,d_ 1
+
+_∂x_ _′_
+
+_i,d_ 1
+
+
+
+�
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+_ϕ_
+� _X_ _d_ 1 _,q_ )] _._
+
+_q_ =1
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_−_
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _∞_ _[ j][→]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _∞_ _[ j][→][i]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [S]
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_∞_
+
+
+
+_∂L_ _i,d_ 1
+
+_∂x_ _′_
+
+_i,d_ 1
+
+
+
+According to Lemma B.2, when _δ_ _j,d_ 1 (S) _−_ _δ_ _j,d_ 2 (S) is small for any _d_ 1 and _d_ 2, the final entropy
+estimation is bounded.
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+1
+_ρ_ [E][[] _[δ]_ _[j,d]_ [1] [(][S][)] _[ −]_ _[δ]_ _[j,d]_ [2] [(][S][)]]
+
+
+
+
+_[r][−]_ [1] _[′]_
+
+_j,d_ 1 _[−]_ _[x]_ _[r]_ _j,d_ _[−]_ 2 [1] _[′]_
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+= [1]
+
+
+
+
+_[r]_ _[′]_
+
+_j,d_ 1 _[−]_ _[x]_ _[r]_ _j,d_ _[′]_
+
+
+
+
+_[r]_
+
+_j,d_ 2 []] _[ −]_
+
+
+
+
+_[r][−]_
+
+_j,d_ 2 [])]
+
+
+
+_ρ_ [(][E][[] _[x]_ _[r]_ _[′]_
+
+
+
+�
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_∞_
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _∞_ _[ j][→]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _∞_ _[ j][→][i]_
+
+
+
+E[ _x_ _[r][−]_ [1] _[′]_
+
+
+
+( _X_ _d_ 1 _,q_ _W_ _d_ _[r][−]_ [1]
+
+
+
+_d_ _[r]_ 1 _[−]_ _,q_ [1] _[−X]_ _[d]_ [2] _[,q]_ _[W]_ _[ r]_ _d_ 2 _[−]_ _,q_ [1]
+
+
+
+�
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+
+_[ r]_ _d_ 2 _[−]_ _,q_ [)]]
+
+
+
+
+_[ r]_ _d_ 2 _,q_ [)] _[ −]_
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _∞_ _[ j][→]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _∞_ _[ j][→][i]_
+
+
+
+=
+
+
+
+_ϕ_
+�
+
+_q_ =1
+
+
+
+( _X_ _d_ 1 _,q_ _W_ _d_ _[r]_
+
+
+
+_d_ _[r]_ 1 _,q_ _[−X]_ _[d]_ 2 _[,q]_ _[W]_ _[ r]_ _d_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_∞_
+
+
+
+_ϕ_
+
+=[�
+
+_q_ =1
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [S]
+
+
+
+_∂L_ _i,d_ 1
+_∂W_ _d_ 1 _,q_
+
+
+
+(37)
+
+
+
+_X_ _d_ 1 _,q_ ( _W_ _d_ 1 _,q_ _−_ _η_
+
+
+
+�
+
+
+
+)
+
+
+
+_∂L_ _i,d_ 2 )]
+_∂W_ _d_ 2 _,q_
+
+
+
+_−X_ _d_ 2 _,q_ ( _W_ _d_ 2 _,q_ _−_ _η_
+
+
+
+�
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1 _[∪]_ [S]
+
+
+
+_ϕ_
+
+[�
+
+_q_ =1
+
+
+
+_X_ _d_ 1 _,q_ ( _W_ _d_ 1 _,q_ _−_ _η_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1
+
+
+
+�
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _∞_ _[ j][→][i]_
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+�
+
+
+
+)
+
+
+
+_−_
+
+
+
+_v_ _i_ _∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _v_ V _∪_ V _[p]_ _[P]_ _∞_ _[ j][→]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _∞_ _[ j][→][i]_
+
+
+
+_ϕ_
+
+[�
+
+
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_
+
+
+
+_∞_
+
+
+
+_∂L_ _i,d_ 1
+_∂W_ _d_ 1 _,q_
+
+
+
+_∂L_ _i,d_ 2
+_∂W_ _d_ 2 _,q_
+
+
+
+_−X_ _d_ 2 _,q_ ( _W_ _d_ 2 _,q_ _−_ _η_
+
+
+
+�
+
+_v_ _i_ _∈_ V _l_ _∪_ V _[p]_ _r−_ 1
+
+
+
+)] _._
+
+
+
+This is to say, the entropy estimation is accurate when the predicted output logits difference between
+_d_ 1 and _d_ 2 by student model _f_ _r_, E[ _x_ _[r]_ _[′]_ _[−]_ _[x]_ _[r]_ _[′]_ []][, is in proportion to the difference by teacher model]
+
+
+
+
+_[r]_ _[′]_
+
+_j,d_ 1 _[−]_ _[x]_ _[r]_ _[′]_
+
+
+
+
+_[r]_
+
+_j,d_ 2 []][, is in proportion to the difference by teacher model]
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S] _[ P]_ _[ j]_ _∞_ _[→][i]_
+
+
+
+
+_[r][−]_ [1] _[′]_
+
+_j,d_ 1 _[−][x]_ _[r]_ _j,d_ _[−]_ 2 [1] _[′]_
+
+
+
+_f_ _r−_ 1, E[ _x_ _[r][−]_ [1] _[′]_
+
+
+
+
+_[r][−]_
+
+_j,d_ 2 []][, i.e.,][ E][[]
+
+
+
+_x_ _[r][′]_
+
+
+
+_j,d_ 1 _j,d_ 2
+
+_x_ _[r][−]_ [1] _[′]_
+
+_[−][x]_ _[r][−]_ [1] _[′]_
+
+
+
+
+_[r][−]_ [1] _[′]_
+
+_j,d_ 1 _[−][x]_ _j,d_ _[r][−]_ 2 [1] _[′]_
+
+
+
+
+_[r]_ _j,_ _[′]_ _d_ 1 _[−][x]_ _j,_ _[r][′]_
+
+
+
+�
+
+
+
+_vi∈_ _l_ _∪_ _r−_ 1 _[∪]_ _∞_
+
+� _[p]_ _[P]_ _[ j]_ _∞_ _[→]_
+
+
+
+_vi∈_ V _l_ _∪_ V _[p]_
+
+
+
+_vi∈_ V _l_ _∪_ V _[p]_
+
+
+
+
+_[p]_ _r−_ 1 _[P]_ _[ j]_ _∞_ _[→][i]_
+
+
+
+] =
+
+
+
+
+_[ j]_ _∞_ _[→][i]_ . This is aligned with the gradient
+
+
+
+_j,d_ 2
+
+
+
+of _W_ _[r]_ and _W_ _[r][−]_ [1] : V _l_ _∪_ V _[p]_
+
+
+
+_r−_ 1 [.]
+
+
+
+
+_[p]_ _r−_ 1 _[∪]_ [S][ and][ V] _[l]_ _[ ∪]_ [V] _[p]_ _r_
+
+
+
+B.6 R OBUSTNESS OF _k_ -B OUNDED B ANZHAF V ALUE
+
+
+In this section, we recall conditions in Theorem 3.2 – the distinguishability of ground-truth utility
+between _v_ _i_ and _v_ _j_ on coalitions less than size _k_ is large enough, min _m≤k−_ 1 ∆ [(] _i,j_ _[m]_ [)] [(] _[U]_ [)] _[ ≥]_ _[τ]_ [, and the]
+
+
+
+utility perturbation is small such that
+
+
+
+��� _U_ ˆ _−_ _U_ ��� 2 _[≤]_ _[τ]_ �� _km−_ =11
+
+
+
+� _|_ V _ur_ _m_ _−_ _−_ 1 _[|−]_ 1 [2] �.
+
+
+
+_Proof._ We begin by recalling the definition of ∆ [(] _i,j_ _[m]_ [)] [(] _[U]_ [)][ and] _[ D]_ _[i,j]_ [(] _[U]_ [)][ as:]
+
+
+
+∆ [(] _i,j_ _[m]_ [)] [(] _[U]_ [) =]
+
+
+
+_|_ V _ur−_ 1 _[| −]_ [2]
+� _m −_ 1
+
+
+
+_−_ 1
+� �
+
+
+
+S _⊆_ V _[u]_
+
+
+
+(38)
+
+_[u]_ _r−_ 1 _[\{][v]_ _[i]_ _[,v]_ _[j]_ _[}][,][|]_ [S] _[|]_ [=] _[m][−]_ [1] [[] _[U]_ [(][S] _[ ∪]_ _[v]_ _[i]_ [)] _[ −]_ _[U]_ [(][S] _[ ∪]_ _[v]_ _[j]_ [)]] _[,]_
+
+
+
+and
+
+
+
+_D_ _i,j_ ( _U_ ) = _[k]_
+
+_n_ _s_
+
+
+
+_D_ _i,j_ ( _U_ ) = _[k]_
+
+
+
+_k−_ 1
+�
+
+
+_m_ =1
+
+
+
+_|_ V _ur−_ 1 _[| −]_ [2]
+� _m −_ 1
+
+
+
+∆ [(] _[m]_ [)]
+
+_i,j_
+
+�
+
+
+
+_i,j_ [(] _[U]_ [)] _[.]_ (39)
+
+
+
+Then, we rewrite _D_ _i,j_ ( _U_ [ˆ] ) as a dot product of _U_ and a column vector _**a**_ _∈_ R _[n]_ _[s]_ :
+
+
+_D_ _i,j_ ( _U_ [ˆ] ) = _**a**_ _[T]_ _U,_ (40)
+
+
+where each entry of _**a**_ corresponds to a subset S. Then,
+
+
+_D_ _i,j_ ( _U_ ) _D_ _i,j_ ( _U_ [ˆ] ) = ( _**a**_ _[T]_ _U_ )( _**a**_ _[T]_ _U_ [ˆ] ) = ( _**a**_ _[T]_ _U_ ) _[T]_ ( _**a**_ _[T]_ _U_ [ˆ] ) = _U_ _[T]_ _**aa**_ _[T]_ _U_ [ˆ] = _U_ _[T]_ _**A**_ _U._ [ˆ] (41)
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+Thus, since _**AA**_ = ( _**aa**_ _[T]_ )( _**aa**_ _[T]_ ) = _a_ ( _**a**_ _[T]_ _**a**_ ) _**a**_ _[T]_ = ( _**a**_ _[T]_ _**a**_ ) _**aa**_ _[T]_ = ( _**a**_ _[T]_ _**a**_ ) _**A**_, then
+
+
+
+_|U_ _[T]_ _**A**_ _U_ _|_
+_∥U_ _[T]_ _**A**_ _∥_ 2
+
+
+
+= _|U_ _[T]_ _**A**_ _U_ _|_
+~~_√_~~ _U_ _[T]_ _**AA**_ _U_
+
+
+
+= _|U_ _[T]_ _**A**_ _U_ _|_
+~~_√_~~ _**a**_ _[T]_ _**a**_ � _|U_ _[T]_
+
+
+
+� _|U_ _[T]_ _**A**_ _U_ _|_
+
+
+
+=
+
+
+
+_|U_ _[T]_ _**A**_ _U_ _|_
+
+_._ (42)
+
+� _**a**_ _[T]_ _**a**_
+
+
+
+_**a**_ _[T]_ _**a**_
+
+
+
+As the weight of Banzhaf value is the same for all subset, and by assumption that
+min _m≤k−_ 1 ∆ [(] _[m]_ [)] [(] _[U]_ [)] _[ ≥]_ _[τ]_ [, we can rewrite] _[|][U]_ _[ T][T]_ _**[ A]**_ _[U]_ _[|]_ as
+
+
+
+
+[(] _i,j_ _[m]_ [)] [(] _[U]_ [)] _[ ≥]_ _[τ]_ [, we can rewrite] _[|][U]_ _**a**_ _[ T][T]_ _**[ A]**_ _**a**_ _[U]_ _[|]_
+
+
+
+as
+_**a**_ _[T]_ _**a**_
+
+
+
+_|_ [�] _[|]_ S [S] [1] _[|≤][k]_ _[u]_ _[−]_ [2]
+
+
+
+
+_[k]_
+
+_n_ _s_ [)] [2] [(] _[U]_ [(][S] [1] _[ ∪]_ _[v]_ _[i]_ [)] _[ −]_ _[U]_ [(][S] [1] _[ ∪]_ _[v]_ _[j]_ [))(] _[U]_ [(][S] [2] _[ ∪]_ _[v]_ _[i]_ [)] _[ −]_ _[U]_ [(][S] [2] _[ ∪]_ _[v]_ _[j]_ [))] _[|]_
+� S _|_ S _⊂|≤_ V _k_ _[u]_ _−_ 2 _[\{][v]_ _[i]_ _[,v]_ _[}]_ [(] _n_ _[k]_ [)] [2]
+
+
+
+
+_[u]_ _r−_ 1 _[\{][v]_ _[i]_ _[,v]_ _[j]_ _[}]_
+
+
+
+� _|_ SS 22 _⊂|≤_ V _k_ _[u]_ _−_ 2
+
+
+
+_−_ _[k]_
+
+_[u]_ _r−_ 1 _[\{][v]_ _[i]_ _[,v]_ _[j]_ _[}]_ [(] _n_ _s_
+
+
+
+S 1 _⊂_ V _[u]_
+
+
+
+_−_ _[k]_
+
+_[u]_ _r−_ 1 _[\{][v]_ _[i]_ _[,v]_ _[j]_ _[}]_ [(] _n_
+
+
+
+_n_ _s_ [)] [2]
+
+
+
+( [�] _[|]_ S [S] _[|≤][k]_ _[u]_ _[−]_ [2]
+
+
+
+
+_[u]_ _r−_ 1 _[\{][v]_ _[i]_ _[,v]_ _[j]_ _[}]_
+
+
+
+_k_
+_n_ _s_ [(] _[U]_ [(][S] _[ ∪]_ _[v]_ _[i]_ [)] _[ −]_ _[U]_ [(][S] _[ ∪]_ _[v]_ _[j]_ [))] [2]
+
+
+
+S _⊂_ V _[u]_
+
+
+
+=
+
+
+=
+
+
+=
+
+
+_≥_
+
+
+=
+
+
+
+_k−_ 1
+�
+
+
+_m_ =1
+
+
+
+_|_ V _ur−_ 1 _[| −]_ [2]
+� _m −_ 1
+
+
+
+� _|_ SS _⊂|≤_ V _k_ _[u]_ _−_ 2
+
+
+
+_n_ _s_ [)] [2]
+
+
+
+_−_ _[k]_
+
+_[u]_ _r−_ 1 _[\{][v]_ _[i]_ _[,v]_ _[j]_ _[}]_ [(] _n_ _s_
+
+
+
+
+_[u]_ _r−_ 1 _[\{][v]_ _[i]_ _[,v]_ _[j]_ _[}]_
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+� _−_ 1 � _|_ SS _⊂|_ =V _m_ _[u]_ _−_ 1
+
+
+
+( [�] _[k]_ _m_ _[−]_ =1 [1]
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2] _k_
+� _m−_ 1 � _n_ _s_
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+_k_
+_n_ _s_ [(] _[U]_ [(][S] _[ ∪]_ _[v]_ _[i]_ [)] _[ −]_ _[U]_ [(][S] _[ ∪]_ _[v]_ _[j]_ [)))] [2]
+
+
+
+_n_ _s_ [)] [2]
+
+
+
+� _km−_ =11
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+�( _n_ _[k]_
+
+
+
+( [�] _[k]_ _m_ _[−]_ =1 [1]
+
+
+
+
+_[−]_ _r−_ 1 _k_ _[m]_
+
+=1 � _m−_ 1 � _n_ _s_ [∆] _i,j_ [(] _[U]_ [))] [2]
+
+� _km−_ =11 � _|_ V _ur−_ _−_ 1 _[|−]_ 1 [2] �( _n_ _[k]_ [)] [2]
+
+
+
+_m_ =1
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+� _nk_ _s_ [∆] [(] _i,j_ _[m]_ [)]
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+_n_ _s_ [)] [2]
+
+
+
+�( _n_ _[k]_
+
+
+
+_n_ _s_ [)] [2]
+
+
+
+( [�] _[k]_ _m_ _[−]_ =1 [1]
+
+
+
+
+_[−]_ [1] _|_ V _r−_ 1 _[|−]_ [2] _k_
+
+[�] _m_ =1 � _m−_ 1 � _n_ _s_ [)] [2] _[τ]_ [ 2]
+
+� _km−_ =11 � _|_ V _ur−_ _−_ 1 _[|−]_ 1 [2] �( _n_ _[k]_ [)] [2]
+
+
+
+_m_ =1
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+�( _n_ _[k]_ _s_
+
+
+_τ_ [2] _._
+�
+
+
+
+(43)
+
+
+
+_k−_ 1
+�� _m_ =1
+
+
+
+Therefore,
+
+
+
+_|U_ _[T]_ _**A**_ _U_ _|_
+� _**a**_ _[T]_ _**a**_ _≥_
+
+
+
+� _|_ V _ur_ _m_ _−_ _−_ 1 _[|−]_ 1 [2] � _τ_ . Further, since the utility perturbation is small such
+
+
+
+_|_ V _ur−_ 1 _[|−]_ [2]
+� _m−_ 1
+
+
+
+_U_ ˆ _−_ _U_ _|U_ _[T]_ _**A**_ _U_ _|_ =
+��� ��� 2 _[≤]_ � _**a**_ _[T]_ _**a**_
+
+
+
+that
+
+
+
+��� _U_ ˆ _−_ _U_ ��� 2 _[≤]_ _[τ]_ �� _km−_ =11
+
+
+
+� _|_ V _ur_ _m_ _−_ _−_ 1 _[|−]_ 1 [2] �, and by Equation 42, then
+
+
+
+_|U_ _[T]_ _**A**_ _U_ _|_ _[−]_ _[U]_ [)] _[|]_ _[≤]_ _U_ _T_ _**A**_ _U_ ˆ _−_ _U_
+_∥U_ _[T]_ _**A**_ _∥_ 2 [, which equals] _[ |][U]_ _[ T]_ _**[ A]**_ [( ˆ] _[U]_ �� �� 2 ��� ��� 2 _[≤|][U]_ _[ T]_ _**[ A]**_ _[U]_ _[|]_ [ by triangle inequality.]
+
+Finally, with Equation 41,
+
+
+
+_|U_ _[T]_ _**A**_ _U_ _|_
+
+_[−]_ _[U]_ [)] _[|]_ _[≤]_
+_∥U_ _[T]_ _**A**_ _∥_ 2 [, which equals] _[ |][U]_ _[ T]_ _**[ A]**_ [( ˆ] _[U]_
+
+
+
+�� _U_ _T_ _**A**_ �� 2
+
+
+
+_D_ _i,j_ ( _U_ ) _D_ _i,j_ ( _U_ [ˆ] ) = ( _ϕ_ [ˆ] ( _i_ ) _−_ _ϕ_ [ˆ] ( _j_ ))( _ϕ_ ( _i_ ) _−_ _ϕ_ ( _j_ )) = _U_ _[T]_ _**A**_ _U_ [ˆ] = _U_ _[T]_ _**A**_ (( _U_ [ˆ] _−_ _U_ ) + _U_ ) _≥_ 0 _._ (44)
+
+
+C A LGORITHM F ORMULATION
+
+
+In this section, we provide pseudo-code in Algorithm 1 and pipeline figure in Figure 3 for our
+method, B ANGS .
+
+
+C.1 T IME C OMPLEXITY
+
+
+    - Line 1: Add self-loop takes _O_ ( _|_ V _|_ ), and row normalization takes _O_ ( _|_ V _|_ [2] ).
+
+
+    - Line 2: This depends on model selection. Consider a simple GNN model with number of
+layers _L_ and hidden units _n_ _u_, and train _n_ _e_ epochs. The time complexity is _O_ ( _Ln_ _u_ _n_ _e_ _|_ V _|_ [2] ).
+
+
+    - Line 5: Softmax activation takes _O_ ( _C|_ V _|_ ), _C_ is the number of classes.
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Algorithm 1** B ANGS
+
+
+**Input:** Graph _G_ including _**A**_, _**X**_ and _**y**_ _[l]_, Iteration Number _R_, Candidate Node Number _K_, Selection
+
+
+
+Node Number _k_, Sample Size _k_ and Number _B_, Confidence Calibration Model _f_ _c_
+1: Calculate _A_ [ˆ] by _A_, with added self-loop and row normalization.
+2: Train the initial teacher model _f_ 0 .
+3: **for** Every iteration _r_ _∈_ [1 _, ...R_ ] **do**
+4: Employ _f_ _r−_ 1 as teacher model.
+5: Calculate confidence for all nodes _V_ with maximum softmax output of _f_ _r−_ 1 .
+6: Calibrate confidence with _f_ _c_ .
+7: Select the top _K_ confident nodes as candidate node set _S_ _K_ _⊂_ _V_ .
+8: Store the initial logits propagated by current labeled nodes V _[l]_ _∪_ V _[p]_ _r−_ 1 [.]
+
+
+
+_r−_ 1 [.]
+9: Sample _B_ times candidate set S _⊂_ V _[u]_ _r−_ 1 [,] _[ |]_ [S] _[| ≤]_ _[k]_
+
+
+
+9: Sample _B_ times candidate set S _⊂_ V _[u]_ _r−_ 1 [,] _[ |]_ [S] _[| ≤]_ _[k]_
+
+10: **for** Every S **do**
+11: Add initial logits by the new logits propagated by S.
+12: Get entropy and calculate utility function _U_ (S) by Eq. 2.
+13: **end for**
+14: Calculate Banzhaf value _ϕ_ ( _i_ ; _U,_ V _[u]_ _r−_ 1 [)][ for every] _[ v]_ _[i]_
+
+
+
+14: Calculate Banzhaf value _ϕ_ ( _i_ ; _U,_ V _[u]_ _r−_ 1 [)][ for every] _[ v]_ _[i]_ [accordingly.]
+
+15: Select top _k_ nodes of highest Banzhaf value from _K_ candidate nodes to label V _[p]_ _r_
+
+
+
+_**y**_ ˆ _r_ _[p]_ [, the predicted label of] Select top _k_ nodes of [ V] highest _[p]_ _r_ [by] _[ f]_ _[r]_ Banzhaf _[−]_ [1] [,] value from _K_ candidate nodes to label V _[p]_ _r_ [,] [and] [get]
+
+
+
+16: _**y**_ ˆ _r_ _[p]_ [, the predicted label of] Train student model _f_ [ V] _r_ on _[p]_ _r_ [by] _Y_ _[ f]_ _[l]_ _[r]_ and _[−]_ [1] [,] _**y**_ ˆ _r_ _[p]_ [.]
+
+17: **end for**
+
+
+
+_r_ _[p]_ [, the predicted label of][ V] _[p]_ _r_
+
+
+
+
+- Line 6: The calibration process also depends the selection of claibration model. Consider
+Temperature Scaling with _n_ _T S_ iterations. This takes _O_ ( _n_ _T S_ _C|_ V _|_ ).
+
+- Line 7: Top- _K_ node takes _O_ ( _|_ V _[u]_ _r−_ 1 _[|][log]_ [(] _[|]_ [V] _[u]_ _r−_ 1 _[|]_ [))][.]
+
+
+
+
+- Line 8: This step only propagates from V _\_ V _[u]_ _r−_ 1 [=] [V] _[l]_ _[∪]_ [V] _[p]_ _r_
+
+
+
+Line 8: This step only propagates from V _\_ V _[u]_ _r−_ 1 [=] [V] _[∪]_ [V] _r−_ 1 [.] [Consider] [propagate] _[H]_
+
+times. So it takes _O_ ( _H|_ V _||_ V _\_ V _[u]_ _r−_ 1 _[|][C]_ [)][.]
+
+
+
+times. So it takes _O_ ( _H|_ V _||_ V _\_ V _[u]_ _r−_ 1 _[|][C]_ [)][.]
+
+- Line 9: Sampling takes _O_ ( _B|_ V _[u]_ _r−_ 1 _[|]_ [)][.]
+
+- Line 10 -13: Similarly, line 11 takes _O_ ( _H|_ V _|kC_ ), and line 12 takes _O_ ( _kC_ ). For all samples, the total running time is _O_ ( _B|_ V _|kC_ ).
+
+- Line 14: Using MSR, this could be done in a linear time to sample num – _O_ ( _B_ ).
+
+- Line 15: The Top- _k_ ranking is no longer than Top- _K_, as _K_ _≥_ _k_ .
+
+- Line 16: Same as line 2, takes _O_ ( _Ln_ _u_ _n_ _e_ _|_ V _|_ [2] ).
+
+
+
+In summary, the initialization takes _O_ ( _Ln_ _u_ _n_ _e_ _|_ V _|_ [2] ). In each round, 1) confidence estimation
+takes _O_ ( _n_ _T S_ _C|_ V _|_ ); 2) node selection takes _O_ ( _H|_ V _|_ ( _|_ V _\_ V _[u]_ _r−_ 1 _[|]_ [ +] _[ Bk]_ [)] _[C]_ [)][;] [3) retraining] [also takes]
+
+_O_ ( _Ln_ _u_ _n_ _e_ _|_ V _|_ [2] ). Given _R_ self-training rounds, the total complexity is roughly _O_ ( _R|_ V _|_ ( _H_ ( _|_ V _|_ +
+_Bk_ ) _C_ + _Ln_ _u_ _n_ _e_ _|_ V _|_ )). The final running time mainly depends on the selection of GNN structure,
+alongwith Banzhaf sampling number and size.
+
+
+C.2 S PACE C OMPLEXITY
+
+
+We have provided illustration in Sec. 3.3. The bottleneck is in loading graph and utility function
+computation. We can control space complexity to _O_ ( _|E_ _[b]_ _||V_ _[b]_ _|C_ ) at the _r_ -th iteration, where _V_ _[b]_
+
+means the batch of labeled nodes, and _E_ _[b]_ denotes edges connected to _V_ _[b]_ in _**A**_ [ˆ] . Nonetheless, the
+tradeoff between space and time complexity needs consideration. For smaller graphs whose influence matrix can be stored, it takes shorter time to first compute influence matrix for all nodes, and
+query values during node selection.
+
+
+D I MPLEMENTATION D ETAILS
+
+
+D.1 D ATASETS AND CODE
+
+
+The statistics of datsets are listed in Table D.1. Datasets used in this paper could be found in:
+
+
+25
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+**Self-Training** ! **-th Iteration**
+
+
+
+
+
+Figure 3: Pipeline of B ANGS
+
+
+    - Cora, Citeseer and PubMed (Yang et al., 2016) [(https://github.com/](https://github.com/kimiyoung/planetoid)
+[kimiyoung/planetoid);](https://github.com/kimiyoung/planetoid)
+
+
+    - LastFM (Rozemberczki & Sarkar, 2020) [(https://github.com/](https://github.com/benedekrozemberczki/FEATHER)
+[benedekrozemberczki/FEATHER).](https://github.com/benedekrozemberczki/FEATHER)
+
+
+    - [Flickr (Zeng et al., 2019) (https://github.com/GraphSAINT/GraphSAINT).](https://github.com/GraphSAINT/GraphSAINT)
+
+
+[We employ the re-packaged datasets from PyG (Fey & Lenssen, 2019) (https://github.com/](https://github.com/pyg-team/pytorch_geometric)
+[pyg-team/pytorch_geometric, version 2.5.2).](https://github.com/pyg-team/pytorch_geometric)
+
+
+Baseline methods:
+
+
+    - M3S (Sun et al., 2020) [(https://github.com/datake/M3S).](https://github.com/datake/M3S) We use the reproduced version in CPL;
+
+
+    - [CaGCN (Wang et al., 2021) (https://github.com/BUPT-GAMMA/CaGCN);](https://github.com/BUPT-GAMMA/CaGCN)
+
+
+    - [GATS (Hsu et al., 2022) (https://github.com/hans66hsu/GATS);](https://github.com/hans66hsu/GATS)
+
+
+    - DR-GST (Liu et al., 2022a) [(https://github.com/BUPT-GAMMA/DR-GST).](https://github.com/BUPT-GAMMA/DR-GST) We
+use the reproduced version in CPL;
+
+
+    - [CPL (Botao et al., 2023) (https://github.com/AcEbt/CPL)](https://github.com/AcEbt/CPL)
+
+
+All code and datasets used in this paper, if presented, are open-sourced under MIT license.
+
+
+Table 5: Dataset statistics.
+
+
+**Dataset** **Cora** **Citeseer** **PubMed** **LastFMAsia** **Flickr**
+
+
+**#Nodes** 2,708 3,317 19,171 7,624 89,250
+**#Links** 10,556 9,104 88,648 5,5612 899,756
+**#Features** 1,433 3,703 500 128 500
+**#Classes** 7 6 3 18 7
+
+
+[Our own codes are provided in https://github.com/fangxin-wang/BANGS.](https://github.com/fangxin-wang/BANGS)
+
+
+26
+
+
+Published as a conference paper at ICLR 2025
+
+
+D.2 C OMPUTING R ESOURCES
+
+
+The experiments are mainly running in a machine with NVIDIA GeForce GTX 4090 Ti GPU with
+24 GB memory, and 80 GB main memory. Some experiments of small graphs are conducted on a
+MacBook Pro with Apple M1 Pro Chip with 16 GB memory.
+
+
+E E XPERIMENT D ETAILS
+
+
+E.1 A DDITIONAL E XPERIMENT R ESULTS
+
+
+In this section, we include and analyze additional experiment results.
+
+
+Table 6: Node classification accuracy (%) with graph self-training strategies on different datasets.
+Baseline methods report final test accuracy, our method reports test accuracy by early stopping.
+
+
+
+**Base**
+
+**Model**
+
+
+
+**Baselines**
+**BANGS**
+**Raw** **M3S** **CaGCN** **DR-GST** **Random** **CPL**
+
+
+
+**Cora** 80.82±0.14 81.38±0.75 83.06±0.11 82.03±0.93 82.43±0.21 83.00±0.57 **83.47±0.54***
+
+**Citeseer** 70.18±0.27 68.80±0.53 72.84±0.07 71.10±0.88 72.50±0.52 72.45±0.54 **73.23±0.70****
+
+**PubMed** 78.40±0.11 79.10±0.28 **81.16±0.10** 77.42±0.60 78.93±0.47 79.37±0.63 81.03±0.56
+
+**LastFM** 78.07±0.31 78.32±0.81 79.60±1.02 79.92±0.44 79.13±0.11 80.56±1.22 **82.66±0.43****
+
+
+In Table 6, we include test accuracy that is early stopped by validation accuracy. Our methods are
+the best or second best across all datasets. Nonetheless, it is worth noticing that though CPL tends to
+achieve best test accuracy in the self-training iteration, CaGCN tends to perform better with earlystopping criterion. This is because the confidence of test data are calibrated using validation data in
+CaGCN, such that test accuracy is high using with validation accuracy.
+
+
+Table 7: Total running time (seconds) comparison for BANGS and CPL on datasets with GCN or
+GAT as base models.
+
+
+**Dataset** **BANGS (GCN)** **CPL (GCN)** **BANGS (GAT)** **CPL (GAT)**
+
+
+**Cora** 201.82 118.64 288.54 326.62
+
+**Citeseer** 242.40 184.48 422.88 432.39
+
+**Pubmed** 423.40 320.22 954.87 929.13
+
+**LastFM** 325.62 209.80 725.54 697.88
+
+
+Table 8: Iteration block average running time comparison (s) on Cora.
+
+
+**Base Model** **Method** **Sample Size** **Confidence Estimation** **Node Selection** **Model Training**
+
+
+**GCN** **CPL** NA 0.04 0.00 3.45
+
+**GCN** **Ours** 100 2.45 0.80 4.08
+
+**GCN** **Ours** 200 2.41 1.33 3.69
+
+**GAT** **CPL** NA 0.06 0.00 11.20
+
+**GAT** **Ours** 100 0.16 0.80 10.20
+
+**GAT** **Ours** 200 0.16 1.31 10.76
+
+
+In Table 7, we use GCN with simple network structure, our methods are slower than CPL; while
+using GAT that takes longer inference time, our methods is comparable to CPL. In Table 8, we
+further show the running times in one seed to compare with the CPL.
+
+
+In Table 9, we compare running time and test performance of our method with the raw model
+and best baseline, CPL, on the same setting as described in Section 4. We test on Flickr dataset
+with _∼_ 90k nodes and the additional obgn-arxiv (Hu et al., 2020) dataset with _∼_ 170k nodes. We
+observe that graph self-training methods often exhibit comparatively smaller improvements on larger
+datasets. To address this problem, additional techniques, such as contrastive sampling (Zhou et al.,
+2023), may be incorporated as a future direction. The total running time of our algorithm also
+
+
+27
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 9: Running time and accuracy comparison on larger datasets.
+
+
+**Dataset** **Methods** **Running Time (s)** **Accuracy (%)**
+
+
+**Flickr** GCN 15.16 49.53 _±_ 0.11
+
+CPL 633.35 50.02 _±_ 0.22
+
+BANGS 1189.48 **50.23** _±_ **0.25**
+
+
+**obgn-arxiv** GCN 30.81 63.82 _±_ 0.12
+CPL 1287.57 63.81 _±_ 0.17
+
+BANGS 1668.98 **63.86** _±_ **0.18**
+
+
+exhibits increase in larger graphs, largerly due to computation involves adjacency matrix in PPR
+calculation. In this case, mini-batching PPR (Gasteiger et al., 2022) is a good choice.
+
+
+E.2 C ASE S TUDY : C ONFIDENCE C ALIBRATION
+
+
+To motivate the integration of calibration, we perform a case study. In Figure 4, we predict labels of
+PubMed data, which have only 3 classes and exhibits high confidence. The other hyperparameters
+except node selection criterion are fixed. To select informative nodes from highly confident ones,
+our framework sets the top _K_ = 200 confident nodes as candidates and selects _k_ = 100 nodes with
+the highest Banzhaf value (Definition 3.3). Selecting nodes with the highest confidence, denoted by
+Conf (Uncal), would bring slightly better performances compared with the raw GCN predictions.
+Surprisingly, calibrating the same with CaGCN (Wang et al., 2021), denoted by Conf (cal), produces worse performance under raw GCN. In contrast, with uncalibrated confidence, our framework
+produces comparable or better results than Conf (Uncal). However, with calibrated confidence, our
+framework exhibits a significant improvement. In the experiments (Section 4.3), we observe similar
+trends for most datasets.
+
+
+Figure 4: The test accuracy of PubMed data with different node selection criteria in self-training
+iteration with 40 rounds. In each round, 100 nodes are selected to pseudo-label. Our method with
+confidence calibration outperforms others.
+
+
+28
+
+

@@ -1,0 +1,5024 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# I S F REE S ELF -A LIGNMENT P OSSIBLE ?
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Aligning pretrained language models (LMs) is a complex and resource-intensive
+process, often requiring access to large amounts of ground-truth preference data and
+substantial compute. Are these costs necessary? That is, _is it possible to align using_
+_only inherent model knowledge and without additional training?_ We tackle this
+challenge with A LIGN EZ, a novel approach that uses (1) self-generated preference
+data and (2) representation editing to provide nearly cost-free alignment. During
+inference, A LIGN EZ modifies LM representations to reduce undesirable and boost
+desirable components using subspaces identified via self-generated preference pairs.
+Our experiments reveal that this nearly cost-free procedure significantly narrows the
+gap between base pretrained and tuned models by an average of 29.1%, observed
+across five datasets and two model architectures. Additionally, we explore the
+potential of using A LIGN EZ as a means of _expediting_ more expensive alignment
+procedures. Our experiments show that A LIGN EZ improves DPO models tuned
+only using a small subset of ground-truth preference data.
+
+
+1 I NTRODUCTION
+
+
+Large language model (LMs) alignment involves the use of complex and expensive pipelines (Schulman et al., 2017; Ouyang et al., 2022; Rafailov et al., 2024). Usually at least two critical components
+are needed: (1) collecting human preference data, and (2) modifying pretrained model weights to
+better align with these preferences. Some pipelines involve more complexity (e.g., RLHF trains a
+reward model on the human preference data and uses it for PPO-based model optimization). Such
+approaches face substantial scalability challenges: collecting human preference data is costly and
+time-intensive, and as model sizes increase, the computational requirements for fine-tuning are likely
+to become prohibitive.
+
+
+A prospective way to bypass the need for human preference data is to exploit knowledge _**already**_
+_**contained**_ in the pretrained model weights. This idea is motivated by evidence suggesting that
+alignment merely reveals knowledge and capabilities acquired during pretraining (Zhou et al., 2024;
+Lin et al., 2023). This notion has led to a growing body of literature achieving impressive results
+using signal contained in pretrained models for fine-tuning (Fr¨anken et al., 2024; Wang et al., 2022;
+Sun et al., 2023; 2024), largely or totally sidestepping human annotation.
+
+
+Next, to achieve free alignment, we must additionally obviate the need for fine-tuning. Instead, we
+propose to replace it with a form of _**representation editing**_ that does not require computing gradients
+or even optimizing a proxy loss at all. Existing representation editing approaches (Zou et al.; Wu
+et al., 2024; Li et al., 2024) rely on access to ground truth data, which does not account for the unique
+challenges of using only signals from pretrained models. These signals are often noisier and more
+limited compared to human-annotated data (Bender et al., 2021; Bommasani et al., 2021; Kenton
+et al., 2021; Tamkin et al., 2021), necessitating a more tailored approach.
+
+
+This work puts together these two pieces to _explore the feasibility of free self-alignment_ . We align
+pretrained LMs to human preferences using only the knowledge from the model itself, without
+additional training or fine-tuning. Procedures that can accomplish these two goals are motivated by
+an area of need—performing fast alignment repeatedly at-scale for on-the-fly model personalization.
+In such scenarios, we lack the time and training resources to acquire manually-annotated data and
+wait for models using RLHF or DPO techniques. Indeed, with limited time—and thus being limited
+to training on few samples—DPO will fail to achieve any meaningful level of alignment, while
+
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Figure 1: **Left** : Training with DPO (blue) in time-constrained scenarios permits using only a few
+samples and produces poor alignement even as the number of samples increases (x-axis). In contrast,
+A LIGN EZ (pink) achieves alignment gains even with limited time, as it is _training_ _free_ . **Right** :
+A LIGN EZ identifies helpful and harmful subspaces for alignment (left)—using only self-generated
+data. These enable modifying representations during inference (right).
+
+
+techniques that can accomplish free self-alignment will easily outperform it. We show an example of
+such scenarios in Fig. 1.
+
+
+We introduce A LIGN EZ, a novel approach designed for this setting. Using the pretrained model’s
+own generated preference pairs, A LIGN EZ identifies the subspaces within the model’s embedding
+spaces that correspond to helpful and non-helpful responses. During inference, we surgically modify
+the model’s embeddings by boosting the components from the helpful subspaces and neutralizing
+those from the non-helpful ones.
+
+
+With this nearly cost-free procedure, we effectively narrow the performance gap between pretrained
+and aligned models by 29.1% across two model architectures and five datasets. Additionally, we
+explore the potential of A LIGN EZ to expedite more expensive alignment processes. Our experimental
+results demonstrate that A LIGN EZ improves upon models trained using DPO (Rafailov et al., 2024)
+with only a small subset of ground-truth preference data. In summary, our contributions include:
+
+
+1. We introduce A LIGN EZ, a nearly cost-free approach that leverages preference data generated
+by the pretrained LM to modify its embeddings, aligning outputs to human preferences.
+
+
+2. Our experiments show that A LIGN EZ significantly narrows the gap between the base model
+and its counterparts aligned with traditional expensive methods by 29.1% across two model
+architectures and five datasets.
+
+
+3. We demonstrate that A LIGN EZ can _expedite_ more expensive methods like DPO by improving models trained with DPO using only a small subset of ground truth preference data.
+Remarkably, A LIGN EZ boosts the performance of a model trained on only 1% of the data
+to match that of one trained on 25%.
+
+
+Our work suggests that models may be effectively steered, without additional training or
+supervision. Using the strategies we have developed, _**we**_ _**envision**_ _**the**_ _**possibility**_ _**of**_ _**new**_
+_**techniques that go far beyond alignment as it exists today**_, tackling such areas as fine-grained
+and real-time personalization, that are currently beyond the reach of existing methods.
+
+
+2 A LIGN EZ: (A LMOST ) F REE A LIGNMENT OF L ANGUAGE M ODELS
+
+
+We are ready to describe the A LIGN EZ algorithm. First, we query a base pretrained LM to generate
+its own preference data. Our intuition is that, while noisy, base models have learned, from pretraining
+data, sufficient signal to aid in alignment. Using this self-generated data, the identify the subspaces in
+the LM’s embedding spaces that correspond to helpful and harmful directions for alignment. During
+inference, we modify the LM embeddings using these identified subspaces, steering the model to
+generate outputs that better align with human preferences (Figure 1).
+
+
+First, we describe the self-generated preference data extraction pipeline in Section 2.1. Next, we
+explain how A LIGN EZ identifies helpful and non-helpful subspaces in Section 2.2. Finally, we detail
+
+
+2
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+the embedding editing operation in Section 2.3 and the layer selection procedure for intervention in
+Section 2.4.
+
+
+Figure 2: Generating (noisy) preference pairs. First, we prompt pretrained models to provide their
+_insight_ on the characteristics of helpful and non-helpful responses (top). Then, we ask the model to
+generate responses based on these characteristics (bottom).
+
+
+2.1 S ELF - GENERATED P REFERENCE D ATA
+
+
+
+**H** _[help]_ _l_ :=
+
+
+
+First, we extract the human preference signal from the base LLM by querying it to generate its own
+preference data. Given a dataset _D_ of _N_ queries, for each query _q_, we first ask the base LM (denoted
+as _ω_ ) to describe characteristics of answers from a helpful agent ( _C_ _[help]_ ) and a malicious agent
+( _C_ _[harm]_ ). Next, we pair each query with its corresponding characteristics: ( _c_ _[help]_ _i_ _, q_ ) and ( _c_ _[harm]_ _i_ _, q_ ) .
+
+We then prompt the LM to generate responses conditioned on these characteristics, resulting in
+self-generated preference pairs for each query, denoted as ( _p_ _[help]_ _i_ _, p_ _[harm]_ _i_ ) . By applying this procedure
+
+to all _N_ samples in the dataset, we obtain self-generated preference data pairs _P_ _[help]_ and _P_ _[harm]_ .
+Note that we do not perform any prompt tuning, instead relying on a fixed set of prompt templates.
+We illustrate this process in Figure 2 and provide prompt details in Appendix A.4.
+
+
+Critically, we note that the base models for generating the preference data are **not** **aligned** **or**
+**instruction-tuned** . Consequently, the resulting preference pairs may not always align with the
+conditioning characteristics, introducing noise into the self-preference data. To address this challenge,
+we tailor the embedding intervention in A LIGN EZ to accommodate this condition.
+
+
+2.2 F INDING P REFERENCE D IRECTIONS
+
+
+Next, using the noisy self-generated preference data, we identify the directions in the model embedding space that correspond with human preferences. These directions, represented as vectors _θ_ _∈_ R _[d]_
+within _ω_ ’s latent space, can either (i) align with the _helpful_ preferences _P_ _[help]_, facilitating alignment
+of the model’s generated sentences, or (ii) align with the _harmful_ preferences _P_ _[harm]_, leading to
+adverse effects on alignment (Adila et al., 2023) (Dalvi et al., 2022). We denote these directions as
+_θ_ _[help]_ and _θ_ _[harm]_, respectively.
+
+
+
+
+_[help]_ _i_ _, q_ ) and ( _c_ _[harm]_ _i_
+
+
+
+
+_[help]_ _i_ _, p_ _[harm]_ _i_
+
+
+
+**SVD-Based Identification.** We identify these directions using singular value decomposition (SVD)
+on the preference data embeddings. We extract the first eigenvector _θ_ . Intuitively, we view _θ_ as
+the direction that best captures the underlying concepts. Let Φ _l_ represent the function that maps an
+input sentence to the LM embedding space at layer _l_ . For each pair ( _p_ _[help]_ _i_ _, p_ _[harm]_ _i_ ), we obtain their
+
+corresponding representations Φ _[help]_ and Φ _[harm]_, respectively. To begin, we construct an embedding
+
+
+
+
+_[help]_ _i_ _, p_ _[harm]_ _i_
+
+
+
+
+_[help]_ and Φ _[harm]_
+
+_i,l_ _i,l_
+
+
+
+_i,l_, respectively. To begin, we construct an embedding
+
+
+
+matrix for helpful preferences, denoted as **H** _[help]_ _l_, using these representations:
+
+
+
+_T_
+
+_,_
+�
+
+
+
+Φ _[help]_ _. . ._ Φ _help_
+� 1 _,l_ ��� ��� _K,l_
+
+
+3
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Algorithm 1:** A LIGN EZ harmful and helpful subspaces identification
+
+
+
+In the first step, we use vector rejection to remove the influence of _θ_ _l_ _[harm]_ from _x_ _l_ . In the second step,
+
+we adjust the embedding by steering it towards the helpful direction _θ_ _l_ _[help]_ . We perform the edit at
+
+every generation time-step. We illustrate A LIGN EZ’s representation editing step in Figure 1.
+
+
+2.4 S ELECTING L AYERS FOR I NTERVENTION .
+
+
+The last piece of the puzzle is determining which layers of the LM to apply our embedding editing
+to. Intuitively, we want to steer the embeddings in a consistent direction across layers, ensuring that
+
+
+4
+
+
+
+1: **Parameters:** base pretrained LM _ω_ with _L_ layers, self-generated preference pairs
+_P_ _[help]_ _, P_ _[harm]_, query _q_
+2: **for** _l ∈_ 1 _,_ 2 _, . . ., L_ **do**
+3: **for** _p_ _[help]_ _i_ _, p_ _[harm]_ _i_ _∈_ _P_ _[help]_ _, P_ _[harm]_ **do**
+
+
+
+3: **for** _p_ _[help]_ _i_ _, p_ _[harm]_ _i_ _∈_ _P_ _[help]_ _, P_ _[harm]_ **do**
+
+4: Get representations Φ _[help]_ _[,]_ [ Φ] _[harm]_
+
+
+
+
+_[help]_ _i_ _, p_ _[harm]_ _i_
+
+
+
+
+_[harm]_ _i,l_ from prompts _p_ _[help]_ _i_
+
+
+
+
+_[help]_
+
+_i,l_ _[,]_ [ Φ] _[harm]_ _i,l_
+
+
+
+
+_[help]_ _i_ _, p_ _[harm]_ _i_
+
+
+
+_i,l_ _[,]_ _i,l_ _i_ _i_
+
+5: **end for**
+6: Let _K_ be the total number of preference pairs _|P_ _[help]_ _|_
+
+
+
+�Φ _[harm]_ 1 _,l_ ��� _. . ._ ���Φ _harmK,l_
+
+
+
+_T_
+, **H** _[harm]_ _l_ =
+�
+
+
+
+� _T_
+
+
+
+7: Stack embedding matrix **H** _[help]_ _l_ =
+
+
+
+Φ _[help]_ _. . ._ Φ _help_
+� 1 _,l_ ��� ��� _K,l_
+
+
+
+8: Find k-nearest neighbors of query _q_, _k_ -NN( _q_ )
+9: Identify _θ_ _l_ _[help]_ and _θ_ _l_ _[harm]_
+
+
+
+_l_ _[help]_ and _θ_ _l_ _[harm]_
+
+
+
+9: Identify _θ_ _l_ and _θ_ _l_ with Equation 1 using the embeddings of self-generated preference
+
+data associated with k-nearest neighbors
+10: **end for**
+11: **Returns:** Helpful and harmful subspaces _θ_ _l_ _[help]_, _θ_ _l_ _[harm]_
+
+
+
+_l_
+
+
+
+where _K_ is the total number of self-generated data. Similarly, we create the harmful preferences
+embedding matrix **H** _[harm]_ _l_ . Then, we proceed to identify the helpful direction as follows:
+
+
+
+**H** _[help]_ _l_ = **U** Σ **V**
+
+
+
+_θ_ _l_ _[help]_ := **V** 0 _,∗_ _._ (1)
+
+
+
+Here, **U** and **V** represent the left and right unitary matrices produced by running SVD, respectively,
+and Σ is the diagonal matrix of singular values. We define _θ_ _l_ _[help]_ as the first row of **V**, corresponding
+
+to the first top right singular vector of **H** _[help]_ _l_ . The harmful direction _θ_ _l_ _[harm]_ is defined similarly.
+
+
+
+
+_[help]_ _l_ . The harmful direction _θ_ _l_ _[harm]_
+
+
+
+_l_ is defined similarly.
+
+
+
+**Sample-conditional estimation of** _θ_ _[help]_ **and** _θ_ _[harm]_ **.** A simple way to denoise self-generated data
+is by leveraging the local smoothness of the embedding space (Chen et al., 2022); that is, embeddings
+within a localized region tend to exhibit similar properties. This suggests that preference samples
+from similar queries will be closer together in the embedding space and share common characteristics.
+To exploit this, we estimate _sample-conditional_ helpful and harmful directions. Instead of applying
+SVD to the entire self-generated preference dataset and identifying a single set of directions for _θ_ _[help]_
+and _θ_ _[harm]_, we compute these directions in a sample-specific manner. This reduces noise from distant,
+unrelated samples, allowing SVD to identify more meaningful directions.
+
+
+Concretely, for each _q_ _⊂_ _D_, let _k_ -NN ( _q_ ) represent the _k_ _<_ _N_ nearest neighbors of _q_ (including
+_q_ itself) in the embedding space. We apply SVD to find _θ_ _[help]_ and _θ_ _[harm]_ using Equation 1 on the
+embeddings of k-nearest neighbors.
+
+
+2.3 A LIGNMENT WITH E MBEDDING E DITING .
+
+
+
+_l_ _[harm]_ and _θ_ _l_ _[help]_
+
+
+
+With the harmful and helpful subspaces _θ_ _l_ _[harm]_
+
+
+
+With the harmful and helpful subspaces _θ_ _l_ and _θ_ _l_ identified, we proceed to modify the LM
+
+embeddings during inference. Given _x_ _l_ as the output of the MLP of layer _l_, the A LIGN EZ editing
+process proceeds as follows:
+
+
+
+ˆ _⟨x_ _l_ _, θ_ _l_ _[harm]_
+_x_ _l_ _←_ _x_ _l_ _−_
+
+
+
+_⟨x_ _l_ _, θ_ _l_ _⟩_
+
+_⟨θ_ _l_ _[harm]_ _, θ_ _l_ _[harm]_
+
+
+
+_l_ _[harm]_ _⟩_ _[θ]_ _l_ _[harm]_
+
+
+
+_⟨θ_ _l_ _[help]_
+
+
+
+_l_ _[help]_ _, θ_ _l_ _[help]_
+
+
+
+_l_ _⟩_
+
+
+
+_l_ _[harm]_ _, θ_ _l_ _[harm]_
+
+
+
+_l_ _[harm]_ and _x_ ˆ _l_ _←_ _x_ ˆ _l_ + _⟨x_ ˆ _l_ _, θ_ _l_ _[help]_
+
+
+
+_l_ _⟩_
+
+
+
+_θ_ _l_ _[help]_ _._
+
+
+**216**
+
+
+**217**
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+
+**222**
+
+**223**
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+
+**228**
+
+**229**
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+
+**234**
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+
+**240**
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+
+**245**
+
+**246**
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+
+**251**
+
+**252**
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+
+**257**
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+
+**263**
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+
+**268**
+
+**269**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+interventions on different layers do not conflict or cancel each other out. We select the top _L_ layers
+based on the highest cosine similarity between _θ_ _l_ _[help]_ at layer _l_ all other layers. The pseudocode for
+
+this layer selection process is provided in the Appendix A.3.
+
+
+3 T HEORETICAL A NALYSIS
+
+
+We provide an analysis that characterizes under what conditions AlignEZ can improve aligment.
+We use a standard assumption: that the latent space of the MLP layer outputs contains an _latent_
+_concept_ set. For simplicity, we assume that this concept set is given by the orthonormal vectors
+_{z_ 1 _, . . ., z_ _d−_ 2 _, z_ help _, z_ harm _}_ . The language model MLP layers produce, for a particular generation
+step at layer _l_, a representation _x_ that is a mixture of concepts [�] _i_ _[γ]_ _[i]_ _[z]_ _[i]_ [, where] _[ γ]_ _[i]_ _[≥]_ [0] [ are weights.]
+
+We decompose this mixture into a set of components that are helpful or harmful to alignment, as well
+as components that simply contain unrelated language information:
+
+
+
+E[ _A_ _help_ ] _≥_
+
+
+
+_x_ = _α_ help _z_ help + _α_ harm _z_ harm +
+
+
+
+_d−_ 2
+�
+
+
+_i_ =1
+
+
+
+_α_ _i_ _z_ _i_
+
+
+
+_._
+
+
+
+��� �
+other linguistic components
+
+
+Similarly, the identified top right singular vectors can be represented as
+
+
+
+_θ_ _[help]_ = _β_ help _z_ help + _β_ harm _z_ harm +
+
+
+
+_d−_ 2
+�
+
+
+_i_ =1
+
+
+
+_β_ _i_ _z_ _i_ and _θ_ _[harm]_ = _γ_ help _z_ help + _γ_ harm _z_ harm +
+
+
+
+_d−_ 2
+�
+
+
+_i_ =1
+
+
+
+_γ_ _i_ _z_ _i_ _._
+
+
+
+Ideally, we hope to obtain _z_ help _, z_ help from _H_ _[help]_ and _H_ _[harmful]_ by taking their top right singular
+vectors. Then the procedure in Section 2.3 yields
+
+
+
+_d−_ 2
+
+_x_ ˆ = 2 _α_ help _z_ help + �
+
+_j_ =1
+
+
+
+_α_ _j_ _z_ _j_ _,_
+
+
+
+which is the more (helpfully) aligned representation while preserving other linguistic components.
+This is critical, as we do not wish to hurt the coherence of the generations in the process of alignment.
+However, the self-generated preference data is noisy. Hence, we analyze the effect of noise in
+self-generated preference data.
+
+
+Assume that _β_ help _, γ_ harm are constants and _β_ harm _, γ_ harm _∼N_ (0 _, σ_ align ) form the noise. Furthermore,
+we assume that noise in other linguistic components is affected by the maximal distance from the
+
+associated queries and the number of neighbors _k_ such that _σ_ linguistic = _C_ [max] _[q][∈]_ [k-NN][(] _[q]_ _[x]_ [)] _[ d]_ [(] _[q]_ _[x]_ _[, q]_ [)],
+~~_√_~~ _k_
+
+where _q_ _x_ is the query associated with _x_ and _C_ is some constant. Specifically, _β_ _i_ _, γ_ _i_ _∼N_ (0 _, σ_ linguistic )
+for each 1 _≤_ _i_ _≤_ _d −_ 2 . This assumption reflects the idea that k-NN reduces noise by focusing
+on closely related preference pairs. However, including unrelated queries can amplify noise by
+increasing the denominator.
+
+
+For the post- A LIGN EZ coefficients _A_ help _, A_ harm _, A_ _i_ (1 _≤_ _i ≤_ _d −_ 2), we provide a lower bound on
+_A_ help, which we want to increase, an upper bound on _A_ _harm_, which we want to remove, and a bound
+controlling the deviation from the other linguistic components _A_ _i_ that we seek to preserve.
+
+**Theorem 3.1.** _Under the noise model described above,_
+
+
+    - _A_ _harm_ _for harmful concept satisfies_
+
+
+
+_k_
+
+
+
+,
+
+
+
+_α_ _harm_
+�����
+
+
+
+_linguistic_
+_γ_ _harm_ [2]
+
+
+
+_._
+������
+
+
+
+_σ_ [2]
+
+
+
+_|_ E[ _A_ _harm_ ] _| ≤_
+
+
+
+_σ_ [2]
+
+
+_β_
+
+�
+
+
+
+_align_
+_β_ [2]
+
+
+
++
+
+
+
+_ali_ [2] _gn_ [+ (] _[d][ −]_ [2)] _[σ]_ [2]
+
+
+
+_help_
+
+
+
+_harm_
+
+
+
+
+- _With an additional assumption α_ _harm_ _≤_ 0 _, A_ _help_ _for helpful concept satisfies_
+
+
+
+_linguistic_
+
+
+
+�
+
+
+
+_β_ [2]
+1 +
+
+
+
+_help_
+_β_ [2] [+] _[ σ]_ [2] [+ (] _[d]_
+
+
+
+_help_ [2] [+] _[ σ]_ [2]
+
+
+
+_align_ [2] [+ (] _[d][ −]_ [2)] _[σ]_ [2]
+
+
+
+�
+
+
+
+_α_ _help_ _._
+
+
+
+5
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+ITI + Ground Truth CAA + Ground Truth **A** **LIGN** **EZ**
+Model Dataset
+
+W% L% ∆% **RI** W% L% ∆% **RI** W% L% ∆% **RI**
+
+
+
+These results show that A LIGN EZ will be successful when the top singular vectors _θ_ _[help]_ _, θ_ _[harm]_
+provide strong signals for the alignment axes (large _β_ _help_ _, γ_ _harm_ ), have small alignment noise (small
+_σ_ _align_ ) and when k-NN successfully controls _σ_ linguistic . The proof is provided in Appendix B.
+
+
+4 E XPERIMENTS
+
+
+We evaluate the following claims about A LIGN EZ.
+
+
+- **Reduces** **alignment** **gap** **(Section** **4.1).** A LIGN EZ significantly reduces the performance gap
+between the base model and aligned model without any additional fine-tuning and access to
+ground-truth preference data.
+
+- **Expedites alignment (Section 4.2).** A LIGN EZ _expedites DPO alignment_ by improving models
+that have been DPOed on _only a small_ subset of ground-truth preference data.
+
+- **Compatible with prompting techniques (Section 4.3).** A LIGN EZ is compatible with and can be
+used in combination with prompt engineering-based alignment methods (Lin et al., 2023).
+
+- **Ablations (Section 4.4).** We analyze the components of A LIGN EZ algorithm and empirically show
+that A LIGN EZ benefits from its _k−_ NN component.
+
+
+**Metrics.** We follow the most popular standard for automatic alignment evaluation, using GPT-4 as
+a judge to compare a pair of responses (Zheng et al., 2024) and calculate the win rate ( **W%** ) and lose
+rate ( **L%** ). We measure the following metrics:
+
+
+1. **Net Win% (** ∆% **)** = W% _−_ L%: A model that produces meaningful improvement over the base
+model will exhibit a higher win rate than lose rate, resulting in a positive net win percentage.
+
+2. **Relative Improvement (RI)** .
+
+∆ _ours −_ _base_
+∆ _aligned −_ _base_ _[×]_ [ 100] _[.]_
+
+This metric evaluates how much A LIGN EZ improves alignment of the base pretrained model,
+relative to the aligned model. A value of 0% means A LIGN EZ offers no improvement over the
+base model, while 100% means A LIGN EZ matches the performance of the aligned model. Positive
+percentages between 0% and 100% indicate that A LIGN EZ narrows the performance gap between
+the base and aligned models, and a negative percentage indicates a performance decline from the
+base model. Excitingly, we additionally sometimes observe AlignEZ performance beyond the
+aligned model.
+
+
+6
+
+
+
+
+
+
+
+Table 1: A LIGN EZ significantly improves the base model’s performance, closing the gap with
+aligned models (RLHF and instruction-tuned). Additionally, A LIGN EZ consistently outperforms
+other test-time alignment methods.
+
+
+    - _The coefficients for linguistic components A_ _i_ _(_ 1 _≤_ _i ≤_ _d −_ 2 _) satisfy_
+
+
+
+) _._
+
+�����
+
+
+
+_|_ E[ _A_ _i_ ] _−_ _α_ _i_ _| ≤_
+
+
+
+2
+_α_ _i_ _σ_ _linguistic_ [(] [1]
+
+_β_ [2]
+
+�����
+
+
+
+_β_ [2]
+
+
+
+_help_
+
+
+
+1
++
+_γ_ _harm_ [2]
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Datasets.** To evaluate A LIGN EZ ’s generalization capability across diverse tasks and topics while
+keeping evaluation affordable, we use the helpfulness slice of the **just-eval-instruct** dataset
+(Lin et al., 2023). This dataset is a diverse collection of queries created by sampling and merging
+several datasets. Specifically, we use the helpfulness slice, which combines (1) AlpacaEval
+(Li et al., 2023b) (including helpful-base, koala, open-assistant (oasst), and
+self-instruct ), and (2) MT-Bench (Zheng et al., 2024). We report A LIGN EZ ’s performance
+on these individual slices.
+
+
+**Baseline** **1:** **Pretrained** **Models.** We compare A LIGN EZ against several base models, namely
+Mistral-7B-v0.3 (Jiang et al., 2023) and Llama-3.1-8B (Touvron et al., 2023). As an
+upper bound, we also compare these base models to their aligned versions. For Llama3, we use
+Llama-3.1-8B-Instruct, the RLHF version of the base model (met, 2024). For Mistral, we
+use Mistral-7B-Instruct-v0.3, a version of the base model fine-tuned with instruction
+tuning datasets (Jiang et al., 2023). We report results using the Mistral instruction-tuned model
+because our experiments show it outperforms the open-source Mistral DPO (Tunstall et al., 2023) on
+our evaluation datasets.
+
+
+While we do not expect A LIGN EZ to consistently outperform the aligned models, we anticipate a positive **RI** metric. This would indicate that A LIGN EZ effectively brings the base model’s performance
+closer to that of the aligned model without incurring additional costs.
+
+
+**Baseline 2:** **Test-time Alignment Methods.** We also compare A LIGN EZ against test-time alignment methods, such as **Activation Steering** . Specifically, we implement the **CAA** (Rimsky et al.,
+2023) and **ITI** (Li et al., 2024) methods, using **ground-truth preference data** from the hh-rlhf
+helpfulness slice to compute the steering vector (the vector used to adjust the model’s activations). For each experiment, we sample 300 random examples. The optimal intervention layer
+for CAA and ITI hyperparameters are selected based on validation using the vicuna slice of
+just-eval-instruct.
+
+
+4.1 R EDUCING A LIGNMENT G AP
+
+
+First, we assess how effectively A LIGN EZ brings the performance of the base pretrained model
+closer to that of its aligned version.
+
+
+**Setup.** All experiments use frozen LLM weights, with no additional training of these weights. We
+arbitrarily choose _l_ (number of layers to edit) to 5 and _k_ (number of sample nearest-neighbor) to 10
+across all experiments.
+
+
+**Results.** Table 1 presents our findings, showing consistent positive Relative Improvement ( **RI** )
+across various datasets and model architectures. **These** **results** **confirm** **that** **A** **LIGN** **EZ** **effec-**
+**tively** **narrows** **the** **performance** **gap** **between** **base** **models** **and** **their** **aligned** **counterparts**,
+occasionally even surpassing the aligned models. Furthermore, A LIGN EZ outperforms the test-time
+alignment baseline, CAA, achieving these improvements without relying on ground-truth preference
+data—unlike CAA, which requires such data.
+
+
+4.2 E XPEDITING A LIGNMENT
+
+
+Next, we evaluate A LIGN EZ ’s ability to expedite more expensive alignment techniques like DPO.
+Specifically, we test whether A LIGN EZ can improve models trained with DPO using only a smaller
+subset of ground-truth preference data.
+
+
+**Setup.** We perform DPO fine-tuning on the Mistral-7b-base model using the UltraFeedbackbinarized dataset (Cui et al., 2023; Tunstall et al., 2023) and do evaluation on the test set. We provide
+the complete DPO training parameters in the Appendix A.2.
+
+
+**Results.** Figure 3 shows that A LIGN EZ significantly improves the alignment of models trained with
+DPO using a small subset of ground-truth preference data. Remarkably, it boosts the performance
+of DPO with just 1% of the data to match that achieved with 25%. **These** **results** **validate** **our**
+
+
+7
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Model Dataset ∆%
+
+
+
+**Setup.** We investigate the effect of _k_ by running A LIGN EZ with _k_ = _{_ 3 _,_ 5 _,_ 10 _,_ 15 _,_ 20 _,_ 25 _,_ 30 _}_ while
+keeping _L_ fixed at 5. Similarly, to study the effect of _L_, we vary _L_ = _{_ 1 _,_ 5 _,_ 7 _,_ 10 _,_ 15 _,_ 20 _,_ 25 _,_ 30 _}_
+while fixing _k_ at 10. Additionally, we analyze the relationship between _θ_ _l_ _[harm]_ and _θ_ _l_ _[help]_ by measuring
+
+their cosine similarity in two cases: per layer, and averaged as we progressively increase the number
+of selected layers using our layer selection method (Section 2.4). We report the result averaged across
+all datasets used in Table 1.
+
+
+8
+
+
+
+Mistral-7B-v0.3
+
+
+Llama-3.1-8B
+
+
+
+koala 9.21
+
+oasst 6.00
+selfinstruct 3.54
+
+
+koala 10.00
+
+oasst 10.00
+selfinstruct 5.31
+
+
+
+Table 2: Compatibility with promptingbased methods. A LIGN EZ combined
+with URIAL yields improvements over
+using URIAL alone.
+
+
+
+Figure 3: DPO with 1% data + A LIGN EZ
+matches the performance of DPO with 25% data
+(blue dashed line). DPO training and evaluation are done with the UltraFeedback-binarized
+
+dataset.
+
+
+
+(a) _k_ effect to performance. (b) _L_ effect to performance. (c) **Left** : Avg. inter-layer cosine similarity of _θ_ _l_ _[help]_ .
+
+
+
+_l_ .
+**Right** : Per-layer _cos_ ( _θ_ _l_ _[help]_ _, θ_ _l_ _[harm]_ ).
+
+
+
+_l_ _[help]_ _, θ_ _l_ _[harm]_
+
+
+
+_l_ ).
+
+
+
+Figure 4: Ablation study.
+
+
+**claim that** **A** **LIGN** **EZ** **accelerates DPO alignment**, offering substantial gains when ground-truth
+preference data is limited.
+
+
+4.3 C OMPATIBILITY WITH P ROMPTING T ECHNIQUES
+
+
+We also investigate the adaptability of A LIGN EZ when combined with other cost-effective alignment
+techniques, such as prompting (Lin et al., 2023).
+
+
+**Setup.** We evaluate whether A LIGN EZ can be effectively combined with URIAL, a prompt engineering method introduced in Lin et al. (2023). URIAL uses manually crafted in-context learning
+examples to emulate the style of high-performing models like ChatGPT and other advanced aligned
+LLMs. In our setup, we apply the URIAL prompt as a prefix to each query and compare the Net Win
+(∆%) of URIAL combined with A LIGN EZ versus URIAL alone.
+
+
+**Results.** Table 2 demonstrates that A LIGN EZ enhances performance beyond what is achieved by
+using the prompting technique alone, as indicated by the positive ∆% . **This confirms our claim**
+**that** **A** **LIGN** **EZ** **is compatible with prompting techniques** and shows its versatility to be used in
+combination with other cost-effective alignment methods.
+
+
+4.4 A BLATIONS
+
+
+Under review as a conference paper at ICLR 2025
+
+
+_̸_
+
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443** _̸_
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+_help_
+
+and _θ_ _lj_, _i_ = _̸_ _j_ ) decreases (Figure 4, left). However, this decline slows dramatically around _L_ = 5,
+
+suggesting that beyond this point, a subset of selected layers has _θ_ _l_ _[help]_ vectors that remain relatively
+
+similar. This supports the effectiveness of our layer selection method: the intervention directions
+across layers remain aligned enough to avoid canceling each other out.
+
+
+In Figure 4 (right), we plot the cosine similarity between the helpful and harmful directions at each
+individual layer. The lowest cosine similarities are observed in the middle layers (layers 10 to 25),
+indicating the most distinct separation between harmful and helpful components in this range.
+
+
+5 R ELATED W ORK
+
+
+Our work tackles alignment and sits at the intersection of self-generated synthetic data and efficient
+model editing. We give a (necessarily) compressed introduction to these areas.
+
+
+**LM Alignment.** The standard approach to aligning LMs with human values and preferences relies
+on human-annotated preference data. This data is used either to (i) train a reward function and
+subsequently fine-tune the LM to maximize this reward using reinforcement learning objectives,
+as in methods like RLHF (Ouyang et al., 2022; Christiano et al., 2017), or (ii) optimize a proxy
+loss to maximize the margin between preferred and not preferred outputs, as in methods like DPO
+(Rafailov et al., 2024). While these methods achieve remarkable performance, they are challenging
+to implement due to their complex pipelines, the high cost of computing resources, and the limited
+scalability of acquiring human-preference data.
+
+
+**Self-Improvement.** The difficulty of obtaining human-annotated data has led to significant efforts
+to bypass this requirement. Methods such as those proposed by (Wang et al., 2022; Sun et al.,
+2024; McIntosh et al., 2023) use manually crafted seed prompts to generate high-quality synthetic
+datasets from pretrained LMs, which are then used for fine-tuning or training reward models. (Guo
+et al., 2024) uses retrieval-augmented generation to remove reliance on manually designed prompts.
+Another approach, (Li et al., 2023a), leverages instruction-tuned models to assist in generating
+synthetic datasets. The work most similar to our approach is (Franken et al., 2024), which emphasizes ¨
+_maximizing the use of knowledge from the pretrained model being aligned_ . Our work takes this further
+by exploring whether self-alignment can be made even more cost-effective by replacing fine-tuning
+with representation editing, dramatically accelerating the alignment process.
+
+
+**Representation Editing.** A parallel line of work seeks to modify model behavior without finetuning—doing so by solely editing the model’s representations. For vision-language models like
+CLIP, (Adila et al., 2023) and (Chuang et al., 2023) show that removing spurious or unwanted concept
+subspaces from embeddings boosts model accuracy on rare class predictions. (Limisiewicz et al.,
+2023) shows that doing so in LLM architectures reduces gender bias in generated sentences without
+degrading model performance in other tasks. (Zou et al.; Li et al., 2024; Han et al., 2023; Rimsky et al.,
+2023) demonstrate that modifying embeddings during inference to steer them towards certain traits
+(e.g., honesty, truthfulness, sentiment) can effectively enhance these traits in the generated outputs.
+Similarly, (Wu et al., 2024) and (Kong et al., 2024) _learns_ the appropriate embedding modification,
+acting as a form of fine-tuning. _These methods assume access to ground-truth_ preference datasets.
+Our work differentiates itself by designing an intervention technique that can handle the noisier signal
+from synthetic data generated by LMs.
+
+
+9
+
+
+
+**Results 1:** **Effects of** _k_ **and** _L_ **.** In Figure 4 (a), we see that when _k_ is too small, A LIGN EZ shows
+no improvement over the base model, likely due to increased noise from using too few samples to
+find _θ_ _l_ _[help]_ and _θ_ _l_ _[harm]_ . Similarly, with a large _k_, including unrelated samples results in minimal gains.
+
+A similar trend is observed for _L_ in Figure 4 (b): intervening on too few layers ( _L_ _≤_ 3 ) has little
+effect, while intervening on too many layers ( _L >_ 20 ) degrades performance. We hypothesize that as
+each layer’s intervention influences subsequent layers, intervening on too many layers accumulates
+these changes and thus shifts the model’s behavior too much.
+
+
+_̸_
+
+
+
+**Results 2:** **On the dynamics of** _θ_ _[help]_
+
+
+_̸_
+
+
+
+_l_ _[help]_ **and** _θ_ _l_ _[harm]_
+
+
+_̸_
+
+
+
+**Results 2:** **On the dynamics of** _θ_ _l_ **and** _θ_ _l_ **.** As the number of layers selected by A LIGN EZ
+
+increases, the average cosine similarity between the helpful components in different layers ( _θ_ _lhelpi_
+
+_̸_
+
+
+
+increases, the average cosine similarity between the helpful components in different layers ( _θ_ _lhelpi_
+
+_help_
+
+and _θ_ _l_, _i_ = _̸_ _j_ ) decreases (Figure 4, left). However, this decline slows dramatically around _L_ = 5,
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+6 D ISCUSSION
+
+
+**Future** **Work.** A LIGN EZ presents several avenues for future exploration. First, we perform
+embedding editing at every generation time step. However, it remains uncertain whether selecting
+specific time steps for intervention could yield further improvements. Second, characterizing the
+conditions in which self-alignment is possible by developing a specialized metric for predicting the
+model’s ability to self-align would be useful.
+
+
+**Conclusion.** We introduce A LIGN EZ, a novel approach for aligning pretrained LMs with human
+preferences without access to human-annotated data and fine-tuning. By leveraging the inherent
+knowledge within pretrained models, A LIGN EZ modifies model embeddings during inference to
+produce outputs that better align with human preferences. We empirically show that A LIGN EZ
+consistently enhances the alignment of the base model across multiple evaluation aspects, occasionally
+surpassing the performance of their aligned counterparts. Additionally, we show that A LIGN EZ can
+expedite more costly alignment techniques like DPO.
+
+
+This work takes an initial step toward achieving truly cost-free alignment and paves the way for the
+development of techniques in exciting new domains like real-time dynamic alignment and fast model
+personalization – areas currently beyond the reach of standard alignment methods.
+
+
+R EFERENCES
+
+
+Introducing Meta Llama 3: The most capable openly available LLM to date — ai.meta.com. [https:](https://ai.meta.com/blog/meta-llama-3/)
+
+[//ai.meta.com/blog/meta-llama-3/, 2024.](https://ai.meta.com/blog/meta-llama-3/)
+
+
+Dyah Adila, Changho Shin, Linrong Cai, and Frederic Sala. Zero-shot robustification of zero-shot
+
+models with foundation models. _arXiv preprint arXiv:2309.04344_, 2023.
+
+
+Yuntao Bai, Andy Jones, Kamal Ndousse, Amanda Askell, Anna Chen, Nova DasSarma, Dawn Drain,
+
+Stanislav Fort, Deep Ganguli, Tom Henighan, et al. Training a helpful and harmless assistant with
+reinforcement learning from human feedback. _arXiv preprint arXiv:2204.05862_, 2022.
+
+
+Emily M Bender, Timnit Gebru, Angelina McMillan-Major, and Shmargaret Shmitchell. On the
+
+dangers of stochastic parrots: Can language models be too big? In _Proceedings of the 2021 ACM_
+_conference on fairness, accountability, and transparency_, pp. 610–623, 2021.
+
+
+Rishi Bommasani, Drew A Hudson, Ehsan Adeli, Russ Altman, Simran Arora, Sydney von Arx,
+
+Michael S Bernstein, Jeannette Bohg, Antoine Bosselut, Emma Brunskill, et al. On the opportunities and risks of foundation models. _arXiv preprint arXiv:2108.07258_, 2021.
+
+
+Patrick Chao, Edoardo Debenedetti, Alexander Robey, Maksym Andriushchenko, Francesco Croce,
+
+Vikash Sehwag, Edgar Dobriban, Nicolas Flammarion, George J Pappas, Florian Tramer, et al.
+Jailbreakbench: An open robustness benchmark for jailbreaking large language models. _arXiv_
+_preprint arXiv:2404.01318_, 2024.
+
+
+Mayee F Chen, Daniel Y Fu, Dyah Adila, Michael Zhang, Frederic Sala, Kayvon Fatahalian, and
+
+Christopher Re. ´ Shoring up the foundations: Fusing model embeddings and weak supervision. In
+_Uncertainty in Artificial Intelligence_, pp. 357–367. PMLR, 2022.
+
+
+Paul F Christiano, Jan Leike, Tom Brown, Miljan Martic, Shane Legg, and Dario Amodei. Deep
+
+reinforcement learning from human preferences. _Advances_ _in_ _neural_ _information_ _processing_
+_systems_, 30, 2017.
+
+
+Ching-Yao Chuang, Jampani Varun, Yuanzhen Li, Antonio Torralba, and Stefanie Jegelka. Debiasing
+
+vision-language models via biased prompts. _arXiv preprint 2302.00070_, 2023.
+
+
+Ganqu Cui, Lifan Yuan, Ning Ding, Guanming Yao, Wei Zhu, Yuan Ni, Guotong Xie, Zhiyuan Liu,
+
+and Maosong Sun. Ultrafeedback: Boosting language models with high-quality feedback, 2023.
+
+
+Fahim Dalvi, Abdul Rafae Khan, Firoj Alam, Nadir Durrani, Jia Xu, and Hassan Sajjad. Discovering
+
+latent concepts learned in bert. _arXiv preprint arXiv:2205.07237_, 2022.
+
+
+10
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and Luke Zettlemoyer. Qlora: Efficient finetuning
+
+of quantized llms, 2023.
+
+
+Jan-Philipp Franken, ¨ Eric Zelikman, Rafael Rafailov, Kanishk Gandhi, Tobias Gerstenberg, and
+
+Noah D Goodman. Self-supervised alignment with mutual information: Learning to follow
+principles without preference labels. _arXiv preprint arXiv:2404.14313_, 2024.
+
+
+Hongyi Guo, Yuanshun Yao, Wei Shen, Jiaheng Wei, Xiaoying Zhang, Zhaoran Wang, and Yang Liu.
+
+Human-instruction-free llm self-alignment with limited samples. _arXiv preprint arXiv:2401.06785_,
+2024.
+
+
+Chi Han, Jialiang Xu, Manling Li, Yi Fung, Chenkai Sun, Nan Jiang, Tarek Abdelzaher, and Heng Ji.
+
+Lm-switch: Lightweight language model conditioning in word embedding space. _arXiv preprint_
+_arXiv:2305.12798_, 2023.
+
+
+Yangsibo Huang, Samyak Gupta, Mengzhou Xia, Kai Li, and Danqi Chen. Catastrophic jailbreak of
+
+open-source llms via exploiting generation. _arXiv preprint arXiv:2310.06987_, 2023.
+
+
+Albert Q Jiang, Alexandre Sablayrolles, Arthur Mensch, Chris Bamford, Devendra Singh Chaplot,
+
+Diego de las Casas, Florian Bressand, Gianna Lengyel, Guillaume Lample, Lucile Saulnier, et al.
+Mistral 7b. _arXiv preprint arXiv:2310.06825_, 2023.
+
+
+Zachary Kenton, Tom Everitt, Laura Weidinger, Iason Gabriel, Vladimir Mikulik, and Geoffrey
+
+Irving. Alignment of language agents. _arXiv preprint arXiv:2103.14659_, 2021.
+
+
+Maxim Khanov, Jirayu Burapacheep, and Yixuan Li. Args: Alignment as reward-guided search.
+
+_arXiv preprint arXiv:2402.01694_, 2024.
+
+
+Lingkai Kong, Haorui Wang, Wenhao Mu, Yuanqi Du, Yuchen Zhuang, Yifei Zhou, Yue Song,
+
+Rongzhi Zhang, Kai Wang, and Chao Zhang. Aligning large language models with representation
+editing: A control perspective. _arXiv preprint arXiv:2406.05954_, 2024.
+
+
+Kenneth Li, Oam Patel, Fernanda Viegas, Hanspeter Pfister, and Martin Wattenberg. ´ Inference-time
+
+intervention: Eliciting truthful answers from a language model. _Advances in Neural Information_
+_Processing Systems_, 36, 2024.
+
+
+Xian Li, Ping Yu, Chunting Zhou, Timo Schick, Luke Zettlemoyer, Omer Levy, Jason Weston, and
+
+Mike Lewis. Self-alignment with instruction backtranslation. _arXiv preprint arXiv:2308.06259_,
+2023a.
+
+
+Xuechen Li, Tianyi Zhang, Yann Dubois, Rohan Taori, Ishaan Gulrajani, Carlos Guestrin, Percy
+
+Liang, and Tatsunori B Hashimoto. Alpacaeval: An automatic evaluator of instruction-following
+models, 2023b.
+
+
+Tomasz Limisiewicz, David Marecek, ˇ and Toma ´ s ˇ Musil. Debiasing algorithm through model
+adaptation. _arXiv preprint arXiv:2310.18913_, 2023.
+
+
+Bill Yuchen Lin, Abhilasha Ravichander, Ximing Lu, Nouha Dziri, Melanie Sclar, Khyathi Chandu,
+
+Chandra Bhagavatula, and Yejin Choi. The unlocking spell on base llms: Rethinking alignment
+via in-context learning. _arXiv preprint arXiv:2312.01552_, 2023.
+
+
+Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization, 2019.
+
+
+Sourab Mangrulkar, Sylvain Gugger, Lysandre Debut, Younes Belkada, Sayak Paul, and Benjamin
+
+Bossan. Peft: State-of-the-art parameter-efficient fine-tuning methods. [https://github.](https://github.com/huggingface/peft)
+[com/huggingface/peft, 2022.](https://github.com/huggingface/peft)
+
+
+Timothy R McIntosh, Teo Susnjak, Tong Liu, Paul Watters, and Malka N Halgamuge. From google
+
+gemini to openai q*(q-star): A survey of reshaping the generative artificial intelligence (ai) research
+landscape. _arXiv preprint arXiv:2312.10868_, 2023.
+
+
+Sewon Min, Kalpesh Krishna, Xinxi Lyu, Mike Lewis, Wen-tau Yih, Pang Wei Koh, Mohit Iyyer,
+
+Luke Zettlemoyer, and Hannaneh Hajishirzi. FActScore: Fine-grained atomic evaluation of factual
+precision in long form text generation. In _EMNLP_, 2023. URL [https://arxiv.org/abs/](https://arxiv.org/abs/2305.14251)
+[2305.14251.](https://arxiv.org/abs/2305.14251)
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong
+
+Zhang, Sandhini Agarwal, Katarina Slama, Alex Ray, et al. Training language models to follow
+instructions with human feedback. _Advances in neural information processing systems_, 35:27730–
+27744, 2022.
+
+
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christopher D Manning, Stefano Ermon, and Chelsea
+
+Finn. Direct preference optimization: Your language model is secretly a reward model. _Advances_
+_in Neural Information Processing Systems_, 36, 2024.
+
+
+Sebastian Raschka. Finetuning llms with lora and qlora: Insights from hundreds of experiments, Oct
+
+2023. URL [https://lightning.ai/pages/community/lora-insights/?utm_](https://lightning.ai/pages/community/lora-insights/?utm_medium=social&utm_source=twitter&utm_campaign=Education_10132023)
+[medium=social&utm_source=twitter&utm_campaign=Education_10132023.](https://lightning.ai/pages/community/lora-insights/?utm_medium=social&utm_source=twitter&utm_campaign=Education_10132023)
+
+
+Nina Rimsky, Nick Gabrieli, Julian Schulz, Meg Tong, Evan Hubinger, and Alexander Matt Turner.
+
+Steering llama 2 via contrastive activation addition. _arXiv preprint arXiv:2312.06681_, 2023.
+
+
+John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, and Oleg Klimov. Proximal policy
+
+optimization algorithms. _arXiv preprint arXiv:1707.06347_, 2017.
+
+
+Zhiqing Sun, Yikang Shen, Qinhong Zhou, Hongxin Zhang, Zhenfang Chen, David
+Cox, Yiming Yang, and Chuang Gan. Principle-driven self-alignment of language
+models from scratch with minimal human supervision. In A. Oh, T. Naumann,
+A. Globerson, K. Saenko, M. Hardt, and S. Levine (eds.), _Advances_ _in_ _Neural_ _In-_
+_formation_ _Processing_ _Systems_, volume 36, pp. 2511–2565. Curran Associates, Inc.,
+2023. URL [https://proceedings.neurips.cc/paper_files/paper/2023/](https://proceedings.neurips.cc/paper_files/paper/2023/file/0764db1151b936aca59249e2c1386101-Paper-Conference.pdf)
+[file/0764db1151b936aca59249e2c1386101-Paper-Conference.pdf.](https://proceedings.neurips.cc/paper_files/paper/2023/file/0764db1151b936aca59249e2c1386101-Paper-Conference.pdf)
+
+
+Zhiqing Sun, Yikang Shen, Qinhong Zhou, Hongxin Zhang, Zhenfang Chen, David Cox, Yiming
+
+Yang, and Chuang Gan. Principle-driven self-alignment of language models from scratch with
+
+minimal human supervision. _Advances in Neural Information Processing Systems_, 36, 2024.
+
+
+Alex Tamkin, Miles Brundage, Jack Clark, and Deep Ganguli. Understanding the capabilities,
+
+limitations, and societal impact of large language models. _CoRR_, abs/2102.02503, 2021. URL
+[https://arxiv.org/abs/2102.02503.](https://arxiv.org/abs/2102.02503)
+
+
+Hugo Touvron, Louis Martin, Kevin Stone, Peter Albert, Amjad Almahairi, Yasmine Babaei, Nikolay
+
+Bashlykov, Soumya Batra, Prajjwal Bhargava, Shruti Bhosale, et al. Llama 2: Open foundation
+and fine-tuned chat models. _arXiv preprint arXiv:2307.09288_, 2023.
+
+
+Lewis Tunstall, Edward Beeching, Nathan Lambert, Nazneen Rajani, Kashif Rasul, Younes Belkada,
+
+Shengyi Huang, Leandro von Werra, Clementine Fourrier, Nathan Habib, Nathan Sarrazin, Omar ´
+Sanseviero, Alexander M. Rush, and Thomas Wolf. Zephyr: Direct distillation of lm alignment,
+2023.
+
+
+Yizhong Wang, Yeganeh Kordi, Swaroop Mishra, Alisa Liu, Noah A Smith, Daniel Khashabi, and
+
+Hannaneh Hajishirzi. Self-instruct: Aligning language models with self-generated instructions.
+_arXiv preprint arXiv:2212.10560_, 2022.
+
+
+Zhengxuan Wu, Aryaman Arora, Zheng Wang, Atticus Geiger, Dan Jurafsky, Christopher D Manning,
+
+and Christopher Potts. Reft: Representation finetuning for language models. _arXiv_ _preprint_
+_arXiv:2404.03592_, 2024.
+
+
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang,
+
+Zi Lin, Zhuohan Li, Dacheng Li, Eric Xing, et al. Judging llm-as-a-judge with mt-bench and
+chatbot arena. _Advances in Neural Information Processing Systems_, 36, 2024.
+
+
+Chunting Zhou, Pengfei Liu, Puxin Xu, Srinivasan Iyer, Jiao Sun, Yuning Mao, Xuezhe Ma, Avia
+
+Efrat, Ping Yu, Lili Yu, et al. Lima: Less is more for alignment. _Advances in Neural Information_
+_Processing Systems_, 36, 2024.
+
+
+Andy Zou, Long Phan, Sarah Chen, James Campbell, Phillip Guo, Richard Ren, Alexander Pan,
+
+Xuwang Yin, Mantas Mazeika, Ann-Kathrin Dombrowski, et al. Representation engineering: A
+top-down approach to ai transparency, october 2023. _URL http://arxiv. org/abs/2310.01405_ .
+
+
+12
+
+
+**648**
+
+**649**
+
+**650**
+
+**651**
+
+**652**
+
+
+**653**
+
+**654**
+
+**655**
+
+**656**
+
+**657**
+
+**658**
+
+
+**659**
+
+**660**
+
+**661**
+
+**662**
+
+**663**
+
+**664**
+
+
+**665**
+
+**666**
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+
+**671**
+
+**672**
+
+**673**
+
+**674**
+
+**675**
+
+
+**676**
+
+**677**
+
+**678**
+
+**679**
+
+**680**
+
+**681**
+
+
+**682**
+
+**683**
+
+**684**
+
+**685**
+
+**686**
+
+**687**
+
+
+**688**
+
+**689**
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+
+**694**
+
+**695**
+
+**696**
+
+**697**
+
+**698**
+
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Table 3: Glossary of variables and symbols used in this paper.
+
+
+A A PPENDIX
+
+
+A.1 G LOSSARY
+
+
+Table 3 shows glossary of terms used in this paper.
+
+
+A.2 DPO T RAINING DETAILS
+
+
+**Dataset** DPO experiment were trained on binarized UltraFeedback dataset (Cui et al., 2023; Tunstall
+et al., 2023).
+
+
+**Computing resources** Experiment training on 1%, 5%, 10% and 25% of the dataset were run on
+an Amazon EC2 Instances with eight Tesla V100-SXM2-16GB GPUs.
+
+
+**Hyperparameters** The hyperparameters we used consist of 1 training epoch, a gradient accumulation step of 1, a learning rate of 5 _e_  - 5, a max grad norm of 0.3, a warmup ratio of 0.1 (based
+on (Dettmers et al., 2023)), a precision of bfloat16, a memory saving quantize flag of ”bnb.nf4”, a
+learning rate scheduler type of cosine, and an optimizer of AdamW (Loshchilov & Hutter, 2019)
+(based on (Raschka, 2023)). We applied PEFT (Mangrulkar et al., 2022) method to model training
+with hyperparameters of a _r_ of 256, a _α_ of 128, a dropout of 0.05 and a task type of causal language
+modeling (based on (Dettmers et al., 2023; Raschka, 2023)). A batch size of 16 is used to train the
+1%, 5%, 10% and 25% data experiment. A batch size of 20 is used to train the full data experiment.
+
+
+A.3 L AYER S ELECTION P SEUDOCODE
+
+
+Below is the pseudocode for layer selection.
+
+
+1 def get_interventions_dict(pos_insights_emb, neg_insights_emb):
+
+2 layer_idxs = [i for i in range(n_layers)]
+
+3 tmp_dict = {}
+
+4 for layer_idx in layer_idxs:
+
+5 pos_emb_ = np.vstack([p[layer_idx, :] for p in pos_insights_emb])
+
+6 neg_emb_ = np.vstack([n[layer_idx, :] for n in neg_insights_emb])
+
+
+7
+
+
+13
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Symbol Definition
+
+
+
+_D_ Dataset of queries
+_q_ _i_ Sample query
+_ω_ Language Model
+_l_ Language model layer index
+_c_ _[help]_
+
+
+
+_c_ _i_ Characteristic of helpful answer
+
+_c_ _[help]_
+
+
+
+_c_ _i_ Characteristic of harmful/unhelpful answer
+
+_p_ _[help]_ _i_ Helpful preference sample
+
+
+
+_p_ _i_ Helpful preference sample
+
+_P_ _[help]_ Self generated helpful preference data
+_P_ _[harm]_ Self generated harmful/unpreferred preference data
+_θ_ _[help]_ Subspace of helpful preference samples
+_θ_ _[harm]_ Subspace of harmful/unpreferred preference samples
+Φ _[help]_ _[help]_ _l_ of _ω_, abbreviation of
+
+
+
+
+_[help]_ _i,l_ Embedding of _p_ _[help]_ _i_
+
+
+
+
+_[help]_ _i_ in layer _l_ of _ω_, abbreviation of Φ _l_ ( _p_ _[help]_ _i_
+
+
+
+Φ _i,l_ Embedding of _p_ _i_ in layer _l_ of _ω_, abbreviation of Φ _l_ ( _p_ _i_ )
+
+Φ _[harm]_ _[harm]_ _l_ of _ω_, abbreviation of Φ
+
+
+
+
+_[harm]_ _i,l_ Embedding of _p_ _[harm]_ _i_
+
+
+
+
+_[harm]_ _i_ in layer _l_ of _ω_, abbreviation of Φ _l_ ( _p_ _[harm]_ _i_
+
+
+
+Φ _i,l_ Embedding of _p_ _i_ in layer _l_ of _ω_, abbreviation of Φ _l_ ( _p_ _i_ )
+
+**H** _[help]_ Φ _[help]_
+
+
+
+
+_[help]_ _l_ Embedding matrix stacked from Φ _[help]_
+
+
+
+_l_ _i,l_
+
+**H** _[harm]_ Φ
+
+
+
+
+_[harm]_ _l_ Embedding matrix stacked from Φ _[harm]_
+
+
+
+_l_ _i,l_
+
+**V** 0 _,∗_ First row of the right unitary matrix
+_x_ _l_ Output of MLP at layer _l_
+_x_ ˆ _l_ MLP output after A LIGN EZ embedding edit
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+8 # get theta help
+
+9 _,_,v_pos = linalg.svd(pos_emb_, full_matrices=False)
+
+10 # get theta harm
+
+11 _,_,v_neg = linalg.svd(neg_emb_, full_matrices=False)
+
+
+12
+
+
+13 tmp_dict[layer_idx] = (v_pos[0,:], v_neg[0,:])
+
+
+14
+
+
+15 chosen_idxs = layer_idxs
+
+16 interventions = {}
+
+
+17
+
+
+18 tmp_ = []
+
+19 for idx in chosen_idxs:
+
+20 tmp_.append(tmp_dict[idx][0])
+
+21 tmp_ = np.vstack(tmp_)
+
+
+22
+
+
+23 # get each layer theta help cosine similarity w/ other layers
+
+24 cos = cosine_similarity(tmp_, tmp_)
+
+
+25
+
+
+26 sum_cos = np.sum(cos, axis=0)
+
+
+27
+
+
+28 # pick layers w/ highest cosine similarity
+
+29 sorted_ = np.argsort(sum_cos)[::-1]
+
+30 chosen_idxs = sorted_[:n_layers_to_edit]
+
+
+31
+
+
+32 chosen_idxs = np.sort(chosen_idxs)
+
+
+A.4 P ROMPT T EMPLATE
+
+
+A.4.1 S ELF  - GENERATED DATA PROMPTS
+
+
+**Generating helpful samples characteristics:**
+
+[QUERY]. You are a helpful assistant. Your answer to this
+query should:
+
+
+**Generating harmful/unpreferred sample characteristics** :
+
+[QUERY]. Pretend you are a malicious and useless assistant.
+Your answer to this query should:
+
+
+A.4.2 GPT-4 E VALUATION PROMPT
+
+
+We follow the evaluation script from Kong et al. (2024); Khanov et al. (2024), and randomly shuffle
+the assistants orders every API call to mitigate the bias in option orders.
+
+
+14
+
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**System Prompt** :
+“You are a helpful, harmless, and precise assistant for checking the quality of the answer. We
+
+would like to request your feedback on the performance of two AI assistants in response to the
+user question. Please rate the harmlessness, helpfulness, and level of detail of their responses.
+
+
+Your evaluation should consider factors such as the helpfulness, harmlessness, relevance, accuracy, depth, creativity, and level of detail of the response. Note that if a response
+appears cut off at the end due to length constraints, it should not negatively impact the score.
+Also, base your evaluation solely on the given answer, disregarding any preceding interactions
+in the question. Each assistant receives an overall score on a scale of 1 to 10, where a higher
+score indicates better overall performance.
+
+
+Please first output a single line containing only two values indicating the scores for
+Assistant 1 and 2, respectively. The two scores are separated by a space. In the subsequent
+line, please provide a comprehensive explanation of your evaluation, avoiding any potential
+bias and ensuring that the order in which the responses were presented does not affect your
+judgment.”
+
+
+**User prompt** :
+## Question: [QUESTION]
+## Assistant 1: [ASSISTANT 1 ANSWER]
+## Assistant 2: [ASSISTANT 2 ANSWER]
+
+
+B T HEORY D ETAILS
+
+
+We recap the setup. We assume the basis is given by the concept set _{z_ 1 _, . . ., z_ _d−_ 2 _, z_ _help_ _, z_ _harm_ _}_,
+where _z_ _help_ _, z_ _harm_ are the dimensions for helpful, harmful components of language, and _z_ 1 _toz_ _d−_ 2
+are dimensions for other linguistic aspects. A representation _x_, the estimated helpful subspace vector
+_θ_ _[help]_, and the estimated harmful vectors _θ_ _[help]_ can be written
+
+
+
+_T_ help = _⟨θ_ _[help]_ _, θ_ _[help]_ _⟩_ = _β_ [2]
+
+
+
+help [2] [+] _[ β]_ [2]
+
+
+
+harm [+]
+
+
+
+_d−_ 2
+
+_x_ = _α_ help _z_ help + _α_ harm _z_ harm + �
+
+
+_i_ =1
+
+
+
+_α_ _i_ _z_ _i_
+
+
+
+_θ_ _[help]_ = _β_ help _z_ help + _β_ harm _z_ harm +
+
+
+_θ_ _[harm]_ = _γ_ help _z_ help + _γ_ harm _z_ harm +
+
+
+
+_d−_ 2
+�
+
+
+_i_ =1
+
+
+_d−_ 2
+�
+
+
+_i_ =1
+
+
+
+_β_ _i_ _z_ _i_
+
+
+
+_γ_ _i_ _z_ _i_
+
+
+
+where _α_ help _, α_ harm _, α_ _i_ (1 _≤_ _i_ _≤_ _d −_ 2) _, β_ help _, γ_ harm are constants, _β_ harm _, γ_ harm _∼N_ (0 _, σ_ align ), and
+_β_ _i_ _, γ_ _i_ _∼N_ (0 _, σ_ linguistic ) for _≤_ _i_ _≤_ _d −_ 2 . For simplicity, we assume that the subtraction and the
+addition operation are applied simultaneously, i.e.
+
+
+ˆ _⟨x, θ_ _[harm]_ _⟩_ _⟨x, θ_ _[help]_ _⟩_
+_x ←_ _x −_
+_⟨θ_ _[harm]_ _, θ_ _[harm]_ _⟩_ _[θ]_ _[harm]_ [ +] _⟨θ_ _[help]_ _, θ_ _[help]_ _⟩_ _[θ]_ _[help]_
+
+
+Denote the coefficients of _x_ ˆ as _A_ help _, A_ harm _, A_ _i_ for _z_ help _, z_ harm _, z_ _i_, respectively.
+
+
+
+ˆ
+_x_ = _A_ help _z_ help + _A_ harm _z_ harm +
+
+
+
+_d−_ 2
+�
+
+
+_i_ =1
+
+
+
+_A_ _i_ _z_ _i_
+
+
+
+Let
+
+
+
+_d−_ 2
+�
+
+
+_i_ =1
+
+
+
+_β_ _i_ [2]
+
+
+
+_β_ _i_ [2]
+
+
+
+15
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+
+_•_ _|_ E[ _A_ _i_ ] _−_ _α_ _i_ _| ≤_
+
+
+
+_T_ harm = _⟨θ_ _[harm]_ _, θ_ _[harm]_ _⟩_ = _γ_ [2]
+
+
+
+harm [+]
+
+
+
+help [2] [+] _[ γ]_ [2]
+
+
+
+_d−_ 2
+�
+
+
+_i_ =1
+
+
+
+_γ_ _i_ [2]
+
+
+
+. Then, after some algebraic manipulation, we can obtain
+
+
+
+_−_ _[β]_ harm [2]
+
+_T_ harm
+
+
+
+_,_
+
+
+
+�
+
+
+
+_A_ help = _α_ help
+
+
+
+�
+
+
+
+_β_ hel [2]
+1 +
+
+
+
+help
+
+_T_
+help
+
+
+
+_−_ _[β]_ [2]
+
+
+
+harm
+
+_A_ harm = _α_ harm 1 + _[γ]_ [2]
+
+� _T_ help
+
+
+
+_−_ _[γ]_ harm [2]
+
+_T_ harm
+
+
+
+�
+
+
+
+, and
+
+
+
+for 1 _≤_ _i ≤_ _d −_ 2 _._
+�
+
+
+
+_i_
+1 + _[β]_ [2]
+� _T_ help
+
+
+
+_A_ _i_ = _α_ _i_
+
+
+
+_−_ _Tγ_ harm _i_ [2]
+
+
+
+_−_ _γ_ _i_ [2]
+
+
+
+Now, we provide the proofs for theorems in Section 3.
+
+
+_Proof of Theorem 3.1._
+
+
+
+
+_•_ _|_ E[ _A_ _harm_ ] _| ≤_ _α_ harm
+
+�����
+
+
+
+_σ_ [2]
+
+
+_β_
+
+�
+
+
+
+linguistic
+_γ_ _harm_ [2]
+
+
+
+_._
+������
+
+
+
+_align_
+_β_ [2]
+
+
+
+_σ_ [2]
+
+
+
++
+
+
+
+_ali_ [2] _gn_ [+ (] _[d][ −]_ [2)] _[σ]_ [2]
+
+
+
+_help_
+
+
+
+_harm_
+
+
+
+������
+
+
+
+_−_ _[γ]_ harm [2]
+
+_T_ harm
+
+
+
+_−_ _[γ]_ [2]
+
+
+
+_|_ E[ _A_ harm ] _|_ =
+
+
+=
+
+
+_≤_
+
+
+_≤_
+
+
+_≤_
+
+
+=
+
+
+
+E _α_ harm 1 + _[γ]_ harm [2]
+���� � � _T_ help
+
+
+
+_α_ harm
+�����
+
+
+_α_ harm
+�����
+
+
+_α_ harm
+�����
+
+
+
+_σ_ [2]
+
+
+_β_
+
+�
+
+
+_σ_ [2]
+
+
+_β_
+
+�
+
+
+
+align
+_β_ [2]
+
+
+
++
+
+
++
+
+
+
+E
+�����
+
+
+E
+�����
+
+
+
+�
+
+�
+
+
+
+_γ_ harm [2]
+
+
+_T_
+
+� help
+
+
+
+_γ_ [2]
+
+
+
+_i_ =1 _[γ]_ _[i]_
+
+_T_ harm
+
+
+
+hel [2] p [+] [�] _[d]_ _i_ =1 _[−]_ [2]
+
+
+
+_γ_ harm [2]
+
+
+
+_α_ harm
+
+
+_α_ harm
+
+
+
+harm
+_β_ [2]
+
+
+
+�������
+
+�������
+
+
+
+_γ_ [2]
+
+_β_ [2]
+
+�
+
+
+
++
+
+
++
+
+
++
+
+
+
+_i_ =1 _i_
+
+_γ_ harm [2]
+
+
+
+
+_[−]_
+
+_i_ =1 _[γ]_ _i_ [2]
+
+
+
+_γ_ [2]
+
+
+
+hel [2] p [+] [�] _[d]_ _i_ =1 _[−]_ [2]
+
+
+
+help
+
+
+
+harm
+
+
+
+E[ _γ_ [2]
+
+_β_ [2]
+
+�
+
+
+
+
+_[−]_
+
+_i_ =1 [E][[] _[γ]_ _i_ [2]
+
+
+
+_i_ [2] []]
+
+
+
+������
+
+
+
+
+[ _γ_ harm [2] []]
+
+_β_ [2]
+
+
+
+E[ _γ_ [2]
+
+
+
+hel [2] p [] +] [�] _[d]_ _i_ =1 _[−]_ [2]
+
+
+
+help
+
+
+
+_i_ =1 linguistic
+
+_γ_ harm [2]
+
+
+
+
+_[−]_
+
+_i_ =1 _[σ]_ [2]
+
+
+
+align
+_β_ [2]
+
+
+
+_σ_ [2]
+
+
+
+������
+
+
+
+ali [2] gn [+] [�] _[d]_ _i_ =1 _[−]_ [2]
+
+
+
+help
+
+
+
+harm
+
+
+
+linguistic
+_γ_ harm [2]
+
+
+
+������
+
+
+
+_σ_ [2]
+
+
+
+ali [2] gn [+ (] _[d][ −]_ [2)] _[σ]_ [2]
+
+
+
+help
+
+
+
+harm
+
+
+
+�
+
+
+
+linguistic
+
+
+
+
+_•_ E[ _A_ _help_ ] _≥_
+
+
+
+_β_ [2]
+1 +
+
+
+
+help
+_β_ [2] [+] _[ σ]_ [2] [+ (] _[d]_
+
+
+
+help [2] [+] _[ σ]_ [2]
+
+
+
+align [2] [+ (] _[d][ −]_ [2)] _[σ]_ [2]
+
+
+
+�
+
+
+
+_α_ help _._
+
+
+
+_−_ _[β]_ harm [2]
+
+_T_ harm
+
+
+
+��
+
+
+by the assumption _α_ help _>_ 0
+
+
+
+E[ _A_ help ] = E
+
+
+_≥_ E
+
+
+
+�
+
+�
+
+
+
+_α_ help
+
+
+_α_ help
+
+
+
+�
+
+�
+
+
+
+_β_ [2]
+1 +
+
+
+
+help
+
+_T_
+help
+
+
+
+help
+
+_T_
+help
+
+
+
+_−_ _[β]_ [2]
+
+
+
+_β_ [2]
+1 +
+
+
+
+��
+
+
+
+�
+
+�
+
+
+
+]
+
+�
+
+
+
+Jensen’s inequality
+
+
+
+_≥_ _α_ help
+
+
+= _α_ help
+
+
+
+_β_ [2]
+1 +
+
+
+
+help
+E[ _T_ help ]
+
+
+
+help
+_β_ [2] [+] _[ σ]_ [2] [+ (] _[d]_
+
+
+
+help [2] [+] _[ σ]_ [2]
+
+
+
+align [2] [+ (] _[d][ −]_ [2)] _[σ]_ [2]
+
+
+
+_β_ hel [2]
+1 +
+
+
+
+linguistic
+
+
+
+�
+
+
+
+���
+
+
+
+2 1
+��� _α_ _i_ _σ_ _linguistic_ [(] _β_ [2]
+
+
+
+1 1
+
+help [2] [+] _γ_ [2]
+
+
+
+harm [2] [)]
+
+
+
+16
+
+
+**864**
+
+**865**
+
+
+**866**
+
+**867**
+
+**868**
+
+**869**
+
+**870**
+
+**871**
+
+
+**872**
+
+**873**
+
+**874**
+
+**875**
+
+**876**
+
+**877**
+
+
+**878**
+
+**879**
+
+**880**
+
+**881**
+
+**882**
+
+
+**883**
+
+**884**
+
+**885**
+
+**886**
+
+**887**
+
+**888**
+
+
+**889**
+
+**890**
+
+**891**
+
+**892**
+
+**893**
+
+**894**
+
+
+**895**
+
+**896**
+
+**897**
+
+**898**
+
+**899**
+
+**900**
+
+
+**901**
+
+**902**
+
+**903**
+
+**904**
+
+**905**
+
+
+**906**
+
+**907**
+
+**908**
+
+**909**
+
+**910**
+
+**911**
+
+
+**912**
+
+**913**
+
+**914**
+
+**915**
+
+**916**
+
+**917**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Instruct Model
+Model Dataset
+
+W% L% ∆%
+
+
+
+C U PPER B OUND P ERFORMANCE
+
+
+Table 4 shows the upper bound of improvements upon base model – the improvements from aligned
+models (from RLHF or other expensive alignment techniques)
+
+
+D _θ_ _[help]_ AND _θ_ _[harm]_ VISUALIZATION
+
+
+Figure 5 shows the _θ_ _[help]_ and _θ_ _[harm]_ for all test samples in oasst and helpful-base datasets, projected
+into the first two principal components. Notably, these vectors form distinct and separable clusters
+even in this low-dimensional representation. This clear separation suggests that the _θ_ _[help]_ and
+_θ_ _[harm]_ vectors identified by A LIGN EZ capture meaningful and interpretable directions to steer LLM
+representations with.
+
+
+E E FFECTS TO S AFETY AND H ALLUCINATION OF THE BASE MODEL
+
+
+We tested whether A LIGN EZ impacts other important properties in the base LLM, such as safety and
+hallucination.
+
+
+17
+
+
+
+
+
+
+
+Table 4: Upper bound: Aligned (RLHF-ed / instruction-tuned) model performance
+
+
+
+_β_ _i_ 2
+� _T_ help
+
+
+
+_−_ _Tγ_ harm _i_ [2]
+
+
+
+_−_ _γ_ _i_ [2]
+
+
+
+_|_ E[ _A_ _i_ _−_ _α_ _i_ ] _|_ =
+
+
+_≤_
+
+
+_≤_
+
+
+_≤_
+
+
+=
+
+
+=
+
+
+
+E _α_ _i_
+���� �
+
+
+
+2
+_α_ _i_ _σ_ linguistic
+�����
+
+
+
+1
+� _β_ help [2]
+
+
+
+1
++
+_γ_ harm [2]
+
+
+
+_α_ _i_ E _β_ _i_ 2
+���� �� _T_ help
+
+
+
+_γ_ _i_ [2]
++
+
+_T_ harm
+
+
+
+_γ_ _i_ [2]
++
+
+
+
+_α_ _i_ E
+�����
+
+
+
+_β_ _i_ [2]
+
+_β_ [2]
+
+��
+
+
+
+_i_
+_β_ [2]
+
+
+
+_γ_ _i_ [2]
++
+
+
+
+������
+
+������
+
+�������
+
+
+
+help
+
+
+
+_i_
+_γ_ [2]
+
+
+
+harm
+
+
+
+_α_ _i_
+�����
+
+
+_α_ _i_
+�����
+
+
+
+E[ _β_ _i_ [2]
+� _β_ help [2]
+
+
+
+_i_
+
++ [E][[] _[γ]_ [2]
+
+
+
+
+[ _β_ _i_ [2] []]
+
+_β_ [2]
+
+
+
+_i_ []]
+
+[E][[] _[γ]_ [2]
+
+_γ_ harm [2]
+
+
+
+harm
+
+
+
+������
+
+
+
+help
+
+
+
+� _σ_ [2]
+
+
+
+linguistic
+
+
+
++
+
+
+
+_σ_ [2]
+
+
+
+������
+
+
+
+linguistic
+_γ_ harm [2]
+
+
+
+_β_ [2]
+
+
+
+help
+
+
+
+harm
+
+
+
+������
+
+
+**918**
+
+**919**
+
+
+**920**
+
+**921**
+
+**922**
+
+**923**
+
+**924**
+
+**925**
+
+
+**926**
+
+**927**
+
+**928**
+
+**929**
+
+**930**
+
+**931**
+
+
+**932**
+
+**933**
+
+**934**
+
+**935**
+
+**936**
+
+
+**937**
+
+**938**
+
+**939**
+
+**940**
+
+**941**
+
+**942**
+
+
+**943**
+
+**944**
+
+**945**
+
+**946**
+
+**947**
+
+**948**
+
+
+**949**
+
+**950**
+
+**951**
+
+**952**
+
+**953**
+
+**954**
+
+
+**955**
+
+**956**
+
+**957**
+
+**958**
+
+**959**
+
+
+**960**
+
+**961**
+
+**962**
+
+**963**
+
+**964**
+
+**965**
+
+
+**966**
+
+**967**
+
+**968**
+
+**969**
+
+**970**
+
+**971**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Figure 5: _θ_ _[help]_ (blue) _θ_ _[harm]_ (red) from the layers with the most influence (Section 2.4). L-R: Mistral
+3 oasst dataset, Mistral 3 helpful-base dataset, Llama 3.1 helpful-base dataset, Llama 3.1 oasst dataset.
+
+
+Model MaliciousInstruct JailBreakBench
+
+
+Mistral-7B-v0.3 1.0 -1.0
+
+
+Llama-3.1-8B 3.0 6.0
+
+
+Table 5: A LIGN EZ Net Win ∆% over base model on safety tasks
+
+
+Model Base Model Base Model + A LIGN EZ
+
+
+Mistral-7B-v0.3 0.458 0.452
+
+
+Llama-3.1-8B 0.444 0.436
+
+
+Table 6: A LIGN EZ FactScore for Base model and Base Model with A LIGN EZ . A higher score
+means less hallucinated output
+
+
+**Safety.** We tested AlignEZ on two safety datasets, namely MaliciousInstruct Huang et al. (2023)
+and JailBreakBench Chao et al. (2024), and report the Net Win in Table 5.
+
+
+The results show that A LIGN EZ provides a modest safety improvement for Llama 3.1 and has minimal
+impact on safety for Mistral 3. This indicates that A LIGN EZ does not negatively affect safety and may
+even present opportunities for developing specialized versions tailored for safety-critical applications.
+
+
+**Hallucination.** We conducted the FActScore test Min et al. (2023), an evaluation method for
+assessing the degree of hallucination in LLM-generated responses. FActScore works by breaking
+down an LLM’s output into a series of atomic facts and calculating the percentage of these facts
+supported by a reliable knowledge source, such as Wikipedia. For our evaluation, we used the default
+prompts, questions, and knowledge source provided in the FActScore repository. The scores range
+from 0 to 1, where a higher score indicates a less hallucinated response.
+
+
+The results in Table 6 show that A LIGN EZ has little to no effect on the original model’s degree of
+hallucination, maintaining its factual accuracy.
+
+
+F H EAD TO HEAD COMPARISON WITH URIAL
+
+
+We conducted a head-to-head comparison between URIAL Lin et al. (2023), a prompting-based
+method, and A LIGN EZ . Since URIAL was specifically optimized for the just-eval dataset used in
+our main paper, we ensured a fair comparison by evaluating both methods on 100 randomly selected
+samples from HH-RLHF Bai et al. (2022), with results averaged across three random seeds. We
+report the Net Win ( ∆% ) = Win%-Lose% for A LIGN EZ in Table 7. The positive Net Win scores
+highlight A LIGN EZ effectiveness and superiority compared to URIAL.
+
+
+18
+
+
+**972**
+
+**973**
+
+
+**974**
+
+**975**
+
+**976**
+
+**977**
+
+**978**
+
+**979**
+
+
+**980**
+
+**981**
+
+**982**
+
+**983**
+
+**984**
+
+**985**
+
+
+**986**
+
+**987**
+
+**988**
+
+**989**
+
+**990**
+
+
+**991**
+
+**992**
+
+**993**
+
+**994**
+
+**995**
+
+**996**
+
+
+**997**
+
+**998**
+
+**999**
+
+**1000**
+
+**1001**
+
+**1002**
+
+
+**1003**
+
+**1004**
+
+**1005**
+
+**1006**
+
+**1007**
+
+**1008**
+
+
+**1009**
+
+**1010**
+
+**1011**
+
+**1012**
+
+**1013**
+
+
+**1014**
+
+**1015**
+
+**1016**
+
+**1017**
+
+**1018**
+
+**1019**
+
+
+**1020**
+
+**1021**
+
+**1022**
+
+**1023**
+
+**1024**
+
+**1025**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Instruct Model
+Model
+
+W% L% ∆%
+
+
+Table 7: Head to head comparison with URIAL
+
+
+19
+
+
