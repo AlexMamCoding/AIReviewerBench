@@ -1,0 +1,2469 @@
+Published as a conference paper at ICLR 2025
+
+# - - A CCELERATING A UTO REGRESSIVE T EXT TO -I MAGE - - G ENERATION WITH T RAINING FREE S PECULATIVE J A COBI D ECODING
+
+
+**Yao Teng** **[1]** **Han Shi** **[2]** **Xian Liu** **[3]** **Xuefei Ning** **[4]**
+
+**Guohao Dai** **[5,6]** **Yu Wang** **[4]** **Zhenguo Li** **[2]** **Xihui Liu** **[1]** _[∗]_
+
+1 The University of Hong Kong 2 Huawei Noah’s Ark Lab 3 CUHK
+4 Tsinghua University 5 Shanghai Jiao Tong University 6 Infinigence AI
+
+
+A BSTRACT
+
+
+The current large auto-regressive models can generate high-quality, high-resolution
+images, but these models require hundreds or even thousands of steps of nexttoken prediction during inference, resulting in substantial time consumption. In
+existing studies, Jacobi decoding, an iterative parallel decoding algorithm, has
+been used to accelerate the auto-regressive generation and can be executed without
+training. However, the Jacobi decoding relies on a deterministic criterion to
+determine the convergence of iterations. Thus, it works for greedy decoding but
+is incompatible with sampling-based decoding which is crucial for visual quality
+and diversity in the current auto-regressive text-to-image generation. In this paper,
+we propose a training-free probabilistic parallel decoding algorithm, **Speculative**
+**Jacobi Decoding (SJD)**, to accelerate auto-regressive text-to-image generation. By
+introducing a probabilistic convergence criterion, our SJD accelerates the inference
+of auto-regressive text-to-image generation while maintaining the randomness in
+sampling-based token decoding and allowing the model to generate diverse images.
+Specifically, SJD facilitates the model to predict multiple tokens at each step and
+accepts tokens based on the probabilistic criterion, enabling the model to generate
+images with fewer steps than the conventional next-token-prediction paradigm. We
+also investigate the token initialization strategies that leverage the spatial locality
+of visual data to further improve the acceleration ratio under specific scenarios.
+We conduct experiments for our proposed SJD on multiple auto-regressive text-toimage generation models, showing the effectiveness of model acceleration without
+sacrificing the visual quality. The code of our work is available here: [https:](https://github.com/tyshiwo1/Accelerating-T2I-AR-with-SJD/)
+[//github.com/tyshiwo1/Accelerating-T2I-AR-with-SJD/.](https://github.com/tyshiwo1/Accelerating-T2I-AR-with-SJD/)
+
+
+1 I NTRODUCTION
+
+
+Auto-regressive models enable generative tasks by performing next-token prediction, which is widely
+used in multiple domains such as the language (Bubeck et al., 2023), image (Yu et al., 2022), and
+video (Kondratyuk et al., 2023; Wang et al., 2024b) generation. Notably, auto-regressive text-to-image
+generation models (Ding et al., 2021; Ramesh et al., 2021; Yu et al., 2022) have shown promising
+results in generating high-quality images. Auto-regressive text-to-image generation models have
+better potential in scalability and pave the way for native multi-modal models (Team, 2024). However,
+the auto-regressive paradigm creates high latency during inference because it necessitates the decoding
+of tokens in a sequential, token-by-token manner. Therefore, the models have to sequentially go
+through hundreds or even thousands of forward passes to generate a single image. Unlike diffusion
+models of which the inference acceleration methods have been extensively investigated (Song et al.,
+2023; Luo et al., 2023; Yin et al., 2024b), there has been limited previous work exploring the
+acceleration of auto-regressive text-to-image generation models. Moreover, those auto-regressive
+models that are capable of text-to-image generation typically have several billions of parameters,
+making the common training-based generative model acceleration techniques such as self-consistency
+
+
+_∗_ Corresponding Author
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 1: We propose Speculative Jacobi Decoding, a training-free multi-token prediction algorithm,
+to accelerate auto-regressive text-to-image generation by reducing the number of model forward
+passes (denoted as steps ) during inference. We perform our algorithm on Lumina-mGPT, and the
+reduced steps are marked in red. The original steps are marked in black.
+
+
+distillation computationally expensive (Kou et al., 2024). Therefore, our work aims to accelerate the
+auto-regressive text-to-image generation models in a training-free manner.
+
+
+An intuitive approach is to enable the auto-regressive models to decode multiple tokens in parallel
+within a forward pass. In the early research on auto-regressive image generation, Jacobi decoding (Ortega & Rheinboldt, 2000) has been employed to achieve this objective (Song et al., 2021). Jacobi
+decoding is an iterative algorithm starting from a sequence of randomly initialized tokens, and this
+algorithm can be executed directly on pre-trained auto-regressive models in a training-free way. In
+each Jacobi iteration, the model performs a single forward pass on the input sequence with a causal
+mask, thus decoding tokens in parallel. The decoded tokens would converge after multiple iterations
+of parallel decoding. The criterion for this convergence is defined as follows: the difference between
+the values of decoded tokens remains within a sufficiently small threshold over two consecutive
+iterations. Since the number of iterations required for convergence is typically smaller than the
+sequence length and the parallel forward pass runs fast in GPUs, the generation can be accelerated
+with Jacobi Decoding.
+
+
+However, Jacobi decoding faces significant challenges when applied to recent auto-regressive textto-image generation models. We observe that the recent auto-regressive text-to-image generation
+models (Liu et al., 2024b; Chern et al., 2024; Sun et al., 2024a) greatly rely on sampling-based
+decoding with high randomness to generate diverse images. We present the generated images using
+top- _K_ sampling with various _K_ values, where a larger _K_ indicates higher randomness. As shown
+in Fig. 2, the model with high randomness in sampling generates images with diverse and highfidelity details and structures, whereas it outputs monotonous or even incomprehensible images with
+greedy decoding. Unfortunately, Jacobi decoding with the deterministic criterion of convergence is
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+incompatible with such highly random sampling (analyzed in Sec. 5.4), _i.e._, and it cannot accelerate
+the inference given such sampling decoding.
+
+
+In this work, we propose to use a _probabilistic Jacobi decoding_ algorithm to accelerate the inference
+of auto-regressive text-to-image generation models and to support the sampling decoding methods
+for those models. We observe that the acceleration of Jacobi decoding relies on the assumption
+that multiple consecutive tokens can be correctly decoded in each Jacobi iteration (shown by **green**
+**stepped** **area** **in** **Fig.** **3** ). Similar ideas have been applied in other probabilistic algorithms for
+accelerating the decoding of large language models. For example, in speculative sampling (Leviathan
+et al., 2023; Chen et al., 2023), an additional small model is trained for rapidly generating draft
+sequences, and then the large language model probabilistically accepts a subset of draft tokens from
+left to right. Drawing from the above analysis, in this paper, we directly advance the deterministic
+Jacobi decoding into a probabilistic algorithm, coined as Speculative Jacobi Decoding (SJD). Our
+method allows the auto-regressive text-to-image generation models to decode _multiple tokens_ within
+_one_ forward pass in a _training-free_ manner. In SJD, the model computes the conditional probability
+for a sequence of _draft tokens_ with a single forward pass. Then, we define a probabilistic criterion
+to determine which draft tokens to accept, from left to right. The accepted tokens are appended to
+the fixed pre-filling sequence. The remaining tokens are concatenated with a set of newly initialized
+tokens, serving as the _draft tokens_ for the next decoding iteration. Our SJD accelerates the inference
+of auto-regressive text-to-image generation models without requiring additional training or tuning of
+separate modules. Moreover, we propose the spatial locality-aware token initialization strategy to
+accelerate the generation process further.
+
+
+We perform quantitative and qualitative experiments to demonstrate the effectiveness of our method.
+Results show that our method can accelerate several auto-regressive text-to-image generation models
+without sacrificing the quality of generated images. For example, it can accelerate Anole (Chern
+et al., 2024) and Lumina-mGPT (Liu et al., 2024b) by about 2 _×_ with almost no loss in visual quality.
+Moreover, the acceleration ratio can be beyond 3 _×_ in certain scenarios containing simple patterns.
+
+
+To the best of our knowledge, SJD is the first method for accelerating the inference of auto-regressive
+text-to-image models that rely on sampling decoding. We summarize our contributions as follows:
+
+
+    - We propose a new probabilistic multi-token decoding algorithm, coined as **Speculative**
+**Jacobi Decoding (SJD)** . By improving the previous Jacobi decoding with a probabilistic
+criterion for token acceptance, we can accelerate the recent auto-regressive text-to-image
+generation models that rely heavily on random token samplers.
+
+
+    - Compared with previous Speculative Decoding to accelerate language models, our approach
+is training-free and does not require training an extra model to predict draft tokens.
+
+
+    - Experiments demonstrate that our method can accelerate auto-regressive text-to-image
+generation by around 2 _×_ with almost no sacrifice in visual quality.
+
+
+2 R ELATED W ORK
+
+
+**Auto-regressive image generation.** Auto-regressive image generation models have two features:
+_next-token-prediction_ and _discrete image tokenization_ . Early works including PixelCNNs (Van den
+Oord et al., 2016; Salimans et al., 2017) and PixelSNAIL (Chen et al., 2018) use the auto-regressive
+strategy to model the image generation with the convolutional neural networks on the discretized
+pixels. These works generate pixels in the raster-scan ordering or the zigzag ordering. DALLE (Ramesh et al., 2021) and CogView (Ding et al., 2021) pave the way for the pipeline of the
+auto-regressive image generation: A discrete autoencoder compresses RGB images into image
+tokens and a large auto-regressive model makes predictions based on these image tokens. Parti (Yu
+et al., 2022) uses a transformer encoder (Vaswani et al., 2017) to provide the textual features for
+the auto-regressive model to perform the next image token prediction, thereby achieving text-toimage generation. LlamaGen (Sun et al., 2024a) acts as a class-to-image auto-regressive baseline
+on ImageNet dataset (Deng et al., 2009). MARS (He et al., 2024) performs multi-modal generation
+with a mixture of auto-regressive models, where its image model is initialized with the pre-trained
+large language model and is fine-tuned to perform image generation. Chameleon (Team, 2024) aims
+to unify all multi-modal tasks with discrete tokens and perform the next token prediction on these
+tokens with a large auto-regressive model. Lumina-mGPT (Liu et al., 2024b) and Anole (Chern et al.,
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+2024) fine-tune Chameleon for better text-to-image generation. In this paper, we conduct experiments
+mainly on Lumina-mGPT and Anole to verify the effectiveness of our method.
+
+
+**Acceleration of image generation models.** The iterative image generation requires acceleration. For
+instance, the diffusion model, originally trained on a denoising trajectory with one thousand steps, has
+been accelerated to perform inference using just dozens or even a few steps. Given that the diffusion
+model has emerged as a leading approach in text-to-image generation (OpenAI, 2023; Rombach et al.,
+2022; Esser et al., 2024), most acceleration methods in image generation are built upon it. Many
+acceleration methods focus on shortening the denoising trajectory by distillation technique (Salimans
+& Ho, 2022; Song et al., 2023; Wang et al., 2024a; Kim et al., 2023; Xu et al., 2024; Yin et al.,
+2024b;a) while some other studies focus on reducing the computational complexity (Yuan et al.,
+2024; Zhao et al., 2024; Ma et al., 2024). In contrast to the diffusion model, acceleration methods for
+auto-regressive image generation have not been extensively explored, primarily due to the absence
+of powerful base models. Jacobi decoding is applied to PixelCNNs for inference acceleration in
+the early research (Song et al., 2021), yet it lacks a careful design for the random token sampling,
+significantly impacting its acceleration on current auto-regressive models. In this paper, we enhance
+Jacobi decoding to be compatible with this random sampling. Also, the inference process of each
+iteration in our method is similar to that of non-auto-regressive models (Chang et al., 2022; Tian et al.,
+2024; Li et al., 2024b). Nevertheless, unlike these models, our approach only modifies the inference
+schedule of pre-trained auto-regressive models instead of training a separate non-auto-regressive
+model, thereby preserving the performance and scalability of the auto-regressive models.
+
+
+**Acceleration of language models.** Different from image generation, the auto-regressive paradigm
+prevails in language processing. A lot of works (Zhou et al., 2024; Devoto et al., 2024; Liu et al.,
+2024a;c; Yang et al., 2024a; DeepSeek-AI, 2024; Zhang et al., 2024; Fu et al., 2024a; Li et al.,
+2024a) focus on compressing the models by weight pruning, activation sparsification, quantization,
+factorization, but the paradigm of token-by-token prediction remains unchanged. There are also
+works fine-tuning the auto-regressive models to predict multiple tokens in parallel with several
+decoding heads (Gloeckle et al., 2024). However, these works require more memory to load these
+additional heads in GPUs. The speculative sampling (Leviathan et al., 2023; Chen et al., 2023; Li
+et al., 2024c; Sun et al., 2024b) uses a small language model to assist the large language model in
+sequence generation. This model is trained on the same domain as the large model and is small
+enough for faster generation. It first generates a sequence with its own inference paradigm. Then,
+the large model verifies and samples only one prefix of this sequence to serve as part of the final
+output by executing a single forward pass. The verification phase is well-designed to guarantee that
+each sampled token theoretically satisfies the conditional probability parameterized by the large
+model. Jacobi decoding (Song et al., 2021; Santilli et al., 2023) allows the model to iteratively decode
+multiple tokens in fewer steps than the token counts with the deterministic greedy sampling but
+without auxiliary modules. CLLM (Kou et al., 2024) fine-tunes the collected Jacobi trajectories into
+large language models for acceleration. Lookahead Decoding (Fu et al., 2024b) adapts training-free
+Jacobi decoding in large language models by using a pool of _n_ -grams obtained via Jacobi iterations
+with greedy sampling. In this work, we directly adapt the probabilistic verification of speculative
+sampling into Jacobi decoding to advance it into a probabilistic algorithm without any additional
+auxiliary designs and training.
+
+
+3 P RELIMINARIES
+
+
+3.1 A UTO - REGRESSIVE T EXT - TO - IMAGE G ENERATION
+
+
+The auto-regressive text-to-image generation models are composed of three components: a discrete
+image tokenizer that encodes images into discrete tokens, an auto-regressive transformer-based
+generator that generates discrete image tokens with next-token-prediction conditioned on the text
+prompts, and an image decoder that decodes the predicted image tokens to the images in pixel
+space. The most time-consuming component for auto-regressive text-to-image generation is the
+auto-regressive transformer, and our work aims at accelerating the inference of the auto-regressive
+transformer to predict discrete image tokens based on text prompts.
+
+
+During each inference step of the auto-regressive transformer, the model predicts the probability
+distribution of the next token over the entire vocabulary of the tokenizer (implemented through a
+softmax classifier) and then samples from this distribution to generate the token. Specifically, given a
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+**Initial Candidate Tokens**
+
+
+
+
+
+**1**
+
+
+**2**
+
+
+**3**
+
+
+
+
+
+
+
+
+
+**Greedy** **K=10** **K=100** **K=2000**
+
+
+Figure 2: The results of the greedy decoding (no randomness), top- 10, top100, and top- 2000 sampling (high
+randomness) of Lumina-mGPT (Liu
+et al., 2024b). Each row presents the
+images generated with the same _ran-_
+_dom seeds_ .
+
+
+|PreviousTokens<br>…<br>Decoding<br>① Inputs 𝑥𝑖(𝑗)<br>…<br>②Parallel<br>F orward<br>Probability<br>𝑝𝜃(𝑥|𝑥1𝑗 :𝑖−1)<br>③Sample<br>…<br>Accepted ④ Outputs 𝑥𝑖(𝑗+1)|Col2|Col3|
+|---|---|---|
+|**Decoding**<br>**④ Outputs** 𝑥𝑖<br>(𝑗+1)<br>**…**<br>**…**<br>**③ Sample**<br>Probability<br>𝑝𝜃(𝑥|𝑥1:𝑖−1<br>𝑗<br>)<br>**② ****_Parallel_**<br>**_Forward_**<br>**① Inputs** 𝑥𝑖<br>(𝑗)<br>**Accepted**|**Decoding**<br>**④ Outputs** 𝑥𝑖<br>(𝑗+1)<br>**…**<br>**…**<br>**③ Sample**<br>Probability<br>𝑝𝜃(𝑥|𝑥1:𝑖−1<br>𝑗<br>)<br>**② ****_Parallel_**<br>**_Forward_**<br>**① Inputs** 𝑥𝑖<br>(𝑗)<br>**Accepted**|**Decoding**<br>**④ Outputs** 𝑥𝑖<br>(𝑗+1)<br>**…**<br>**…**<br>**③ Sample**<br>Probability<br>𝑝𝜃(𝑥|𝑥1:𝑖−1<br>𝑗<br>)<br>**② ****_Parallel_**<br>**_Forward_**<br>**① Inputs** 𝑥𝑖<br>(𝑗)<br>**Accepted**|
+|**Decoding**<br>**④ Outputs** 𝑥𝑖<br>(𝑗+1)<br>**…**<br>**…**<br>**③ Sample**<br>Probability<br>𝑝𝜃(𝑥|𝑥1:𝑖−1<br>𝑗<br>)<br>**② ****_Parallel_**<br>**_Forward_**<br>**① Inputs** 𝑥𝑖<br>(𝑗)<br>**Accepted**|**④ Outputs** 𝑥𝑖<br>(𝑗+1)||
+
+
+
+Figure 3: The pipeline of the vanilla Jacobi decoding on
+an auto-regressive model. The prediction with sampling
+is performed in parallel at each Jacobi _iteration_ . We use
+different shades of blue to indicate the differences between
+the tokens that have not been accepted.
+
+
+
+
+
+
+
+sequence of pre-filled or already decoded tokens ( _x_ 1 _, x_ 2 _, · · ·_ _, x_ _i_ ), the auto-regressive model predicts
+a categorical distribution _p_ _θ_ ( _x|_ _**x**_ 1: _i_ ), where we denote the input token sequence ( _x_ 1 _, x_ 2 _, · · ·_ _, x_ _i_ ) as
+_**x**_ 1: _i_ for simplicity, _θ_ denotes the auto-regressive model parameters, and _x_ is the random variable
+representing the next token (category). Then, a token is sampled according to _p_ _θ_ ( _x|_ _**x**_ 1: _i_ ), treated as
+_x_ _i_ +1, and is subsequently appended to ( _x_ 1 _, x_ 2 _, · · ·_ _, x_ _i_ ) for the next decoding step. In text-to-image
+auto-regressive generation, the above process starts with a sequence of text tokens and a special token
+to represent the beginning of image token prediction. To facilitate the generation of diverse images,
+top- _K_ sampling is commonly employed as the token sampling strategy for text-to-image generation.
+
+
+3.2 J ACOBI D ECODING
+
+
+
+Jacobi decoding deems the auto-regressive inference as a process of solving the fixed point of a
+nonlinear equation in a triangular system (Song et al., 2021). This decoding algorithm iteratively
+performs multi-token decoding and can be executed without fine-tuning or auxiliary modules. We
+show the specific process of decoding one sequence of tokens in Fig. 3. First, given the previously
+pre-filled or decoded tokens, we randomly initialize a sequence of candidate tokens. Then, _in each_
+_iteration_, we execute one forward pass of the auto-regressive model for all the candidate tokens
+with a causal mask. The predicted probabilities then generate the tokens via _greedy sampling_, and
+these sampled tokens are taken as the inputs of the next iteration. This process can be formulated as:
+_x_ _i_ [(] _[j]_ [+1)] = arg max _x_ _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] _[,]_ [ where] _[ i]_ [ denotes the token index and] _[ j]_ [denotes the iteration index.]
+
+The Jacobi decoding process continues iterating until the convergence is reached, as determined by a
+deterministic criterion where these tokens remain unchanged between consecutive iterations.
+
+
+**Discussion.** The acceleration of Jacobi decoding derives from an assumption that multiple tokens
+can be correctly decoded within one forward pass in Jacobi iteration. Fig. 3 illustrates this scenario,
+where the accepted tokens ( **green stepped area** ) extend beyond the dashed **green triangle outline** .
+Specifically, the model accepts _two consecutive tokens_ after the _first_ Jacobi iteration. Thus, it can
+generate at least four tokens through three forward passes. In the worst case, only three tokens can be
+generated through three forward passes (Song et al., 2021). Note that the number of forward passes
+in the worst case of Jacobi decoding is equal to that in the original auto-regressive case.
+
+
+4 S PECULATIVE J ACOBI D ECODING
+
+
+**Analysis.** The vanilla Jacobi decoding incorporates a deterministic criterion for determining the
+convergence, which works well with greedy sampling (no randomness) in language models (Fu et al.,
+2024b; Kou et al., 2024). In contrast, in auto-regressive text-to-image generation, randomness plays a
+crucial role in the sampling-based decoding process, _i.e._, higher randomness corresponds to highly
+diverse details and structures in the generated images. As shown in Fig. 2, we use the text prompt “a
+cat on a mat” to generate images with different sampling strategies including greedy decoding and
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 4: **Overview of one iteration of our speculative Jacobi decoding (SJD).** First, a sequence
+of draft tokens and the corresponding probabilities are taken as the inputs. Second, we perform a
+forward pass with the auto-regressive model on the draft tokens, obtaining the probabilities of these
+tokens. Third, we perform the verification according to these two types of probabilities, accepting a
+subset of tokens and (re-)sampling the remaining tokens. Last, the accepted tokens are appended to
+the pre-filling tokens and fixed, while the resampled tokens, along with newly initialized tokens, will
+serve as the draft tokens for the next iteration.
+
+
+top- _K_ decoding with different values of _K_ . We observe that the generated images would contain
+more details and diverse structures as the _K_ increases. The greedy decoding ( _K_ = 1 with no equal
+probabilities) leads to suboptimal performance with low quality and no diversity in generated images
+Therefore, random sampling-based decoding is important to image generation, but the original Jacobi
+decoding is incompatible with such randomness in sampling.
+
+
+To address the aforementioned issue, we advance the deterministic Jacobi iteration into a new trainingfree probabilistic parallel decoding algorithm, inspired by speculative sampling (Leviathan et al.,
+2023). Specifically, in each iteration, we decode multiple tokens in parallel and utilize a probabilistic
+criterion to accept multiple decoded tokens from the outputs of the previous iteration. Moreover, to
+reduce the number of iterations required for inference, we propose a new image token initialization
+strategy incorporating spatial priors.
+
+
+4.1 S PECULATIVE J ACOBI I TERATION
+
+
+After pre-filling the tokens of text prompts, we perform speculative Jacobi decoding for the image
+tokens. Acknowledging the computational expense of decoding all image tokens simultaneously, we
+decode multiple tokens per iteration in a sliding-window manner, termed the Jacobi window. Our
+method starts with a sequence of initialized candidate tokens, the length of which corresponds to
+the window size. During each decoding iteration, we predict the token probabilities for the draft
+token sequence within the current window. Then, a subset of these tokens is accepted based on a
+probabilistic criterion, and these accepted tokens are added to the fixed pre-filling tokens for the next
+iteration. The remaining unaccepted tokens are resampled for the next iteration. In the next iteration,
+the Jacobi windows slides to include the unaccepted tokens from the previous iteration plus some
+newly initialized tokens to maintain the Jacobi window size during decoding. The process of our
+iteration is illustrated in Fig. 4. Assuming that we have pre-filled or accepted _n_ tokens and the Jacobi
+window size is _W_, we would decode the next _W_ tokens. The iteration can be described as follows:
+
+
+**Step 1** : At the _j_ -th iteration, we have the input tokens that are either predicted (but not accepted) in
+the previous ( _j −_ 1) -th iteration or newly initialized (Sec. 4.2). These tokens serve as the _draft tokens_
+in this iteration, denoted as ( _x_ [(] _n_ _[j]_ [)] _[, x]_ [(] _n_ _[j]_ +1 [)] _[,][ · · ·]_ _[, x]_ [(] _n_ _[j]_ [)] _W_ 1 [)] [.] [We denote the probability corresponding to]
+
+
+
+
+[(] _n_ _[j]_ [)] _[, x]_ [(] _[j]_ [)]
+
+
+
+
+[(] _n_ _[j]_ +1 [)] _[,][ · · ·]_ _[, x]_ [(] _n_ _[j]_ [)]
+
+
+
+_n_ + _W −_ 1 [)] [.] [We denote the probability corresponding to]
+
+
+
+the draft token _x_ [(] _[j]_ [)]
+
+
+
+
+[(] _i_ _[j]_ [)] as _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1
+
+
+
+the draft token _x_ _i_ as _p_ _θ_ ( _x|_ _**x**_ 1: _i_ _[−]_ _−_ 1 [)] [.] [This probability is] _[ set to be conditioned on the input tokens of]_
+
+_the previous iteration_ ( **Step 3** ensures this setting).
+
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+**Step 2** : We execute _a single forward pass_ of the auto-regressive model to obtain the conditional
+probability for the draft tokens in parallel. The probability for _x_ [(] _i_ _[j]_ [)] is denoted as _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)][.]
+
+
+**Step 3** : We conduct the speculative verification between the conditional probability given the draft
+tokens from the previous iteration, _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [)] [, and the conditional probability from the current]
+
+
+
+
+[(] _i_ _[j]_ [)] is denoted as _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)]
+
+
+
+1: _i−_ 1 [)][.]
+
+
+
+**Step 3** : We conduct the speculative verification between the conditional probability given the draft
+tokens from the previous iteration, _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [)] [, and the conditional probability from the current]
+
+
+
+iteration, _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)]
+
+
+
+iteration, _p_ _θ_ ( _x|_ _**x**_ 1: _i−_ 1 [)] [.] [In this verification process, we scan the draft sequence from left to right and]
+
+determine the acceptance of each token based on a probabilistic threshold. We measure the ratio
+of the probability conditioned on the draft tokens in the current iteration to that conditioned on the
+tokens from the previous iteration. Intuitively, this ratio measures how well the token is decoded from
+the previous iteration (the draft token) and whether further decoding is necessary. The acceptance
+criterion of a token _x_ [(] _[j]_ [)] can be formulated as follows:
+
+
+
+_i_ can be formulated as follows:
+
+
+
+�
+
+
+
+_x_ [(] _[j]_ [+1)]
+
+
+
+_i_ if _r_ _∼U_ [0 _,_ 1] _,_ _r_ _<_ min
+
+
+
+
+[(] _i_ _[j]_ [+1)] _←_ _x_ [(] _i_ _[j]_ [)]
+
+
+
+�
+
+
+
+1 _,_ _[p]_ _[θ]_ [(] _[x]_ [(] _i_ _[j]_ [)] _[|]_ _**[x]**_ [(] 1: _[j]_ _i_ [)]
+
+
+
+_p_ _θ_ ( _x_ [(] _i_ _[j]_ [)]
+
+
+
+
+[(] _i_ _[j]_ [)] _[|]_ _**[x]**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1
+
+
+
+1: _i−_ 1 [)]
+
+[(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [)]
+
+
+
+_,_ (1)
+
+
+
+where _r_ is a random variable and _U_ [0 _,_ 1] represents a uniform distribution between 0 and 1 . If a token
+meets the above criterion, it is accepted and appended to the pre-filling token sequence for the next
+iteration, _i.e._, _x_ [(] _i_ _[j]_ _[′]_ [)] = _x_ [(] _i_ _[j]_ [)] _∀j_ _[′]_ _> j_ . After accepting one token, we continue this scan until a token is
+
+rejected. If the token _x_ [(] _i_ _[j]_ [)] is rejected, _i.e._, the inequality in Equ. (1) is not true, we resample a new
+
+token by a calibrated distribution:
+
+
+
+max(0 _, p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)]
+
+[(] _i_ _[j]_ [+1)] _∼_
+
+
+
+_x_ [(] _[j]_ [+1)]
+
+
+
+max(0 _, p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] _[ −]_ _[p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [))]
+
+� _x_ [max(0] _[, p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] _[ −]_ _[p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1
+
+
+
+_x_ [max(0] _[, p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ [)]
+
+
+
+_−_ _−_
+
+_._ (2)
+
+[(] 1: _[j]_ _i_ [)] _−_ 1 [)] _[ −]_ _[p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [))]
+
+
+
+Then, unlike the vanilla speculative sampling, we do not end this scan, but sample the tokens at the
+remaining indexes with the conditional probability calculated in this iteration. This sampling process
+is consistent with the original Jacobi iteration, and the specific process is as follows:
+
+
+
+_x_ [(] _[j]_ [+1)]
+
+
+
+1: _i_ _[′]_ _−_ 1 [)] _[,]_ _[∀][i]_ _[′]_ _[> i.]_ (3)
+
+
+
+
+[(] _i_ _[′]_ _[j]_ [+1)] _∼_ _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _[′]_
+
+
+
+It can be proven that all the accepted and sampled tokens in the Jacobi iteration satisfy _x_ [(] _i_ _[j]_ [+1)]
+
+
+
+_x_ _i_ _∼_
+
+_p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] [ (the proof is in the appendix).] [This conditional probability] _[ p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] [ is exactly the]
+
+
+
+_p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] [ (the proof is in the appendix).] [This conditional probability] _[ p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] [ is exactly the]
+
+probability predicted by the parallel forward pass on the input draft tokens, and is passed to the next
+iteration together with the sampled tokens.
+
+
+**Step 4** : we append the unaccepted tokens with newly initialized candidate tokens, forming a new
+Jacobi window with _W_ tokens, as the draft tokens for the next iteration. We use this fixed window
+size instead of the whole sequence to save the memory usage and accelerate the inference speed.
+
+
+4.2 T OKEN I NITIALIZATION WITH S PATIAL PRIOR
+
+
+Vanilla Jacobi decoding methods sample the initial candidate tokens from a uniform distribution.
+However, 2D images exhibit unique characteristics of spatial locality, _i.e._, spatially adjacent tokens
+tend to share similar semantics and textures. Leveraging these characteristics for token initialization
+may enable faster convergence. Considering that auto-regressive models generate image tokens in
+a raster scan order (from the top-left to the bottom-right in 2D space), we propose the following
+strategies for initializing new tokens: (a) repeating the previously generated left adjacent token;
+(b) repeating the previously generated above adjacent token; (c) resampling from the predicted
+probability from the left adjacent token; (d) resampling from the predicted probability from the above
+adjacent token. Experimental results demonstrate that these strategies provide greater acceleration
+than random initialization under certain scenarios.
+
+
+5 E XPERIMENTS
+
+
+5.1 I MPLEMENTATION D ETAILS
+
+
+We experiment with two recent and representative auto-regressive text-to-image generation models,
+Lumina-mGPT (Liu et al., 2024b) and Anole (Chern et al., 2024). For Lumina-mGPT (Liu et al.,
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 1: The evaluation on the validation set of MSCOCO2017 with A100. JD: Jacobi decoding.
+
+ISP: initialization with spatial prior. SJD: Speculative Jacobi decoding.
+
+
+Average Acceleration ( _↑_ )
+**Configuration** FID ( _↓_ ) CLIP-Score ( _↑_ )
+Latency ( _↓_ ) Latency Step
+
+
+**A** Lumina-mGPT (Liu et al., 2024b) 87.23s 1 _._ 00 _×_ 1 _._ 00 _×_ 30.76 31.29
+**B** _**w.**_ JD (Song et al., 2021) 85.20s 1 _._ 02 _×_ 1 _._ 04 _×_ 30.66 31.38
+**C** _**w.**_ **SJD** 42.73s 2 _._ 04 _×_ 2 _._ 22 _×_ 30.85 31.35
+**D** _**w.**_ **SJD** ( **ISP** ) **42.49s** **2** _._ **05** _×_ **2** _._ **23** _×_ 31.13 31.33
+
+
+**E** Anole (Chern et al., 2024) 48.96s 1 _._ 00 _×_ 1 _._ 00 _×_ 28.87 30.59
+**F** _**w.**_ **SJD** ( **ISP** ) **26.18s** 1 _._ 87 _×_ 1 _._ 97 _×_ 29.14 30.61
+
+
+Table 2: The evaluation on the validation set of Parti-prompt with RTX4090. JD: Jacobi decoding.
+
+ISP: initialization with spatial prior. SJD: Speculative Jacobi decoding.
+
+
+Average Acceleration ( _↑_ )
+**Configuration** CLIP-Score ( _↑_ )
+Latency ( _↓_ ) Latency Step
+
+
+**A** Lumina-mGPT (Liu et al., 2024b) 100.69s 1 _._ 00 _×_ 1 _._ 00 _×_ 32.13
+**B** _**w.**_ JD (Song et al., 2021) 100.00s 1 _._ 01 _×_ 1 _._ 04 _×_ 32.17
+**C** _**w.**_ **SJD** 47.52s 2 _._ 12 _×_ 2 _._ 26 _×_ 32.13
+**D** _**w.**_ **SJD** ( **ISP** ) **47.35s** **2** _._ **13** _×_ **2** _._ **28** _×_ 32.06
+
+
+**E** Anole (Chern et al., 2024) 48.24s 1 _._ 00 _×_ 1 _._ 00 _×_ 30.46
+**F** _**w.**_ **SJD** ( **ISP** ) **25.12s** 1 _._ 92 _×_ 2 _._ 11 _×_ 30.48
+
+
+2024b), by default, we use its 7B version to generate 768 _×_ 768 images for evaluation, and we measure
+the sampling _randomness_ by the value _K_ of its top- _K_ logit sampler. Following the basic setting of
+Lumina-mGPT, _K_ is set to 2000 and the classifier-free guidance weight is set to 3 _._ 0 . Anole (Chern
+et al., 2024) is another 7B auto-regressive generation model finetuned from Chameleon (Team, 2024)
+that can generate 512 _×_ 512 images.
+
+
+**Metrics.** For visual quality, we use FID (Heusel et al., 2017) and CLIP-Score (Radford et al., 2021)
+as the metrics for evaluation. We use the _step compression ratio_ (Fu et al., 2024b): _S_ = [# ] # decoding steps [g][enerated tokens]
+
+to show the theoretical acceleration ratio. For each benchmark, we report the average of the step
+compression ratio on all generated images. We also attach this ratio to each image sample in the
+qualitative comparison of our method with other approaches. Moreover, we also report the latency
+acceleration of the model forward passes on a single GPU for testing the actual speedup.
+
+
+**Benchmark.** The parti-prompts (Yu et al., 2022) and the validation set of MS-COCO 2017 (Lin et al.,
+2014) are taken as the benchmarks of image generation. On parti-prompts, we use the CLIP-Score
+and the acceleration of latency and steps excluding FID for evaluation because this benchmark only
+provides prompts without ground-truth images.
+
+
+5.2 Q UANTITATIVE R ESULTS
+
+
+As shown in Tab. 1 and Tab. 2, our speculative Jacobi decoding accelerates the auto-regressive
+text-to-image generation nearly without sacrificing visual qualities. When comparing our SJD
+( **config C** and **D** ) with the vanilla Jacobi decoding ( **config B** ) on Lumina-mGPT, we observe that our
+probabilistic method greatly accelerates the generation by more than 2 _×_ while the Jacobi decoding
+cannot. Moreover, our method can provide a step compression of about 2 _×_ for Anole. We observe
+that the token initialization with spatial priors has a marginal influence on the speed of general image
+generation. We further analyze the specific scenarios of this modification in our ablation studies.
+
+
+5.3 Q UALITATIVE R ESULTS
+
+
+As shown in Fig. 5, we present the images generated with different configurations. For comparison,
+we set the same random seed for each image sample. According to our observation, the visual
+qualities of the images generated by different methods are similar, illustrating that our method can
+keep the visual quality for multiple styles of images. More importantly, our speculative Jacobi
+decoding with or without our spatial initialization can greatly reduce the inference steps by more than
+2 _×_ for each case, and thus accelerate the inference process.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+Jacobi Speculative Jacobi Speculative Jacobi
+Original Decoding Decoding Decoding + Spatial Init
+
+
+Steps: 2357 Steps: 2257 (1.0 × Faster) Steps: 1012 (2.3 × Faster) **Steps: 1001 (** 𝟐. 𝟒× **Faster)**
+
+
+
+Jacobi
+Original Decoding
+
+
+
+Speculative Jacobi
+
+
+
+Decoding
+
+
+
+Prompt: _a cool man with a beautiful face wearing a yellow suit stands in the Mountain, the most Professional high-quality 8K photograph_
+
+
+Steps: 2357 Steps: 2267 (1.0 × Faster) Steps: 1077 (2.2 × Faster) **Steps: 1049 (** 𝟐. 𝟐× **Faster)**
+
+
+Prompt: _Most beautiful girl (with deep red iris, short white hair, and a sly smile) wearing purple clothes and a hood. eye-symmetry, facial-_
+
+_symmetry, 8K, high quality, realistic_
+
+
+Steps: 2357 Steps: 2293 (1.0 × Faster) Steps: 1059 (2.2 × Faster) **Steps: 1029 (** 𝟐. 𝟑× **Faster)**
+
+
+Prompt: _a giant golden flying saucer firing lasers from the bottom, scorching the ground, the most Fantasy high-quality photos_
+
+
+Steps: 2357 Steps: 2253 (1.0 × Faster) Steps: 1035 (2.3 × Faster) **Steps: 1032 (** 𝟐. 𝟑× **Faster)**
+
+
+Prompt: _one typical zebra's upper body in the grassland, not occluded by grass, the zebra has only two ears, clear striped pattern, the most_
+
+_Professional high-quality 8K photograph, clear texture, sharp-focus, Exquisite details_
+
+Figure 5: The images generated by Lumina-mGPT with different acceleration methods.
+
+
+5.4 A BLATION S TUDIES
+
+
+We perform ablation studies on Lumina-mGPT 7B. Except for the experiments involving multiple
+resolutions, we use this model to generate 768 _×_ 768 images for evaluation.
+
+
+**The** **correlation** **between** **the** **sampling** **strategy** **in** **decoding** **and** **the** **acceleration** **ratio.** We
+compare the deterministic Jacobi decoding to our method under various randomness of the logit
+sampling. In Fig. 6, We show the correlation between their acceleration ratio and the randomness
+of logit sampling. According to this figure, our method is stable across multiple randomness and
+can achieve more than 2 _×_ step compression ratio. On the contrary, the Jacobi decoding can only
+accelerate the greedy sampling (top-1 sampling), which is useless for image generation.
+
+
+**The relationship between the image resolution and the acceleration ratio.** We employ the 7B
+Lumina-mGPT to generate images with the resolutions 512 _×_ 512 (about 1,000 tokens), 768 _×_
+768 (about 2,300 tokens), and 1024 _×_ 1024 (about 4,100 tokens). We calculate the average step
+compression ratio for each resolution given the same set of text prompts. Then, we present these
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 6: Our method beats the vanilla Jacobi
+decoding under various sampling randomness.
+
+
+
+Figure 7: Higher image resolution can result in
+a slightly larger acceleration in our method.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 8: The acceleration ratio is the largest when the Jacobi
+window size is at least 16.
+
+
+
+ation ratio of image generation that contains simple and repeat
+patterns (examples of generated images on the right side).
+
+
+
+
+
+ratios in Fig. 7. The results demonstrate that our method is stable across multiple resolutions, _i.e._, the
+acceleration on each resolution is larger than 2 _×_ . Moreover, with higher resolutions, the acceleration
+can be slightly better. For example, SJD achieves 2 _._ 43 _×_ acceleration for 1024 _×_ 1024 images.
+
+
+**Studies on the window size of each iteration.** As mentioned in Sec. 4.1, we append newly initialized
+tokens onto the unaccepted tokens in each iteration, fixing the Jacobi window size. Accordingly,
+we perform the ablation studies on the size of the window. We report the acceleration ratios under
+various sequence lengths in Fig. 8. The results show that our acceleration ratio reaches almost the
+maximum when the number of input tokens is greater than or equal to 16 tokens.
+
+
+**Studies on the initialization of candidate tokens.** The acceleration ratio of our speculative Jacobi
+decoding is also related to the application scenarios. For example, when generating images composed
+of many simple and repeating patterns, a token initialization correlated with the already sampled
+tokens can provide a more precise guess than the random initialization. As shown in Fig. 9, we
+adopt an extreme case, the textual prompt “2D logo of a pure white box in a pure black background”,
+for evaluation. We run the accelerated forward passes ten times with different random seeds for
+each initialization. The results show that the average step compression with the spatial-prior-aware
+initialization is much greater than that using the random initialization. Also, Fig. 1 shows that
+generating 2D logo requires fewer steps than generating images containing exquisite details.
+
+
+6 C ONCLUSION
+
+
+This paper proposes a new training-free probabilistic parallel decoding algorithm, called **Speculative**
+**Jacobi Decoding (SJD)**, to accelerate auto-regressive text-to-image generation. The sampling-based
+decoding is critical for image generation models, which prevents naive Jacobi Decoding from being
+applied to accelerate auto-regressive text-to-image generation models. By introducing a probabilistic
+convergence criterion, our SJD allows the model to iteratively predict-then-sample multiple tokens in
+fewer steps than the token counts for auto-regressive text-to-image generation models with samplingbased decoding rather than greedy decoding. We also propose the spatial-aware token initialization
+to reduce the number of iterations under specific scenarios. We conduct experiments to verify the
+effectiveness of SJD on multiple auto-regressive text-to-image generation models, and it accelerates
+the models without sacrificing visual quality.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGE
+
+
+This work is supported by the National Nature Science Foundation of China (No. 62402406) and HKU
+IDS research Seed Fund. This work is partly supported by HKU Shanghai Intelligent Computing
+Research Center.
+
+
+R EFERENCES
+
+
+Emu3 Team BAAI. Emu3: Next-token prediction is all you need, 2024. URL [https://emu.](https://emu.baai.ac.cn/)
+
+[baai.ac.cn/.](https://emu.baai.ac.cn/)
+
+
+Shaojie Bai, J Zico Kolter, and Vladlen Koltun. Deep equilibrium models. _Advances_ _in_ _neural_
+
+_information processing systems_, 32, 2019.
+
+
+Shaojie Bai, Zhengyang Geng, Yash Savani, and J Zico Kolter. Deep equilibrium optical flow
+
+estimation. In _Proceedings of the IEEE/CVF conference on computer vision and pattern recognition_,
+pp. 620–630, 2022.
+
+
+Sebastien Bubeck, Varun Chandrasekaran, Ronen Eldan, Johannes Gehrke, Eric Horvitz, Ece Kamar, ´
+
+Peter Lee, Yin Tat Lee, Yuanzhi Li, Scott M. Lundberg, Harsha Nori, Hamid Palangi, Marco Tulio ´
+Ribeiro, and Yi Zhang. Sparks of artificial general intelligence: Early experiments with GPT-4.
+_CoRR_, abs/2303.12712, 2023.
+
+
+Huiwen Chang, Han Zhang, Lu Jiang, Ce Liu, and William T Freeman. Maskgit: Masked generative
+
+image transformer. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition_, pp. 11315–11325, 2022.
+
+
+Charlie Chen, Sebastian Borgeaud, Geoffrey Irving, Jean-Baptiste Lespiau, Laurent Sifre, and John
+
+Jumper. Accelerating large language model decoding with speculative sampling. _arXiv preprint_
+_arXiv:2302.01318_, 2023.
+
+
+Xi Chen, Nikhil Mishra, Mostafa Rohaninejad, and Pieter Abbeel. Pixelsnail: An improved autore
+gressive generative model. In _International conference on machine learning_, pp. 864–872. PMLR,
+2018.
+
+
+Ethan Chern, Jiadi Su, Yan Ma, and Pengfei Liu. Anole: An open, autoregressive, native large
+
+multimodal models for interleaved image-text generation. _arXiv preprint arXiv:2407.06135_, 2024.
+
+
+DeepSeek-AI. Deepseek-v2: A strong, economical, and efficient mixture-of-experts language model,
+
+2024.
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale
+
+hierarchical image database. In _2009 IEEE conference on computer vision and pattern recognition_,
+pp. 248–255. Ieee, 2009.
+
+
+Alessio Devoto, Yu Zhao, Simone Scardapane, and Pasquale Minervini. A simple and effective _l_ ~~2~~
+
+norm-based strategy for kv cache compression. _arXiv preprint arXiv:2406.11430_, 2024.
+
+
+Ming Ding, Zhuoyi Yang, Wenyi Hong, Wendi Zheng, Chang Zhou, Da Yin, Junyang Lin, Xu Zou,
+
+Zhou Shao, Hongxia Yang, et al. Cogview: Mastering text-to-image generation via transformers.
+_Advances in neural information processing systems_, 34:19822–19835, 2021.
+
+
+Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, Jonas Muller, Harry Saini, Yam ¨
+
+Levi, Dominik Lorenz, Axel Sauer, Frederic Boesel, et al. Scaling rectified flow transformers for
+high-resolution image synthesis. _arXiv preprint arXiv:2403.03206_, 2024.
+
+
+Tianyu Fu, Haofeng Huang, Xuefei Ning, Genghan Zhang, Boju Chen, Tianqi Wu, Hongyi Wang,
+
+Zixiao Huang, Shiyao Li, Shengen Yan, et al. Moa: Mixture of sparse attention for automatic large
+language model compression. _arXiv preprint arXiv:2406.14909_, 2024a.
+
+
+Yichao Fu, Peter Bailis, Ion Stoica, and Hao Zhang. Break the sequential dependency of llm inference
+
+using lookahead decoding. _arXiv preprint arXiv:2402.02057_, 2024b.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Fabian Gloeckle, Badr Youbi Idrissi, Baptiste Roziere, ` David Lopez-Paz, and Gabriel Synnaeve.
+
+Better & faster large language models via multi-token prediction. _arXiv preprint arXiv:2404.19737_,
+2024.
+
+
+Albert Gu and Tri Dao. Mamba: Linear-time sequence modeling with selective state spaces. _arXiv_
+
+_preprint arXiv:2312.00752_, 2023.
+
+
+Wanggui He, Siming Fu, Mushui Liu, Xierui Wang, Wenyi Xiao, Fangxun Shu, Yi Wang, Lei
+
+Zhang, Zhelun Yu, Haoyuan Li, et al. Mars: Mixture of auto-regressive models for fine-grained
+text-to-image synthesis. _arXiv preprint arXiv:2407.07614_, 2024.
+
+
+Martin Heusel, Hubert Ramsauer, Thomas Unterthiner, Bernhard Nessler, and Sepp Hochreiter. Gans
+
+trained by a two time-scale update rule converge to a local nash equilibrium. _Advances in neural_
+_information processing systems_, 30, 2017.
+
+
+Anthony Hu, Lloyd Russell, Hudson Yeo, Zak Murez, George Fedoseev, Alex Kendall, Jamie Shotton,
+
+and Gianluca Corrado. Gaia-1: A generative world model for autonomous driving. _arXiv preprint_
+_arXiv:2309.17080_, 2023.
+
+
+Dongjun Kim, Chieh-Hsin Lai, Wei-Hsiang Liao, Naoki Murata, Yuhta Takida, Toshimitsu Ue
+saka, Yutong He, Yuki Mitsufuji, and Stefano Ermon. Consistency trajectory models: Learning
+probability flow ode trajectory of diffusion. _arXiv preprint arXiv:2310.02279_, 2023.
+
+
+Dan Kondratyuk, Lijun Yu, Xiuye Gu, Jose Lezama, Jonathan Huang, Rachel Hornung, Hartwig ´
+
+Adam, Hassan Akbari, Yair Alon, Vighnesh Birodkar, et al. Videopoet: A large language model
+for zero-shot video generation. _arXiv preprint arXiv:2312.14125_, 2023.
+
+
+Siqi Kou, Lanxiang Hu, Zhezhi He, Zhijie Deng, and Hao Zhang. Cllms: Consistency large language
+
+models. _arXiv preprint arXiv:2403.00835_, 2024.
+
+
+LAION. Laion-coco 600m, 2022. [URL https://laion.ai/blog/laion-coco.](https://laion.ai/blog/laion-coco)
+
+
+Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast inference from transformers via speculative
+
+decoding. In _International Conference on Machine Learning_, pp. 19274–19286. PMLR, 2023.
+
+
+Shiyao Li, Xuefei Ning, Luning Wang, Tengxuan Liu, Xiangsheng Shi, Shengen Yan, Guohao
+
+Dai, Huazhong Yang, and Yu Wang. Evaluating quantized large language models. _International_
+_Conference on Machine Learning_, 2024a.
+
+
+Tianhong Li, Yonglong Tian, He Li, Mingyang Deng, and Kaiming He. Autoregressive image
+
+generation without vector quantization. _arXiv preprint arXiv:2406.11838_, 2024b.
+
+
+Yuhui Li, Fangyun Wei, Chao Zhang, and Hongyang Zhang. Eagle: Speculative sampling requires
+
+rethinking feature uncertainty. _arXiv preprint arXiv:2401.15077_, 2024c.
+
+
+Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan, Piotr
+
+Dollar, ´ and C Lawrence Zitnick. Microsoft coco: Common objects in context. In _European_
+_conference on computer vision_, pp. 740–755. Springer, 2014.
+
+
+Akide Liu, Jing Liu, Zizheng Pan, Yefei He, Gholamreza Haffari, and Bohan Zhuang. Minicache: Kv
+
+cache compression in depth dimension for large language models. _arXiv preprint arXiv:2405.14366_,
+2024a.
+
+
+Dongyang Liu, Shitian Zhao, Le Zhuo, Weifeng Lin, Yu Qiao, Hongsheng Li, and Peng Gao. Lumina
+mgpt: Illuminate flexible photorealistic text-to-image generation with multimodal generative
+pretraining. _arXiv preprint arXiv:2408.02657_, 2024b.
+
+
+Zichang Liu, Aditya Desai, Fangshuo Liao, Weitao Wang, Victor Xie, Zhaozhuo Xu, Anastasios
+
+Kyrillidis, and Anshumali Shrivastava. Scissorhands: Exploiting the persistence of importance
+hypothesis for llm kv cache compression at test time. _Advances in Neural Information Processing_
+_Systems_, 36, 2024c.
+
+
+Simian Luo, Yiqin Tan, Longbo Huang, Jian Li, and Hang Zhao. Latent consistency models:
+
+Synthesizing high-resolution images with few-step inference. _arXiv preprint arXiv:2310.04378_,
+2023.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Xinyin Ma, Gongfan Fang, and Xinchao Wang. Deepcache: Accelerating diffusion models for free.
+
+In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp.
+15762–15772, 2024.
+
+
+OpenAI. Dalle-2, 2023. [URL https://openai.com/dall-e-2.](https://openai.com/dall-e-2)
+
+
+James M Ortega and Werner C Rheinboldt. _Iterative_ _solution_ _of_ _nonlinear_ _equations_ _in_ _several_
+
+_variables_ . SIAM, 2000.
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever.
+Learning transferable visual models from natural language supervision. In _ICML_, volume 139 of
+_Proceedings of Machine Learning Research_, pp. 8748–8763. PMLR, 2021.
+
+
+Aditya Ramesh, Mikhail Pavlov, Gabriel Goh, Scott Gray, Chelsea Voss, Alec Radford, Mark Chen,
+
+and Ilya Sutskever. Zero-shot text-to-image generation. In _International conference on machine_
+_learning_, pp. 8821–8831. Pmlr, 2021.
+
+
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bjorn ¨ Ommer. High
+resolution image synthesis with latent diffusion models. In _CVPR_, pp. 10674–10685. IEEE,
+2022.
+
+
+Tim Salimans and Jonathan Ho. Progressive distillation for fast sampling of diffusion models. _arXiv_
+
+_preprint arXiv:2202.00512_, 2022.
+
+
+Tim Salimans, Andrej Karpathy, Xi Chen, and Diederik P Kingma. Pixelcnn++: Improving the
+
+pixelcnn with discretized logistic mixture likelihood and other modifications. _arXiv_ _preprint_
+_arXiv:1701.05517_, 2017.
+
+
+Andrea Santilli, Silvio Severino, Emilian Postolache, Valentino Maiorca, Michele Mancusi, Riccardo
+
+Marin, and Emanuele Rodola. ` Accelerating transformer inference for translation via parallel
+decoding. _arXiv preprint arXiv:2305.10427_, 2023.
+
+
+Yang Song, Chenlin Meng, Renjie Liao, and Stefano Ermon. Accelerating feedforward computation
+
+via parallel nonlinear equation solving. In _International Conference on Machine Learning_, pp.
+9791–9800. PMLR, 2021.
+
+
+Yang Song, Prafulla Dhariwal, Mark Chen, and Ilya Sutskever. Consistency models. _arXiv preprint_
+
+_arXiv:2303.01469_, 2023.
+
+
+Peize Sun, Yi Jiang, Shoufa Chen, Shilong Zhang, Bingyue Peng, Ping Luo, and Zehuan Yuan.
+
+Autoregressive model beats diffusion: Llama for scalable image generation. _arXiv_ _preprint_
+_arXiv:2406.06525_, 2024a.
+
+
+Ziteng Sun, Ananda Theertha Suresh, Jae Hun Ro, Ahmad Beirami, Himanshu Jain, and Felix
+
+Yu. Spectr: Fast speculative decoding via optimal transport. _Advances_ _in_ _Neural_ _Information_
+_Processing Systems_, 36, 2024b.
+
+
+Chameleon Team. Chameleon: Mixed-modal early-fusion foundation models. _arXiv_ _preprint_
+
+_arXiv:2405.09818_, 2024.
+
+
+Keyu Tian, Yi Jiang, Zehuan Yuan, Bingyue Peng, and Liwei Wang. Visual autoregressive modeling:
+
+Scalable image generation via next-scale prediction. _arXiv preprint arXiv:2404.02905_, 2024.
+
+
+Aaron Van den Oord, Nal Kalchbrenner, Lasse Espeholt, Oriol Vinyals, Alex Graves, et al. Conditional
+
+image generation with pixelcnn decoders. _Advances in neural information processing systems_, 29,
+2016.
+
+
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N Gomez, Ł ukasz
+
+Kaiser, and Illia Polosukhin. Attention is all you need. _Advances in neural information processing_
+_systems_, 30, 2017.
+
+
+Fu-Yun Wang, Zhaoyang Huang, Alexander William Bergman, Dazhong Shen, Peng Gao, Michael
+
+Lingelbach, Keqiang Sun, Weikang Bian, Guanglu Song, Yu Liu, et al. Phased consistency model.
+_arXiv preprint arXiv:2405.18407_, 2024a.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Shuai Wang, Yao Teng, and Limin Wang. Deep equilibrium object detection. In _Proceedings of the_
+
+_IEEE/CVF International Conference on Computer Vision_, pp. 6296–6306, 2023.
+
+
+Yuqing Wang, Tianwei Xiong, Daquan Zhou, Zhijie Lin, Yang Zhao, Bingyi Kang, Jiashi Feng, and
+
+Xihui Liu. Loong: Generating minute-level long videos with autoregressive language models.
+_arXiv preprint arXiv:2410.02757_, 2024b.
+
+
+Xiaoshi Wu, Yiming Hao, Keqiang Sun, Yixiong Chen, Feng Zhu, Rui Zhao, and Hongsheng Li.
+
+Human preference score v2: A solid benchmark for evaluating human preferences of text-to-image
+synthesis. _arXiv preprint arXiv:2306.09341_, 2023.
+
+
+Chen Xu, Tianhui Song, Weixin Feng, Xubin Li, Tiezheng Ge, Bo Zheng, and Limin Wang. Accelerat
+ing image generation with sub-path linear approximation model. _arXiv preprint arXiv:2404.13903_,
+2024.
+
+
+Dongjie Yang, XiaoDong Han, Yan Gao, Yao Hu, Shilin Zhang, and Hai Zhao. Pyramidinfer: Pyramid
+
+kv cache compression for high-throughput llm inference. _arXiv preprint arXiv:2405.12532_, 2024a.
+
+
+Songlin Yang, Bailin Wang, Yu Zhang, Yikang Shen, and Yoon Kim. Parallelizing linear transformers
+
+with the delta rule over sequence length. _arXiv preprint arXiv:2406.06484_, 2024b.
+
+
+Tianwei Yin, Michael Gharbi, Taesung Park, Richard Zhang, Eli Shechtman, Fredo Durand, and ¨
+
+William T Freeman. Improved distribution matching distillation for fast image synthesis. _arXiv_
+_preprint arXiv:2405.14867_, 2024a.
+
+
+Tianwei Yin, Michael Gharbi, Richard Zhang, Eli Shechtman, Fredo Durand, William T Freeman, ¨
+
+and Taesung Park. One-step diffusion with distribution matching distillation. In _Proceedings of_
+_the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 6613–6623, 2024b.
+
+
+Jiahui Yu, Yuanzhong Xu, Jing Yu Koh, Thang Luong, Gunjan Baid, Zirui Wang, Vijay Vasudevan,
+
+Alexander Ku, Yinfei Yang, Burcu Karagol Ayan, et al. Scaling autoregressive models for contentrich text-to-image generation. _arXiv preprint arXiv:2206.10789_, 2022.
+
+
+Zhihang Yuan, Pu Lu, Hanling Zhang, Xuefei Ning, Linfeng Zhang, Tianchen Zhao, Shengen Yan,
+
+Guohao Dai, and Yu Wang. Ditfastattn: Attention compression for diffusion transformer models.
+_Advances in Neural Information Processing Systems_, 2024.
+
+
+Yichi Zhang, Bofei Gao, Tianyu Liu, Keming Lu, Wayne Xiong, Yue Dong, Baobao Chang, Junjie
+
+Hu, Wen Xiao, et al. Pyramidkv: Dynamic kv cache compression based on pyramidal information
+funneling. _arXiv preprint arXiv:2406.02069_, 2024.
+
+
+Tianchen Zhao, Xuefei Ning, Tongcheng Fang, Enshu Liu, Guyue Huang, Zinan Lin, Shengen Yan,
+
+Guohao Dai, and Yu Wang. Mixdq: Memory-efficient few-step text-to-image diffusion models
+with metric-decoupled mixed precision quantization. _ECCV_, 2024.
+
+
+Zixuan Zhou, Xuefei Ning, Ke Hong, Tianyu Fu, Jiaming Xu, Shiyao Li, Yuming Lou, Luning Wang,
+
+Zhihang Yuan, Xiuhong Li, et al. A survey on efficient inference for large language models. _arXiv_
+_preprint arXiv:2404.14294_, 2024.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+A PPENDIX
+
+
+A P ROOFS
+
+
+**Theorem 1** (The correctness of speculative Jacobi decoding) The token sampled in each speculative
+Jacobi iteration satisfies _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] [, where] _[ x]_ [ denotes a token,] _[ j]_ [denotes the index of iteration,] _[ i]_
+
+denotes the token index, and _θ_ denotes the auto-regressive model parameters.
+
+
+_Proof._ The main process of speculative Jacobi iteration is decomposed into two cases: (a) obtaining the
+token sampled in the previous iteration and then accepting it according to an acceptance probability;
+(b) rejecting the sampled token and resampling a new token according to a calibrated probability. Thus,
+like the proof of the vanilla speculative sampling (Leviathan et al., 2023), to prove the correctness of
+speculative Jacobi decoding, we verify that the conditional probability of a token sampled following
+the above two cases, alongside the manually designed acceptance and resampling probability, remains
+_p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)][.]
+
+
+
+For simplicity, by default, we omit the token index _i_ and denote the token category of _**x**_ [(] _i_ _[j]_ [)]
+
+
+
+we category _**x**_ _i_ as _x_ .
+
+We denote the condition of token _**x**_ _i_ [(] _[j]_ [)] at the _j_ -th Jacobi iteration ( _i.e._, the tokens _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [and model]
+
+weights _θ_ ) to _J_ _j_ . Thus, the condition of the ( _j −_ 1) -th Jacobi iteration is denoted as _J_ _j−_ 1 . Thus, we
+can denote the probability _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] [ as] _[ p]_ [(] _[x][|J]_ _[j]_ [)] [, and denote] _[ p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [)] [ as] _[ p]_ [(] _[x][|J]_ _[j][−]_ [1] [)] [.] [We use]
+
+
+
+_i_ [(] _[j]_ [)] at the _j_ -th Jacobi iteration ( _i.e._, the tokens _**x**_ [(] 1: _[j]_ _i_ [)]
+
+
+
+can denote the probability _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)] [ as] _[ p]_ [(] _[x][|J]_ _[j]_ [)] [, and denote] _[ p]_ _[θ]_ [(] _[x][|]_ _**[x]**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [)] [ as] _[ p]_ [(] _[x][|J]_ _[j][−]_ [1] [)] [.] [We use]
+
+a random boolean variable _r_ to represent the acceptance. With these notations, the proof is as follows:
+
+
+
+First, the acceptance probability on the token category _x_ is manually set as follows:
+
+
+_p_ ( _r_ is true _|x, J_ _j_ _, J_ _j−_ 1 ) = min _{_ 1 _,_ _[p]_ [(] _[x][|][J]_ _[j]_ [)] (4)
+
+_p_ ( _x|J_ _j−_ 1 ) _[}][,]_
+
+
+and the calibrated resampling probability subsequent to the rejection is set as follows:
+
+
+max _{_ 0 _,_ _p_ ( _x|J_ _j_ ) _−_ _p_ ( _x|J_ _j−_ 1 ) _}_
+_p_ ( _x|r_ is false _, J_ _j_ _, J_ _j−_ 1 ) = � _x_ _[′]_ [ max] _[{]_ [0] _[, p]_ [(] _[x]_ _[′]_ _[|J]_ _[j]_ [)] _[ −]_ _[p]_ [(] _[x]_ _[′]_ _[|J]_ _[j][−]_ [1] [)] _[}]_ _[.]_ (5)
+
+
+Next, we make an assumption that _J_ _j_ and _x_ are conditionally independent given _J_ _j−_ 1 :
+
+
+_p_ ( _J_ _j_ _|x, J_ _j−_ 1 ) = _p_ ( _J_ _j_ _|J_ _j−_ 1 ) (6)
+
+
+
+This assumption is reasonable due to the properties of the Jacobi iteration and the auto-regressive
+paradigm, _i.e._, with the observation of the sequence _**x**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [, one of the tokens in] _**[ x]**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [(denoted]
+
+
+
+paradigm, _i.e._, with the observation of the sequence _**x**_ [(] 1: _[j]_ _i_ _[−]_ _−_ [1)] 1 [, one of the tokens in] _**[ x]**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [(denoted]
+
+as _**x**_ _k_ [(] _[j]_ [)] [)] [can] [be] [determined] [by] _**[x]**_ [(] _k_ _[j]_ [)] = _f_ ( _**x**_ [(] 1: _[j]_ _k_ _[−]_ _−_ [1)] 1 _[, θ]_ [)] [(] _[k]_ _[<]_ _[i]_ [)] [where] [the] [function] _[f]_ [indicates] [the]
+
+prediction-then-sampling of auto-regressive models, so the variable _**x**_ [(] _i_ _[j]_ [)] is redundant as one of the
+
+conditions in the probability _p_ ( _J_ _j_ _|x, J_ _j−_ 1 ). Thus, Equ. (6) is reasonable.
+
+
+
+_k_ [(] _[j]_ [)] [)] [can] [be] [determined] [by] _**[x]**_ [(] _k_ _[j]_ [)]
+
+
+
+
+[(] _k_ _[j]_ [)] = _f_ ( _**x**_ [(] 1: _[j]_ _k_ _[−]_ _−_ [1)] 1
+
+
+
+1: _k_ _[−]_ _−_ 1 _[, θ]_ [)] [(] _[k]_ _[<]_ _[i]_ [)] [where] [the] [function] _[f]_ [indicates] [the]
+
+
+
+prediction-then-sampling of auto-regressive models, so the variable _**x**_ [(] _i_ _[j]_ [)]
+
+
+
+Then, with Bayes rule, Equ. (6) has the following equivalence:
+
+
+_p_ ( _J_ _j_ _|x, J_ _j−_ 1 ) = _p_ ( _J_ _j_ _|J_ _j−_ 1 ) _⇔_ _p_ ( _x|J_ _j_ _, J_ _j−_ 1 ) = _p_ ( _x|J_ _j−_ 1 ) (7)
+
+
+Hence, according to Equ. (4) and Equ. (7), the probability that a token category _x_ is sampled in the
+previous iteration and subsequently accepted can be computed as:
+
+
+_p_ ( _r_ is true _, x|J_ _j_ _, J_ _j−_ 1 ) = _p_ ( _x|J_ _j_ _, J_ _j−_ 1 ) _· p_ ( _r_ is true _|x, J_ _j_ _, J_ _j−_ 1 )
+
+
+
+= _p_ ( _x|J_ _j−_ 1 ) _·_ min _{_ 1 _,_ _[p]_ [(] _[x][|][J]_ _[j]_ [)]
+
+_p_ ( _x|J_ _j−_ 1 ) _[}]_
+
+= min _{p_ ( _x|J_ _j_ ) _, p_ ( _x|J_ _j−_ 1 ) _}_
+
+
+15
+
+
+
+(8)
+
+
+Published as a conference paper at ICLR 2025
+
+
+Steps: 8193 → 3515 (𝟐. 𝟑× **Faster** ) Steps: 8193 → 3581 (𝟐. 𝟑× **Faster** ) Steps: 8193 → 3472 (𝟐. 𝟒× **Faster** )
+
+
+Figure 10: The images generated by Emu3 (BAAI, 2024) with our acceleration method.
+
+
+With Equ. (8), we can calculate the probability of rejection with the law of total probability on the
+token categories:
+
+
+_p_ ( _r_ is false _|J_ _j_ _, J_ _j−_ 1 ) = 1 _−_ _p_ ( _r_ is true _|J_ _j_ _, J_ _j−_ 1 )
+
+
+
+= 1 _−_
+
+
+
+�
+
+
+_x_ _[′]_
+
+
+
+_p_ ( _r_ is true _, x_ _[′]_ _|J_ _j_ _, J_ _j−_ 1 )
+
+
+
+=
+
+
+=
+
+
+
+�
+
+
+_x_ _[′]_
+
+�
+
+
+_x_ _[′]_
+
+
+
+_p_ ( _x_ _[′]_ _|J_ _j_ ) _−_ min _{p_ ( _x_ _[′]_ _|J_ _j_ ) _, p_ ( _x_ _[′]_ _|J_ _j−_ 1 ) _}_
+
+
+max _{_ 0 _, p_ ( _x_ _[′]_ _|J_ _j_ ) _−_ _p_ ( _x_ _[′]_ _|J_ _j−_ 1 ) _}._
+
+
+
+Then, with Equ. (5) and Equ. (9), we get the following equation:
+
+
+_p_ ( _x|r_ is false _, J_ _j_ _, J_ _j−_ 1 ) _· p_ ( _r_ is false _|J_ _j_ _, J_ _j−_ 1 )
+
+
+
+= � _x_ max _[′]_ [ max] _{_ 0 _[{]_ _,_ [0] _p_ _[, p]_ ( _x_ [(] _|_ _[x]_ _J_ _[′]_ _j_ _[|J]_ ) _−_ _[j]_ [)] _[ −]_ _p_ ( _x_ _[p]_ _|_ [(] _J_ _[x]_ _j_ _[′]_ _[|J]_ _−_ 1 _[j]_ ) _[−]_ _}_ [1] [)] _[}]_ _[·]_
+
+
+= max _{_ 0 _, p_ ( _x|J_ _j_ ) _−_ _p_ ( _x|J_ _j−_ 1 ) _}._
+
+
+
+�
+
+
+_x_ _[′]_
+
+
+
+max _{_ 0 _, p_ ( _x_ _[′]_ _|J_ _j_ ) _−_ _p_ ( _x_ _[′]_ _|J_ _j−_ 1 ) _}_
+
+
+
+(9)
+
+
+(10)
+
+
+
+Since
+
+
+_∀a ∈_ R _, b ∈_ R _,_ _a_ = min _{a, b}_ + max _{_ 0 _, a −_ _b},_ (11)
+
+
+we can decompose _p_ ( _x|J_ _j_ ) as follows:
+
+
+_p_ ( _x|J_ _j_ ) = min _{p_ ( _x|J_ _j_ ) _, p_ ( _x|J_ _j−_ 1 ) _}_ + max _{_ 0 _, p_ ( _x|J_ _j_ ) _−_ _p_ ( _x|J_ _j−_ 1 ) _}._ (12)
+
+
+With Equ. (8), Equ. (10) and Equ. (12), we can compute:
+
+
+_p_ ( _x|J_ _j_ ) = min _{p_ ( _x|J_ _j_ ) _, p_ ( _x|J_ _j−_ 1 ) _}_ + max _{_ 0 _, p_ ( _x|J_ _j_ ) _−_ _p_ ( _x|J_ _j−_ 1 ) _}_
+
+
+
+= _p_ ( _x|J_ _j−_ 1 ) _· p_ ( _r_ is true _|x, J_ _j_ _, J_ _j−_ 1 )
+
++ _p_ ( _r_ is false _|J_ _j_ _, J_ _j−_ 1 ) _· p_ ( _x|r_ is false _, J_ _j_ _, J_ _j−_ 1 ) _._
+
+
+
+(13)
+
+
+
+According to Equ. (13), the conditional distribution _p_ ( _x|J_ _j_ ) can exactly represent (a) obtaining the
+token sampled in the previous iteration and then accepting it according to an acceptance probability;
+(b) rejecting the sampled token and resampling a new token according to a calibrated probability. In
+conclusion, the token sampled in each speculative Jacobi iteration satisfies _p_ _θ_ ( _x|_ _**x**_ [(] 1: _[j]_ _i_ [)] _−_ 1 [)][.]
+
+
+B M ORE Q UALITATIVE R ESULTS
+
+
+In Fig. 11, we showcase more generated images with Lumina-mGPT accelerated by our method.
+These results illustrate that our method functions well on the image contents including humans,
+animals, and landscapes. Recently, a new powerful auto-regressive model, Emu3 (BAAI, 2024), has
+been released. We also explore our method on Emu3 for text-to-image generation, and we find it
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 11: The images generated by Lumina-mGPT (Liu et al., 2024b) with our acceleration method.
+
+
+still leads to great step compression, shown in Fig. 10. We leave the quantitative results of Emu3 for
+future work.
+
+
+We have included additional qualitative results for Lumina-mGPT and Anole in the supplementary
+material of the revised paper, specifically in Fig. 15 and Fig. 16, and we report both the steps
+and latency. According to the reported latency and step compression in these figures, our SJD
+outperforms other decoding methods while maintaining visual quality. Furthermore, spatial token
+initialization can further enhance the acceleration of our SJD. Additionally, we observe that Anole
+exhibits significantly higher image diversity compared to Lumina-mGPT. Despite the fixed random
+seed, it remains challenging for Anole to generate similar images due to the differences among the
+decoding methods.
+
+
+C I NFERENCE L ATENCY
+
+
+
+In addition to reporting the step compression ratio, we
+also report the practical latency of SJD on servers. We
+set the batch size as 1 for testing, and report the latency
+of the accelerated Lumina-mGPT 7B excluding the preand post-processing operations. For 768 _×_ 768 image
+generation (the number of generated tokens is at least
+2357), we perform the experiments on one RTX 4090
+GPU. For 1024 _×_ 1024 image generation (the number
+of generated tokens is at least 4165), we perform the
+experiments on one A100 GPU. In these settings, the
+latency of Lumina-mGPT with and without our method
+is presented in Fig. 12. Our method significantly accelerates the auto-regressive image generation.
+
+
+17
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 12: The latency of Lumina-mGPT
+on generating 768 _×_ 768 and 1024 _×_ 1024
+images without or with our method.
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 3: The evaluation of LlamaGen (Sun et al., 2024a) with or without our method on
+
+MSCOCO2017 (Lin et al., 2014) and Parti-prompt (Yu et al., 2022).
+
+
+Acceleration ( _↑_ )
+Dataset **Configuration** FID ( _↓_ ) CLIP-Score ( _↑_ )
+Latency Step
+
+
+
+COCO
+
+
+Parti
+
+
+
+LlamaGen-stage1 1 _._ 00 _×_ 1 _._ 00 _×_ 28.54 30.87
+LlamaGen-stage1 + Ours 1 _._ 56 _×_ 1 _._ 63 _×_ 29.00 30.82
+LlamaGen-stage2 1 _._ 00 _×_ 1 _._ 00 _×_ 56.21 28.26
+LlamaGen-stage2 + Ours 1 _._ 54 _×_ 1 _._ 63 _×_ 57.02 28.33
+
+
+LlamaGen-stage1 1 _._ 00 _×_ 1 _._ 00 _×_ - 30.22
+LlamaGen-stage1 + Ours 1 _._ 57 _×_ 1 _._ 73 _×_ - 30.29
+LlamaGen-stage2 1 _._ 00 _×_ 1 _._ 00 _×_ - 28.14
+LlamaGen-stage2 + Ours 1 _._ 62 _×_ 1 _._ 69 _×_ - 28.16
+
+
+
+D M ORE Q UANTITATIVE R ESULTS
+
+
+**More Results** . We further compare SJD to other decoding methods on Anole (Chern et al., 2024).
+As shown in Tab. 4 and Tab. 5, consistent with the results on Lumina-mGPT, SJD with spatial token
+initialization can create larger acceleration ratios than other decoding methods on Anole, and the
+cost of visual quality is small. In addition to Anole (Chern et al., 2024) and Lumina-mGPT (Liu
+et al., 2024b), we evaluate our method with the text-to-image LlamaGen (Sun et al., 2024a). This
+model adopts a two-stage training strategy: (a) stage1: LlamaGen is first trained on a subset of
+LAION-COCO (LAION, 2022) (50M 256 _×_ 256 images); (b) stage2: it is then fine-tuned on 10M
+high aesthetic quality internal data with a resolution of 512 _×_ 512 . In Tab. 3, we evaluate our method
+with the two versions of LlamaGen. The results show that our method can still accelerate this model
+without sacrificing the visual quality. However, in comparison to the experiments conducted on
+Lumina-mGPT and Anole, the acceleration ratios on LlamaGen are lower. We hypothesize that
+this discrepancy is attributed to the model size, as some existing works for multi-token prediction
+demonstrate that the model size has a great influence on the effectiveness of acceleration (Gloeckle
+et al., 2024). We leave this investigation to future work.
+
+
+**More** **results** **about** **visual** **quality** . We take the CLIP-Score and the human preference
+score (HPSv2) (Wu et al., 2023) as the metrics for evaluating the visual quality for our ablation studies
+(the step compression ratios are reported in Sec. 5.4). We present the results in Tab. 7, Tab. 8, Tab. 9,
+and Tab. 10. From Tab. 7, given any _K_ values in the top- _K_ sampling strategies, we can observe that
+the human preferences are also not much different among the original auto-regressive decoding, the
+original Jacobi decoding, and our SJD.
+
+
+**Perplexity** . We also compare the perplexities between SJD and other decoding methods on LuminamGPT, as detailed in Tab. 6. Since the perplexities are influenced by the sampling strategies (Hu
+et al., 2023), we report the perplexities under various _K_ values. Given an identical _K_ value, the
+perplexities between our method and other decoding methods are close. Furthermore, we note that
+_K_ = 2000 results in a perplexity higher than that of large language models (Gu & Dao, 2023; Yang
+et al., 2024b) on language processing tasks. Despite this high value, the text-to-image auto-regressive
+model can still generate high-quality images. This indicates that image generation can tolerate a wide
+range of image tokens.
+
+
+**Statistics of model outputs** . We compute the statistics of the logarithm of the token probability
+for both auto-regressive decoding and our method. The average and standard deviation of all image
+tokens are presented in Tab. 11. The results demonstrate that the image tokens accepted by our method
+exhibit similar statistics to those accepted by the original auto-regressive decoding. Consequently,
+our method generally does not mistakenly accept tokens with lower probabilities.
+
+
+E V ISUALIZATION OF A CCELERATION IN 2D SPACE
+
+
+We visualize the impact of multi-token prediction in a 2D space. As illustrated in Fig. 13, the
+color of each long strip area represents the length of accepted tokens from that area, with darker
+colors indicating longer sequences of accepted tokens, _i.e._, higher acceleration. We observe that
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 13: The visualization of the accelerated tokens on 2D space.
+
+
+high acceleration tends to occur in the background, particularly on the left and right sides of images.
+Additionally, while some high acceleration is observed on foreground objects, it is relatively sparse
+in 2D space.
+
+
+F A NALYSIS ON THE E FFECTIVENESS OF OUR METHOD
+
+
+This section analyzes the acceleration mechanism of our speculative Jacobi decoding in image
+generation. _We empirically find that this acceleration stems from the resampling of unaccepted tokens._
+Specifically, some tokens are _continuously resampled_ ( _i.e._, _**their positions within the entire sequence**_
+_**are reused for multiple forward passes**_ ) according to Equ. (3) over iterations until they are accepted.
+For clarity and simplicity, we refer to this process of a token being continuously resampled by Equ. (3)
+(except the possible rejection resampling) as _refinement_, following the terminology in fixed-point
+iteration (Bai et al., 2019; 2022; Wang et al., 2023). Consequently, Equ. (3) is the main operation of
+every _refinement step_ . In the following paragraphs, we explore the influences of this refinement.
+
+
+**The** **acceleration** **originates** **from** **the** **refinement** **of** **unaccepted** **tokens.** In our verification
+phase, there are _three treatments_ for the tokens: _acceptance_, _rejection_, and _refinement_, corresponding
+to Equ. (1), Equ. (2), and Equ. (3), respectively. We empirically find that _**only the first two treatments**_
+are _**insufficient**_ to support acceleration. We conduct the following experiment to demonstrate that our
+method makes it hard to achieve acceleration without refinement: _when we deactivate the refinement_
+_(i.e., using the newly initialized tokens to replace the unaccepted tokens as the draft tokens in the_
+
+_next iterations), we observe that the model requires over two thousand forward passes to generate_
+_images rather than one thousand forward passes._ _Although our token initializations with spatial_
+_prior (e.g., horizontal repeat) are slightly better than the random token initialization in replacing the_
+_unaccepted tokens, its performance is still much worse than directly refining the unaccepted tokens._
+The examples of the generated images under such setting are shown in Fig. 14. This phenomenon
+illustrates that the acceleration of our method originates from refining unaccepted tokens.
+
+
+G Q UALITATIVE A NALYSIS OF IMAGE RANDOMNESS ON OUR METHOD
+
+
+Like Fig. 2, we also examine the image randomness with both the auto-regressive decoding and
+our speculative Jacobi decoding. As shown in Fig. 17, first, we find that SJD does introduce some
+randomness into image generation (the random variable _r_ in Equ. (1)), so the images generated with
+auto-regressive decoding cannot exactly align those generated with SJD, even when the random seed
+is fixed. Therefore, in Fig. 17, given a column, two images with the same _K_ value cannot be exactly
+identical. However, in general, the diversity of the set of images is not influenced much. In Fig. 17,
+we present the images generated based on three textual prompts. Given the same prompt and _K_
+value from top- _K_ sampling, the model with different decoding methods generates images with many
+similarities. For example, when _K_ = 2000, for the first prompt “an apple of a strange color”, the
+images in the identical columns show the apples with similar color patterns and styles. Also, for the
+third prompt “pumpkin on the table”, the frequency of faces carved on the pumpkins is similar for
+these two decoding methods.
+
+
+Moreover, the _K_ value in top- _K_ sampling still dominates the image randomness in terms of texture,
+color, and local structure details. With larger _K_, the image details about textures, colors, and local
+structures increase. Such image randomness still largely comes from the random token sampling.
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+Examples of Images Generated ( _**Without**_ _Refinement;_ _**With**_ _**random**_ _initialization_ )
+
+
+
+Latency: 107.35s
+
+Steps: 2356
+
+
+
+Latency: 107.49s
+
+Steps: 2356
+
+
+
+Latency: 107.96s
+
+Steps: 2357
+
+
+
+Latency: 107.64s
+
+Steps: 2355
+
+
+
+Latency: 107.80s
+
+Steps: 2357
+
+
+
+Examples of Images Generated ( _**Without**_ _Refinement;_ _**With**_ _**horizontal repeat**_ _initialization_ )
+
+
+
+Latency: 99.25s
+
+Steps: 2273
+
+
+
+Latency: 93.88s
+
+Steps: 2254
+
+
+
+Latency: 95.08s
+
+Steps: 2285
+
+
+
+Latency: 95.60s
+
+Steps: 2300
+
+
+
+Latency: 95.42s
+
+Steps: 2291
+
+
+
+Examples of Images Generated ( _**With**_ _Refinement;_ _**With horizontal repeat**_ _initialization only for New Tokens_ )
+
+
+
+**Latency: 42.49s**
+
+**Steps: 1032**
+
+
+
+**Latency: 42.52s**
+
+**Steps: 1049**
+
+
+
+**Latency: 41.95s**
+
+**Steps: 969**
+
+
+
+**Latency: 41.23s**
+
+**Steps: 947**
+
+
+
+**Latency: 42.44s**
+
+**Steps: 1029**
+
+
+
+Figure 14: Ablation studies on acceleration mechanism: examples of images generated by our SJD
+without or with refining unaccepted tokens. When the refinement defined by Equ. (3) is _**NOT**_ applied
+( _i.e._, using the newly initialized tokens to replace the unaccepted tokens as the draft tokens in the
+next iterations), there is almost no acceleration (though one of our token initializations with spatial
+prior, horizontal repeat, can slightly reduce the steps in these images). This illustrates that _**refining**_
+unaccepted tokens are essential to the acceleration mechanism in SJD.
+
+
+H A NALYSIS ON F AILURE C ASES
+
+
+As shown in Fig. 18, when generating the images with exquisite details, although auto-regressive
+decoding can produce artifacts, SJD seems to generate continuous tokens that cause the artifacts, as
+highlighted by the red boxes in this figure. The pre-trained auto-regressive model is not sufficiently
+robust to handle such complex images. Consequently, it may mistakenly accept a sequence of draft
+tokens that contain artifacts.
+
+
+I L IMITATION AND FUTURE WORK
+
+
+Since our speculative Jacobi decoding is training-free, the accelerated model itself is still not specialized for multi-token prediction. Therefore, the acceleration ratio has the potential to be further
+improved. In the future, we believe that fine-tuning the auto-regressive models for fast image generation is a promising direction. Also, acceleration is important for long-sequence generation, like video
+generation. Since videos contain more redundancy than images, the initialization of candidate tokens
+should be carefully designed if applying our speculative Jacobi decoding to video generation.
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 4: The evaluation of Anole on the validation set of MSCOCO2017. JD : Jacobi decoding. ISP :
+
+initialization with spatial prior. SJD: Speculative Jacobi decoding.
+
+
+Average Acceleration ( _↑_ )
+**Configuration** FID ( _↓_ ) CLIP-Score ( _↑_ )
+Latency ( _↓_ ) Latency Step
+
+
+**A** Anole (Chern et al., 2024) 48.96s 1 _._ 00 _×_ 1 _._ 00 _×_ 28.87 30.59
+**B** _**w.**_ JD (Song et al., 2021) 47.60s 1 _._ 03 _×_ 1 _._ 06 _×_ 29.34 30.64
+**C** _**w.**_ **SJD** 27.08s 1 _._ 81 _×_ 1 _._ 94 _×_ 29.04 30.54
+**D** _**w.**_ **SJD** ( **ISP** ) **26.18s** **1** _._ **87** _×_ **1** _._ **97** _×_ 29.14 30.61
+
+
+Table 5: The evaluation of Anole on the validation set of Parti-prompt. JD: Jacobi decoding. ISP:
+
+initialization with spatial prior. SJD: Speculative Jacobi decoding.
+
+
+Average Acceleration ( _↑_ )
+**Configuration** CLIP-Score ( _↑_ )
+Latency ( _↓_ ) Latency Step
+
+
+**A** Anole (Chern et al., 2024) 48.24s 1 _._ 00 _×_ 1 _._ 00 _×_ 30.46
+**B** _**w.**_ JD (Song et al., 2021) 44.65s 1 _._ 08 _×_ 1 _._ 14 _×_ 30.57
+**C** _**w.**_ **SJD** 26.77s 1 _._ 80 _×_ 2 _._ 00 _×_ 30.55
+**D** _**w.**_ **SJD** ( **ISP** ) **25.12s** **1** _._ **92** _×_ **2** _._ **11** _×_ 30.48
+
+
+J B ROADER I MPACTS
+
+
+Image generation offers extensive utility in helping users, designers, and artists produce fantastic
+content. Nonetheless, these models could be exploited to create deceptive content. Thus, it is crucial
+for the users including researchers and developers to acknowledge the potential negative social impact
+of image generation models.
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 6: The comparison of perplexity on Lumina-mGPT.
+
+
+Perplexity with Top- _K_ sampling
+**Configuration**
+_K_ = 10 _K_ = 100 _K_ = 2000
+
+
+**A** Lumina-mGPT (Liu et al., 2024b) 7.31 43.37 204.06
+**B** _**w.**_ JD (Song et al., 2021) 7.20 43.85 197.64
+**C** _**w.**_ **SJD** 7.34 43.87 217.96
+**D** _**w.**_ **SJD** ( **ISP** ) 7.26 44.03 199.70
+
+
+Table 7: CLIP-Score of various decoding methods on Lumina-mGPT with different top- _K_ values.
+The image qualities for Jacobi Decoding and our method correspond to Fig. 6. The image qualities
+for Auto-regression are only for the comparison in this table. Note that the image quality score with
+greedy sampling is extremely poor, as this setting leads to meaningless images for a lot of prompts
+(analyzed in Fig. 2).
+
+
+Decoding Methods Sampling CLIP-Score HPSv2
+
+
+Auto-regression Top-1 Sampling 26.40 0.1976
+Auto-regression Top-10 Sampling 32.83 0.2950
+Auto-regression Top-100 Sampling 32.41 0.3020
+Auto-regression Top-2000 Sampling 32.00 0.2965
+
+
+Jacobi Decoding Top-1 Sampling 26.34 0.1413
+Jacobi Decoding Top-10 Sampling 32.75 0.2960
+Jacobi Decoding Top-100 Sampling 32.46 0.3089
+Jacobi Decoding Top-2000 Sampling 31.68 0.3103
+
+
+Ours Top-1 Sampling 26.16 0.1695
+Ours Top-10 Sampling 32.27 0.2942
+Ours Top-100 Sampling 32.65 0.2977
+Ours Top-2000 Sampling 31.83 0.3020
+
+
+Table 8: CLIP-Scores on Lumina-mGPT with various resolutions. The image qualities of our method
+under different settings correspond to Fig. 7. The image qualities for Auto-regression are only for the
+comparison in this table.
+
+
+Decoding Methods Resolutions CLIP-Score HPSv2
+
+
+Auto-regression 512 29.49 0.2503
+Auto-regression 768 32.00 0.2965
+Auto-regression 1024 31.41 0.2961
+
+
+Ours 512 29.69 0.2558
+
+Ours 768 31.83 0.3020
+
+Ours 1024 31.11 0.2935
+
+
+
+Table 9: CLIP-Score of our method on
+
+Lumina-mGPT with various Jacobi window sizes. The image qualities correspond
+to Fig. 8.
+
+
+Window Size CLIP-Score HPSv2
+
+
+1 32.00 0.2965
+
+4 31.91 0.3046
+
+16 31.83 0.3020
+
+32 31.55 0.3045
+
+
+
+Table 10: CLIP-Score of our method on LuminamGPT with various token initialization when generating images with simple patterns. The image
+qualities correspond to Fig. 9.
+
+
+Token Initialization CLIP-Score HPSv2
+
+
+Horizontal Sample 31.52 0.2567
+Vertical Sample 30.91 0.2622
+Horizontal Repeat 31.17 0.2616
+Vertical Repeat 31.15 0.2651
+Random 31.37 0.2681
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+Jacobi
+Original Decoding
+
+
+
+Speculative Jacobi
+Decoding + Spatial Init
+
+
+**Latency: 45.97s (** 𝟐. 𝟎× **Faster)**
+
+**Steps: 1094 (** 𝟐. 𝟐× **Fewer)**
+
+
+
+Speculative Jacobi
+
+Decoding
+
+
+Latency: 47.13s (1.9 × Faster)
+
+Steps: 1115 (2.1 × Fewer)
+
+
+
+Latency: 91.58s
+
+Steps: 2357
+
+
+Latency: 90.05s
+
+Steps: 2357
+
+
+
+Latency: 91.15s (1.0 × Faster)
+
+Steps: 2293 (1.0 × Fewer)
+
+
+
+Latency: 88.31s (1.0 × Faster)
+
+Steps: 2240 (1.1 × Fewer)
+
+
+
+Prompt: _A giant golden-haired lion with an indigo face roars at the gate of heaven_
+
+
+
+Latency: 43.09s (2.1 × Faster)
+
+Steps: 1031 (2.3 × Fewer)
+
+
+
+**Latency: 41.75s (** 𝟐. 𝟐× **Faster)**
+
+**Steps: 996 (** 𝟐. 𝟒× **Fewer)**
+
+
+
+Prompt: _Portrait of the most beautiful Asian woman, Wearing a dress and headdress decorated with peacock feathers_
+
+
+
+Latency: 43.26s (2.1 × Faster)
+
+Steps: 1009 (2.3 × Fewer)
+
+
+
+Latency: 90.60s
+
+Steps: 2357
+
+
+Latency: 92.47s
+
+Steps: 2357
+
+
+
+Latency: 89.74s (1.0 × Faster)
+
+Steps: 2270 (1.0 × Fewer)
+
+
+
+Latency: 89.84s (1.0 × Faster)
+
+Steps: 2293 (1.0 × Fewer)
+
+
+
+Prompt: _An oil painting of a lady_
+
+
+
+Latency: 42.31s (2.3 × Faster)
+
+Steps: 1003 (2.3 × Fewer)
+
+
+
+**Latency: 40.39s (** 𝟐. 𝟐× **Faster)**
+
+**Steps: 962 (** 𝟐. 𝟓× **Fewer)**
+
+
+**Latency: 41.95s (** 𝟐. 𝟑× **Faster)**
+
+**Steps: 969 (** 𝟐. 𝟒× **Fewer)**
+
+
+
+Prompt: _One lynx in the forest is illuminated by a gloomy strong light, the most Professional high-quality 8K photograph_
+
+
+
+Latency: 42.14s (2.3 × Faster)
+
+Steps: 1015 (2.3 × Fewer)
+
+
+
+**Latency: 41.23s (** 𝟐. 𝟑× **Faster)**
+
+**Steps: 947 (** 𝟐. 𝟓× **Fewer)**
+
+
+
+Latency: 93.63s
+
+Steps: 2357
+
+
+
+Latency: 92.00s (1.0 × Faster)
+
+Steps: 2304 (1.0 × Fewer)
+
+
+
+Prompt: _Atlantis, the most Fantasy high-quality photos_
+
+Figure 15: The qualitative comparison of different decoding methods on Lumina-mGPT (Liu et al.,
+2024b).
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+Jacobi
+Original Decoding
+
+
+
+Speculative Jacobi
+
+Decoding
+
+
+Latency: 24.14s (2.0 × Faster)
+
+Steps: 483 (2.1 × Fewer)
+
+
+
+Latency: 47.90s
+
+Steps: 1026
+
+
+Latency: 47.54s
+
+Steps: 1026
+
+
+Latency: 47.40s
+
+Steps: 1026
+
+
+
+Latency: 46.36s (1.0 × Faster)
+
+Steps: 955 (1.1 × Fewer)
+
+
+
+Latency: 46.21s (1.0 × Faster)
+
+Steps: 966 (1.1 × Fewer)
+
+
+
+Prompt: _Generate an image of a cute Beagle dog._
+
+
+
+Latency: 46.63s (1.0 × Faster)
+
+Steps: 969 (1.1 × Fewer)
+
+
+
+Latency: 26.71s (1.8 × Faster)
+
+Steps: 548 (1.9 × Fewer)
+
+
+
+Prompt: _Generate an image of a square box of cookies._
+
+
+
+Latency: 25.91s (1.8 × Faster)
+
+Steps: 526 (2.0 × Fewer)
+
+
+
+Speculative Jacobi
+Decoding + Spatial Init
+
+
+**Latency: 23.55s (** 𝟐. 𝟎× **Faster)**
+
+**Steps: 463 (** 𝟐. 𝟐× **Fewer)**
+
+
+**Latency: 21.38s (** 𝟐. 𝟐× **Faster)**
+
+**Steps: 428 (** 𝟐. 𝟒× **Fewer)**
+
+
+**Latency: 25.05s (** 𝟏. 𝟗× **Faster)**
+
+**Steps: 505 (** 𝟐. 𝟎× **Fewer)**
+
+
+
+Prompt: _Generate an image of a blue Porsche 356 parked in front of a yellow brick wall._
+
+
+Figure 16: The qualitative comparison of different decoding methods on Anole (Chern et al., 2024).
+Considering the high image diversity of Anole, although the random seed is fixed, it is still hard for
+Anole to generate similar images with different decoding methods.
+
+
+Table 11: The comparison of token statistics on Lumina-mGPT.
+
+
+Logarithm of Token Probability
+Decoding Methods
+Average Standard Deviation
+
+
+Auto-regression -4.8950 2.3457
+Ours -4.9007 2.3275
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+_"There is an apple of a strange color on the table"_ “ _A beautiful cat on the pillow"_ “ _Pumpkin on the table, Halloween"_
+
+
+**K=10**
+
+
+**K=100**
+
+
+**K=2000**
+
+
+**Auto-regressive Decoding with Top-K sampling**
+
+
+**K=10**
+
+
+**K=100**
+
+
+**K=2000**
+
+
+**Speculative Jacobi Decoding with Top-K sampling**
+
+
+Figure 17: Comparing our method to the original auto-regressive decoding on the image randomness.
+First, considering the random variable in SJD, given a column, two images with the same _K_ value
+cannot be exactly identical. Second, changing the decoding method from auto-regression to SJD
+has little influence on the image diversity for each prompt ( _e.g._, given _K_ = 2000 for each decoding
+method, the color patterns and styles of the generated apples are similar, and the frequency of the
+carved faces on pumpkins is also similar). Third, the top- _K_ sampling still dominates the image
+randomness about texture, color, and local structure details. The images in each column share a single
+random seed.
+
+
+Prompt: _Image of a bustling downtown street in Tokyo at night, with neon signs, crowded_
+_sidewalks, and tall skyscrapers._
+
+
+**Speculative Jacobi Decoding**
+
+
+Figure 18: **Failure** **Cases** . In complex image scenarios, our method generates some continuous
+tokens that result in artifacts, as highlighted by the red boxes. The pre-trained model inaccurately
+accepts a large sequence of the tokens that cause the artifacts.
+
+
+25
+
+

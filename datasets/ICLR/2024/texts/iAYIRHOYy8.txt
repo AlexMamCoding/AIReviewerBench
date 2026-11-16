@@ -1,0 +1,2147 @@
+Published as a conference paper at ICLR 2024
+
+# N EURAL C ONTRACTIVE D YNAMICAL S YSTEMS
+
+
+**Hadi Beik-Mohammadi** [1] _[,]_ [2] **, Søren Hauberg** [3] **, Georgios Arvanitidis** [3] **, Nadia Figueroa** [4] **,**
+**Gerhard Neumann** [2], and **Leonel Rozo** [1]
+
+1 Bosch Center for Artificial Intelligence (BCAI), 2 Karlsruhe Institute of Technology (KIT),
+3 Technical University of Denmark (DTU), 4 University of Pennsylvania (UPenn).
+Emails: [hadi.beik-mohammadi, leonel.rozo]@de.bosch.com, [sohau, gear]@dtu.dk,
+nadiafig@seas.upenn.edu, gerhard.neumann@kit.edu
+
+
+A BSTRACT
+
+
+Stability guarantees are crucial when ensuring that a fully autonomous robot does
+not take undesirable or potentially harmful actions. Unfortunately, global stability
+guarantees are hard to provide in dynamical systems learned from data, especially
+when the learned dynamics are governed by neural networks. We propose a
+novel methodology to learn _neural_ _contractive_ _dynamical_ _systems_, where our
+neural architecture ensures contraction, and hence, global stability. To efficiently
+scale the method to high-dimensional dynamical systems, we develop a variant
+of the variational autoencoder that learns dynamics in a low-dimensional latent
+representation space while retaining contractive stability after decoding. We further
+extend our approach to learning contractive systems on the Lie group of rotations
+to account for full-pose end-effector dynamic motions. The result is the first highly
+flexible learning architecture that provides contractive stability guarantees with
+capability to perform obstacle avoidance. Empirically, we demonstrate that our
+approach encodes the desired dynamics more accurately than the current state-ofthe-art, which provides less strong stability guarantees.
+
+
+1 S TABILITY IN ROBOT LEARNING
+
+
+Deploying a fully autonomous robot requires guarantees
+of stability to ensure that the robot does not perform unwanted, potentially dangerous, actions. Consider the robot
+in Fig. 1, which is trained from demonstrations (black
+dots) to execute a sinusoidal motion (orange). If the robot
+is pushed away (red perturbation) from its planned trajectory, then it should still be guaranteed to reproduce a
+motion similar to the demonstration pattern (blue). Manually designed robot movements could achieve such stability guarantees, but even skilled engineers struggle to
+hand-code highly dynamic motions (Billard et al., 2016).
+In contrast, learning robot dynamics from demonstrations
+has shown to be an efficient and intuitive approach for
+encoding highly dynamic motions into a robot’s repertoire
+(Schaal et al., 2003). Unfortunately, these learning-based
+approaches often struggle to ensure stability as they rely Figure 1: Robot motion executed via a neural
+on the machine learning model to extrapolate in a con- contractive dynamical system (NCDS).
+trolled manner. In particular, it has turned out to be surprisingly difficult to control the extrapolating
+behavior of neural network models (Xu et al., 2021), which hampers stability guarantees.
+
+
+**Stability is commonly ensured** through _asymptotic_ or _contraction_ guarantees. Asymptotic stability
+ensures that all motions converge to a fixed _point_ (known as the system’s _attractor_ ) (Khansari-Zadeh
+& Billard, 2011; 2014; Neumann & Steil, 2015; Zhang et al., 2022b;a). This is suitable when the
+only requirement is that the robot eventually reaches a certain configuration, e.g. its end-effector
+is at a specific goal position. Many tasks, however, require the robot to dynamically follow desired
+trajectories, e.g. in flexible manufacturing, human-robot interaction, or in entertainment settings.
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+In these cases, asymptotic stability is insufficient. A stronger notion of stability is provided by
+_contraction theory_ (Lohmiller & Slotine, 1998), which ensures that all the path integrals regardless
+of their initial state incrementally converge over time. Unfortunately, the mathematical requirements
+of a contractive system are difficult to ensure in popular neural network architectures.
+
+
+**Existing contractive learning methods** focus on low-capacity models fitted under contraction constraints. Ravichandar et al. (2017) and Ravichandar & Dani (2019) both use Gaussian mixture models
+to encode the demonstrations and model the dynamical system with Gaussian mixture regression
+(GMR), which is fitted under contraction constraints. Blocher et al. (2017) also use GMR to model
+the system dynamics but instead include a stabilizing control input that guarantees a local contractive
+behavior. Likewise, Sindhwani et al. (2018) model the dynamical system with a well-crafted kernel,
+under which optimization remains convex w.r.t. contraction constraints. Note that the above works
+impose the contraction constraints during optimization, which complicates model training.
+
+
+Developing high-capacity (deep) models is difficult as off-the-shelf neural network architectures
+provide no stability guarantees. Instead, current approaches split the task into two steps: first, learn
+a non-contractive dynamical system, and then estimate a Riemannian metric (Sec. 2.1), parametrized
+by a neural network, under which the system becomes contractive (Tsukamoto et al., 2021a; Dawson
+et al., 2023). The approach, thus, requires training two separate networks, which is impractical and
+comes with additional challenges. For example, Sun et al. (2020) learns the metric by regularizing
+towards a contractive system, such that stability can _only_ be ensured near training data. Alternatively,
+Tsukamoto & Chung (2021) develop a convex optimization problem for learning the metric from
+sampled _optimal_ metrics. Unfortunately, accessing such optimal metrics is a difficult problem in
+itself. Additionally, Kozachkov et al. (2022) introduce a network of small and simple recurrent neural
+networks with built-in contractive behavior as an alternative to a single, larger network.
+
+
+**In this paper**, we propose the _neural contractive dynamical system (NCDS)_ which is the first neural
+network architecture that is guaranteed to be contractive for all parameter values. This implies that
+NCDS can easily be incorporated into existing pipelines to provide stability guarantees and then
+trained using standard unconstrained optimization. As demonstration data may be high dimensional,
+we secondly propose an injective variant of the variational autoencoder that allows learning lowdimensional latent dynamics, while ensuring contraction guarantees for the _decoded_ dynamical
+system. Thirdly, as most complex robotic tasks involve full-pose end-effector movements (including
+_orientation_ dynamics), we extend our approach to cover the Lie group SO(3) . Finally, we show that
+NCDS can trivially be modified to avoid (dynamic) obstacles without sacrificing stability guarantees.
+
+
+2 L EARNING CONTRACTIVE VECTOR FIELDS
+
+
+Our ambition is a flexible neural architecture, which is guaranteed to always be contractive. We,
+however, first introduce contraction theory as this is a prerequisite for our design.
+
+2.1 B ACKGROUND : CONTRACTIVE DYNAMICAL SYSTEMS
+
+
+˙
+To begin with, assume an autonomous dynamical system ˙ _**x**_ _t_ = _f_ ( _**x**_ _t_ ), where _**x**_ _t_ _∈_ R _[D]_ is the
+state variable, _f_ : R _[D]_ _→_ R _[D]_ is a _C_ [1] function and _**x**_ _t_ = [d] _**[x]**_ _/_ d _t_ denotes temporal differentiation.
+As illustrated in Fig. 1, contraction stability ensures that all solution trajectories of a nonlinear
+system _f_ incrementally converge regardless of initial conditions _**x**_ 0 _,_ _**x**_ ˙ 0, and temporary perturbations
+(Lohmiller & Slotine, 1998). The system stability can, thus, be analyzed differentially, i.e. we can ask
+if two nearby trajectories converge to one another. Specifically, contraction theory defines a measure
+of distance between neighboring trajectories, known as the _contraction metric_, in which the distance
+decreases exponentially over time (Jouffroy & I. Fossen, 2010; Tsukamoto et al., 2021b).
+
+
+Formally, an autonomous dynamical system yields the differential relation _δ_ ˙ _**x**_ = _**J**_ ( _**x**_ ) _δ_ _**x**_, where
+_**J**_ ( _**x**_ ) = _[∂f]_ _/_ _∂_ _**x**_ is the system Jacobian and _δ_ _**x**_ is a virtual displacement (i.e., an infinitesimal spatial
+displacement between the nearby trajectories at a fixed time). Note that we have dropped the time
+index _t_ to limit notational clutter. The rate of change of the corresponding infinitesimal squared
+distance _δ_ _**x**_ _[⊤]_ _δ_ _**x**_ is then,
+
+
+d
+(1)
+d _t_ [(] _[δ]_ _**[x]**_ _[⊤]_ _[δ]_ _**[x]**_ [) = 2] _[δ]_ _**[x]**_ _[⊤]_ _[δ]_ [ ˙] _**[x]**_ [ = 2] _[δ]_ _**[x]**_ _[⊤]_ _**[J]**_ [(] _**[x]**_ [)] _[δ]_ _**[x]**_ _[.]_
+
+
+It follows that if the symmetric part of the Jacobian _**J**_ ( _**x**_ **)** is negative definite, then the infinitesimal
+squared distance between neighboring trajectories decreases over time. This is formalized as:
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Definition 1 (Contraction stability (Lohmiller & Slotine, 1998))** _An autonomous dynamical sys-_
+
+˙
+_tem_ _**x**_ = _f_ ( _**x**_ ) _exhibits a contractive behavior if its Jacobian_ _**J**_ ( _**x**_ ) = _[∂f]_ _/_ _∂_ _**x**_ _is negative definite, or_
+_equivalently if its symmetric part is negative definite._ _This means that there exists a constant_ _τ_ _>_ 0
+_such that δ_ _**x**_ _[⊤]_ _δ_ _**x**_ _converges to zero exponentially at rate_ 2 _τ_ _._ _This can be summarized as,_
+
+
+
+1
+_∃_ _τ_ _>_ 0 _s.t._ _∀_ _**x**_ _,_ 2� _**J**_ ( _**x**_ ) + _**J**_ ( _**x**_ ) _[⊤]_ [�]
+
+
+
+_≺−τ_ _**I**_ _≺_ 0 _._ (2)
+
+
+
+The above analysis can be generalized to account for a more general notion of distance of the form
+_δ_ _**x**_ _[⊤]_ _**M**_ ( _**x**_ ) _δ_ _**x**_, where _**M**_ ( _**x**_ ) is a positive-definite matrix known as the (Riemannian) contraction
+metric (Tsukamoto et al., 2021b; Dawson et al., 2023). In our work, we learn a dynamical system
+_f_ so that it is inherently contractive since its Jacobian _**J**_ ( _**x**_ ) fulfills the condition given in Eq. 2.
+Consequently, it is not necessary to specifically learn a contraction metric as it corresponds to an
+identity matrix. For our purposes, we, thus, define contraction guarantees following Eq. 2.
+
+
+2.2 N EURAL CONTRACTIVE DYNAMICAL SYSTEMS (NCDS)
+
+
+From Definition 1, we seek a flexible neural network architecture, such that the symmetric part of
+
+˙
+its Jacobian is negative definite. We consider the dynamical system _**x**_ = _f_ ( _**x**_ ), where _**x**_ _∈_ R _[D]_
+denotes the system’s state and _f_ : R _[D]_ _→_ R _[D]_ is parametrized by a neural network. It is not obvious
+how to impose a negative definiteness constraint on a network’s Jacobian without compromising its
+expressiveness. To achieve this, we first design a neural network _**J**_ [ˆ] _f_ representing the Jacobian of our
+final network. This produces matrix-valued negative definite outputs. The final neural network will
+then be formed by integrating the Jacobian network. Specifically, we define the Jacobian as,
+
+
+ˆ
+_**J**_ _f_ ( _**x**_ ) = _−_ ( _**J**_ _**θ**_ ( _**x**_ ) _[⊤]_ _**J**_ _**θ**_ ( _**x**_ ) + _ϵ_ I _D_ ) _,_ (3)
+
+where _**J**_ _**θ**_ : R _[D]_ _→_ R _[D][×][D]_ is a neural network parameterized by _**θ**_, _ϵ ∈_ R [+] is a small positive constant,
+and I _D_ is an identity matrix of size _D_ . Intuitively, _**J**_ _**θ**_ can be interpreted as the (approximate) square
+root of _**J**_ [ˆ] _f_ . Clearly, _**J**_ [ˆ] _f_ is negative definite as all eigenvalues are bounded from above by _−ϵ_ .
+
+
+Next, we take inspiration from Lorraine & Hossain (2019) and integrate _**J**_ [ˆ] _f_ to produce a function
+_f_, which is implicitly parametrized by _**θ**_, and has Jacobian _**J**_ [ˆ] _f_ . The fundamental theorem of
+calculus for line integrals tells us that we can construct such a function by a line integral of the form
+
+
+
+˙ ˙
+_**x**_ = _f_ ( _**x**_ ) = _**x**_ 0 +
+
+
+
+1
+
+
+ˆ
+_**J**_ _f_ ( _c_ ( _**x**_ _, t,_ _**x**_ 0 )) ˙ _c_ ( _**x**_ _, t,_ _**x**_ 0 )d _t,_ (4)
+
+� 0
+
+
+
+˙
+_c_ ( _**x**_ _, t,_ _**x**_ 0 ) = (1 _−_ _t_ ) _**x**_ 0 + _t_ _**x**_ and _c_ ( _t,_ _**x**_ 0 _,_ _**x**_ ) = _**x**_ _−_ _**x**_ 0 _,_ (5)
+
+˙
+where _**x**_ 0 and _**x**_ 0 = _f_ ( _**x**_ 0 ) represent the initial conditions of the
+state variable and its first-order time derivative, respectively. The
+input point _**x**_ 0 can be chosen arbitrarily (e.g. as the mean of the
+training data or it can be learned), while the corresponding function
+value _**x**_ ˙ 0 has to be estimated alongside the parameters _**θ**_ . Therefore, given a set of demonstrations denoted as D = _{_ _**x**_ _i_ _,_ _**x**_ ˙ _i_ _}_, our
+objective is to learn a set of parameters _**θ**_ along with the initial
+conditions _**x**_ 0 and _**x**_ ˙ 0, such that the integration in Eq. 4 enables
+accurate reconstruction of the velocities _**x**_ ˙ _i_ given the state _**x**_ _i_ .
+
+
+
+Figure 2: The learned vector field
+(grey) and demonstrations (black).
+Yellow and green trajectories
+show path integrals starting from
+demonstration starting points and
+random points, respectively.
+
+
+
+The integral in Eq. 4 is similar to neural ordinary differential path integrals starting
+equations (Chen et al., 2018b), with the subtle difference that it demonstration starting points and
+
+random points, respectively.
+
+is a second-order equation as the outcome pertains to the _velocity_
+at state _**x**_ . We can, thus, view this system as a second-order neural ordinary equation (Norcliffe
+et al., 2021) and solve it using off-the-shelf numerical integrators. The resulting function _f_ will have
+a negative definite Jacobian for any choice of _**θ**_ and is consequently contractive by construction.
+In other words, we can control the extrapolation behavior of the neural network that parametrizes
+our dynamical system _f_ via the negative-definiteness of _**J**_ [ˆ] _f_ ( _**x**_ ) . We call this the _neural contractive_
+_dynamical system (NCDS)_, and emphasize that this approach has two key benefits: _(1)_ we can use
+any smooth neural network _**J**_ _**θ**_ as our base model, and _(2)_ training can then be realized using ordinary
+_unconstrained_ optimization, unlike previous approaches. Figure 2 shows an example NCDS vector
+field, which is clearly highly flexible even if it guarantees contractive stability.
+
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+3 L EARNING LATENT CONTRACTIVE DYNAMICS
+
+
+Learning highly nonlinear contractive dynamical systems in high-dimensional spaces is difficult.
+These systems may exhibit complex trajectories with intricate interdependencies among the system
+variables, making it challenging to capture the underlying dynamics. In the experiments, we show
+that NCDS works very well for low-dimensional problems, but when only limited data is available,
+the approach becomes brittle in higher dimensions. A common approach in such cases is to first
+reduce the data dimensionality, and work as before in the resulting low-dimensional latent space
+(Chen et al., 2018a; Hung et al., 2022; Beik-Mohammadi et al., 2021). The main difficulty is that
+even if the latent dynamics are contractive, the associated high-dimensional dynamics need not be.
+This we solve next.
+
+
+3.1 B ACKGROUND : DEEP GENERATIVE MODELS
+
+
+
+**Variational autoencoders (VAEs).** The main goal of _deep generative models_ is to approximate
+the true underlying probability density _p_ ( _**x**_ ) given a finite set of training data in an ambient space X,
+by considering a lower-dimensional latent space Z . In particular, the _variational autoencoder (VAE)_
+(Kingma & Welling, 2014; Rezende et al., 2014) is a latent variable model, often specified through a
+prior _p_ ( _**z**_ ) = N( _**z**_ _|_ **0** _,_ I _d_ ) where _**z**_ _∈_ Z, and a likelihood _p_ _**ϕ**_ ( _**x**_ _|_ _**z**_ ) = N( _**x**_ _| µ_ _**ϕ**_ ( _**z**_ ) _,_ I _D_ _σ_ [2] [(] _**[z]**_ [))] [ with]
+
+
+
+prior _p_ ( _**z**_ ) = N( _**z**_ _|_ **0** _,_ I _d_ ) where _**z**_ _∈_ Z, and a likelihood _p_ _**ϕ**_ ( _**x**_ _|_ _**z**_ ) = N( _**x**_ _| µ_ _**ϕ**_ ( _**z**_ ) _,_ I _D_ _σ_ _**ϕ**_ [2] [(] _**[z]**_ [))] [ with]
+
+_**x**_ _∈_ X . Typically, the mean and the variance of the likelihood are parametrized using deep neural
+networks _µ_ _**ϕ**_ : Z _→_ X and _σ_ _**ϕ**_ [2] [:][ Z] _[ →]_ [R] _[D]_ + [with parameters] _**[ ϕ]**_ [, and] [ I] _[D]_ [and] [ I] _[d]_ [being identity matrices]
+
+of size _D_ and _d_, respectively. These neural networks are trained by maximizing the evidence lower
+bound (ELBO) (Kingma & Welling, 2014). The latent variable _**z**_ is approximated using a variational
+encoder _µ_ _**ξ**_ ( _**x**_ ) and is often interpreted as the low-dimensional representation of an observation _**x**_ .
+In our work, we use a VAE to provide low-dimensional representations of individual points along
+observed trajectories in order to learn a latent contractive dynamical system.
+
+
+
+_**ϕ**_ [2] [:][ Z] _[ →]_ [R] _[D]_ +
+
+
+
+**Injective flows.** A limitation of VAEs is that their marginal likelihood is intractable and we have
+to rely on a bound. When dim(X) = dim(Z), we can apply the change-of-variables theorem to
+evaluate the marginal likelihood exactly, giving rise to _normalizing flows_ (Tabak & Turner, 2013).
+This requires the decoder to be diffeomorphic, i.e. a smooth invertible function with a smooth inverse.
+In order to extend this to the case where dim(X) _>_ dim(Z), Brehmer & Cranmer (2020) proposed
+an _injective flow_, which implements a zero-padding operation (see Sec.3.2 and Equation 6) on the
+latent variables alongside a diffeomorphic decoder, such that the resulting function is injective.
+
+
+3.2 L ATENT NEURAL CONTRACTIVE DYNAMICAL SYSTEMS
+
+
+As briefly discussed above, we want to reduce data dimensionality with a VAE, but we further
+require that any latent contractive dynamical system remains contractive after it has been decoded
+into the data space. To do so, we can leverage the fact that contraction is invariant under coordinate
+changes (Manchester & Slotine, 2017; Kozachkov et al., 2023). This means that the transformation
+between the latent and data spaces may be generally achieved through a diffeomorphic mapping.
+
+
+**Theorem 1 (Contraction invariance under diffeomorphisms (Manchester & Slotine, 2017))**
+
+˙
+_Given_ _a_ _contractive_ _dynamical_ _system_ _**x**_ = _f_ ( _**x**_ ) _and_ _a_ _diffeomorphism_ _ψ_ _applied_ _on_ _the_ _state_
+_**x**_ _∈_ R _[D]_ _, the transformed system preserves contraction under the change of coordinates_ _**y**_ = _ψ_ ( _**x**_ ) _._
+_Equivalently, contraction is also guaranteed under a differential coordinate change δ_ _**y**_ = _[∂]_ _∂_ _[ψ]_ _**x**_ _[δ]_ _**[x]**_ _[.]_
+
+
+Following Theorem 1, we learn a VAE with an injective decoder _µ_ : Z _→_ X . Letting M = _µ_ (Z)
+denote the image of _µ_, then _µ_ is a diffeomorphism between Z and M, such that Theorem 1 applies.
+Geometrically, _µ_ spans a _d_ -dimensional submanifold of X on which the dynamical system operates.
+
+
+Here we leverage the zero-padding architecture from Brehmer & Cranmer (2020) for the decoder.
+Formally, an injective flow _µ_ : Z _→_ X learns an injective mapping between a low-dimensional latent
+space Z and a higher-dimensional data space X . Injectivity of the flow ensures that there are no
+singular points or self-intersections in the flow, which may compromise the stability of the system
+dynamics in the data space. The injective decoder _µ_ is composed of a zero-padding operation on the
+latent variables followed by a series of _K_ invertible transformations _g_ _k_ . This means that,
+
+_µ_ = _g_ _K_ _◦· · · ◦_ _g_ 1 _◦_ Pad _,_ (6)
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+where Pad( _**z**_ ) = [ _z_ 1 _· · · z_ _d_ 0 _· · ·_ 0] _[⊤]_ represents a _D_ -dimensional vector _**z**_ with additional _D −_ _d_
+zeros. We emphasize that this decoder is an injective mapping between Z and _µ_ (Z) _⊂_ X, such that a
+decoded contractive dynamical system remains contractive.
+
+
+Specifically, we propose to learn a latent data representation using a VAE, where the decoder mean
+_µ_ _**ξ**_ follows the architecture in Eq. 6. Empirically, we have found that training stabilizes when
+the variational encoder takes the form _q_ _**ξ**_ ( _**z**_ _|_ _**x**_ ) = N( _**z**_ _|_ _µ_ _[∼]_ _**ξ**_ [1] [(] _**[x]**_ [)] _[,]_ [I] _[d]_ _[σ]_ _**ξ**_ [2] [(] _**[x]**_ [))] [,] [where] _[µ]_ _[∼]_ _**ξ**_ [1] is the
+
+approximate inverse of _µ_ _**ξ**_ given by,
+
+
+
+
+_[∼]_ _**ξ**_ [1] [(] _**[x]**_ [)] _[,]_ [I] _[d]_ _[σ]_ _**ξ**_ [2]
+
+
+
+
+[2] [where] _[µ]_ _[∼]_ [1]
+
+_**ξ**_ [(] _**[x]**_ [))] [,] _**ξ**_
+
+
+
+
+_[∼]_ _**ξ**_ [1] = Unpad _◦_ _g_ 1 _[−]_ [1]
+
+
+
+_µ_ _[∼]_ [1]
+
+
+
+1 _[−]_ [1] _◦· · · ◦_ _g_ _K_ _[−]_ [1] _[,]_ (7)
+
+
+
+where Unpad : R _[D]_ _→_ R _[d]_ removes the last _D−d_ dimensions of its input as an approximation to the
+inverse of the zero-padding operation. We emphasize that an exact inverse is not required to evaluate
+a lower bound of the model evidence.
+
+
+It is important to note that the state _**x**_ solely encodes the positional information of the system,
+disregarding the velocity _**x**_ ˙ . In order to decode the latent velocity _**z**_ ˙ into the data space velocity
+
+_**x**_ ˙, we exploit the Jacobian matrix associated with the decoder mean function _µ_ _**ξ**_, computed as
+_**J**_ _µ_ _**ξ**_ ( _**z**_ ) = _[∂µ]_ _**[ξ]**_ _/_ _∂_ _**z**_ . This enables the decoding process formulated as below,
+
+
+˙
+_**x**_ = _**J**_ _µ_ _**ξ**_ ( _**z**_ ) ˙ _**z**_ _._ (8)
+
+
+The above tools let us learn a contractive dynamical system on the latent space Z, where the
+contraction is guaranteed by employing the NCDS architecture (Sec. 2.2). Then, the latent velocities [1]
+
+_**z**_ ˙ given by such a contractive dynamical system can be mapped to the data space X using Eq. 8.
+Assuming the initial robot configuration _**x**_ 0 is in M (i.e., _**x**_ 0 = _f_ ( _**z**_ 0 ) ), the subsequent motion follows
+a contractive system along the manifold. If the initial configuration _**x**_ 0 is not in M, the encoder is used
+to approximate a projection onto M, producing _**z**_ 0 = _µ_ _[∼]_ [1] ( _**x**_ 0 ). Note that the movement from _**x**_ 0 to
+_f_ ( _**z**_ 0 ) need not be contractive, but this is a finite-time motion, after which the system is contractive.
+
+
+3.3 L EARNING POSITION AND ORIENTATION DYNAMICS
+
+So far, we have focused on Euclidean robot states, but in practice, the end-effector motion also
+involves rotations, which do not have an Euclidean structure. We first review the group structure of
+rotation matrices and then extend NCDS to handle non-Euclidean data using Theorem 1.
+
+
+
+**Orientation** **parameterization.** Three-dimensional spatial orientations can be represented in
+several ways, including Euler angles, unit quaternions, and rotation matrices (Shuster, 1993). We
+focus on the latter. The set of rotation matrices forms a Lie group, known as the _special orthogonal_
+_group_ SO(3) = � _**R**_ _∈_ R [3] _[×]_ [3] [ ��] _**R**_ _[⊤]_ _**R**_ = I _,_ det( _**R**_ ) = 1� . Every Lie group is associated with its Lie
+
+
+
+� _**R**_ _∈_ R [3] _[×]_ [3] [ ��] _**R**_ _[⊤]_ _**R**_ = I _,_ det( _**R**_ ) = 1
+
+
+
+_group_ SO(3) = � _**R**_ _∈_ R [3] _[×]_ [3] [ ��] _**R**_ _[⊤]_ _**R**_ = I _,_ det( _**R**_ ) = 1� . Every Lie group is associated with its Lie
+
+algebra, which represents the tangent space at its origin (Fig. 3). This Euclidean tangent space allows
+us to operate with elements of the group via their projections on the Lie algebra (Sola et al., 2018). `
+In the context of SO(3), its Lie algebra so(3) is the set of all 3 _×_ 3 skew-symmetric matrices [ _**r**_ ] _×_ .
+This skew-symmetric matrix exhibits three degrees of freedom, which can be reparameterized as a
+3-dimensional vector _**r**_ = [ _r_ _x_ _, r_ _y_ _, r_ _z_ ] _∈_ R [3] .
+
+
+We can map back and forth between the Lie group SO(3) and its associated Lie algebra so(3) using the _logarithmic_ and _exponential_ _maps_,
+denoted Log : SO(3) _→_ so(3) and Exp : so(3) _→_ SO(3), respectively.
+We provide explicit formulae for these in Appendix A.2. Due to wrapping
+(e.g. 360 _[◦]_ rotation corresponds to 0 _[◦]_ ), the exponential map is surjective.
+This implies that the inverse, i.e. Log, is multivalued, which complicates
+matters. However, for vectors _**r**_ _∈_ so(3), both Exp and Log are diffeo- Figure 3: Aspects of the Lie
+morphic if _∥_ _**r**_ _∥< π_ (Falorsi et al., 2019; Urain et al., 2022). This _π_ -ball group SO(3).
+B _π_ is known as the _first cover_ of the Lie algebra and corresponds to the part where no wrapping occurs.
+
+
+
+Figure 3: Aspects of the Lie
+group SO(3).
+
+
+
+**NCDS on Lie groups.** Consider the situation where the system state is a rotation, i.e. _**x**_ _∈_ SO(3),
+which we seek to model with a latent NCDS. From a generative point of view, we first construct
+a decoder _µ_ : Z _→_ so(3) with outputs in the Lie algebra. We can then apply the exponential
+map to generate a rotation matrix _**R**_ _∈_ SO(3), such that the complete decoder becomes Exp _◦µ_ .
+
+
+1
+For training, the latent velocities are simply estimated by a numerical differentiation w.r.t the latent state _**z**_ .
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 4: Architecture overview: a single iteration of NCDS simultaneously generating position and orientation
+dynamics. **(A) VAE (pink box):** The encoder processes the concatenated position-orientation data _**p**_ _t_, yielding a
+resulting vector that is subsequently divided into two components: the latent code _**z**_ (yellow squares) and the
+surplus (gray squares). The Unpad function in Equation 7 removes the unused segment. The unpadded latent
+code _**z**_ is fed to the contraction module and simultaneously padded with zeros (white squares) before being
+passed to the injective decoder. **(B) Contraction (blue box):** The Jacobian network output, given the latent
+codes, is reshaped into a square matrix and transformed into a negative definite matrix using Equation 2. numerical integral solver then computes the latent velocity _**z**_ ˙ . Later, using Eq. 8, _**z**_ ˙ is mapped to the input-space The
+velocity via the decoder’s Jacobian _**J**_ _µ_ _**ξ**_ .
+
+
+Unfortunately, even if _µ_ is injective, we cannot ensure that Exp _◦µ_ is also injective (since Exp is
+surjective), which then breaks the stability guarantees of NCDS. Here we leverage the result that
+Exp is a diffeomorphism as long as we restrict ourselves to the first cover of so(3) . Specifically, if
+we choose a decoder architecture such that _µ_ : Z _→_ B _π_ is injective and have outputs on the first
+cover, then Exp _◦µ_ is injective, and stability is ensured (see Appendix A.5). Note that during training,
+observed rotation matrices can be mapped directly into the first cover of so(3) using the logarithmic
+map. When the system state consists of both rotations and positions, we simply decode to higher
+dimensional variables and apply exponential and logarithmic maps on the appropriate dimensions.
+Figure 4 depicts this general form of NCDS.
+
+
+3.4 O BSTACLE AVOIDANCE VIA MATRIX MODULATION
+
+
+In real-world scenarios, obstacle avoidance is critical to achieving safe autonomous robots. Thus, the
+learned dynamical system should effectively handle previously unseen obstacles, without interfering
+with the overall contracting behavior of the system. Fortunately, NCDS can easily be adapted to
+perform contraction-preserving obstacle avoidance using the dynamic modulation matrix _**G**_ from
+Huber et al. (2022). This approach locally reshapes the learned vector field in the proximity of
+obstacles, while preserving contraction guarantees. To avoid obstacles effectively, it is imperative to
+know both the position and geometry of the obstacle. This makes obstacle avoidance on the VAE
+latent space difficult as we need to map both obstacle location and geometry to the latent space Z.
+
+
+Instead, we directly apply the modulation matrix to the data space X of the decoded dynamical
+system. Specifically, Huber et al. (2022) shows how to construct a modulation matrix _**G**_ from the
+
+˙
+object location and geometry, such that the vector field _**x**_ = _**G**_ ( _**x**_ ) _**J**_ _µ_ _**ξ**_ ( _**z**_ ) ˙ _**z**_ is both contractive and
+steers around the obstacle. With this minor modification, NCDS can be adapted to avoid obstacles.
+We provide the details in Appendix A.3. Note that this is tailored for obstacle avoidance at the endeffector level. In order to extend this to multiple-limb obstacle avoidance, the modulation matrix must
+be refined to incorporate the robot body, and NCDS must be trained using joint space trajectories.
+
+
+4 E XPERIMENTAL RESULTS
+
+
+To evaluate the efficiency of NCDS, we consider several synthetic and real tasks. Comparatively,
+we show that NCDS is the only method to scale gracefully to higher dimensional problems,
+due to the latent structure. We further demonstrate the ability to build dynamic systems on the
+Lie group of rotations and to avoid obstacles while ensuring stability. Neither of the baseline
+methods have such capabilities. Experimental details are in Appendix A.4, while ablation studies
+of NCDS modeling choices are in Appendix A.6.3. Furthermore, the videos are available at:
+[https://sites.google.com/view/neuralcontraction/home.](https://sites.google.com/view/neuralcontraction/home)
+
+
+**Datasets.** There are currently no established benchmarks for contraction-stable robot motion
+learning, so we focus on two datasets. First, we test our approach on the LASA dataset (Lemme
+et al., 2015), often used for benchmarking asymptotic stability. This consists of 26 different two
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 5: Visualization of the LASA-2D dataset: Gray contours represent the learned vector field, black
+trajectories depict demonstrations, and orange/green trajectories illustrate path integrals starting from the initial
+points of the demonstrations and plot corners. The magenta circles indicate the initial points of the path integrals.
+
+
+dimensional hand-written trajectories, which the robot is tasked to follow. To evaluate our method,
+we have selected 10 different trajectories from this dataset. To ensure consistency and comparability,
+we preprocess all trajectories to all stop at the same target state. Additionally, we omit the initial few
+points of each demonstration, to ensure that the only state exhibiting zero velocity is the target state. To
+further complicate this easy task, we task the robot to follow 2, or 4 stacked trajectories, resulting in 4
+(LASA-4D), or 8 -dimensional (LASA-8D) data, respectively. We further consider a dataset consisting
+of 5 trajectories from a 7-DoF Franka-Emika Panda robot using a Cartesian impedance controller.
+
+
+**Metrics.** We use dynamic time warping distance (DTWD) as the established quantitative measure of
+reproduction accuracy w.r.t. a demonstrated trajectory, assuming equal initial conditions (Ravichandar
+et al., 2017; Sindhwani et al., 2018). This is defined as,
+
+
+
+_,_
+�
+
+
+
++
+�
+
+
+
+�
+
+_i∈l_ ( _τ_ _x_ )
+
+
+
+min
+_j∈l_ ( _τ_ _x′_ )
+
+
+
+DTWD( _τ_ _x_ _, τ_ _x_ _′_ ) =
+
+
+
+�
+
+_j∈l_ ( _τ_ _x′_ )
+
+
+
+min
+_i∈l_ ( _τ_ _x_ )
+
+
+
+_d_ ( _τ_ _x_ _i_ _, τ_ _x_ _[′]_
+�
+
+
+
+
+_[′]_
+
+_j_ [)]
+
+
+
+_d_ ( _τ_ _x_ _i_ _, τ_ _x_ _[′]_
+�
+
+
+
+
+_[′]_
+
+_j_ [)]
+
+
+
+where _τ_ _x_ and _τ_ _x_ _[′]_ are two trajectories (e.g. a path integral and a demonstration trajectory), _d_ is a
+distance function (e.g. Euclidean distance), and _l_ ( _τ_ ) is the length of trajectory _τ_ .
+
+
+**Baseline** **methods.** Our work is the first contractive neural network architecture, so we cannot
+compare NCDS directly to methods with identical goals. Instead, we compare to existing methods
+that provide asymptotic stability guarantees. In particular, _Euclideanizing flow_ (Rana et al., 2020),
+_Imitation flow_ (Urain et al., 2020) and _SEDS_ (Khansari-Zadeh & Billard, 2011).
+
+
+4.1 C OMPARATIVE RESULTS
+
+
+We first evaluate NCDS on two-dimensional trajectories for ease of visualization. Here data is
+sufficiently low-dimensional that we do not consider a latent structure. Figure 5 shows the learned
+vector fields (gray contours) for 10 diverse trajectory shapes chosen according to their difficulty from
+the LASA dataset, covering a wide range of demonstration patterns (black curves) and dynamics. We
+observe that NCDS effectively captures and replicates the underlying dynamics. We compute additional path integrals starting from outside the data support (green curves) to assess the generalization
+capability of NCDS beyond the observed demonstrations. Remarkably, NCDS successfully generates
+plausible trajectories even in regions not covered by the original demonstration data. Moreover, the
+yellow path integrals, starting from the initial points of the demonstrations, show that our approach
+can also reproduce the demonstrated trajectories accurately. This is evidence that the contractive
+construction is a viable approach to controlling the extrapolation properties of the neural network.
+
+
+Table 1 shows average DTWD distances among five generated path integrals and five demonstration
+trajectories for both NCDS and baseline methods. For the two-dimensional problem, both Euclideanizing flow and Imitation flow outperform NCDS and SEDS, though all methods perform quite
+well. To investigate stability, Fig. 6 displays the average distance over time among five path integrals
+starting from random nearby initial points for different methods. We observe that only for NCDS
+does this distance decrease monotonically, which indicates that it is the only contractive method.
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 7: Path integrals generated using different methods on LASA-8D. Black curves are training data, while
+yellow are the learned path integrals. To construct the 8D dataset, we have concatenated 4 different 2D datasets.
+
+
+
+To test how these approaches scale to higher-dimensional NCDS
+
+6
+
+settings, we consider the LASA-4D and LASA-8D 4 IFSEDS
+datasets, where we train NCDS with a two-dimensional EF
+
+2
+
+latent representation. From Table 1, it is evident that
+
+0
+
+the baseline methods quickly deteriorate as the data 0 200 400 600 800 ~~[Time]~~
+dimension increases, and only NCDS gracefully scales Figure 6: Average distance between random
+to higher dimensional data. This is also evident from nearby trajectories over time for LASA-2D.
+Fig. 7 which shows the training data and reconstructions Only NCDS monotonically decreases, i.e. it
+of different LASA-8D dimensions with different methods. is the only contractive method.
+These results clearly show the value of having a low-dimensional latent structure (more details in
+Appendix A.6.5).
+
+
+To further compare our method, we consider a robotic setting where we evaluate all the methods on a
+real dataset of joint-space trajectories collected on a 7-DoF robot. The last column of Table 1 shows
+that only NCDS scales gracefully to high-dimensional joint-space data, and outperforms the baseline
+methods. The supplementary material includes a video showcasing the simulation environment in
+which each robot executes a drawing task, depicting V-shape trajectories on the table surface.
+
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+
+
+Figure 6: Average distance between random
+nearby trajectories over time for LASA-2D.
+Only NCDS monotonically decreases, i.e. it
+is the only contractive method.
+
+
+
+4.2 O BSTACLE AVOIDANCE
+
+
+Unlike baselines methods, our NCDS framework also provides dynamic collision-free motions. To
+assess the obstacle avoidance capabilities of our approach, we conducted a couple of experiments
+on the LASA dataset. The results of this experiment are reported in the third panel of Figure 8. As
+observed, the presence of an obstacle that completely blocks the demonstrations is represented by a
+red circle. Remarkably, NCDS successfully reproduced safe trajectories by effectively avoiding the
+obstacle and ultimately reaching the target. Moreover, the last panel in Figure 8 shows the obstacle
+avoidance in action as the robot’s end-effector navigates around the orange cylinder. These results
+experimentally show how the dynamic modulation matrix approach leads to obstacle-free trajectories
+while still guaranteeing contraction.
+
+
+4.3 R OBOT EXPERIMENT
+
+
+To demonstrate the potential application of NCDS to robotics, we conducted several experiments
+on a 7-DoF Franka-Emika robotic manipulator, where an operator kinesthetically teaches the robot
+drawing tasks. The learned dynamics are executed using a Cartesian impedance controller. The details
+of the implementation and the specific network architecture are provided in Appendix A.4 and A.6.4.
+
+
+LASA-2D LASA-4D LASA-8D 7 DoF robot
+
+
+Euclideanizing flow **0.72** _±_ **0.12** 3 _._ 23 _±_ 0 _._ 34 10 _._ 22 _±_ 0 _._ 40 5 _._ 11 _±_ 0 _._ 30
+Imitation flow 0 _._ 80 _±_ 0 _._ 24 **0.79** _±_ **0.22** 4 _._ 69 _±_ 0 _._ 52 2 _._ 63 _±_ 0 _._ 37
+SEDS 1 _._ 60 _±_ 0 _._ 44 3 _._ 08 _±_ 0 _._ 20 4 _._ 85 _±_ 1 _._ 64 2 _._ 69 _±_ 0 _._ 18
+
+NCDS 1 _._ 37 _±_ 0 _._ 40 0 _._ 98 _±_ 0 _._ 15 **2.28** _±_ **0.24** **1.18** _±_ **0.16**
+
+
+Table 1: Average dynamic time warping distances (DTWD) between different approaches. NCDS exhibits
+comparable performance in low dimensions, while clearly being superior in high dimensions.
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 8: Robot and obstacle avoidance. Left two panels show robot experiments with orange and red paths
+illustrating unperturbed and perturbed motion. The first panel shows a learned vector field in R [3] with a constant
+orientation. In the second panel, the vector field expands to R [3] _×_ SO(3), aligning the end-effector’s orientation
+with the motion direction. Superimposed robot images depict frames of executed motion. The right two panels
+display how an obstacle locally reshapes the learned vector field using the modulation matrix. In the third panel,
+gray contours represent the learned vector field, black trajectories depict the demonstrations, and orange/green
+trajectories are path integrals starting from both initial points of the demonstrations and plot corners. Magenta
+and red circles indicate the initial points of the path integrals and the obstacle, correspondingly. The last panel
+shows how the robot successfully avoids the obstacle (orange cylinder).
+
+
+Firstly, we demonstrated 7 sinusoidal trajectories while keeping the end-effector orientation constant,
+which means that the robot end-effector dynamics only evolved in R [3] . As Fig. 8-a shows, the robot
+was able to successfully reproduce the demonstrated dynamics by following the learned vector field
+encoded by NCDS. Importantly, we also tested the extrapolation capabilities of our approach by
+introducing physical perturbations to the robot end-effector, under which the robot satisfactorily
+adapted and completed the task (see the video attached to the supplementary material).
+
+
+The next experiment was aimed at testing our extension to handle orientation dynamics by learning
+dynamics evolving in R [3] _×_ SO(3), i.e. full-pose end-effector movements. We collected several
+V-shape trajectories on a table surface in which the robot end-effector always faces the direction of
+the movement, as shown in Fig. 8-b. To evaluate the performance of this setup on a more complex
+dataset, we generated a synthetic LASA dataset in R [3] _×_ SO(3) . The results show that NCDS
+adeptly learns a contractive dynamical system from this dataset (see Appendix A.6.1). Another set of
+experiment was aimed at validating our approach on joint-space dynamic motions in a simulation
+environment (Corke & Haviland, 2021). These results show that among the baseline methods, NCDS
+outperforms others in generating motion within the joint space. (see Appendix A.6.6). Furthermore,
+we have further extended the joint space experiments to learning human motion skills. The findings
+indicate that NCDS successfully learns a contractive dynamical system from complex demonstrations
+in high-dimensional spaces. (see Appendix A.6.2).
+
+
+5 D ISCUSSION
+
+
+In this paper, we proposed the first mechanism for designing neural networks that are contractive.
+This allows us to build a flexible class of models, called _neural_ _contractive_ _dynamical_ _systems_
+_(NCDS)_, that can learn dynamical systems from demonstrations while retaining contractive stability
+
+guarantees. Since contraction is built into the neural network architecture, the resulting model can
+be fitted directly to demonstration data using standard unconstrained optimization. To cope with
+the complexities of high-dimensional dynamical systems, we further developed a variant of VAEs
+that ensures latent contrastive dynamical systems decode to contractive systems. Empirically, we
+found that the latent representation tends to behave simpler than the original demonstrations, which
+further increases the robustness of latent NCDS. We have further extended NCDS to the Lie group
+consisting of rotation matrices in order to model real-world robotic motions. Finally, we showed that
+our approach can be adapted to avoid obstacles while remaining contractive using the modulation
+techniques from Huber et al. (2022).
+**Limitations.** Empirically, we find that NCDS is sensitive to the choice of numerical integration
+scheme when solving Eq. 4. Specifically, it is important to use integration schemes with adaptive
+step sizing for the method to be reliable. In all experiments, we used the standard DOPRI method.
+One concern with adaptive step sizing is that computation time is not fixed, which may negatively
+influence real-time implementations. On a related note, the need for numerical integration does
+increase the running time associated with our neural architecture compared to standard feedforward
+networks (see Appendix A.6.3). We, however, consider that a small price for stability guarantees.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+A CKNOWLEDGMENTS
+
+
+This work was supported by a research grant (42062) from VILLUM FONDEN. This project received
+funding from the European Research Council (ERC) under the European Union’s Horizon 2020
+research and innovation programme (grant agreement 757360). The work was partly funded by the
+Novo Nordisk Foundation through the Center for Basic Machine Learning Research in Life Science
+(NNF20OC0062606).
+
+
+R EFERENCES
+
+
+H. Beik-Mohammadi, S. Hauberg, G. Arvanitidis, G. Neumann, and L. Rozo. Learning Riemannian
+
+manifolds for geodesic motion skills. In _Robotics: Science and Systems (R:SS)_, 2021. URL [https:](https://roboticsconference.org/2021/program/papers/082/index.html)
+[//roboticsconference.org/2021/program/papers/082/index.html.](https://roboticsconference.org/2021/program/papers/082/index.html)
+
+
+A. Billard, S. Calinon, and R. Dillmann. Learning from humans. In B. Siciliano and O. Khatib (eds.),
+
+_Handbook of Robotics_, chapter 74, pp. 1995–2014. Springer, Secaucus, NJ, USA, 2016. URL
+[https://doi.org/10.1007/978-3-319-32552-1_74.](https://doi.org/10.1007/978-3-319-32552-1_74) 2nd Edition.
+
+
+Caroline Blocher, Matteo Saveriano, and Dongheui Lee. Learning stable dynamical systems using
+
+contraction theory. In _IEEE International Conference on Ubiquitous Robots and Ambient Intelli-_
+_gence (URAI)_, pp. 124–129, 2017. URL [https://ieeexplore.ieee.org/document/](https://ieeexplore.ieee.org/document/7992901)
+[7992901.](https://ieeexplore.ieee.org/document/7992901)
+
+
+Johann Brehmer and Kyle Cranmer. Flows for simultaneous manifold learning and density estimation. In _Neural_ _Information_ _Processing_ _Systems_ _(NeurIPS_, pp. 442–453,
+2020. URL [https://proceedings.neurips.cc/paper_files/paper/2020/](https://proceedings.neurips.cc/paper_files/paper/2020/file/051928341be67dcba03f0e04104d9047-Paper.pdf)
+[file/051928341be67dcba03f0e04104d9047-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2020/file/051928341be67dcba03f0e04104d9047-Paper.pdf)
+
+
+Nutan Chen, Alexej Klushyn, Alexandros Paraschos, Djalel Benbouzid, and Patrick Van der Smagt.
+
+Active learning based on data uncertainty and model sensitivity. In _IEEE/RSJ_ _International_
+_Conference_ _on_ _Intelligent_ _Robots_ _and_ _Systems_ _(IROS)_, pp. 1547–1554, 2018a. URL [http:](http://doi.org/10.1109/IROS.2018.8593552)
+[//doi.org/10.1109/IROS.2018.8593552.](http://doi.org/10.1109/IROS.2018.8593552)
+
+
+Ricky T. Q. Chen. torchdiffeq, 2018. URL [https://github.com/rtqichen/](https://github.com/rtqichen/torchdiffeq)
+[torchdiffeq.](https://github.com/rtqichen/torchdiffeq)
+
+
+Ricky T. Q. Chen, Yulia Rubanova, Jesse Bettencourt, and David K Duvenaud. Neural
+ordinary differential equations. In _Neural_ _Information_ _Processing_ _Systems_ _(NeurIPS)_,
+2018b. URL [https://proceedings.neurips.cc/paper/2018/file/](https://proceedings.neurips.cc/paper/2018/file/69386f6bb1dfed68692a24c8686939b9-Paper.pdf)
+[69386f6bb1dfed68692a24c8686939b9-Paper.pdf.](https://proceedings.neurips.cc/paper/2018/file/69386f6bb1dfed68692a24c8686939b9-Paper.pdf)
+
+
+Peter Corke and Jesse Haviland. Not your grandmother’s toolbox – the robotics toolbox reinvented for
+
+Python. In _IEEE International Conference on Robotics and Automation (ICRA)_, pp. 11357–11363,
+2021. [URL https://10.1109/ICRA48506.2021.9561366.](https://10.1109/ICRA48506.2021.9561366)
+
+
+Charles Dawson, Sicun Gao, and Chuchu Fan. Safe control with learned certificates: A survey of
+
+neural Lyapunov, barrier, and contraction methods for robotics and control. _IEEE Transactions on_
+_Robotics (T-RO)_, 39(3):1749–1767, 2023. URL [https://doi.org/10.1109/TRO.2022.](https://doi.org/10.1109/TRO.2022.3232542)
+[3232542.](https://doi.org/10.1109/TRO.2022.3232542)
+
+
+Luca Falorsi, Pim de Haan, Tim R. Davidson, and Patrick Forre. Reparameterizing distributions on Lie ´
+
+groups. In _International Conference on Artificial Intelligence and Statistics (AISTATS)_, pp. 3244–
+3253, 2019. [URL https://proceedings.mlr.press/v89/falorsi19a.html.](https://proceedings.mlr.press/v89/falorsi19a.html)
+
+
+Lukas Huber, Aude Billard, and Jean-Jacques Slotine. Avoidance of convex and concave obstacles
+
+with convergence ensured through contraction. _IEEE Robotics and Automation Letters (RA-L)_, 4
+(2):1462–1469, 2019. doi: http://doi.org/10.1109/LRA.2019.2893676.
+
+
+Lukas Huber, Jean-Jacques Slotine, and Aude Billard. Avoiding dense and dynamic obstacles
+
+in enclosed spaces: Application to moving in crowds. _IEEE_ _Transactions_ _on_ _Robotics_, 38(5):
+3113–3132, 2022. [URL https://ieeexplore.ieee.org/document/9765824.](https://ieeexplore.ieee.org/document/9765824)
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Chia-Man Hung, Shaohong Zhong, Walter Goodwin, Oiwi Parker Jones, Martin Engelcke, Ioannis
+
+Havoutis, and Ingmar Posner. Reaching through latent space: From joint statistics to path planning
+in manipulation. _IEEE Robotics and Automation Letters (RA-L)_, 7(2):5334–5341, 2022. URL
+[http://doi.org/10.1109/LRA.2022.3152697.](http://doi.org/10.1109/LRA.2022.3152697)
+
+
+Jerome Jouffroy and Thor I. Fossen. A tutorial on incremental stability analysis using contraction
+
+theory. _Modeling,_ _Identification_ _and Control_, 2010. ISSN 0332-7353. URL [https://doi.](https://doi.org/10.4173/mic.2010.3.2)
+[org/10.4173/mic.2010.3.2.](https://doi.org/10.4173/mic.2010.3.2)
+
+
+S. Mohammad Khansari-Zadeh and Aude Billard. Learning stable nonlinear dynamical systems
+
+with Gaussian mixture models. _IEEE_ _Transactions_ _on_ _Robotics_, 27(5):943–957, 2011. doi:
+10.1109/TRO.2011.2159412.
+
+
+S. Mohammad Khansari-Zadeh and Aude Billard. Learning control Lyapunov function to ensure
+
+stability of dynamical system-based robot reaching motions. _Robotics and Autonomous Systems_
+_(RAS)_, 62(6):752–765, 2014. doi: https://doi.org/10.1016/j.robot.2014.03.001.
+
+
+Diederik P. Kingma and Max Welling. Auto-encoding variational Bayes. In _International Conference_
+
+_on Learning Representations (ICLR)_, 2014. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=33X9fd2-9FyZd)
+[33X9fd2-9FyZd.](https://openreview.net/forum?id=33X9fd2-9FyZd)
+
+
+Leo Kozachkov, Michaela M Ennis, and Jean-Jacques Slotine. RNNs of RNNs: Recursive construc
+tion of stable assemblies of recurrent neural networks. In Alice H. Oh, Alekh Agarwal, Danielle
+Belgrave, and Kyunghyun Cho (eds.), _Advances in Neural Information Processing Systems_, 2022.
+[URL https://openreview.net/forum?id=2dgB38geVEU.](https://openreview.net/forum?id=2dgB38geVEU)
+
+
+Leo Kozachkov, Patrick Wensing, and Jean-Jacques Slotine. Generalization as dynamical robustness–
+
+the role of riemannian contraction in supervised learning. _Transactions_ _on_ _Machine_ _Learn-_
+_ing_ _Research_, 2023. ISSN 2835-8856. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=Sb6p5mcefw)
+[Sb6p5mcefw.](https://openreview.net/forum?id=Sb6p5mcefw)
+
+
+A. Lemme, Y. Meirovitch, M. Khansari-Zadeh, T. Flash, A. Billard, and J. J. Steil. Open-source
+
+benchmarking for learned reaching motion generation in robotics. _Paladyn, Journal of Behavioral_
+_Robotics_, 6(1), 2015. [URL http://doi.org/10.1515/pjbr-2015-0002.](http://doi.org/10.1515/pjbr-2015-0002)
+
+
+Winfried Lohmiller and Jean-Jacques E. Slotine. On contraction analysis for non-linear systems.
+
+_Automatica_, 34(6):683–696, 1998. ISSN 0005-1098. URL [https://doi.org/10.1016/](https://doi.org/10.1016/S0005-1098(98)00019-3)
+
+[S0005-1098(98)00019-3.](https://doi.org/10.1016/S0005-1098(98)00019-3)
+
+
+Jonathan Lorraine and Safwan Hossain. JacNet: Learning functions with structured Jacobians. _INNF_ _Workshop_ _at_ _the_ _International_ _Conference_ _on_ _Machine_ _Learning_ _(ICML)_,
+2019. URL [https://invertibleworkshop.github.io/INNF_2019/accepted_](https://invertibleworkshop.github.io/INNF_2019/accepted_papers/pdfs/INNF_2019_paper_10.pdf)
+[papers/pdfs/INNF_2019_paper_10.pdf.](https://invertibleworkshop.github.io/INNF_2019/accepted_papers/pdfs/INNF_2019_paper_10.pdf)
+
+
+Ian R. Manchester and Jean-Jacques E. Slotine. Control contraction metrics: Convex and intrinsic
+
+criteria for nonlinear feedback design. _IEEE Transactions on Automatic Control_, 62(6):3046–3053,
+2017. [URL https://doi.org/10.1109/TAC.2017.2668380.](https://doi.org/10.1109/TAC.2017.2668380)
+
+
+Christian Mandery, Omer Terlemez, Martin Do, Nikolaus Vahrenkamp, and Tamim Asfour. [¨] Unifying
+
+representations and large-scale whole-body motion databases for studying human motion. _IEEE_
+_Transactions on Robotics_, 32(4):796–809, 2016. URL [https://ieeexplore.ieee.org/](https://ieeexplore.ieee.org/document/7506114)
+
+[document/7506114.](https://ieeexplore.ieee.org/document/7506114)
+
+
+Klaus Neumann and Jochen J. Steil. Learning robot motions with stable dynamical systems under
+
+diffeomorphic transformations. _Robotics and Autonomous Systems (RAS)_, 70:1–15, 2015. URL
+[https://doi.org/10.1016/j.robot.2015.04.006.](https://doi.org/10.1016/j.robot.2015.04.006)
+
+
+Alexander Luke Ian Norcliffe, Cristian Bodnar, Ben Day, Nikola Simidjievski, and Pietro Lio.
+
+On second order behaviour in augmented neural ODEs: A short summary. In _Workshop_ _on_
+_the_ _Symbiosis_ _of_ _Deep_ _Learning_ _and_ _Differential_ _Equations_ _at_ _NeurIPS_, 2021. URL [https:](https://openreview.net/forum?id=XpmaGtI04ki)
+[//openreview.net/forum?id=XpmaGtI04ki.](https://openreview.net/forum?id=XpmaGtI04ki)
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer, James Bradbury, Gregory Chanan, Trevor
+
+Killeen, Zeming Lin, Natalia Gimelshein, Luca Antiga, Alban Desmaison, Andreas Kopf, Edward
+Yang, Zachary DeVito, Martin Raison, Alykhan Tejani, Sasank Chilamkurthy, Benoit Steiner,
+
+Lu Fang, Junjie Bai, and Soumith Chintala. Pytorch: An imperative style, high-performance
+deep learning library, 2019. URL [https://proceedings.neurips.cc/paper/2019/](https://proceedings.neurips.cc/paper/2019/file/bdbca288fee7f92f2bfa9f7012727740-Paper.pdf)
+[file/bdbca288fee7f92f2bfa9f7012727740-Paper.pdf.](https://proceedings.neurips.cc/paper/2019/file/bdbca288fee7f92f2bfa9f7012727740-Paper.pdf)
+
+
+Michael Poli, Stefano Massaroli, Atsushi Yamashita, Hajime Asama, Jinkyoo Park, and Stefano
+
+Ermon. Torchdyn: Implicit models and neural numerical methods in pytorch. URL [https:](https://github.com/DiffEqML/torchdyn/)
+[//github.com/DiffEqML/torchdyn/.](https://github.com/DiffEqML/torchdyn/)
+
+
+Muhammad Asif Rana, Anqi Li, Dieter Fox, Byron Boots, Fabio Ramos, and Nathan Ratliff. Eu
+clideanizing flows: Diffeomorphic reduction for learning stable dynamical systems. In _Con-_
+_ference_ _on_ _Learning_ _for_ _Dynamics_ _and_ _Control_ _(L4DC)_, pp. 630–639, 2020. URL [https:](https://proceedings.mlr.press/v120/rana20a.html)
+[//proceedings.mlr.press/v120/rana20a.html.](https://proceedings.mlr.press/v120/rana20a.html)
+
+
+Harish Chaandar Ravichandar and Ashwin Dani. Learning position and orientation dynamics from
+
+demonstrations via contraction analysis. _Autonomous Robots_, 43(4):897–912, 2019. ISSN 09295593. [URL https://doi.org/10.1007/s10514-018-9758-x.](https://doi.org/10.1007/s10514-018-9758-x)
+
+
+Harish Chaandar Ravichandar, Iman Salehi, and Ashwin Dani. Learning partially contracting
+
+dynamical systems from demonstrations. In _Conference on Robot Learning (CoRL)_, pp. 369–378,
+2017. [URL https://proceedings.mlr.press/v78/ravichandar17a.html.](https://proceedings.mlr.press/v78/ravichandar17a.html)
+
+
+Danilo Jimenez Rezende, Shakir Mohamed, and Daan Wierstra. Stochastic backpropagation and
+
+approximate inference in deep generative models. In _International_ _Conference_ _on_ _Machine_
+_Learning (ICML)_, pp. 1278–1286, 2014.
+
+
+Stefan Schaal, Auke Ijspeert, and Aude Billard. Computational approaches to motor learning by
+
+imitation. _Phil._ _Trans._ _R._ _Soc._ _Lond._ _B_, 358:537–547, 2003. URL [http://doi.org/10.](http://doi.org/10.1098/rstb.2002.1258)
+[1098/rstb.2002.1258.](http://doi.org/10.1098/rstb.2002.1258)
+
+
+Malcolm David Shuster. A survey of attitude representation. _Journal of The Astronautical Sciences_,
+
+41:439–517, 1993.
+
+
+Vikas Sindhwani, Stephen Tu, and Mohi Khansari. Learning contracting vector fields for stable imi
+tation learning. _arXiv_, 1804.04878, 2018. [URL https://arxiv.org/abs/1804.04878.](https://arxiv.org/abs/1804.04878)
+
+
+Joan Sola, J ` er ´ emie Deray, and Dinesh Atchuthan. ´ A micro lie theory for state estimation in robotics.
+
+_CoRR_, abs/1812.01537, 2018. [URL http://arxiv.org/abs/1812.01537.](http://arxiv.org/abs/1812.01537)
+
+
+Dawei Sun, Susmit Jha, and Chuchu Fan. Learning certified control using contraction metric.
+
+In _Conference_ _on_ _Robot_ _Learning_ _(CoRL)_, 2020. URL [http://arxiv.org/abs/2011.](http://arxiv.org/abs/2011.12569)
+[12569.](http://arxiv.org/abs/2011.12569)
+
+
+Esteban G Tabak and Cristina V Turner. A family of nonparametric density estimation algorithms.
+
+_Communications on Pure and Applied Mathematics_, 66(2):145–164, 2013.
+
+
+Hiroyasu Tsukamoto and Soon Jo Chung. Neural contraction metrics for robust estimation and
+
+control: A convex optimization approach. _IEEE Control Systems Letters_, 5:211–216, 2021. ISSN
+24751456. [URL https://doi.org/10.1109/LCSYS.2020.3001646.](https://doi.org/10.1109/LCSYS.2020.3001646)
+
+
+Hiroyasu Tsukamoto, Soon-Jo Chung, Jean-Jacques Slotine, and Chuchu Fan. A theoretical
+overview of neural contraction metrics for learning-based control with guaranteed stability.
+In _IEEE_ _Conference_ _on_ _Decision_ _and_ _Control_ _(CDC)_, pp. 2949–2954, 2021a. URL [https:](https://ieeexplore.ieee.org/document/9682859)
+[//ieeexplore.ieee.org/document/9682859.](https://ieeexplore.ieee.org/document/9682859)
+
+
+Hiroyasu Tsukamoto, Soon-Jo Chung, and Jean-Jaques E. Slotine. Contraction theory for nonlinear
+
+stability analysis and learning-based control: A tutorial overview. _Annual Reviews in Control_,
+52:135–169, 2021b. ISSN 1367-5788. URL [https://doi.org/10.1016/j.arcontrol.](https://doi.org/10.1016/j.arcontrol.2021.10.001)
+[2021.10.001.](https://doi.org/10.1016/j.arcontrol.2021.10.001)
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+J. Urain, M. Ginesi, D. Tateo, and J. Peters. Imitationflow: Learning deep stable stochastic dynamic
+
+systems by normalizing flows. In _International Conference on Intelligent Robots and Systems_
+_(IROS)_, pp. 5231–5237. IEEE, 2020. URL [http://ras.papercept.net/images/temp/](http://ras.papercept.net/images/temp/IROS/files/1340.pdf)
+
+[IROS/files/1340.pdf.](http://ras.papercept.net/images/temp/IROS/files/1340.pdf)
+
+
+Julen Urain, Davide Tateo, and Jan Peters. Learning stable vector fields on lie groups. _IEEE_
+
+_Robotics and Automation Letters_, 7(4):12569–12576, 2022. doi: 10.1109/LRA.2022.3219019.
+[URL https://ieeexplore.ieee.org/document/9935105.](https://ieeexplore.ieee.org/document/9935105)
+
+
+Keyulu Xu, Mozhi Zhang, Jingling Li, Simon Shaolei Du, Ken-Ichi Kawarabayashi, and Ste
+fanie Jegelka. How neural networks extrapolate: From feedforward to graph neural networks. In _International Conference on Learning Representations (ICLR)_, 2021. URL [https:](https://openreview.net/forum?id=UH-cmocLJC)
+[//openreview.net/forum?id=UH-cmocLJC.](https://openreview.net/forum?id=UH-cmocLJC)
+
+
+Jiechao Zhang, Hadi Beik-Mohammadi, and Leonel Rozo. Learning Riemannian stable dynamical
+
+systems via diffeomorphisms. In _Conference on Robot Learning (CoRL)_, 2022a. URL [https:](https://openreview.net/pdf?id=o8dLx8OVcNk)
+[//openreview.net/pdf?id=o8dLx8OVcNk.](https://openreview.net/pdf?id=o8dLx8OVcNk)
+
+
+Yu Zhang, Long Cheng, Houcheng Li, and Ran Cao. Learning accurate and stable point-to-point
+
+motions: A dynamic system approach. _IEEE_ _Robotics_ _and_ _Automation_ _Letters_ _(RA-L)_, 7(2):
+1510–1517, 2022b. [URL https://doi.org/10.1109/LRA.2022.3140677.](https://doi.org/10.1109/LRA.2022.3140677)
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+A A PPENDIX
+
+
+A.1 N EGATIVE D EFINITENESS OF A S YMMETRIC M ATRIX
+
+
+Let _**A**_ be a real _n×n_ symmetric matrix, and let _**A**_ _S_ = [1] 2 [(] _**[A]**_ [+] _**[A]**_ _[⊤]_ [)] [ denote its symmetric part. Suppose]
+
+that _**A**_ _S_ is negative definite, which means that for all nonzero vectors _**v**_ _∈_ R _[n]_, we have _**v**_ _[⊤]_ _**A**_ _S_ _**v**_ _<_ 0 .
+Now let _**w**_ be an eigenvector of _**A**_ with corresponding eigenvalue _λ_, so that _**Aw**_ = _λ_ _**w**_ . Then we
+have _**w**_ _[⊤]_ _**Aw**_ = _**w**_ _[⊤]_ _λ_ _**w**_ = _λ_ _**w**_ _[⊤]_ _**w**_ = _λ|_ _**w**_ _|_ [2] . Taking the transpose of the equation _**Aw**_ = _λ_ _**w**_, we
+have _**w**_ _[⊤]_ _**A**_ _[⊤]_ = _λ_ _**w**_ _[⊤]_ . Multiplying on the left by _**w**_ and using the fact that _**A**_ is symmetric, we obtain
+_w_ _[⊤]_ _Aw_ = _λ_ _**w**_ _[⊤]_ _**w**_ . Therefore, we have _**w**_ _[⊤]_ _**Aw**_ = _**w**_ _[⊤]_ _**A**_ _S_ _**w**_ + _**w**_ _[⊤]_ ( _**A**_ _−_ _**A**_ _S_ ) _**w**_ _≤_ _**w**_ _[⊤]_ _**A**_ _S_ _**w**_ _<_ 0 .
+Since _**w**_ _[⊤]_ _**Aw**_ _<_ 0 for any nonzero eigenvector _**w**_ of _**A**_, we conclude that _**A**_ is negative definite.
+Thus, the negative definiteness of the symmetric part _**A**_ _S_ implies the negative definiteness of _**A**_ .
+
+
+A.2 L IE OPERATORS OF SO(3)
+
+
+To map back and forth between the Lie group SO(3) and its associated Lie algebra so(3), we employ
+the logarithmic Log : SO(3) _→_ so(3), and exponential Exp : so(3) _→_ SO(3) maps, which are
+defined as follows,
+
+
+
+
+[(] _[ζ]_ [)] [ _**r**_ ] _×_ + [1] _[ −]_ [cos][(] _[ζ]_ [)]
+
+_ζ_ _ζ_ [2]
+
+
+
+Exp([ _**r**_ ] _×_ ) = I + [sin][(] _[ζ]_ [)]
+
+
+
+
+[ _**r**_ ] [2]
+_ζ_ [2]
+
+
+
+_×_ _[,]_ (9)
+
+
+
+Log( _**R**_ ) = _ζ_ _**[R]**_ _[ −]_ _**[R]**_ _[⊤]_ (10)
+
+2 sin( _ζ_ ) _[,]_
+
+
+
+where _ζ_ = arccos Tr( _**R**_ 2) _−_ 1 . Moreover, _**R**_ represents the rotation matrix, and [ _**r**_ ] _×_ denotes the
+
+� �
+
+skew-symmetric matrix associated with the coefficient vector _**r**_ .
+
+
+
+where _ζ_ = arccos
+
+
+
+Tr( _**R**_ ) _−_ 1
+
+2
+
+�
+
+
+
+A.3 O BSTACLE AVOIDANCE VIA MATRIX MODULATION
+
+
+We here detail the used matrix modulation technique, due to Huber et al. (2022), which we use
+for obstacle avoidance. This approach locally reshapes the learned vector field in the proximity of
+obstacles, while preserving contraction guarantees. To avoid obstacles effectively, it is imperative
+to know both the position and geometry of the obstacle. This makes obstacle avoidance on the
+VAE latent space particularly difficult as we need to map the obstacle location and geometry to the
+latent space Z . Hence, we directly apply the modulation matrix to the data space X of the decoded
+dynamical system.
+
+
+Formally, given the modulation matrix _**G**_, we can reshape the data space vector field to dynamically
+avoid an obstacle as follows,
+
+
+˙
+_**x**_ = _**G**_ ( _**x**_ ) _**J**_ _µ_ _**ξ**_ ( _**z**_ ) ˙ _**z**_ _,_ with _**G**_ ( _**x**_ ) = _**E**_ ( _**x**_ ) _**D**_ ( _**x**_ ) _**E**_ ( _**x**_ ) _[−]_ [1] _,_ (11)
+
+
+where _**E**_ ( _**x**_ ) and _**D**_ ( _**x**_ ) are the basis and diagonal eigenvalue matrices computed as,
+
+
+_**E**_ ( _**x**_ ) = [ _r_ ( _**x**_ ) **e** 1 ( _**x**_ ) _. . ._ **e** _d−_ 1 ( _**x**_ )] _,_ and _**D**_ ( _**x**_ ) = diag( _λ_ _[r]_ ( _**x**_ ) _λ_ _[e]_ ( _**x**_ ) _, . . ., λ_ _[e]_ ( _**x**_ )) _,_ (12)
+
+where _r_ ( _**x**_ ) = _∥_ _**xx**_ _−−_ _**xx**_ _rr_ _∥_ [is a reference direction computed w.r.t. a reference point] _**[ x]**_ _[r]_ [on the obstacle,]
+and the tangent vectors **e** _i_ form an orthonormal basis to the gradient of the distance function Γ( _**x**_ )
+(see (Huber et al., 2022) for its full derivation). Moreover, the components of the matrix _**D**_ are
+
+defined as _λ_ _[r]_ ( **x** ) = 1 _−_ � Γ(1 **x** ) � _ρ_ [1], _λ_ _e_ ( **x** ) = 1 + � Γ(1 **x** ) � _ρ_ [1], where _ρ ∈_ R + is a reactivity factor. Note
+
+that the matrix _**D**_ modulates the dynamics along the directions of the basis defined by the set of
+vectors _r_ ( _**x**_ ) and **e** ( _**x**_ ) . As stated in (Huber et al., 2022), the function Γ( _·_ ) monotonically increases
+w.r.t the distance from the obstacle’s reference point **x** _r_, and it is, at least, a _C_ [1] function. Importantly,
+
+˙
+the modulated dynamical system _**x**_ = _**G**_ ( _**x**_ ) _**J**_ _µ_ _**ξ**_ ( _**z**_ ) ˙ _**z**_ still guarantees contractive stability, which can
+be proved by following the same proof provided in (Huber et al., 2019, App. B.5).
+
+
+
+1
+� Γ( **x** )
+
+
+
+_ρ_, _λ_ _e_ ( **x** ) = 1 +
+� [1]
+
+
+
+defined as _λ_ _[r]_ ( **x** ) = 1 _−_
+
+
+
+1
+� Γ( **x** )
+
+
+
+A.4 I MPLEMENTATION D ETAILS
+
+
+Both the Variational Autoencoder (VAE) and the Jacobian network _**J**_ _**θ**_ were implemented using the
+PyTorch framework (Paszke et al., 2019). For the VAE, we employed an injective generator based
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+**Algorithm 1:** Neural Contractive Dynamical Systems (NCDS): Training in task space
+**Data:** Demonstrations: _τ_ _n_ = _{_ ( _**x**_ _t_ _,_ _**R**_ _t_ ) _}_ _n_ _, n ∈_ [1 _, N_ ] _, t ∈_ [1 _, T_ _n_ ]
+**Result:** Learned contractive dynamical system
+_**r**_ _n,t_ = Log( _**R**_ _n,t_ ); // Obtaining skew-symmetric coefficients via the Lie algebra
+_**p**_ _n,t_ = [ _**x**_ _n,t_ _,_ _**r**_ _n,t_ ]; // Create new state vector
+argmin _**ξ**_ L ELBO ( _**ξ**_ _[∗]_ ; _**p**_ _n,t_ ); // Train the VAE
+_**z**_ _n,t_ = _µ_ _[∼]_ [1] [(] _**[p]**_ _[n,t]_ [)][; // Encode all poses using the trained VAE]
+
+
+
+_**z**_ _n,t_ = _µ_ _[∼]_ _**ξ**_ [1] [(] _**[p]**_ _[n,t]_ [)][; // Encode all poses using the trained VAE]
+
+
+˙
+_**z**_ _n,t_ = _**[z]**_ _[n][,][t]_ [+] ∆ [1] _[−]_ _t_ _**[z]**_ _[n][,][t]_ ; // Estimate latent velocities via finite differences
+
+
+
+˙ _[n]_ _[,][t]_ [+][1] _[n]_ _[,][t]_
+_**z**_ _n,t_ = ∆ _t_ ; // Estimate latent velocities via finite differences
+
+argmin _**θ**_ L Jac ( _**θ**_ _[∗]_ ; _**p**_ _n,t_ ); // Train the Jacobian network
+
+
+
+**Algorithm 2:** Neural Contractive Dynamical Systems (NCDS): Robot Control Scheme
+**Data:Result:** Current state of the robot end-effector at timeVelocity of the end-effector at current time step _t_ : [ _**xx**_ ˙ _tt_ _,_ _**R**_ _t_ ]
+_**r**_ _t_ = Log( _**R**_ _t_ ); // Obtaining skew-symmetric coefficients
+_**p**_ _t_ = [ _**x**_ _t_ _,_ _**r**_ _t_ ]; // Create new state vector
+_**z**_ _t_ = _µ_ _[∼]_ [1] [(] _**[p]**_ _[t]_ [)][; // Compute the latent state]
+
+
+
+_**z**_ _t_ = _µ_ _[∼]_ _**ξ**_ [1] [(] _**[p]**_ _[t]_ [)][; // Compute the latent state]
+
+ˆ˙
+_**z**_ _t_ = _f_ ( _**z**_ _t_ ); // Compute the latent velocity
+_**J**_ _µ_ _**ξ**_ ( _**z**_ _t_ ) = _[∂]_ _∂_ _[µ]_ _**z**_ _**[ξ]**_
+
+
+
+
+_**[ξ]**_
+_**J**_ _µ_ _**ξ**_ ( _**z**_ _t_ ) = _∂_ _**z**_ _t_ [; // Compute the Jacobian of the decoder]
+
+
+˙ ˙
+_**x**_ _t_ = _**J**_ _µ_ _**ξ**_ ( _**z**_ _t_ ) _**z**_ [ˆ] _t_ ; // Compute input space velocity
+
+
+
+on M-flows (Brehmer & Cranmer, 2020), specifically using rational-quadratic neural spline flows.
+These flows were structured with three coupling layers. Within each coupling transform, half of the
+input values underwent elementwise transformation using a monotonic rational-quadratic spline. The
+parameters of these splines were determined through a residual network comprising two residual
+blocks, with each block consisting of a single hidden layer containing 30 nodes. Throughout the
+network, we employed Tanh activations and did not incorporate batch normalization or dropout
+techniques. The rational-quadratic splines were constructed with ten bins, evenly distributed over
+the range of ( _−_ 10 _,_ 10) . The Jacobian network was implemented using a neural network architecture
+consisting of two hidden layers, with each layer containing 500 nodes. The output of this network
+was reshaped to form a square matrix. To facilitate the integration process, we used an off-the-shelf
+numerical integrator called ’odeint’ from the torchdiffeq Python package (Chen, 2018).
+This package provides efficient implementations of various numerical integration methods. In our
+experiments, we specifically utilized the Runge-Kutta and dopri5 integration methods, which are
+well-known and widely used for solving ordinary differential equations.
+
+
+**Loss functions:** The VAE is trained using the standard evidence lower bound (ELBO):
+
+
+L _ELBO_ = E _q_ _**ξ**_ ( _**z**_ _|_ _**x**_ ) [log( _p_ _**ϕ**_ ( _**x**_ _|_ _**z**_ ))] _−_ KL ( _q_ _**ξ**_ ( _**z**_ _|_ _**x**_ ) _||p_ ( _**z**_ )) _,_ (13)
+
+
+where KL denotes the Kullback-Leibler divergence. Thereafter, the Jacobian network is trained
+according to the loss function L Jac, which measures the error between the observed and approximated
+next state,
+
+
+˙
+L Jac = _∥_ _**z**_ _t_ +1 _−_ ( _**z**_ _t_ + _**z**_ [ˆ] _t_ ) _∥_ [2] _,_ (14)
+
+where _**z**_ _t_, _**z**_ _t_ +1, and _**z**_ [ˆ] ˙ _t_ represent the current and next observed latent states, along with the calculated
+latent velocity.
+
+
+**Algorithms:** In this section, we elaborate on the training and robot control schemes for NCDS.
+The steps for training the Variational Autoencoder (VAE) and Jacobian network are outlined in Algorithm 1. Furthermore, the steps for employing NCDS to control a robot are detailed in Algorithm 2.
+As the algorithms show, the traning of the latent NCDS is not fully end-to-end. In the latter case, we
+first train the VAE (end-to-end), and then train the latent NCDS using the encoded data.
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+_̸_
+
+
+
+Figure 11: Time series of demonstrations and path integrals in R [3] _×_ SO(3)
+
+
+A.5 A N INJECTIVE DECODER ARCHITECTURE OVER THE _π_ - BALL B _π_
+
+
+To ensure that a decoder neural network has outputs over
+the _π_ -ball (Sec. 3.3), we introduce a simple layer. Let
+_f_ : R _[d]_ _→_ R _[D]_ be an injective neural network, where
+injectivity is only considered over the image of _f_ . If we
+add a TanH -layer, then the output of the resulting network
+is the [ _−_ 1 _,_ 1] _[D]_ box, i.e. tanh( _f_ ( _**z**_ )) : R _[d]_ _→_ [ _−_ 1 _,_ 1] _[D]_ .
+We can further introduce the function,
+
+
+_̸_
+
+
+
+_̸_
+
+_b_ ( _**x**_ ) =
+
+
+
+_∥_ _**x**_ _∥_ _∞_
+
+_∥_ _**x**_ _∥_ 2 _**[x]**_ _**x**_ = _̸_ **0** (15)
+_**x**_ _**x**_ = **0** _[.]_
+
+�
+
+
+
+_̸_
+
+
+This function smoothly (and invertible) deforms the
+
+[ _−_ 1 _,_ 1] _[D]_ box into the unit ball (Fig. 9). Then, the function,
+
+
+ˆ
+_f_ ( _**z**_ ) = _πb_ (tanh( _f_ ( _**z**_ ))) _,_ (16)
+
+
+is injective and has the signature _f_ [ˆ] : R _[d]_ _→_ B _π_ ( _D_ ).
+
+
+A.6 A DDITIONAL E XPERIMENTS
+
+
+A.6.1 L EARNING R [3] _×_ SO(3)
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+Figure 9: An illustration of the function _b_ ( _**x**_ )
+in two dimensions.
+
+
+
+_̸_
+
+
+The orientation trajectories of the robot experiments tend to show
+relatively simple dynamics. Consequently, the learning of these trajectories may not fully showcase the true potential of the approach.
+As a result, we conducted additional experiments to demonstrate
+the capacity of NCDS to encode full-pose (i.e., position-orientation)
+dynamic motions, which present a more challenging and comprehensive evaluation scenario. To construct a challenging dataset on
+SO(3), we projected the LASA datasets onto a 3 -sphere, thereby generating synthetic quaternion data. Then we transformed this dataset
+to rotation matrices on SO(3) . Later, we applied the Log map to
+project these points onto the Lie algebra. To construct the position
+data in R [3], we simply project the 2D LASA dataset to R [3] by con- Figure 10: The background de
+_̸_
+
+
+catenating a zero to the vector. Consequently, we concatenate this picts the contours of the latent
+vector with the vector on the Lie algebra representing the orientation. vector field, green and yellow
+This will produce a 6 dimensional state vector in R [6] . To increase the curves depict the path integrals,
+level of complexity, we employed two distinct LASA datasets for and black dots represent demonthe position and orientation dimensions. Figure 10, depicts the latent stration in latent space.
+dynamical system, the black dots represent the demonstration points,
+yellow path integrals start at the initial point of the demonstration, and green path integrals start in
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 12: _Left:_ Latent path integrals with NCDS trained in joint space R [44] . _Right:_ Latent path integrals with
+NCDS trained on full human motion space ( R [44] _×_ R [3] _×_ SO(3) ). The background depicts the contours of the
+latent vector field, green and yellow curves depict the path integrals, and black dots represent demonstration in
+latent space.
+
+
+random points around the demonstrations. Figure 11 shows a time series of input space trajectory in
+R [3] and SO(3). Moreover, the black curves show the demonstration data and other trajectories show
+the path integrals in each dimension. The results show that NCDS is able to learn complex non-linear
+contractive dynamical systems in R [3] _×_ SO(3).
+
+
+A.6.2 L EARNING HUMAN MOTIONS
+
+
+To assess the model’s performance in a more complex environment, we conducted a recent experiment
+using the KIT Whole-Body Human Motion Database (Mandery et al., 2016). This dataset captures
+subject-specific motions, which are standardized based on the subject’s height and weight using a
+reference kinematics and dynamics model known as the master motor map (MMM).
+
+
+**Motion in Joint space** R [44] **:** Focusing on the Tennis forehand motion, we selected this specific
+skill from the dataset, where each point in the motion trajectories is defined in a 44 -dimensional joint
+space. Figure 12– _left_ displays the latent contractive vector field generated by NCDS. The background
+depicts the contours of the latent vector field, and green and yellow curves represent latent path
+integrals when the initial point is respectively distant from and coincident with the initial point of the
+demonstration. Figure 13 illustrates how the human dummy replicates each of the generated motions.
+The upper row of this plot depicts the progressive evolution of the demonstrated motion from left to
+right. Meanwhile, the middle and bottom rows illustrate the motions generated by NCDS when the
+initial point is respectively distant from and coincident with the initial point of the demonstration.
+
+
+**Motion in on full human motion space** R [44] _×_ R [3] _×_ SO(3) **:** The previous experiment has primarily
+concentrated on reconstructing motions within the joint space alone, which may be insufficient for
+some particular human motions. The data recorded from the human also includes the base (hip) link
+pose of the human dummy, which is essential for a complete representation of the motion. To address
+this, we introduced the Kick motion skill into our experiments, where each point of the motion
+trajectory is defined in a 44 -dimensional joint space, along with the position and orientation data for
+the base link (hip link). This approach extends the representation of the motion to a comprehensive
+50-dimensional input space.
+
+
+Figure 12– _right_ shows the latent path integrals generated by NCDS. Figure 14 shows the human
+dummy mimicking each generated motion. The upper row of this plot depicts the progressive
+evolution of the demonstration motion from left to right. Meanwhile, the middle and bottom rows
+illustrate the motions generated by NCDS when the initial point is respectively distant from and
+coincident with the initial point of the demonstration. This result demonstrates the inherent ability of
+Latent NCDS to compress a 50-dimensional nonlinear motion into a 2-dimensional space.
+
+
+A.6.3 Q UANTITATIVE RESULTS
+
+
+**Regularization** : It is imperative to clarify that the regularization term in Equation 2, known as
+epsilon _ϵ_, plays a crucial role in defining the upper bound for the eigenvalues of the Jacobian _**J**_ [ˆ] _f_ ( _**x**_ ),
+
+
+17
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 13: Generated Human Motion with NCDS trained in joint space R [44] : The upper row depicts the
+progressive evolution of the demonstration motion from left to right. Meanwhile, the middle and bottom rows
+illustrate the motions generated by NCDS when the initial point is respectively distant from and coincident with
+the initial point of the demonstration.
+
+
+which inherently governs the contraction rate of the system. Figure 15 illustrates the effect of _ϵ_ on
+the accuracy of the system. Adjusting this value, particularly through increments, has the potential to
+negatively affect the network’s expressiveness, therefore compromising the reconstruction process.
+The observed negative effect can be attributed to the fact that this regularization is applied to the
+entire Jacobian matrix and not exclusively to the elements responsible for preserving the negative
+definiteness of the Jacobian. As a result, it might inadvertently penalize essential components of the
+Jacobian, leading to adverse consequences on the model’s expressivity. A more targeted approach
+that focuses solely on the relevant elements could potentially mitigate these undesired effects and
+enhance the regularization’s overall effectiveness.
+
+
+**Unconstrained dynamical system** : To illustrate the influence of having a negative definite Jacobian
+in NCDS, we contrast with a system identical to NCDS except that we remove the definiteness
+constraint on the Jacobian network. Figure 16 shows the path integrals generated by both contractive
+(Figure 16-a) and unconstrained (Figure 16-b) dynamical systems. As anticipated, the dynamics
+generated by the unconstrained system lack stable behavior. However, the vector field aligns with the
+data trends in the data support regions. Furthermore, we performed similar experiments with two
+different baseline approaches: an MLP and a Neural Ordinary Differential Equation (NeuralODE)
+network, to highlight the effect of the contraction constraint on the behavior of the dynamical system.
+The MLP baseline uses a neural network with 2 hidden layers each with 100 neurons with tanh
+activation function. The NeuralODE baseline is implemented based on (Poli et al.), with 2 hidden
+layers each with 100 neurons. The model is then integrated into a NeuralODE framework. The
+NeuralODE is configured with the ’adjoint’ sensitivity method and utilizes the ’dopri5’ solver for
+both the forward and adjoint passes. It is important to mention that these baselines directly reproduce
+
+˙
+the velocity according to _x_ = _f_ ( _x_ ) . These models were trained with the same cost function as our
+NCDS’s Jacobian network loss defined in Equation 14. Both networks are trained for 1000 epochs
+
+
+18
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 14: Generated Human Motion with NCDS trained on full human motion space ( R [44] _×_ R [3] _×_ SO(3) : The
+upper row depicts the progressive evolution of the demonstration motion from left to right. Meanwhile, the
+middle and bottom rows illustrate the motions generated by NCDS when the initial point is respectively distant
+from and coincident with the initial point of the demonstration.
+
+
+(a) _ϵ_ = 10 _[−]_ [4] (b) _ϵ_ = 10 _[−]_ [2] (c) _ϵ_ = 10 _[−]_ [1] (d) _ϵ_ = 10
+
+
+Figure 15: Path integrals generated by NCDS trained using different regularization term _ϵ_ .
+
+
+with ADAM optimizer. Figure 16-c and 16-d shows that both models effectively model the observed
+dynamics (vector field); however, as anticipated, contraction stability is not achieved.
+
+
+**Integration** : Furthermore, we tested the integrator in a toy example constructed using a Sine wave
+under different conditions. Figure 17 shows the integrator under different conditions. Figure 17-a
+and -b displays cases when the absolute and relative tolerance parameters of the integrator need to be
+at least as 10 _[−]_ [3] . Figure 17-c shows that the number of time steps to solve the integration does not
+make any difference. Furthermore, Figure 17-d displays different integration methods and their data
+reconstruction accuracy.
+
+
+19
+
+
+Published as a conference paper at ICLR 2024
+
+
+(a) Contractive (b) Unconstrained (c) MLP (d) Neural ODE
+
+
+Figure 16: Path integrals generated under the Neural Contractive Dynamical Systems (NCDS) setting, along
+with baseline comparisons using Multilayer Perceptron (MLP) and Neural Ordinary Differential Equation
+(NeuralODE) models.
+
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+0.5
+
+
+1.0
+
+
+1.5
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+0.5
+
+
+1.0
+
+
+1.5
+
+
+
+
+
+
+
+(a) Comparison among different absolute tolerance values
+
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+0.5
+
+
+1.0
+
+
+1.5
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+0.5
+
+
+1.0
+
+
+1.5
+
+
+
+(b) Comparison among different relative tolerance values
+
+
+
+
+
+
+
+0 20 40 60 80 100
+
+Time
+
+
+(c) Comparison among different integration time steps
+
+
+
+(d) Comparison among different integration methods
+
+
+
+Figure 17: Evaluation of the integrator
+
+
+**Activation function** : The choice of activation function certainly affects the generalization in the
+dynamical system (where there is no data). To show this phenomena, we ablated few common
+activation functions. For this experimental setup, we employed a feedforward neural network
+comprising two hidden layers, each consisting of 100 units. As shown in Figure 18, both the _Tanh_ and
+_Softplus_ activation functions display superior performance, coupled with satisfactory generalization
+capabilities. This indicates that the contour of the vector field aligns with the overall demonstration
+behavior outside of the data support. Conversely, opting for the _Sigmoid_ activation function might
+yield commendable generalization beyond the confines of the data support. However, it is essential to
+acknowledge that this choice could potentially encounter challenges when it comes to reaching and
+stopping at the target.
+
+
+**Dimensionality** **and** **execution** **time** : Table 2 compares 5 different experimental setups. First,
+Table 2-a reports the average execution time under the setup where the dimensionality reduction
+(i.e., no VAE) is discarded and the dynamical system is learned directly in the input space. As the
+results show, increasing the dimensionality of the input space from 2 to 8 entails a remarkable 40 -fold
+increase in execution time for a single integration step. This empirical relationship reaffirms the
+inherent computational intensity tied to Jacobian-based computations. To address this issue, our
+approach leverages the dimensionality reduction provided by a custom Variational Autoencoder
+(VAE) that takes advantage of an injective generator (as decoder) and its inverse (as encoder). As
+showcased in Table 2-b, the VAE distinctly mitigates the computational burden. Comparing Table 2-a
+and Table 2-b, the considerable advantages of integrating the contractive dynamical system with the
+VAE into the full pipeline become evident as it leads to a significant halving of the execution time
+in the 8D scenario. Additionally, the findings indicate that increasing the dimensionality from 8 to
+44 results in a sixfold increment in execution time. Moreover, the presented results indicate that our
+
+
+20
+
+
+Published as a conference paper at ICLR 2024
+
+
+(a) Tanh (b) Softplus (c) Sigmoid
+
+
+Figure 18: Path integrals generated by NCDS trained using different activation functions.
+
+
+
+Input. Dim 2D 8D
+
+
+time (ms) 1.23 40.9
+
+
+Learning the vector field directly in the input space.
+
+
+
+Input. Dim 3D 8D 44D
+
+
+time (ms) 10.6 20.2 121.0
+
+
+Learning the vector field in the latent space (full
+pipeline).
+
+
+
+Table 2: Average execution time (in milliseconds) of a single integration step
+
+
+current system may not achieve real-time operation. However, it is noteworthy that the video footage
+from our real-world robot experiments convincingly demonstrates the system’s rapid query response
+time, sufficiently efficient to control the robot arm, devoid of any operational concerns.
+
+
+A.6.4 C OMPARISONS
+
+
+Table 3 summarizes the comparisons presented in the main papers in the contraction literature. Here
+we note a lack of consensus regarding the method or baseline for comparison in the context of learning
+contractive dynamical systems. A significant number of approaches have overlooked the contraction
+properties of their baseline, opting instead to base their comparisons solely on asymptotic stability
+guarantees. Following this trend, we have conducted a thorough and extensive comparative analysis
+involving Stable Estimator of Dynamical Systems (SEDS), Euclideanizing Flows (EF), and Imitation
+Flows (IF). We emphasize that neither of these baselines provides contraction guarantees but rather
+asymptotic stability guarantees. Therefore, the comparison is provided solely to evaluate the general
+stability and accuracy of the reconstructed motion.
+
+
+To perform comparison between these methods and ours, we have provided two groups of datasets.
+The first group comprises multiple synthetic datasets, derived from the LASA dataset. The second
+category combines joint space trajectories of a 7-DOF Franka-Emika Panda robot arm.
+
+
+**Experimental setups:**
+
+
+    - **Imitation** **Flow** : For Imitation Flow we have used a imitation flow network with the
+depth of 5 . Each level within this depth was constructed utilizing CouplingLayer, RandomPermutation, and LULinear techniques, as recommended by the authors for managing
+high-dimensional data. The training process includes 1000 epochs, with a empirically
+chosen learning rate of 10 _[−]_ [3] . These hyper parameters were found experimentally and the
+best results have been selected to be compared against.
+
+
+    - **Euclidenizing Flow** : Here, we have used coupling network with random Fourier features
+parameterization, with 10 coupling layers each with 200 hidden units, and length scale of
+0 _._ 45 as the length scale for random Fourier features. The training process includes 1000
+epochs, with a empirically chosen learning rate of 10 _[−]_ [4] . These hyper parameters were
+found experimentally and the best results have been selected to be compared against.
+
+
+    - **SEDS** : Here, we use 5 Gaussian functions. The training process includes 1000 epochs with
+MSE objective.
+
+
+21
+
+
+Published as a conference paper at ICLR 2024
+
+
+A.6.5 S YNTHETIC LASA
+
+
+First, we evaluate the performance and accuracy of the methods on a 2 D LASA dataset as the baseline
+for the experiments. As depicted in Fig. 19, all methods demonstrate strong performance, effectively
+capturing the data trends and successfully reaching the target points.
+
+
+(a) NCDS (b) SEDS (c) EF (d) IF
+
+
+Figure 19: Path integrals generated using different approaches for the two-dimensional LASA problem. All
+methods provide similar reconstructions.
+
+
+Examining the average time warping distance in Fig. 20, it becomes evident that EF and IF have
+better performance in reproducing the system dynamics.
+
+
+2.0
+
+
+1.8
+
+
+1.6
+
+
+1.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+NCDS SEDS EF IF
+
+
+Figure 20: Average dynamic time warping distance between path integrals and the demonstrations for the
+two-dimensional LASA problem.
+
+
+We extend our evaluation to a 4 D LASA synthetic dataset created by merging two distinct datasets.
+In Figure 21, we observe that while NCDS and IF maintain a strong level of performance, SEDS and
+EF exhibit comparatively inferior results.
+
+
+3.5
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+NCDS SEDS EF IF
+
+
+Figure 21: Average dynamic time warping distance between path integrals and the demonstrations for the
+four-dimensional LASA problem.
+
+
+Lastly, we assess the methods using an 8 D LASA synthetic dataset, constructed by concatenating 4
+different datasets,
+
+
+D = [ _x_ Angle _, y_ Angle _, x_ Line _, y_ Line _, x_ Sine _, y_ Sine _, x_ JShape _, y_ JShape ] _∈_ R _[T][ ×]_ [8] _._ (17)
+
+
+As illustrated in Fig. 22, NCDS has the best performance in higher-dimensional spaces.
+
+
+22
+
+
+Published as a conference paper at ICLR 2024
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+NCDS SEDS EF IF
+
+
+Figure 22: Average dynamic time warping distance between 5 trajectories constructed with different methods
+and demonstration trajectories
+
+
+It is worth noting that in the 2 D scenario, NCDS was directly trained in the input space, whereas in
+the 4D and 8D experiments, the dynamics were learned in the latent space
+
+
+To make sure that we have a fair comparison we have scaled up all the methods. 1. Imitation flow: the
+depth of the network was scaled up by factor of 2 (from 5 to 10 ), We evaluated 20 different architecture
+with higher and lower depth and used the one with the best performance. 2. Euclideanizing Flow:
+the number of coupling blocks in the BijectionNet in the original code released by the Authors was
+increased by the factor of 2 from ( 10 to 20 ). We evaluated 20 different architecture with higher
+number of blocks and nodes and used the one with the best performance. 3. SEDS: we increased the
+number of Gaussian functions from 5 to 20 . We evaluated 10 different architecture with different
+number of Gaussian functions used the one with the best performance. 4. NCDS: The Jacobian
+network did not need more parameters since the latent space has stayed 2 D. Therefore, we just added
+the VAE to the architecture when moving from 2D to 8D.
+
+
+A.6.6 J OINT SPACE DYNAMICS
+
+
+Since using the pose information including Quaternion is not feasible due to the fact that none of
+the methods that we compared against support non-Euclidean spaces, we have chosen to use joint
+space trajectories of a 7 -DOF robot. Therefore, demonstration data that is used is 7 -dimensional and
+it represents “V” shape character on a table. Fig. 23 shows the comparison on the average dynamic
+time warping distance (DTWD) among different methods when learning 7D joint space trajectories.
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+
+NCDS SEDS EF IF
+
+
+Figure 23: Average dynamic time warping distance between path integrals and the demonstrations for the
+7-dimensional Joint space problem.
+
+
+As shown, NCDS provides the highest reconstruction accuracy, therefore showing how our method
+better scales to higher-dimensional settings. The video of this experiment is int the supplementary
+material. Moreover, the video shows the recording process of the demonstrations and also 4 different videos from simulated robots performing the path integrals in the joint space using the four
+benchmarked methods.
+
+
+23
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Paper title** **Abbr.** **Compared against** **Year**
+Safe Control with Learned Certificates: A 2022
+Survey of Neural Lyapunov, Barrier, and
+Contraction methods
+
+
+
+Learning Contraction Policies from Offline
+Data
+
+
+Neural Contraction Metrics for Robust Estimation and Control: A Convex Optimization Approach
+
+Learning Stabilizable Nonlinear Dynamics
+with Contraction-Based Regularization
+
+Learning Certified Control Using Contraction Metric
+
+Learning position and orientation dynamics
+from demonstrations via contraction analysis
+
+
+Learning Stable Dynamical Systems using
+Contraction Theory
+
+Learning Contracting Vector Fields For Stable Imitation Learning
+
+Learning Partially Contracting Dynamical
+Systems from Demonstrations
+
+
+
+MPC (ILQR), RL (CQL) 2022
+
+
+NCM CV-STEM, LQR 2021
+
+
+CCM-R 2021
+
+
+
+C3M SoS (Sum-of-Squares programming), MPC,
+RL (PPO)
+
+CDSP SEDS, CLF-DM (Control Lyapunov
+Function-based Dynamic Movements),
+Tau-SEDS, NIVF (neurally imprinted
+vector fields)
+
+
+
+2020
+
+
+2019
+
+
+
+C-GMR SEDS 2017
+
+
+CVF DMP, SEDS and CLF-DM 2017
+
+
+
+CDSP (only
+position)
+
+
+
+DMP, CLF-DM 2017
+
+
+
+Table 3: The present state-of-the-art literature pertaining to the learning of contractive dynamical systems.
+
+
+24
+
+

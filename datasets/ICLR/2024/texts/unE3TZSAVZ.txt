@@ -1,0 +1,3952 @@
+Under review as a conference paper at ICLR 2024
+
+# B REAKING N EURAL N ETWORK S CALING L AWS WITH M ODULARITY
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Modular neural networks outperform non-modular neural networks on tasks ranging from visual question answering to robotics. These performance improvements
+are thought to be due to modular networks’ superior ability to model the compositional and combinatorial structure of real-world problems. However, a theoretical
+explanation of how modularity improves generalizability, and how to leverage
+task modularity while training networks remains elusive. Using recent theoretical progress in explaining neural network generalization, we investigate how the
+amount of training data required to generalize on a task varies with the intrinsic dimensionality of a task’s input. We show theoretically that when applied to
+modularly-structured tasks, while non-modular networks require an exponential
+number of samples with task dimensionality, modular networks’ sample complexity
+is independent of task dimensionality: modular networks can generalize in high
+dimensions. We then develop a novel learning rule for modular networks to exploit
+this advantage and empirically show the rule’s improved generalization, both in
+and out of distribution, on high-dimensional, modular tasks.
+
+
+1 I NTRODUCTION
+
+
+Modular neural network (NN) architectures have achieved impressive results in a variety of domains
+ranging from visual question answering (VQA) (Andreas et al., 2016a;b; Hu et al., 2017; Johnson
+et al., 2017; Yi et al., 2018; Kim et al., 2019), reinforcement learning (Goyal et al., 2021; Madan
+et al., 2021), robotics (Alet et al., 2018b; Pathak et al., 2019; Yang et al., 2020) and natural language
+processing for which modular architectures based on attention (Bahdanau et al., 2015) are standard.
+It is thought that modular NNs can generalize better by facilitating _combinatorial generalization_, a
+phenomenon where a learning system recombines previously learned components in novel ways to
+generalize to unseen task inputs (Alet et al., 2018b; D’Amario et al., 2021; Mittal et al., 2022; Jarvis
+et al., 2023). Yet, a fundamental understanding of why modularity benefits generalization is lacking.
+
+
+In parallel, the generalization properties of _monolithic_ (non-modular) NNs have been increasingly
+well understood both theoretically and empirically. In particular, current theory can explain the
+double descent phenomenon where NN generalization error decreases with increasingly large capacity (Belkin et al., 2019; Rocks & Mehta, 2022). NN learning in a certain regime can also be
+understood as kernel regression (Jacot et al., 2018). Extensive empirical studies have also measured
+scaling laws of NN generalization error (Kaplan et al., 2020), and moreover, these scaling laws can be
+explained theoretically (Bahri et al., 2021; Hutter, 2021). However, these laws indicate that the sample
+complexity required to generalize on a task scales _exponentially_ with the intrinsic dimensionality of
+the task’s input (McRae et al., 2020; Sharma & Kaplan, 2022). This raises the question: how can we
+hope to generalize on high-dimensional problems with limited training data?
+
+
+In this work, we investigate how modular NNs can circumvent this exponential number of samples.
+We first synthesize existing generalization results in a unified theoretical model of NN generalization
+error and empirically validate it on tasks with varying intrinsic dimensionality. We then use our
+model to show theoretically that appropriately structured modular NNs avoid using an exponential
+number of samples on modular tasks. However, recent work shows that architectural modularity is
+in practice not sufficient on its own to solve modular tasks efficiently (Csordás et al., 2021; Mittal
+et al., 2022); a solution to align NN modules to a task’s modularity is lacking. We propose a novel
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+learning rule that aligns NN modules to approach the underlying modules of a task and empirically
+demonstrate its improved generalization.
+
+
+We summarize our contributions as follows:
+
+
+    - We propose a theoretical model of NN learning that synthesizes existing generalization
+results. Our model predicts the generalization error of NNs under variations of the number
+of model parameters, number of training samples, and dimensions of variation of a task. We
+empirically validate our theoretical model on a novel parametrically controllable sine wave
+regression task and show that sample complexity varies exponentially with task dimension.
+
+    - We apply the theoretical model to compute explicit, non-asymptotic expressions for generalization error in modular architectures; _to our knowledge, we are the first to do so._ Our result
+demonstrates that sample complexity is _independent_ of task dimension for modular NNs
+applied to modular tasks of a specific form.
+
+    - Based on our theory, we develop a learning rule to align NN modules to the modules
+underlying high-dimensional modular tasks with the goal of promoting generalization on
+these tasks.
+
+    - We empirically validate the improved generalizability (both in and out-of-distribution) of
+our modular learning approach on parametrically controllable, high-dimensional tasks: sine
+wave regression and Compositional CIFAR-10.
+
+
+2 R ELATED W ORK
+
+
+2.1 M ODULAR N EURAL N ETWORKS
+
+
+Recent efforts to model cognitive processes show that functional modules and compositional representations emerge after training on a task (Yang et al., 2019; Yamashita & Tani, 2008; Iyer et al., 2022).
+Partly inspired by this, recent works in AI propose using modular networks: networks composed of
+sparsely connected, reusable _modules_ (Alet et al., 2018b;a; Chang et al., 2019; Chaudhry et al., 2020;
+Shazeer et al., 2017; Ashok et al., 2022; Yang et al., 2022; Sax et al., 2020; Pfeiffer et al., 2023).
+Empirically, modularity enhances out-of-distribution generalization (Bengio et al., 2020; Madan et al.,
+2021; Mittal et al., 2020; Jarvis et al., 2023), modular generative models are effective unsupervised
+learners (Parascandolo et al., 2018; Locatello et al., 2019) and modular architectures can be more
+interpretable (Agarwal et al., 2021). In addition, meta-learning algorithms can discover and learn the
+modules without prespecifying them (Chen et al., 2020; Sikka et al., 2020; Chitnis et al., 2019).
+
+
+Recent empirical studies have investigated how modularity influences network performance and
+generalization. The degree of modularity increases systematic generalization performance in VQA
+tasks (D’Amario et al., 2021) and sequence-based tasks (Mittal et al., 2020). Rosenbaum et al.
+(2019) and Cui & Jaech (2020) study routing networks (Rosenbaum et al., 2018), a type of modular
+architecture, and identified several difficulties with training these architectures including training
+instability and module collapse. Csordás et al. (2021) and Mittal et al. (2022) extend this type
+of analysis to more general networks to show that NN modules often may not be optimally used
+to promote task performance despite having the potential to do so. These analyses are primarily
+empirical; by contrast, in our work, we aim to provide a theoretical basis for how modularity may
+improve generalization. Moreover, given that architectural modularity may not be sufficient to ensure
+generalization, we propose a learning rule designed to align NN modules to the modularity of the
+task.
+
+
+2.2 N EURAL N ETWORK S CALING L AWS
+
+
+Many works present frameworks to quantify scaling laws that map a NN’s parameter count or
+training dataset size to an estimated testing loss. Empirically and theoretically, these works find
+that testing loss scales as a power-law with respect to the dataset size and parameter count on
+well-trained NNs (Bahri et al., 2021; Rosenfeld et al., 2020), including transformer-based language
+models (Sharma & Kaplan, 2022; Clark et al., 2022; Tay et al., 2022).
+
+
+Many prior works also conclude that generalizations of the power-law or non-power-law-based
+distributions can also well model neural scaling laws, in many cases better than vanilla power-law
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+frameworks (Mahmood et al., 2022; Alabdulmohsin et al., 2022). For instance, Hutter (2021) shows
+that countably-infinite parameter models closely follow non-power-law-based distributions under
+unbounded data complexity regimes. In another case, Sorscher et al. (2022) show that exponential
+scaling works better than power-law scaling if the testing loss is associated with a pruned dataset size,
+given a pruning metric that discards easy or hard examples under abundant or scarce data guarantees
+respectively.
+
+
+Some works approach this problem by modeling NN learning as manifold or kernel regression.
+For example, McRae et al. (2020) considers regression on manifolds and concludes that sample
+complexity scales based on the intrinsic manifold dimension of the data. In another case, Canatar
+et al. (2021) draws correlations between the study of kernel regression to how infinite-width deep
+networks can generalize based on the size of the training dataset and the suitability of a particular
+kernel for a task.
+
+
+Among other observations, this body of work shows that in the absence of strong inductive biases,
+high-dimensional tasks have sample complexity growing roughly exponentially with the intrinsic
+dimensionality of the data manifold. In this work, we investigate if learning the modular structure of
+modularly structured tasks will help in reducing sample complexity while training.
+
+
+3 M ODELING N EURAL N ETWORK G ENERALIZATION
+
+
+
+In this section, we present a toy model of NN learning that
+treats NNs as linear functions of their parameters; this is
+along with the lines of prior work such as (Bahri et al., 2021;
+Canatar et al., 2021). Although this common theoretical
+assumption does not directly apply to practical, non-linear
+architectures, the assumption provides analytical tractability
+and, moreover, can be shown to predict generalization _even_
+_in_ _nonlinear_ _networks_ (e.g. in the Neural Tangent Kernel
+literature (Jacot et al., 2018)). Under this setting, we find
+exact closed-form expressions for expected training and test
+loss even without taking asymptotic limits in the number of
+samples or model parameters. We find that our toy model
+captures key features of NN generalization applied to a sine
+wave regression task. We summarize our notation in Tab 1.
+
+
+3.1 M ODEL S ETUP
+
+
+
+Table 1: Table of symbols.
+
+
+Symbol Meaning
+_x_ Task input
+_φ_ ( _x_ ) Feature matrix
+_y_ ( _x_ ) Desired task output
+_y_ ˆ _W_ ( _x_ ) Weights of target functionOutput of model
+_θ_ Weights of linear model
+Λ Covariance matrix of _W_
+_λ_ _i_ Element of Λ
+_n_ # of training samples
+_p_ # of model parameters
+_P_ # of total features
+_d_ Task output dimensionality
+_m_ Task intrinsic dimensionality
+
+
+
+We defer the full details of our theoretical model setup to App A. Here we present an overview: we
+consider a regression task with input _x ∈_ R _[m]_ and a feature matrix _φ_ ( _x_ ) _∈_ R _[d][×][P]_, where _m_ is input
+dimensionality, _d_ is output dimensionality and _P_ is the number of features. We assume that over
+the data distribution, the features are distributed i.i.d from a unit Gaussian: _φ_ ( _x_ ) _i,j_ _∼N_ (0 _,_ 1) . We
+consider the limit when _P_ _→∞_ . Suppose our regression target function _y_ : R _[m]_ _→_ R _[d]_ is constructed
+linearly from _φ_ ( _x_ ) : _y_ ( _x_ ) = _φ_ ( _x_ ) _W_ . Assume E[ _W_ ] = 0 and E[ _WW_ _[T]_ ] = Λ, where Λ is diagonal
+and Tr(Λ) is finite. Suppose we aim to approximate _y_ ( _x_ ) using a model _y_ ˆ( _x_ ) constructed as follows:
+
+
+
+_θ_, where _θ_ _∈_ R _[p][×]_ [1] are model parameters and _p_ is the number of parameters.
+�
+
+
+
+ˆ
+_y_ ( _x_ ) = _φ_ ( _x_ )
+
+
+
+_I_
+
+0
+�
+
+
+
+This corresponds to the model only being able to control _p_ of the _P_ true underlying parameters
+
+
+
+where Λ 1 _∈_ R _[p][×][p]_ and
+�
+
+
+
+in the construction of _y_ . We decompose Λ blockwise as: Λ =
+
+
+
+Λ 1 0
+� 0 Λ 2
+
+
+
+Λ 2 _∈_ R [(] _[P][ −][p]_ [)] _[×]_ [(] _[P][ −][p]_ [)] . To capture the dependence of the target function on the input dimensionality _m_,
+we parameterize Λ as having individual elements _λ_ _i_ = _c_ � _i_ _[−]_ [Ω] _[−][m]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][m]_ [�] . This corresponds
+
+to the number of effective dimensions of variation of _W_ scaling exponentially with _m_, which
+is consistent with prior work (McRae et al., 2020). We also produce versions of our theoretical
+results without setting a specific form for _λ_ _i_ . Finally, we consider learning _θ_ as the minimum norm
+interpolating solution.
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 1: Expected training (left) and test (right) set error in a toy model of NN generalization
+as a function of the number of samples _n_ and the number of model parameters _p_ . The output
+dimensionality is set as _d_ = 1.
+
+
+3.2 T HEORETICAL P ROPERTIES
+
+
+Next, we theoretically analyze the expected training and test set error of the above model.
+
+
+**Theorem 1.** _Given a target function_ _y_ _and model_ _y_ ˆ _estimated as described above, in the limit that_
+_P_ _→∞, the expected test loss when averaging over x and W_ _is:_
+
+
+
+_P_ lim _→∞_ [E] � _|y_ ( _x_ ) _−_ _y_ ˆ( _x_ ) _|_ [2] [�]
+
+
+
+
+_[p]_ [)]
+= _d_ Tr(Λ 2 ) _F_ ( _dn, p_ ) _−_ _d_ [min][(] _[dn][,]_ Tr(Λ 1 ) + _d_ Tr(Λ)
+
+_p_
+
+
+_[p]_ [)]
+= _dF_ ( _dn, p_ ) _c_ ( _p_ + 1) _[−]_ [Ω] _[−][m]_ _−_ _d_ [min][(] _[dn][,]_ ( _c −_ _c_ ( _p_ + 1) _[−]_ [Ω] _[−][m]_ ) + _dc_ (1)
+
+_p_
+
+
+_The expected training loss is:_
+
+
+
+
+_[p]_ [)]
+
+[2] 2 = Tr(Λ 2 )( _dn−_ min( _dn, p_ )) = _[dn][ −]_ [min][(] _[dn][,]_
+
+� _n_
+
+
+
+
+_[,]_
+
+_c_ ( _p_ +1) _[−]_ [Ω] _[−][m]_ (2)
+_n_
+
+
+
+lim
+_P →∞_
+
+
+
+1
+_n_ [E]
+
+
+
+_∥y_ ( _X_ ) _−_ _y_ ˆ( _X_ ) _∥_ [2] 2
+�
+
+
+
+_where_ _R_ _∈_ R _[n][×][p]_ _has elements drawn i.i.d._ _from_
+�
+
+
+
+_with_ _F_ ( _n, p_ ) _defined as_ _F_ ( _n, p_ ) = E
+
+_N_ (0 _,_ 1) _._
+
+
+
+��� _R_ _†_ �� 2 _F_
+
+
+
+Please see App B for a proof and App D for more details on _F_ ( _n, p_ ) .
+Under general _λ_ _i_, training and test error grow with _Tr_ (Λ 2 ) ; the
+specific rate at which they grow or shrink with parameters _m_ and
+_p_ depends on how rapidly _Tr_ (Λ 2 ) grows with _m_ and shrinks with
+_p_ . Under the specific parameterization for _λ_ _i_ in Eqn 19, Fig 1 plots
+the value of the training and set error for varying _n_ and number of
+parameters, holding _d_ = 1 . Observe that there is a clear interpolation threshold at _p_ = _n_ where the training loss becomes zero; for
+_p ≥_ _n_ the model has sufficient capacity to perfectly interpolate the
+training set. The training loss is positive and increases with _n_ in
+the underparameterized regime ( _p_ _<_ _n_ ) since the model lacks the
+capacity to fit increasing amounts of data _n_ . At the _p_ = _n_ threshold,
+the test loss dramatically increases, then decreases as _p_ increases
+beyond _n_ . This is consistent with empirically observed behavior of
+overparameterized NNs (Belkin et al., 2019). Similarly, test loss
+decreases as _n_ increases beyond _p_ .
+
+
+3.3 E MPIRICAL V ALIDATION
+
+
+
+Figure 2: Theoretically predicted trend of _m_ vs. _n_ to
+
+achieve a test loss of 1 _._ 2 on
+a sine wave regression task.
+Each line indicates a different fully connected NN with
+a different width and depth. _m_
+increases approximately exponentially with _n_ .
+
+
+
+We empirically validate our theoretical model on a parametrically-variable modular sine wave
+regression task with targets constructed as _y_ ( _x_ ) = ~~_√_~~ 1 _k_ � _ki_ =1 � _τj_ =1 _[a]_ _[ij]_ [ sin(] _[ω]_ _[ij]_ _[U]_ _i_ _[ T]_ _[x]_ [ +] _[ ϕ]_ _[ij]_ [)] [, where]
+
+
+
+� _τj_ =1 _[a]_ _[ij]_ [ sin(] _[ω]_ _[ij]_ _[U]_ _i_ _[ T]_
+
+
+
+_k_
+
+
+
+� _ki_ =1
+
+
+
+_i_ _[ T]_ _[x]_ [ +] _[ ϕ]_ _[ij]_ [)] [, where]
+
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_x_ _∈_ R _[m]_ are inputs, _y_ ( _x_ ) _∈_ R are outputs, _a_ _ij_ _, ω_ _ij_ _, ϕ_ _ij_ _∈_ R, _U_ _i_ _∈_ R _[m]_ are parameters chosen
+randomly for each target function and _k_ and _τ_ are fixed (see App E for further task details). We train
+fully connected ReLU-activated NNs of varying depth and width on the task. The task allows us to
+quantify how NN generalization depends on a number of factors such as the dimensionality _m_ of the
+task input, the number of model parameters _p_, the number of samples _n_ and the number of modules
+_k_ in the construction of the target function. We defer the full details of the empirical validation to
+App A. In summary, our theoretical model matches empirical trends of neural network training and
+test error (see App E Fig 5). Nevertheless, we note two key discrepancies between empirical and
+predicted trends: first, the test loss is empirically larger than predicted for low training data. We
+hypothesize that this may be because of difficulty optimizing for small _n_ : indeed, we find that the
+training loss is larger than expected for small _n_ (in the overparameterized regime ( _n < p_ ), we expect
+a training loss of 0 ). Second, the error spike at the interpolation threshold is smaller than theoretically
+predicted. This again may be due to incomplete optimization, given that the interpolation threshold
+spike can be viewed as highly adverse fitting to spurious training set patterns.
+
+
+Our theoretical model predicts that the number of training samples required for generalization to
+a fixed error rate scales _exponentially_ with task dimensionality _m_ (Fig 2). This raises a practical
+challenge for high-dimensional problems, which may require massive amounts of training data. Next,
+we aim to circumvent this exponential scaling.
+
+
+4 U SING M ODULARITY TO G ENERALIZE IN H IGH D IMENSIONS
+
+
+So far, we have shown that a theoretical model treating NN learning as linear regression can closely
+model the generalization trends of actual NNs. Under our model, the number of training samples
+required to generalize on a task with _m_ dimensional input scales exponentially with _m_ . Now, we
+demonstrate that _modular_ NNs (in contrast to the _monolithic_ NNs studied so far) can avoid this
+exponential dependence on _m_ _for_ _tasks_ _with_ _an_ _underlying_ _modular_ _structure_ . We will consider
+modular networks in which model parameters are divided into separate modules, each of which processes a projection of the input; monolithic (or non-modular) networks in this context will correspond
+to networks without an explicit separation of parameters into modules. We first demonstrate the
+theoretical advantages of modular NNs under a specific form of modularity, then develop a modular
+NN learning rule to learn a task’s underlying modular structure. We then empirically validate our
+approach and demonstrate that our approach can learn the true modules underlying the task.
+
+
+4.1 S AMPLE C OMPLEXITY OF M ODULAR L EARNING
+
+
+Recall in Sec 3, modeling a NN as a linear function of its parameters successfully captured its
+generalization properties. We aim to use this model to demonstrate the improved generalization of
+modular learning. For analytical traceability, we restrict our analysis to a _specific_ modular setting that
+captures crucial aspects of many real-world modular learning scenarios. In practical settings, modules
+often handle low-dimensional inputs, such as attention maps in Andreas et al. (2016b). As such, we
+assume modules receive projected versions of the task input _x ∈_ R _[m]_ . Our theoretical analysis will
+assume linear projections, but our method and experiments are also applied to _non-linear_ projections.
+Moreover, we assume module outputs are summed to produce a final output, a feature of architectures
+such as Mixture of Experts (Shazeer et al., 2017). Specifically, consider a modular NN constructed as
+a linear combination of _general_ NNs (each constituting a module) of low-dimensional projections of
+the input:
+
+
+
+_y_ ˆ( _x_ ) = 1
+~~_√_~~ _K_
+
+
+
+_K_
+�
+
+_j_ =1
+
+
+
+_y_ ˆ _j_ ( _U_ [ˆ] _j_ _[T]_ _[x]_ [)] _[,]_ (3)
+
+
+
+where _U_ [ˆ] _j_ _∈_ R _[m][×][b]_ is a linear projection, _y_ ˆ _j_ : R _[b]_ _→_ R _[d]_ is a NN. We will assume that _b_ is small,
+creating a bottleneck to each module’s input. to _K_ . Note that each module _y_ ˆ _j_ is itself a We normalize by monolithic NN with ~~_√_~~ 1 _K_ [to make the scale of] _arbitary_ _architecture_ [ ˆ] _[y]_ [(] ; _[x]_ we [)] [ invariant] do not
+
+restrict the form of the modules themselves. Using the linearity assumption of Eqn 18 (namely, the
+model is a linear function of parameters), we may model this as:
+
+
+
+_θ_ _j_ _,_ (4)
+�
+
+
+
+_y_ ˆ _j_ ( _U_ [ˆ] _j_ _[T]_ _[x]_ [) =] _[ φ]_ [(] _[U]_ [)] [(] _[x]_ [)] **[F]** [( ˆ] _[U]_ _[j]_ [) +] _[ φ]_ [(] _[W]_ [ )] [(] _[x]_ [)]
+
+
+5
+
+
+
+_I_
+
+0
+�
+
+
+Under review as a conference paper at ICLR 2024
+
+
+where _θ_ _j_ _∈_ R [1] _[×][p]_ are the parameters of _y_ ˆ _j_, _φ_ [(] _[U]_ [)] ( _x_ ) _∈_ R _[d][×][mb]_ and _φ_ [(] _[W]_ [ )] ( _x_ ) _∈_ R _[d][×][P]_ are feature
+matrices, **F** ( _·_ ) denotes flattening a matrix into a vector, and we consider the limit when _P_ _→_
+_∞_ . As before, we assume the features are distributed i.i.d from a unit Gaussian: _φ_ [(] _[U]_ [)] ( _x_ ) _i_ _∼_
+_N_ (0 _, I_ ) _, φ_ [(] _[W]_ [ )] ( _x_ ) _i_ _∼N_ (0 _, I_ ). We may then write _y_ ˆ as a linear model:
+
+
+
+_K_
+�
+
+_j_ =1
+
+
+
+1
+� ~~_√_~~ _K_
+
+
+
+ˆ
+_y_ ( _x_ ) = _φ_ [(] _[U]_ [)] ( _x_ ) [1]
+~~_√_~~ _K_
+
+
+
+ˆ
+_y_ ( _x_ ) = _φ_ [(] _[U]_ [)] ( _x_ ) [1]
+~~_√_~~
+
+
+
+_K_
+�
+
+_j_ =1
+
+
+
+**F** ( _U_ [ˆ] _j_ ) + _φ_ [(] _[W]_ [ )] ( _x_ )
+
+
+
+_I_
+
+0
+�
+
+
+
+_θ_ _j_ _._ (5)
+
+
+
+Next, we assume that the regression target _y_ has the same modular structure with _k_ modules:
+
+
+
+1
+_y_ ( _x_ ) =
+~~_√_~~ _k_
+
+
+
+_k_
+�
+
+_j_ =1
+
+
+
+_y_ _j_ ( _U_ _j_ _[T]_ _[x]_ [)] _[,]_ (6)
+
+
+
+_y_ _j_ ( _U_ _j_ _[T]_
+
+
+
+where _U_ _j_ _∈_ R _[m][×][b]_ are the true projection directions and _y_ _j_ : R _[b]_ _→_ R _[c]_ are the true modules
+underlying the target. We apply the same linearity assumption to find:
+
+
+
+_k_
+�
+
+_j_ =1
+
+
+
+_y_ ( _x_ ) = _φ_ [(] _[U]_ [)] ( _x_ ) [1]
+~~_√_~~ _k_
+
+
+
+_y_ ( _x_ ) = _φ_ [(] _[U]_ [)] ( _x_ ) [1]
+~~_√_~~
+
+
+
+_k_
+�
+
+_j_ =1
+
+
+
+_U_ _j_ + _φ_ [(] _[W]_ [ )] ( _x_ ) [1]
+~~_√_~~ _k_
+
+
+
+_W_ _j_ (7)
+
+
+
+where _W_ _j_ _∈_ R _[P]_ are the parameters of _y_ _j_ . As in the case of monolithic networks, we assume
+E[ _W_ _j_ ] = 0 and E[ _W_ _j_ _W_ _j_ _[T]_ [] = Λ] [ where] [ Λ] [ is diagonal. In this case, observe that each] _[ W]_ _[j]_ [ parameterizes]
+
+a function with a _b_ -dimensional input; thus it is appropriate to assume _W_ _j_ is distributed as if _m_ = _b_ :
+
+
+
+_λ_ _i_ = _c_
+
+
+
+� _i_ _[−]_ [Ω] _[−][b]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][b]_ [�]
+
+
+
+(8)
+
+
+
+To preserve spherical symmetry in the distribution of _U_ _j_, we assume that E[ _U_ _j_ ] = 0 and
+E[ **F** ( _u_ _j_ ) **F** ( _u_ _j_ ) _[T]_ ] = _I_ . To complete our model definition, we define _φ_ ( _x_ ) _∈_ R _[d][×]_ [(] _[mb]_ [+] _[P]_ [ )] as the
+concatenation of _φ_ [(] _[U]_ [)] ( _x_ ) and _φ_ [(] _[W]_ [ )] ( _x_ ): _φ_ ( _x_ ) = � _φ_ [(] _[U]_ [)] ( _x_ ) _, φ_ [(] _[W]_ [ )] ( _x_ )�. We may then write:
+
+
+
+� _φ_ [(] _[U]_ [)] ( _x_ ) _, φ_ [(] _[W]_ [ )] ( _x_ )
+
+
+
+�. We may then write:
+
+
+
+_θ_ (9)
+�
+
+
+
+_y_ ( _x_ ) = _φ_ ( _x_ )
+
+
+
+_I_
+
+0
+�
+
+
+
+ˆ
+. Similarly, we may write: _y_ ( _x_ ) =
+�
+
+
+
+where _θ_ _∈_ R _[mb]_ [+] _[p]_ is defined as: _θ_ = ~~_√_~~ 1 _K_
+
+
+
+_K_
+�� _j_ =1 **[F]** [( ˆ] _[U]_ _[j]_ [)] _[,]_ [ �] _[K]_ _j_ =1 _[θ]_ _[j]_
+
+
+
+_φ_ ( _x_ ) _W_, where _W_ _∈_ R _[mb]_ [+] _[P]_ is defined as: _W_ = ~~_√_~~ 1 _k_ �� _kj_ =1 **[F]** [(] _[U]_ _[j]_ [)] _[,]_ [ �] _[k]_ _j_ =1 _[W]_ _[j]_ � . Note that this
+
+model is nearly identical to that of monolithic NNs in Sec 3: they key difference is the different
+
+
+
+_φ_ ( _x_ ) _W_, where _W_ _∈_ R _[mb]_ [+] _[P]_ is defined as: _W_ = ~~_√_~~ 1
+
+
+
+_k_
+
+
+
+_k_
+�� _j_ =1 **[F]** [(] _[U]_ _[j]_ [)] _[,]_ [ �] _[k]_ _j_
+
+
+
+_j_ =1 _[W]_ _[j]_
+
+
+
+distribution of _W_ . _W_ has covariance Λ =
+
+
+
+_I_ 0
+
+where Λ is not dependent on _m_ ; Λ [¯] _i_ is defined
+
+0 Λ
+� �
+
+
+
+analogously to Λ _i_ . Assuming _y_ ˆ is trained to minimize squared loss on a training set, we may adapt
+Theorem 1 to this setting to compute the expected training and test loss of modular networks:
+
+**Theorem 2.** _Given a target function_ _y_ _and model_ _y_ ˆ _estimated as described above, in the limit that_
+_P_ _→∞, the expected test loss when averaging over x and W_ _is:_
+
+
+
+lim
+_P →∞_ [E]
+
+
+
+ˆ
+� _||y_ ( _x_ ) _−_ _y_ ( _x_ ) _||_ [2] [�]
+
+
+_[p]_ [)]
+= _d_ Tr(Λ 2 ) _F_ ( _dn, p_ ) _−_ _d_ [min][(] _[dn][,]_ Tr(Λ 1 ) + _d_ Tr(Λ)
+
+_p_
+
+
+
+
+_[p]_ [)]
+= _dF_ ( _dn, p_ ) _c_ ( _p_ + 1) _[−]_ [Ω] _[−][b]_ _−_ _d_ [min][(] _[dn][,]_
+
+_p_
+
+
+_The expected training loss is:_
+
+
+
+� _mb_ + _c −_ _c_ ( _p_ + 1) _[−]_ [Ω] _[−][b]_ [�]
+
+
+
++ _dmb_ + _dc_ (10)
+
+
+
+
+_[,]_ _[p]_
+
+_c_ ( _p_ + 1) _[−]_ [Ω] _[−][b]_
+_n_
+
+
+
+
+_[p]_ [)]
+
+[2] 2 = _[dn][ −]_ [min][(] _[dn][,]_
+
+� _n_
+
+
+
+
+[(] _[dn][,]_ _[p]_ [)] _[p]_ [)]
+
+Tr(Λ [¯] 2 ) = _[dn][ −]_ [min][(] _[dn][,]_
+_n_ _n_
+
+
+
+lim
+_P →∞_
+
+
+
+1
+_n_ [E]
+
+
+
+_∥y_ ( _X_ ) _−_ _y_ ˆ( _X_ ) _∥_ [2] 2
+�
+
+
+
+(11)
+_with F_ ( _n, p_ ) _defined as:_
+
+
+
+(12)
+�
+
+
+
+_F_ ( _n, p_ ) = E
+
+
+
+��� _R_ _†_ �� 2 _F_
+
+
+
+_where R ∈_ R _[n][×][p]_ _has elements drawn i.i.d._ _from N_ (0 _,_ 1) _._
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Please see App C for a proof. Under the condition that _Tr_ (Λ [¯] 2 ) is independent of _m_, we have that
+unlike for the monolithic network, the training loss does not depend on _m_, and the dependence of the
+test loss on _m_ is linear. Moreover, in the underparameterized regime ( _dn > p_ ), the test loss becomes
+( _dF_ ( _dn, p_ ) + _d_ ) Tr(Λ 2 ) which _does not depend on_ _m_, implying the _n_ required to reach a specific
+
+loss can be bounded by a function of only _p_ (assuming some value of _p_ can achieve the desired loss).
+Thus, the sample complexity of modular NNs is _independent_ of the task dimensionality. Note that
+this dimension independence holds regardless of the parameterization of _λ_ _i_ ; the only condition is that
+the modules must have a dimension-independent input bottleneck (i.e. the covariance Λ of module
+parameters must be independent of _m_ ). This result suggests that, unlike monolithic NNs, modular
+NNs can scale to high-dimensional, modular problems without requiring intractable amounts of data.
+
+
+4.2 M ODULAR L EARNING R ULE
+
+
+Inspired by the improved theoretical generalizability of modular NNs, and the finding that modular
+architectures trained with gradient descent on a task often cannot exploit these efficiencies (Csordás
+et al., 2021; Mittal et al., 2022), we develop a modular learning rule that practically exhibits this
+advantage. Importantly, we now relax the assumption that module input projections are linear.
+
+
+We consider modular regression tasks with targets constructed as:
+
+
+
+_y_ ( _x_ ) =
+
+
+
+_k_
+�
+
+_j_ =1
+
+
+
+_y_ _j_ ( _x_ ; _U_ _j_ ) (13)
+
+
+
+where _y_ _j_ are functions that depend on a potentially _nonlinear_ projection of the input _x_ as represented
+by _y_ _j_ depending on both module projections _U_ _j_ and inputs _x_ . Observe that this generalizes the
+linear projections considered before (in Eqn 6). Suppose we aim to model the target function by
+approximating the _U_ _j_ with _U_ [ˆ] _j_ and the _y_ _j_ with _y_ ˆ _j_ (parameterized as a neural network). We propose a
+kernel-based rule to learn the _initializations_ of _U_ [ˆ] _j_ from training data; this allows us to efficiently learn
+the modules _y_ ˆ _j_ . Assume we are provided a set of training data _y_ ( _X_ ) _∈_ R _[dn][×]_ [1] . Given the modular
+structure, we first aim to approximate the data as:
+
+
+
+_y_ ( _X_ ) _≈_
+
+
+
+_K_
+� _φ_ ( _X_ ; _U_ [ˆ] _i_ ) _θ_ _i_ _,_ (14)
+
+
+_i_ =1
+
+
+
+where _X_ _∈_ R _[n][×][m]_, and _φ_ is an arbitrary nonlinearity applied elementwise to the input data such that
+_φ_ ( _X_ ; _U_ [ˆ] _i_ ) _∈_ R _[dn][×][p]_, _θ_ _i_ _∈_ R _[p]_ and _K_ is the number of expected modules.
+
+
+We expect that if _U_ [ˆ] _i_ = _U_ _i_ and _φ_ is sufficiently expressive, then _y_ ( _X_ ) can be well approximated.
+Assuming _pK_ _> dn_, observe that the minimum norm solution for _θ_ _i_ can be computed as:
+
+
+
+_θ_ 1
+
+ _θ_ 2
+
+
+...
+
+ _θ_ _K_
+
+
+
+
+
+
+=
+
+
+
+
+
+_†_
+
+� _φ_ ( _X_ ; _U_ [ˆ] 1 ) _φ_ ( _X_ ; _U_ [ˆ] 2 ) _· · ·_ _φ_ ( _X_ ; _U_ [ˆ] _K_ )� _y_ ( _X_ ) (15)
+
+
+
+In general, such a solution exists for any choice of _U_ [ˆ] _i_ . However, we hypothesize that if the _U_ [ˆ] _i_ is far
+from _U_ _i_, then the norm of the _θ_ _i_ will be large: intuitively, interpolating the data along the "incorrect"
+projection directions _U_ [ˆ] _i_ will be more difficult. Thus, we optimize _U_ [ˆ] _i_ to minimize the squared norm
+of the _θ_ _i_ . Specifically, we minimize:
+
+
+
+_K_
+�
+
+
+_i_ =1
+
+
+
+_∥θ_ _i_ _∥_ 2 [2] [=] _[ y]_ [(] _[X]_ [)] _[T]_ **[ K]** _[−]_ [1] _[y]_ [(] _[X]_ [)] (16)
+
+
+
+where **K** _∈_ R _[dn][×][dn]_ is a kernel matrix applied to the data corresponding to the following kernel: **K** ( _x_ 1 _, x_ 2 ) = [�] _[K]_ _i_ =1 _[φ]_ [(] _[x]_ 1 _[T]_ [;] _[U]_ [ˆ] _[i]_ [)] _[φ]_ [(] _[x]_ _[T]_ 2 [;] _[U]_ [ˆ] _[i]_ [)] _[T]_ [=] _[κ]_ [(] _[x]_ [1] _[, x]_ [2] [;] _[U]_ [ˆ] _[i]_ [)] [,] [where] _[κ]_ [(] _[x]_ [1] _[, x]_ [2] [;] _[U]_ [ˆ] _[i]_ [)] [ is a module-]
+
+
+
+nel: **K** ( _x_ 1 _, x_ 2 ) = [�] _[K]_ _i_ =1 _[φ]_ [(] _[x]_ 1 _[T]_ [;] _[U]_ [ˆ] _[i]_ [)] _[φ]_ [(] _[x]_ _[T]_ 2 [;] _[U]_ [ˆ] _[i]_ [)] _[T]_ [=] _[κ]_ [(] _[x]_ [1] _[, x]_ [2] [;] _[U]_ [ˆ] _[i]_ [)] [,] [where] _[κ]_ [(] _[x]_ [1] _[, x]_ [2] [;] _[U]_ [ˆ] _[i]_ [)] [ is a module-]
+
+conditional kernel between _x_ 1 and _x_ 2 . Experimentally, we tailor _κ_ to the modular structure of the
+problem we consider. Note that the above analysis only applies when _ϕ_ is sufficiently expressive
+(i.e. _pK_ _>_ _dn_ ), which is a natural assumption for typically overparameterized models like neural
+
+
+
+_i_ =1 _[φ]_ [(] _[x]_ 1 _[T]_
+
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) Sine Wave Regression Task (b) Compositional CIFAR-10
+
+
+Figure 3: Comparison of our method with baselines of modular and monolithic architectures trained
+from random initialization on the sine wave regression task (a) and Compositional CIFAR-10 (b). (a):
+Required training sample size to achieve a desired rest error vs. # of input dimensions. Each light
+line indicates a different model architecture specified in App E averaged over five random seeds. The
+bold lines show averages over the light lines. (b): Accuracy vs. # of component images with a fixed
+number of training samples. Margins indicate standard errors over five random seeds.
+
+
+networks. When models do not satisfy this assumption, Eqn 15 yields a solution minimizing the
+(generally non-zero) error between the predicted and true _y_ ( _X_ ) . Importantly, in this case, minimizing
+the norm of _θ_ with respect to _U_ [ˆ] _i_ _may not necessarily yield_ a lower prediction error.
+
+
+App E describes the specific choice of _κ_ . Alg 1 shows the full procedure to find a single module
+projection _U_ [ˆ] _i_ ; each step of the algorithm simply applies gradient on Eqn 16 with respect to _U_ [ˆ] _i_ . We
+repeat this procedure _K_ times with different random initializations to find the initial values of all _K_
+module projections in our architecture. Then, we train all module parameters (including the _U_ [ˆ] _i_ ) via
+gradient descent on the task loss. We stress that our approach is applicable to a fairly general set of
+modular architectures of the form [�] _j_ _[y]_ [ˆ] _[j]_ [(] _[x]_ [;] _[U]_ [ˆ] _[j]_ [)] [:] _[it does not restrict modules to receive only linear]_
+
+_projections of inputs_, and, moreover, _does not restrict the form of the modules_ .
+
+
+4.3 E XPERIMENTAL R ESULTS
+
+
+We evaluate the generalizability of our method on a modular NN vs. baselines of a randomly initialized
+monolithic and modular NN trained on 1) sine wave regression tasks of varying dimensionality (fixing
+_k_ = _m_ ), 2) a nonlinear variant of the sine wave regression task where the task has a nonlinear
+module structure, and 3) Compositional CIFAR-10 (based on Compositional MNIST (Jarvis et al.,
+2023)), a modular task in which each input consists of multiple CIFAR-10 images and the goal is to
+simultaneously predict the classes of all images; see App E Fig 7 for an illustration. In Compositional
+CIFAR-10, each input is constructed as a concatenation of _k_ flattened CIFAR-10 images (resulting in a
+3072 _k_ dimensional vector) and target outputs are _k_ -hot encoded 10 _k_ dimensional vectors encoding the
+class of each component image. The modular architectures are constructed as ˆ _y_ ( _x_ ) = [�] _[k]_ _j_ =1 _[y]_ [ˆ] _[j]_ [(] _[x]_ [;] _[ U]_ _[j]_ [)]
+
+where _y_ _j_ are fully connected, ReLU-activated networks, and the projection operation _U_ _j_ parameterizes
+the first layer. Monolithic architectures are normal fully connected ReLU-activated networks. See
+App E for further details on the datasets and the full experimental setup.
+
+
+**Modular** **NNs** **empirically** **generalize** **better** **in** **and** **out-of-distribution** As shown in Fig 3,
+our modular method generalizes better compared with both the monolithic baseline method and
+the modular baseline method as evaluated by sample complexity for the sine wave regression
+task and accuracy for Compositional CIFAR-10. On both tasks, our method’s advantage persists
+even on higher-dimensional inputs. Interestingly, on the sine wave task, the monolithic baseline
+outperforms the modular baseline, highlighting the difficulty of optimizing modular architectures.
+We also conduct experiments on additional variants of Compositional CIFAR-10 that test outof-distribution generalization: 1) our method learns to classify _unseen_ class combinations, thus
+generalizing combinatorially (App F Tab 3) and 2) our method is robust to small amounts of Gaussian
+noise added to training inputs (App F Tab 4), thus generalizing to small distribution shifts.
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Our learning rule finds the true task modules** Fig 4 computes a
+similarity score between our learned module projections ( _U_ [ˆ] ) and the
+target module projections ( _U_ ) on the sine wave regression task; our
+method indeed aligns with the target modules. App F Fig 11 plots
+a low-dimensional representation of the target ( _U_ ) and learned ( _U_ [ˆ] )
+module projections: our learned NN initializations closely cluster
+around the target modules _without any task training_ . On Compositional CIFAR-10, the learned module projections can be directly
+visualized as in App F Fig 12; here, our module initializations make
+each module sensitive to single component images _without any task_
+_training_, suggesting our approach promotes generalization by correctly learning the modular structure of a task. We also conduct
+ablation studies in App F Fig 9 which show that 1) our method
+performs nearly as well as using the ground-truth module directions
+and 2) allowing our learned module directions to adapt directly on
+the task loss improves performance.
+
+
+
+**Our learning rule extends to nonlinear module projections** So
+far, we have considered modules ( _y_ _j_ in Eqn 13) constructed as functions of _U_ _j_ _[T]_ _[x]_ [, which is a linear function of both] _[ U]_ _[j]_ [and] _[ x]_ [.] [Next, we]
+
+consider a nonlinear variant of the sine wave regression task in which
+modules are a function of _||U_ _j_ _−_ _x||_ 2, which is _nonlinear_ in both _U_ _j_
+and _x_ . Similarly, the modular architecture is constructed nonlinearly
+as: ~~_√_~~ 1 _K_ � _Kj_ =1 _[y]_ [ˆ] _[j]_ [(] _[||][U]_ [ ˆ] _[j]_ _[−]_ _[x][||]_ [2] [)] [; see App E for further details.] [Tab 2]
+
+
+
+as: ~~_√_~~ 1 _K_ � _Kj_ =1 _[y]_ [ˆ] _[j]_ [(] _[||][U]_ [ ˆ] _[j]_ _[−]_ _[x][||]_ [2] [)] [; see App E for further details.] [Tab 2]
+
+illustrates that our method significantly outperforms the baselines,
+indicating that our method extends to nonlinear settings as well.
+
+
+
+Figure 4: Average cosine similarity between learned and
+target module directions over
+training for a modular NN initialized with our method vs.
+random initialization (baseline).
+
+
+Table 2: Comparison of our
+method with baselines on a
+
+nonlinear variant of the sine
+wave regression task where
+_k_ = _m_ = 5 . Test loss values
+
+are evaluated with standard er
+rors over 5 trials.
+
+
+Method Test Loss
+
+
+Baseline monolithic 1 _._ 302 _±_ 0 _._ 223
+
+Baseline modular 0 _._ 555 _±_ 0 _._ 136
+
+Our method 0 _._ 393 _±_ 0 _._ 099
+
+
+
+_K_
+
+
+
+5 D ISCUSSION
+
+
+Existing NN scaling laws show that in order to generalize on a task, monolithic NNs require an
+exponential number of training samples with the task’s dimensionality. In this paper, we develop
+theory demonstrating that _modular NN_ can break this scaling law: they only require only a _constant_
+number of samples to generalize in terms of task dimension when applied to modular tasks. To our
+knowledge, _we are the first to demonstrate such a result using explicit expressions for generalization_
+_error in modular NNs._ Based on this theoretical finding, we propose a novel learning rule for modular
+NNs and demonstrate its improved generalization, both in and out of distribution, on a sine wave
+regression task and Compositional CIFAR-10.
+
+
+In pursuit of explicit, non-asymptotic expressions for generalization error in modular and monolithic
+NNs, we make strong theoretical assumptions consistent with previous literature, which we hope can
+be further relaxed in future work. Moreover, our results apply to a specific form of modularity that
+captures structures in common real-world modular architectures, but is not fully general. Notably,
+our theory considers linear module projections (although our method is also applied to non-linear
+projections), and both the theory and experiments assume the model output is the sum of module
+outputs. We expect that future analyses can demonstrate the benefits of modularity more widely.
+Finally, we find that while the theory predicts a task-dimension independent sample complexity for
+modular NNs, empirically we do not eliminate this dependence due to the difficulty of optimizing
+modular NNs in high dimensions. Nevertheless, our learning rule significantly eases this challenge.
+
+
+Practically, we expect that modularity provides the most benefit for modular tasks with highdimensional inputs; this is because the relative sample complexity improvement between non-modular
+and modular tasks is greater when task dimensionality increases. Indeed, as discussed in Sec 2,
+modularity empirically significantly enhances generalization in domains ranging from reinforcement
+learning and robotics to visual question answering and language modeling, all of which can be highly
+compositional and can have high-dimensional task inputs. We speculate that the modular structure of
+self-attention-based architectures may explain their success in many of these domains. Our findings
+provide a step toward fundamentally understanding how modularity can be better applied to solve
+high-dimensional generalization problems.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+R Agarwal, N Frosst, X Zhang, R Caruana, and GE Hinton. Neural additive models: interpretable
+
+machine learning with neural nets. _NeurIPS_, 2021.
+
+
+Ibrahim Alabdulmohsin, Behnam Neyshabur, and Xiaohua Zhai. Revisiting neural scaling laws in
+
+language and vision. In _NeurIPS_, 2022.
+
+
+Ferran Alet, Maria Bauza, Alberto Rodriguez, Tomas Lozano-Perez, and Leslie P. Kaelbling. Modular
+
+meta-learning in abstract graph networks for combinatorial generalization. In _NeurIPS_ _meta-_
+_learning workshop_, 2018a.
+
+
+Ferran Alet, Tomás Lozano-Pérez, and Leslie P. Kaelbling. Modular meta-learning. In _CoRL_, 2018b.
+
+
+Jacob Andreas, Marcus Rohrbach, Trevor Darrell, and Dan Klein. Learning to compose neural
+
+networks for question answering. In _NAACL_, 2016a.
+
+
+Jacob Andreas, Marcus Rohrbach, Trevor Darrell, and Dan Klein. Neural module networks. In
+
+_Proceedings of the IEEE conference on computer vision and pattern recognition_, pp. 39–48, 2016b.
+
+
+Arjun Ashok, Chaitanya Devaguptapu, and Vineeth N Balasubramanian. Learning modular structures
+
+that generalize out-of-distribution (student abstract). In _AAAI_, 2022.
+
+
+Dzmitry Bahdanau, Kyunghyun Cho, and Yoshua Bengio. Neural machine translation by jointly
+
+learning to align and translate. In _ICLR_, 2015.
+
+
+Yasaman Bahri, Ethan Dyer, Jared Kaplan, Jaehoon Lee, and Utkarsh Sharma. Explaining neural
+
+scaling laws. _arXiv preprint_, 2021.
+
+
+Mikhail Belkin, Daniel Hsu, Siyuan Ma, and Soumik Mandal. Reconciling modern machine-learning
+
+practice and the classical bias–variance trade-off. _PNAS_, 116(32):15849–15854, 2019.
+
+
+Yoshua Bengio, Tristan Deleu, Nasim Rahaman, Rosemary Ke, Sébastien Lachapelle, Olexa Bilaniuk,
+
+Anirudh Goyal, and Christopher Pal. A meta-transfer objective for learning to disentangle causal
+mechanisms. In _ICLR_, 2020.
+
+
+Abdulkadir Canatar, Blake Bordelon, and Cengiz Pehlevan. Spectral bias and task-model align
+ment explain generalization in kernel regression and infinitely wide neural networks. _Nature_
+_communications_, 12(1):1–12, 2021.
+
+
+Michael B. Chang, Abhishek Gupta, Sergey Levine, and Thomas L. Griffiths. Automatically
+composing representation transformations as a means for generalization. In _ICLR_, 2019.
+
+
+Arslan Chaudhry, Naeemullah Khan, Puneet K. Dokania, and Philip H. S. Torr. Continual learning in
+
+low-rank orthogonal subspaces. In _NeurIPS_, 2020.
+
+
+Yutian Chen, Abram L. Friesen, Feryal Behbahani, Arnaud Doucet, David Budden, Matthew W.
+
+Hoffman, and Nando de Freitas. Modular meta-learning with shrinkage. In _NeurIPS_, 2020.
+
+
+Rohan Chitnis, Leslie Pack Kaelbling, and Tomás Lozano-Pérez. Learning quickly to plan quickly
+
+using modular meta-learning. In _ICRA_, 2019.
+
+
+Aidan Clark, Diego de Las Casas, Aurelia Guy, Arthur Mensch, Michela Paganini, Jordan Hoffmann,
+
+Bogdan Damoc, Blake Hechtman, Trevor Cai, Sebastian Borgeaud, et al. Unified scaling laws
+for routed language models. In _International Conference on Machine Learning_, pp. 4057–4086.
+PMLR, 2022.
+
+
+Róbert Csordás, Sjoerd van Steenkiste, and Jürgen Schmidhuber. Are neural nets modular? inspecting
+
+functional modularity through differentiable weight masks. In _ICLR_, 2021.
+
+
+Limeng Cui and Aaron Jaech. Re-examining routing networks for multi-task learning. _arXiv preprint_,
+
+2020.
+
+
+Vanessa D’Amario, Tomotake Sasaki, and Xavier Boix. How modular should neural module networks
+
+be for systematic generalization? In _NeurIPS_, volume 34, pp. 23374–23385, 2021.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Anirudh Goyal, Alex Lamb, Jordan Hoffmann, Shagun Sodhani, Sergey Levine, Yoshua Bengio, and
+
+Bernhard Schölkopf. Recurrent independent mechanisms. In _ICLR_, 2021.
+
+
+Ronghang Hu, Jacob Andreas, Marcus Rohrbach, Trevor Darrell, and Kate Saenko. Learning to
+
+reason: End-to-end module networks for visual question answering. In _ICCV_, pp. 804–813, 2017.
+
+
+Marcus Hutter. Learning curve theory. _arXiv preprint_, 2021.
+
+
+Abhiram Iyer, Karan Grewal, Akash Velu, Lucas Oliveira Souza, Jeremy Forest, and Subutai Ahmad.
+
+Avoiding catastrophe: Active dendrites enable multi-task learning in dynamic environments.
+_Frontiers in neurorobotics_, 16, 2022.
+
+
+Arthur Jacot, Franck Gabriel, and Clément Hongler. Neural tangent kernel: Convergence and
+
+generalization in neural networks. In _NeurIPS_, volume 31, 2018.
+
+
+Devon Jarvis, Richard Klein, Benjamin Rosman, and Andrew Saxe. On the specialization of neural
+
+modules. In _ICLR_, 2023.
+
+
+Justin Johnson, Bharath Hariharan, Laurens van der Maaten, Li Fei-Fei, C. Lawrence Zitnick, and
+
+Ross Girshick. Clevr: A diagnostic dataset for compositional language and elementary visual
+reasoning. In _CVPR_, 2017.
+
+
+Jared Kaplan, Sam McCandlish, Tom Henighan, Tom B Brown, Benjamin Chess, Rewon Child, Scott
+
+Gray, Alec Radford, Jeffrey Wu, and Dario Amodei. Scaling laws for neural language models.
+_arXiv preprint_, 2020.
+
+
+Seung Wook Kim, Makarand Tapaswi, and Sanja Fidler. Visual reasoning by progressive module
+
+networks. In _ICLR_, 2019.
+
+
+Diederik P Kingma and Jimmy Ba. Adam: A method for stochastic optimization. In _ICLR_, 2015.
+
+
+Dilip Krishnan, Terence Tay, and Rob Fergus. Blind deconvolution using a normalized sparsity
+
+measure. In _CVPR_, pp. 233–240. IEEE, 2011.
+
+
+Francesco Locatello, Damien Vincent, Ilya Tolstikhin, Gunnar Rätsch, Sylvain Gelly, and Bernhard
+
+Schölkopf. Competitive training of mixtures of independent deep generative models. _arXiv_
+_preprint_, 2019.
+
+
+Kanika Madan, Nan Rosemary Ke, Anirudh Goyal, Bernhard Schölkopf, and Yoshua Bengio. Fast
+
+and slow learning of recurrent independent mechanisms. In _ICLR_, 2021.
+
+
+Rafid Mahmood, James Lucas, David Acuna, Daiqing Li, Jonah Philion, Jose M Alvarez, Zhiding
+
+Yu, Sanja Fidler, and Marc T Law. How much more data do i need? estimating requirements for
+
+downstream tasks. In _CVPR_, pp. 275–284, 2022.
+
+
+Andrew McRae, Justin Romberg, and Mark Davenport. Sample complexity and effective dimension
+
+for regression on manifolds. In _NeurIPS_, volume 33, pp. 12993–13004, 2020.
+
+
+Sarthak Mittal, Alex Lamb, Anirudh Goyal, Vikram Voleti, Murray Shanahan, Guillaume Lajoie,
+
+Michael Mozer, and Yoshua Bengio. Learning to combine top-down and bottom-up signals in
+recurrent neural networks with attention over modules. In _ICML_, pp. 6972–6986. PMLR, 2020.
+
+
+Sarthak Mittal, Yoshua Bengio, and Guillaume Lajoie. Is a modular architecture enough? In _NeurIPS_,
+
+2022.
+
+
+Giambattista Parascandolo, Niki Kilbertus, Mateo Rojas-Carulla, and Bernhard Schölkopf. Learning
+
+independent causal mechanisms. In _ICML_, 2018.
+
+
+Deepak Pathak, Christopher Lu, Trevor Darrell, Phillip Isola, and Alexei A Efros. Learning to control
+
+self-assembling morphologies: a study of generalization via modularity. In _NeurIPS_, volume 32,
+2019.
+
+
+Jonas Pfeiffer, Sebastian Ruder, Ivan Vuli´c, and Edoardo Maria Ponti. Modular deep learning. _arXiv_
+
+_preprint_, 2023.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Jason W Rocks and Pankaj Mehta. Memorizing without overfitting: Bias, variance, and interpolation
+
+in overparameterized models. _Physical Review Research_, 4(1):013201, 2022.
+
+
+Clemens Rosenbaum, Tim Klinger, and Matthew Riemer. Routing networks: Adaptive selection of
+
+non-linear functions for multi-task learning. In _ICLR_, 2018.
+
+
+Clemens Rosenbaum, Ignacio Cases, Matthew Riemer, and Tim Klinger. Routing networks and the
+
+challenges of modular and compositional computation. _arXiv preprint_, 2019.
+
+
+Jonathan S Rosenfeld, Amir Rosenfeld, Yonatan Belinkov, and Nir Shavit. A constructive prediction
+
+of the generalization error across scales. In _ICLR_, 2020.
+
+
+Alexander Sax, Jeffrey Zhang, Amir Zamir, Silvio Savarese, and Jitendra Malik. Side-tuning:
+
+Network adaptation via additive side networks. _ECCV_, 2020.
+
+
+Utkarsh Sharma and Jared Kaplan. Scaling laws from the data manifold dimension. _JMLR_, 23:9–1,
+
+2022.
+
+
+Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy Davis, Quoc Le, Geoffrey Hinton, and
+
+Jeff Dean. Outrageously large neural networks: The sparsely-gated mixture-of-experts layer. In
+_ICLR_, 2017.
+
+
+Harshvardhan Sikka, Atharva Tendle, and Amr Kayid. Multimodal modular meta-learning. _OSF_
+
+_Preprints_, Oct 2020. doi: 10.31219/osf.io/6ek2b. URL osf.io/6ek2b.
+
+
+Ben Sorscher, Robert Geirhos, Shashank Shekhar, Surya Ganguli, and Ari S Morcos. Beyond neural
+
+scaling laws: beating power law scaling via data pruning. In _NeurIPS_, 2022.
+
+
+Stanislaw J Szarek. Condition numbers of random matrices. _Journal of Complexity_, 7(2):131–149,
+
+1991.
+
+
+Yi Tay, Mostafa Dehghani, Jinfeng Rao, William Fedus, Samira Abnar, Hyung Won Chung, Sharan
+
+Narang, Dani Yogatama, Ashish Vaswani, and Donald Metzler. Scale efficiently: Insights from
+pre-training and fine-tuning transformers. In _ICLR_, 2022.
+
+
+Dietrich Von Rosen. Moments for the inverted wishart distribution. _Scandinavian Journal of Statistics_,
+
+pp. 97–109, 1988.
+
+
+Yuichi Yamashita and Jun Tani. Emergence of functional hierarchy in a multiple timescale neural
+
+network model: A humanoid robot experiment. _PLOS Computational Biology_, 4(11):1–18, 11
+2008. doi: 10.1371/journal.pcbi.1000220. URL [https://doi.org/10.1371/journal.](https://doi.org/10.1371/journal.pcbi.1000220)
+[pcbi.1000220.](https://doi.org/10.1371/journal.pcbi.1000220)
+
+
+Guangyu Robert Yang, Madhura R. Joglekar, H. Francis Song, William T. Newsome, and
+
+Xiao-Jing Wang. Task representations in neural networks trained to perform many cognitive
+tasks. _Nature_ _Neuroscience_, Jan 2019. URL [https://www.nature.com/articles/](https://www.nature.com/articles/s41593-018-0310-2#)
+[s41593-018-0310-2#.](https://www.nature.com/articles/s41593-018-0310-2#)
+
+
+Ruihan Yang, Huazhe Xu, Yi Wu, and Xiaolong Wang. Multi-task reinforcement learning with soft
+
+modularization. In _NeurIPS_, 2020.
+
+
+Xingyi Yang, Jingwen Ye, and Xinchao Wang. Factorizing knowledge in neural networks. In _ECCV_,
+
+pp. 73–91. Springer, 2022.
+
+
+Kexin Yi, Jiajun Wu, Chuang Gan, Antonio Torralba, Pushmeet Kohli, and Joshua B. Tenenbaum.
+
+Neural-symbolic vqa: Disentangling reasoning from vision and language understanding. In
+_NeurIPS_, 2018.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A T HEORETICAL M ODEL OF N EURAL N ETWORK G ENERALIZATION
+
+
+A.1 S ETUP
+
+
+We consider a regression task with input _x ∈_ R _[m]_ and a feature matrix _φ_ ( _x_ ) _∈_ R _[d][×][P]_ such that over
+the data distribution, the features are distributed i.i.d from a unit Gaussian: _φ_ ( _x_ ) _i,j_ _∼N_ (0 _,_ 1) . We
+consider the limit when _P_ _→∞_ . Suppose our regression target function _y_ : R _[m]_ _→_ R _[d]_ is constructed
+linearly from _φ_ ( _x_ ):
+
+_y_ ( _x_ ) = _φ_ ( _x_ ) _W,_ (17)
+where _W_ _∈_ R _[P][ ×]_ [1] . To accommodate multidimensional outputs, note that we shape input features
+_ϕ_ ( _x_ ) as a matrix (with one row for each output dimension) and parameters _W_ as a vector. This choice
+is more general than parameterizing each output dimension independently (this can be captured as
+a special case of our approach) and, moreover, aligns with prior theoretical literature (Jacot et al.,
+2018). Assume E[ _W_ ] = 0 and E[ _WW_ _[T]_ ] = Λ, where Λ is diagonal and Tr(Λ) is finite. Suppose we
+aim to approximate _y_ ( _x_ ) using a model _y_ ˆ( _x_ ) constructed as follows:
+
+
+
+_θ,_ (18)
+�
+
+
+
+_y_ ˆ( _x_ ) = _φ_ ( _x_ )
+
+
+
+_I_
+
+0
+�
+
+
+
+where _θ_ _∈_ R _[p][×]_ [1] are model parameters and _p_ is the number of parameters. This corresponds to the
+model only being able to control _p_ of the _P_ true underlying parameters in the construction of _y_ . We
+
+
+
+decompose Λ blockwise as: Λ =
+
+
+
+�Λ0 1 Λ0 2 � where Λ 1 _∈_ R _[p][×][p]_ and Λ 2 _∈_ R [(] _[P][ −][p]_ [)] _[×]_ [(] _[P][ −][p]_ [)] .
+
+
+
+We make a specific choice of parameterization for the individual elements _λ_ _i_ of Λ:
+
+
+
+_λ_ _i_ = _c_ � _i_ _[−]_ [Ω] _[−][m]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][m]_ [�]
+
+
+
+(19)
+
+
+
+for some constants _c_ and Ω . We justify this choice as follows: we define the _effective dimensionality_
+of Λ as [(][�] _i_ _[λ]_ _[i]_ [)] [2] _ℓ_ norm (Krishnan et al., 2011), and thus can be used
+
+
+
+
+[�] _i_ _[λ]_ _[i]_ [)] [2]
+
+� _i_ _[λ]_ [2] _i_
+
+
+
+
+[2] _i_ (this measure approximates the _ℓ_ 0 norm (Krishnan et al., 2011), and thus can be used
+
+
+
+_i_ _[λ]_ [2] _i_
+
+
+
+
+[�] _i_ _[λ]_ _[i]_ [)] [2]
+
+� _i_ _[λ]_ [2] _i_
+
+
+
+as a measure of Λ ’s dimensionality). For large _m_, this can be approximated as: [(][�] _i_
+
+
+
+
+[2] _i_ _≈_ Ω [2] _[m]_ ; we
+
+
+
+_i_ _[λ]_ [2] _i_
+
+
+
+interpret this as _y_ having Ω [2] _[m]_ free parameters. This is consistent with the observation that regression
+on an _m_ -dimensional input space has a function space that scales _exponentially_ with _m_ (McRae et al.,
+2020). Intuitively, this is because the function must have enough free parameters to express values at
+all points in volume of its input space, and volume scales exponentially with _m_ (Sharma & Kaplan,
+2022).
+
+
+Next, suppose we are given a set of training data _X_ with associated feature matrix transformation
+_φ_ ( _X_ ) _∈_ R _[dn][×][P]_, where _n_ is the number of data points. Suppose _θ_ is optimized to find the minimum
+norm interpolating solution to the data:
+
+
+
+2
+
+
+
++ _[γ]_
+
+2
+
+2
+
+
+
+�
+
+
+
+min
+
+_θ_
+
+
+
+_I_
+_φ_ ( _X_ ) 0
+����� �
+
+
+
+_θ −_ _φ_ ( _X_ ) _W_
+�
+
+
+
+����
+
+
+
+2 _[∥][θ][∥]_ 2 [2]
+
+
+
+_,_ (20)
+
+
+
+where _γ_ _→_ 0. Recall that the solution can be found as:
+
+
+
+_θ_ = _φ_ ( _X_ )
+
+�
+
+
+
+_I_
+
+0
+�
+
+
+
+
+_†_
+_φ_ ( _X_ ) _W._ (21)
+��
+
+
+
+Thus, the model’s prediction on a point _x_ is:
+
+
+
+_φ_ ( _X_ )
+��
+
+
+
+_I_
+
+0
+�
+
+
+
+
+_†_
+_φ_ ( _X_ ) _W._ (22)
+��
+
+
+
+_y_ ˆ( _x_ ) = _φ_ ( _x_ )
+
+
+A.2 E MPIRICAL V ALIDATION
+
+
+
+_I_
+
+0
+�
+
+
+
+Next, we empirically validate our theoretical model on a parametrically-variable modular sine wave
+regression task (see App E for task details). The task allows us to quantify how NN generalization
+depends on the number of dimensions of variation such as the dimensionality _m_ of the task input,
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+the number of model parameters _p_, the number of samples _n_ and the number of modules _k_ in the
+construction of the target function. Note that our theoretical model does not include the number of
+modules _k_ since it does not explicitly construct the target modularly. Thus, directly applying our
+theory, we would expect the loss to be invariant to _k_ . Intuitively, this is because varying _k_ increases
+the complexity of the task in a way that is irrelevant for generalization.
+
+
+Figure 5: Empirical trends of training (blue) and test (orange) loss over four parametric variations
+for a NN trained on a sine wave regression task. The parameters varied are: _k_ (number of modules),
+_m_ (input dimensionality), _p_ (model size) and _n_ (training set size). In the first two plots, each line
+indicates a different model architecture, and in the last two plots, each line indicates a different choice
+of _m_ between 5 and 9, with _n/p_ fixed at 1000 _/_ 1153 respectively (left/right). The light lines are
+averaged over all other parameters, and bold lines show averages over the light lines. Dashed lines
+show theoretical predictions.
+
+
+**Trends of generalization error of NNs** Now, we train NNs of various architectures on the task
+and observe error trends as a function of _k, m, p_ and _n_ . We fit parameters _c_ and Ω of our theoretical
+model to our task. Furthermore, because each parameter in our NNs may not correspond to a single
+parameter in our theoretical model, we use a linear scaling of the number of true NN parameters
+to estimate the number of effective parameters in our theoretical model; specifically, we estimate
+_p_ = _αp_ _[′]_ where _p_ _[′]_ is the actual number of NN parameters. See App E for more details.
+
+
+Fig 5 shows that our theoretical model can capture many trends of the training and test loss as a
+function of _k, m, p_ and _n_ . In particular, our model predicts the invariance of loss to _k_, the sub-linear
+increase in loss with _m_, and the double descent behavior of loss with _p_ and _n_ . Notably, our model
+predicts the empirical location of the interpolation threshold as seen in the last two plots of Fig 5.
+
+
+We note two key discrepancies between our theory and empirical results: first, the loss is empirically
+larger than predicted for small amounts of training data, and second, the error spike at the interpolation
+threshold is smaller than predicted by the theory.
+
+
+We believe the first discrepancy is due to imperfect optimization of neural networks, especially in low
+data regimes. Note that the linearized analysis assumes that the linear model solution finds the exact
+global optimum. However, the actual optimization landscape for modular architectures is highly
+non-convex, and the global optimum may not be found especially for small datasets (indeed, we find
+a significant discrepancy between predicted and actual training loss values for small data size _n_ ; in
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+the overparameterized regime, the predicted training error is exactly 0 ). We believe this causes the
+discrepancy between predicted and actual test errors in low data regimes.
+
+
+We hypothesize that the second discrepancy is also partly due to imperfect optimization. This
+is because the interpolation threshold spike can be viewed as highly adverse fitting to spurious
+training set patterns. This imperfect optimization is more pronounced at smaller _m_ . Despite these
+discrepancies, we nevertheless find that our theory precisely captures the key trends of empirical test
+
+error.
+
+
+Finally, we consider the trend between _m_ and _n_ implied by our model. As Fig 2 reveals, for various
+non-modular architectures, the sample complexity grows approximately exponentially with the
+task dimensionality, consistent with prior theoretical observations (see Sec 2.2). This implies that
+generalizing on high-dimensional problems can require a massive number of samples.
+
+
+B P ROOF OF T HEOREM 1
+
+
+_Proof._ **Test set error** We first compute the expected test set error. Note that the squared error can be
+written as:
+
+
+
+=
+
+�����
+
+
+
+_I_
+
+0
+��
+
+
+
+2
+
+
+
+_φ_ ( _x_ )
+�����
+
+
+
+2
+
+
+
+_I_
+_φ_ ( _x_ ) 0
+�
+�����
+
+
+
+�����
+
+
+
+�
+
+
+
+�����
+
+
+
+�����
+
+
+
+
+_†_
+
+_I_
+0 _φ_ ( _X_ ) _−_ _I_
+� ��
+
+
+
+
+_†_
+
+_I_
+0 _φ_ ( _X_ ) _W_ _−_ _φ_ ( _x_ ) _W_
+� ��
+
+
+
+_φ_ ( _X_ )
+��
+
+
+
+ˆ
+_||y_ ( _x_ ) _−y_ ( _x_ ) _||_ [2] =
+
+
+
+�����
+
+
+
+_φ_ ( _X_ )
+��
+
+
+
+_W_
+
+
+
+�����
+
+
+
+(23)
+For notational convenience, define _A_ as the first _p_ columns of _φ_ ( _X_ ) and _B_ as the remaining _P_ _−_ _p_
+
+_†_
+
+_I_ _I_ _I_
+
+columns such that _φ_ ( _X_ ) = [ _A, B_ ] . Also, define _M_ = 0 _φ_ ( _X_ ) 0 _φ_ ( _X_ ) = 0 _A_ _[†]_ [ _A, B_ ] =
+
+� �� � �� � �
+
+_A_ _[†]_ _A_ _A_ _[†]_ _B_
+
+. Then, using the cyclic property of trace, the squared error can be written as
+
+0 0
+� �
+
+
+
+_I_
+
+0
+�
+
+
+
+_I_
+
+0
+�
+
+
+
+
+_†_
+_φ_ ( _X_ ) =
+��
+
+
+
+columns such that _φ_ ( _X_ ) = [ _A, B_ ] . Also, define _M_ =
+
+
+
+_I_
+
+0
+�
+
+
+
+_φ_ ( _X_ )
+��
+
+
+
+. Then, using the cyclic property of trace, the squared error can be written as
+�
+
+
+
+_||φ_ ( _x_ )( _M_ _−I_ ) _W_ _||_ [2] = Tr
+
+
+
+� _φ_ ( _x_ )( _M_ _−_ _I_ ) _WW_ _[T]_ ( _M_ _−_ _I_ ) _[T]_ _φ_ ( _x_ ) _[T]_ [ �]
+
+
+
+= Tr
+
+
+
+�( _M_ _−_ _I_ ) _WW_ _[T]_ ( _M_ _−_ _I_ ) _[T]_ _φ_ ( _x_ ) _[T]_ _φ_ ( _x_ )�
+
+
+
+(24)
+Next, we can take the expectation with to _x_ and _W_ and use the fact that E[ _φ_ ( _x_ ) _[T]_ _φ_ ( _x_ )] = _dI_ and
+E[ _WW_ _[T]_ ] = Λ to find that:
+
+
+
+�Tr(( _M_ _−_ _I_ )Λ( _M_ _−_ _I_ ) _[T]_ )� (25)
+
+
+
+E
+
+
+
+ˆ
+� _||y_ ( _x_ ) _−_ _y_ ( _x_ ) _||_ [2] [�]
+
+
+
+= _d_ E
+
+
+
+Finally, expanding:
+
+
+
+�Tr( _M_ _[T]_ _M_ Λ)� _−_ 2 _d_ E [Tr( _M_ Λ)] + _d_ Tr(Λ) (26)
+
+
+
+_d_ E
+
+
+
+�Tr(( _M_ _−_ _I_ )Λ( _M_ _−_ _I_ ) _[T]_ )� = _d_ E
+
+
+
+Next, we compute E
+
+
+
+�Tr( _M_ _[T]_ _M_ Λ)�:
+
+
+
+_A_ _[†]_ _A_ 0 _A_ _[†]_ _A_ _A_ _[†]_ _B_
+_B_ _[T]_ _A_ _[†][T]_ 0 0 0
+�� ��
+
+
+
+_A_ _[†]_ _A_ 0
+_B_ _[T]_ _A_ _[†][T]_ 0
+��
+
+
+
+Λ
+�
+
+
+
+= E
+��
+
+
+
+Tr
+�
+
+
+
+_A_ _[†]_ _A_ _A_ _[†]_ _AA_ _[†]_ _B_
+_B_ _[T]_ _A_ _[†][T]_ _A_ _[†]_ _A_ _B_ _[T]_ _A_ _[†][T]_ _A_ _[†]_ _B_
+��
+
+
+
+Λ
+� ��
+
+
+
+� = E Tr
+
+�
+
+
+
+E
+
+
+
+�Tr( _M_ _[T]_ _M_ Λ)
+
+
+
+(27)
+Next, we decompose Λ blockwise as:
+
+
+
+(28)
+�
+
+
+
+Λ =
+
+
+
+Λ 1 0
+� 0 Λ 2
+
+
+
+where Λ 1 _∈_ R _[p][×][p]_ and Λ 2 _∈_ R [(] _[P][ −][p]_ [)] _[×]_ [(] _[P][ −][p]_ [)] . Then:
+
+
+
+_A_ _[†]_ _A_ Λ 1 _A_ _[†]_ _AA_ _[†]_ _B_ Λ 2 = E
+�� _B_ _[T]_ _A_ _[†][T]_ _A_ _[†]_ _A_ Λ 1 _B_ _[T]_ _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 ���
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )�
+
+
+
+� = E Tr
+
+�
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )�+E
+
+
+
+E
+
+
+
+�Tr( _M_ _[T]_ _M_ Λ)
+
+
+
+(29)
+Next, consider, E[Tr( _M_ Λ)]:
+
+
+
+_A_ _[†]_ _A_ _A_ _[†]_ _B_
+
+0 0
+��
+
+
+
+Λ
+�
+
+
+
+= E
+��
+
+
+
+E[Tr( _M_ Λ)] = E
+
+
+
+Tr
+�
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )� (30)
+
+
+
+Combining this result with the earlier result, the expected squared error can be expressed as:
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )� _−_ _d_ E
+
+
+15
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )� + _d_ Tr(Λ) (31)
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )
+
+
+
+E
+
+
+
+ˆ
+� _||y_ ( _x_ ) _−_ _y_ ( _x_ ) _||_ [2] [�]
+
+
+
+= _d_ E
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )
+
+
+
+Next, we evaluate E �Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )� . By linearity of trace, and the independence of _A_ and _B_,
+
+we have:
+
+
+
+Next, we evaluate E
+
+
+
+�E[ _A_ _[†][T]_ _A_ _[†]_ ] _·_ E[ _B_ Λ 2 _B_ _[T]_ ]� (32)
+
+
+
+�E[ _A_ _[†][T]_ _A_ _[†]_ ] _·_ E[ _B_ Λ 2 _B_ _[T]_ ]
+
+
+
+E
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )� = Tr
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )
+
+
+
+Define the following quantities:
+
+
+and
+
+
+
+(33)
+�
+
+
+
+_α_ = E
+
+
+
+� _A_ _[†]_ : _,_ _[T]_ 1
+
+
+
+
+_[†]_ : _,_ _[T]_ 1 _[A]_ : _[†]_
+
+
+
+: _,_ 1
+
+
+
+_β_ = E
+
+
+
+� _B_ 1 _,_ : Λ 2 _B_ 1 _[T]_ _,_ : � (34)
+
+
+
+where _·_ _i,j_ indicates the _i_ th row and _j_ th column of the argument. Note that by symmetry over the
+data points and output dimensions, both E � _A_ _[†][T]_ _A_ _[†]_ [�] _∈_ R _[dn][×][dn]_ and E � _B_ Λ 2 _B_ _[T]_ [ �] _∈_ R _[dn][×][dn]_ must be
+
+
+
+� _A_ _[†][T]_ _A_ _[†]_ [�]
+
+
+
+� _B_ Λ 2 _B_ _[T]_ [ �]
+
+
+
+data points and output dimensions, both E � _A_ _[†][T]_ _A_ _[†]_ [�] _∈_ R _[dn][×][dn]_ and E � _B_ Λ 2 _B_ _[T]_ [ �] _∈_ R _[dn][×][dn]_ must be
+
+proportional to the identity matrix. Thus, the expectation of their top left entry is the same as the
+expectation of any other entry:
+
+
+
+_∈_ R _[dn][×][dn]_ and E
+
+
+
+� _A_ _[†][T]_ _A_ _[†]_ [�]
+
+
+
+E
+
+
+
+= _αI_ (35)
+
+
+=
+_βI_ (36)
+
+
+
+and
+
+
+Then,
+
+
+
+� _B_ Λ 2 _B_ _[T]_ [ �]
+
+
+
+E
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )� = Tr( _αIβI_ ) = _αβn_ (37)
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )
+
+
+
+E
+
+
+
+To evaluate _α_, observe that since _A_ has elements distributed from _N_ (0 _,_ 1):
+
+
+
+� _∥A_ _[†]_ _∥_ _F_ [2]
+
+
+
+�E[ _A_ _[†][T]_ _A_ _[†]_ ]� (38)
+
+
+
+_F_ ( _dn, p_ ) = E
+
+
+
+� = Tr
+
+
+
+Using the definition of _α_ :
+
+
+
+_F_ ( _dn, p_ ) = _αdn_ (39)
+
+
+[(] _[dn][,p]_ [)]
+Therefore, _α_ = _[F]_ _dn_ . To evaluate _β_, note that _B_ 1 _,_ : has elements distributed from _N_ (0 _,_ 1) . Thus,
+
+_β_ is simply:
+
+
+
+� _B_ 1 _,_ : Λ 2 _B_ 1 _[T]_ _,_ : � =
+
+
+
+� _B_ 1 _,_ : Λ 2 _B_ 1 _[T]_
+
+
+
+_P −p_
+�
+
+
+_i_ =1
+
+
+
+E[ _B_ 1 [2] _,i_ []Λ] [2] _[,i]_ [= Tr(Λ] [2] [)] (40)
+
+
+
+_β_ = E
+
+
+
+E[ _B_ 1 [2]
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )�:
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )
+
+
+
+Substituting _α_ and _β_ into the expression for E
+
+
+
+E
+
+
+
+�Tr( _A_ _[†][T]_ _A_ _[†]_ _B_ Λ 2 _B_ _[T]_ )� = Tr(Λ 2 ) _F_ ( _dn, p_ ) (41)
+
+
+
+Next, we evaluate E �Tr( _A_ _[†]_ _A_ Λ 1 )� . First, define the singular value decomposition of _A_ as _A_ =
+
+_U_ Σ _V_ _[T]_ . Then, expanding _A_ and using the cyclic property of trace:
+
+
+
+Next, we evaluate E
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )
+
+
+
+�Tr( _V_ Σ _[†]_ _U_ _[T]_ _U_ Σ _V_ _[T]_ Λ 1 )� = E
+
+
+
+�Tr( _V_ Σ _[†]_ Σ _V_ _[T]_ Λ 1 )� (42)
+
+
+
+E
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )� = E
+
+
+
+Applying the linearity of trace:
+
+
+E
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )� = Tr
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )
+
+
+
+�E[ _V_ Σ _[†]_ Σ _V_ _[T]_ ]Λ 1 � (43)
+
+
+
+Now, we examine E � _V_ Σ _[†]_ Σ _V_ _[T]_ [ �] _∈_ R _[p][×][p]_ . First, note that Σ _[†]_ Σ is a diagonal matrix with entries 1
+
+and 0: specifically, it has min( _dn, p_ ) 1s and remaining entries (if any) 0. Thus, we may write:
+
+
+
+� _V_ Σ _[†]_ Σ _V_ _[T]_ [ �]
+
+
+
+Now, we examine E
+
+
+
+� _V_ Σ _[†]_ Σ _V_ _[T]_ [ �]
+
+
+
+E
+
+
+
+� _V_ : _,i_ _V_ : _[T]_ _,i_
+
+
+
+� _V_ : _,i_ _V_ : _[T]_ _,i_
+
+
+
+� (44)
+
+
+
+=
+
+
+
+min( _dn,p_ )
+�
+
+
+_i_ =1
+
+
+
+E
+
+
+
+Next, note that the distribution of _A_ is symmetric to rotations of its _p_ columns. Thus _V_ : _,i_ must also
+have a rotationally symmetric distribution. Since _∥V_ : _,i_ _∥_ 2 = 1, E � _V_ : _,i_ _V_ : _[T]_ _,i_ � = [1] _[I]_ [.] [Thus:]
+
+
+
+� _V_ : _,i_ _V_ : _[T]_ _,i_
+
+
+
+: _,i_
+
+
+
+� = [1]
+
+
+
+
+[Thus:]
+_p_ _[I]_ [.]
+
+
+
+
+_[p]_ [)]
+= [min][(] _[dn][,]_ _I_ (45)
+
+_p_
+
+
+
+E
+
+
+
+� _V_ Σ _[†]_ Σ _V_ _[T]_ [ �]
+
+
+
+Substituting into the expression for E
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )�:
+
+
+
+�Tr( _A_ _[†]_ _A_ Λ 1 )
+
+
+
+
+_[,]_
+
+Tr(Λ 1 ) (46)
+_p_
+
+
+
+E
+
+
+
+
+_[p]_ [)]
+� = [min][(] _[dn][,]_
+
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Combining the results from earlier, the expected squared error can be written as:
+
+
+
+E � _||y_ ˆ( _x_ ) _−_ _y_ ( _x_ ) _||_ [2] [�]
+
+
+
+
+_[p]_ [)]
+= _d_ Tr(Λ 2 ) _F_ ( _dn, p_ ) _−_ _d_ [min][(] _[dn][,]_ Tr(Λ 1 ) + _d_ Tr(Λ) (47)
+
+_p_
+
+
+
+� _i_ _[−]_ [Ω] _[−][m]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][m]_ [�]
+
+
+
+Next, using the definition of _λ_ _i_ = _c_
+
+
+
+, observe that:
+
+
+
+_p_
+
+_λ_ _i_ = �
+
+
+_i_ =1
+
+
+
+Tr(Λ 1 ) =
+
+
+Tr(Λ 2 ) =
+
+
+
+_p_
+�
+
+
+_i_ =1
+
+
+
+_∞_
+�
+
+_i_ = _p_ +1
+
+
+
+_c_ � _i_ _[−]_ [Ω] _[−][m]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][m]_ [�]
+
+
+
+= _c −_ _c_ ( _p_ + 1) _[−]_ [Ω] _[−][m]_ (48)
+
+
+
+_λ_ _i_ =
+
+
+
+_∞_
+�
+
+_i_ = _p_ +1
+
+
+
+_c_
+
+
+
+� _i_ _[−]_ [Ω] _[−][m]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][m]_ [�]
+
+
+
+= _c_ ( _p_ + 1) _[−]_ [Ω] _[−][m]_ (49)
+
+
+
+Tr(Λ) = Tr(Λ 1 ) + Tr(Λ 2 ) = _c_ (50)
+We finally use the expressions for Λ 1 and Λ 2 to write the result in terms of _c_ and Ω:
+
+
+
+ˆ
+� _||y_ ( _x_ ) _−_ _y_ ( _x_ ) _||_ [2] [�]
+
+
+
+� _c −_ _c_ ( _p_ + 1) _[−]_ [Ω] _[−][m]_ [�]
+
+
+
+E
+
+
+
+
+_[p]_ [)]
+= _dF_ ( _dn, p_ ) _c_ ( _p_ + 1) _[−]_ [Ω] _[−][m]_ _−_ _d_ [min][(] _[dn][,]_
+
+_p_
+
+
+
++ _dc_ (51)
+
+
+
+**Training set error** Now, we compute the training set error. Writing out the summed training set error
+over all data points:
+
+
+
+�����
+
+
+
+2
+
+
+
+=
+
+2
+
+
+
+
+_†_
+_φ_ ( _X_ ) _W_ _−_ _φ_ ( _X_ ) _W_
+��
+
+
+
+ˆ
+_∥y_ ( _X_ ) _−_ _y_ ( _X_ ) _∥_ 2 [2] [=]
+
+
+
+_I_
+_φ_ ( _X_ ) 0 _φ_ ( _X_ )
+� ��
+�����
+
+
+
+_I_
+
+0
+�
+
+
+
+��( _AA_ _†_ _−_ _I_ )[ _A, B_ ] _W_ �� 22
+
+
+
+= ��[( _AA_ _−_ _I_ ) _A,_ ( _AA_ _−_ _I_ ) _B_ ] _W_ �� 2 [=] ��[0 _,_ ( _AA_ _−_ _I_ ) _B_ ] _W_ �� 2 (52)
+
+Expressing this squared norm as a trace and using the cyclic property of trace:
+
+
+
+=
+
+
+
+��[( _AA_ _†_ _−_ _I_ ) _A,_ ( _AA_ _†_ _−_ _I_ ) _B_ ] _W_ �� 22
+
+
+
+22 [=] ��[0 _,_ ( _AA_ _†_ _−_ _I_ ) _B_ ] _W_ �� 22
+
+
+
+��[0 _,_ ( _AA_ _†_ _−_ _I_ ) _B_ ] _W_ �� 22 [= Tr] � _W_ _[T]_ [0 _,_ ( _AA_ _[†]_ _−_ _I_ ) _B_ ] _[T]_ [0 _,_ ( _AA_ _[†]_ _−_ _I_ ) _B_ ] _W_
+
+
+
+��[0 _,_ ( _AA_ _†_ _−_ _I_ ) _B_ ] _W_ �� 22
+
+
+
+�
+
+
+
+= Tr �[0 _,_ ( _AA_ _−_ _I_ ) _B_ ] [0 _,_ ( _AA_ _−_ _I_ ) _B_ ] _WW_ [ �] (53)
+
+Taking the expectation with respect to _W_ :
+
+
+
+= Tr
+
+
+
+�[0 _,_ ( _AA_ _[†]_ _−_ _I_ ) _B_ ] _[T]_ [0 _,_ ( _AA_ _[†]_ _−_ _I_ ) _B_ ] _WW_ _[T]_ [ �]
+
+
+
+= Tr �E
+
+
+
+� Λ 2
+
+
+
+E �Tr
+
+
+
+�[0 _,_ ( _AA_ _[†]_ _−_ _I_ ) _B_ ] _[T]_ [0 _,_ ( _AA_ _[†]_ _−_ _I_ ) _B_ ] _WW_ _[T]_ [ ��]
+
+
+
+� _B_ _[T]_ ( _AA_ _[†]_ _−_ _I_ ) [2] _B_
+
+
+
+� (54)
+
+
+
+Note that ( _AA_ _[†]_ _−_ _I_ ) [2] = _I_ _−_ _AA_ _[†]_ Again using the cyclic property of trace and the independence of
+_A_ and _B_, we find:
+
+Tr �E[ _B_ _[T]_ ( _AA_ _[†]_ _−_ _I_ ) [2] _B_ ]Λ 2 � = Tr �E[ _I_ _−_ _AA_ _[†]_ ]E[ _B_ Λ 2 _B_ _[T]_ ]� (55)
+
+From the calculations for test set error, we have:
+
+E � _B_ Λ 2 _B_ _[T]_ [ �] = Tr(Λ 2 ) _I_ (56)
+
+Substituting into the earlier expression:
+
+
+
+�E[ _B_ _[T]_ ( _AA_ _[†]_ _−_ _I_ ) [2] _B_ ]Λ 2
+
+
+
+�E[ _I_ _−_ _AA_ _[†]_ ]E[ _B_ Λ 2 _B_ _[T]_ ]
+
+
+
+Tr
+
+
+
+� = Tr
+
+
+
+� _B_ Λ 2 _B_ _[T]_ [ �]
+
+
+
+E
+
+
+
+�E[ _I_ _−_ _AA_ _[†]_ ]E[ _B_ Λ 2 _B_ _[T]_ ]� = Tr
+
+
+
+�E[ _I_ _−_ _AA_ _[†]_ ]E[ _B_ Λ 2 _B_ _[T]_ ]
+
+
+
+�E[ _I_ _−_ _AA_ _[†]_ ] Tr(Λ 2 ) _I_ � = Tr(Λ 2 )E[Tr( _I_ _−_ _AA_ _[†]_ )] (57)
+
+
+
+Tr
+
+
+
+To evaluate E[Tr( _I −_ _AA_ _[†]_ )], we use the singular value decomposition of _A_ = _U_ Σ _V_ _[T]_ and the cyclic
+property of trace:
+
+
+
+E �Tr( _I_ _−_ _AA_ _[†]_ )� = E
+
+
+
+�Tr( _I_ _−_ _U_ Σ _V_ _[T]_ _V_ Σ _[†]_ _U_ _[T]_ )� = E
+
+
+
+�Tr( _I_ _−_ _U_ ΣΣ _[†]_ _U_ _[T]_ )� = E
+
+
+
+�Tr( _I_ _−_ ΣΣ _[†]_ )�
+
+
+
+(58)
+Observe that _A_ has full rank with probability 1 . Thus, Σ also has full rank with probability 1,
+implying that ΣΣ _[†]_ is with probability 1 a diagonal matrix with min( _dn, p_ ) 1 s and remaining entries
+(if any) 0:
+
+E �Tr( _I_ _−_ ΣΣ _[†]_ )� = _dn −_ min( _dn, p_ ) (59)
+
+Substituting into the earlier expression, we have a result for the total training set error over all training
+points:
+
+E � _∥y_ ˆ( _X_ ) _−_ _y_ ( _X_ ) _∥_ 2 [2] � = Tr(Λ 2 )( _dn −_ min( _dn, p_ )) (60)
+
+To arrive at the final result for expected training set error we simply divide by _n_ and express Tr(Λ 2 )
+in terms of _c_ and Ω
+
+
+
+�Tr( _I_ _−_ ΣΣ _[†]_ )
+
+
+
+E
+
+
+
+� _∥y_ ˆ( _X_ ) _−_ _y_ ( _X_ ) _∥_ 2 [2]
+
+
+
+E
+
+
+
+2 [2] [] =] _[dn][ −]_ [min][(] _[dn][,]_ _[p]_ [)] Tr(Λ 2 ) = _[dn][ −]_ [min][(] _[dn][,]_ _[p]_ [)]
+_n_ _n_
+
+
+
+1
+
+
+2
+
+_n_ [E][[] _[||][y]_ [ˆ][(] _[X]_ [)] _[ −]_ _[y]_ [(] _[X]_ [)] _[||]_ [2]
+
+
+
+
+_[,]_
+
+_c_ ( _p_ + 1) _[−]_ [Ω] _[−][m]_ (61)
+_n_
+
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+C P ROOF OF T HEOREM 2
+
+
+_Proof._ **Test set error** Using the same techniques as in the proof of Theorem 1, we may write the
+expected test set error in terms of Λ as:
+
+
+
+
+_[p]_ [)]
+= _d_ Tr(Λ 2 ) _F_ ( _dn, p_ ) _−_ _d_ [min][(] _[dn][,]_ Tr(Λ 1 ) + _d_ Tr(Λ) (62)
+
+_p_
+
+
+
+E
+
+
+
+ˆ
+� _||y_ ( _x_ ) _−_ _y_ ( _x_ ) _||_ [2] [�]
+
+
+
+Using the definition _λ_ _i_ = _c_
+
+
+
+� _i_ _[−]_ [Ω] _[−][b]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][b]_ [�]
+
+
+
+and the assumption _p > mb_, observe that:
+
+
+
+_p_
+�
+
+
+_i_ =1
+
+
+
+Tr(Λ 1 ) = _mb_ +
+
+
+
+_p_
+�
+
+
+_i_ =1
+
+
+
+_λ_ _i_ = _mb_ +
+
+
+
+_c_
+
+
+
+� _i_ _[−]_ [Ω] _[−][b]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][b]_ [�]
+
+
+
+= _mb_ + _c −_ _c_ ( _p_ + 1) _[−]_ [Ω] _[−][b]_ (63)
+
+
+
+Tr(Λ 2 ) =
+
+
+
+_∞_
+�
+
+_i_ = _p_ +1
+
+
+
+_λ_ _i_ =
+
+
+
+_∞_
+
+
+_c_
+
+�
+
+_i_ = _p_ +1
+
+
+
+� _i_ _[−]_ [Ω] _[−][b]_ _−_ ( _i_ + 1) _[−]_ [Ω] _[−][b]_ [�]
+
+
+
+= _c_ ( _p_ + 1) _[−]_ [Ω] _[−][b]_ (64)
+
+
+
+Tr(Λ) = Tr( [¯] Λ [¯] 1 ) + Tr(Λ [¯] 2 ) = _mb_ + _c_ (65)
+
+
+Substituting these expressions, the expected test set error is:
+
+
+
++ _dmb_ + _dc_
+
+
+(66)
+
+
+
+E
+
+
+
+ˆ _[p]_ [)]
+� _||y_ ( _x_ ) _−_ _y_ ( _x_ ) _||_ [2] [�] = _dF_ ( _dn, p_ ) _c_ ( _p_ +1) _[−]_ [Ω] _[−][b]_ _−d_ [min][(] _[dn][,]_
+
+_p_
+
+
+
+� _mb_ + _c −_ _c_ ( _p_ + 1) _[−]_ [Ω] _[−][b]_ [�]
+
+
+
+**Training set error** Again, using the techniques in the proof of Theorem 1, we write the expected
+training set error in terms of Λ [¯] 2
+
+
+
+1
+_n_ [E]
+
+
+
+
+_[p]_ [)]
+2 [2] � = _[dn][ −]_ [min][(] _[dn][,]_
+
+
+
+� _∥y_ ˆ( _X_ ) _−_ _y_ ( _X_ ) _∥_ 2 [2]
+
+
+
+
+_[,]_ Tr(Λ [¯] 2 ) (67)
+
+_n_
+
+
+
+Using the expression for Tr(Λ [¯] 2 ):
+
+
+
+1
+_n_ [E]
+
+
+
+
+_[p]_ [)]
+2 [2] � = _[dn][ −]_ [min][(] _[dn][,]_
+
+
+
+� _∥y_ ˆ( _X_ ) _−_ _y_ ( _X_ ) _∥_ 2 [2]
+
+
+
+
+_[,]_ _[p]_
+
+_c_ ( _p_ + 1) _[−]_ [Ω] _[−][b]_ (68)
+_n_
+
+
+
+D P ROPERTIES OF _F_ ( _n, p_ )
+
+
+In this section, we summarize some known properties about the function _F_ ( _n, p_ ), which appears in
+Theorem 1. Recall that
+
+
+
+_F_ ( _n, p_ ) = E
+
+
+
+� _∥R_ _[†]_ _∥_ _F_ [2] � _,_
+
+
+
+where _R ∈_ R _[n][×][p]_ has elements drawn i.i.d. from _N_ (0 _,_ 1).
+
+
+In the regime _|n −_ _p| ≥_ 2, an exact closed form is given by
+
+
+_[p]_ [)]
+_F_ ( _n, p_ ) = [min][(] _[n][,]_ if _|n −_ _p| ≥_ 2 _._
+
+_|n −_ _p| −_ 1
+
+
+Computing the square of the Frobenius norm of _R_ _[†]_ is equivalent to finding Tr( _R_ _[†]_ _R_ _[†][T]_ ) =
+Tr( _R_ _[†][T]_ _R_ _[†]_ ).
+
+
+When _n −_ _p ≥_ 2, _R_ _[†]_ _R_ _[†][T]_ is a _p × p_ matrix with Inverse-Wishart distribution of identity covariance,
+which has mean _n−_ 1 _p−_ 1 _[I]_ [(Von Rosen, 1988).] [Therefore, the expected value of its trace is] _n−np−_ 1 [.]
+Analogously, when _p −_ _n ≥_ 2, _R_ _[†][T]_ _R_ _[†]_ is a _n × n_ matrix with Inverse-Wishart distribution of identity
+covariance, which has mean _p−n_ 1 _−_ 1 _[I]_ [, so the expected value of its trace is] _p−nn−_ 1 [.]
+
+
+In the case where _p_ = _n_, bound on the Frobenius norm of _R_ _[†]_ are known (Szarek, 1991). However, for
+the cases where _|p −_ _n| ≤_ 1, _F_ ( _n, p_ ) has no known explicit form, so it was computed by averaging
+over 100 random trials.
+
+
+18
+
+
+Under review as a conference paper at ICLR 2024
+
+
+E E XPERIMENTAL D ETAILS
+
+
+E.1 D ATASET D ETAILS
+
+
+**Sine** **Wave** **Regression** **Task** We construct a regression problem where the regression target is
+constructed as a sum of _k_ functions of _one-dimensional_ _linear_ _projections_ of the input _x_ _∈_ R _[m]_ .
+Specifically, the regression target function _y_ : R _[m]_ _→_ R is constructed as follows:
+
+
+
+_τ_
+�
+
+_j_ =1
+
+
+
+1
+_y_ ( _x_ ) =
+~~_√_~~ _k_
+
+
+
+_k_
+�
+
+
+_i_ =1
+
+
+
+_a_ _ij_ sin( _ω_ _ij_ _U_ _i_ _[T]_ _[x]_ [ +] _[ ϕ]_ _[ij]_ [)] (69)
+
+
+
+where _a_ _ij_ _, ω_ _ij_ _, ϕ_ _ij_ _∈_ R, _U_ _i_ _∈_ R _[m]_, _τ_ is the number of sine waves that comprise each function of onedimensional linear projection _U_ _i_ _[T]_ _[x]_ [.] [We sample these parameters of the target function independently]
+
+from the following distributions: _a_ _ij_ _∼N_ (0 _,_ 1), _ω_ _ij_ _∼N_ (0 _,_ 4 _π_ [2] ), _ϕ_ _ij_ _∼U_ ( _−π, π_ ) where _N_
+denotes a Gaussian distribution and _U_ denotes a uniform distribution. _u_ _i_ is drawn uniformly from a
+unit sphere. Note that the full function is made of _k_ separate functions of one-dimensional projections
+of _x_, each of which has _τ_ sine components. We normalize by ~~_√_~~ 1 _k_ [so that] _[ y]_ [(] _[x]_ [)] [ does not scale with]
+
+
+
+of _x_, each of which has _τ_ sine components. We normalize by ~~_√_~~ _k_ [so that] _[ y]_ [(] _[x]_ [)] [ does not scale with]
+
+_k_ . Note that the task is _modular_ : although the task takes an _m_ dimensional input, the target is
+constructed as a combination of _k_ _modules_ operating on 1 dimensional projections of the input. Given
+the projections, parameterizing functions of the projections are sufficient to parameterize the full task.
+
+
+A training dataset is generated by first drawing _n_ training samples _x_ from a mean-zero Gaussian:
+_x ∼_ _N_ (0 _, I_ ) . Then, for each _x_, the regression target _y_ ( _x_ ) is computed. The test dataset is constructed
+analogously. See Fig 6 for an illustrated example target function in one dimension.
+
+
+Recall that any square integrable function can be approximated on a finite interval to arbitrary
+precision by a sufficiently large Fourier series. Thus, we may expect that as _T_ approaches infinity, the
+functional form in Equation 69 can express any function constructed as a sum of square integrable
+functions of the _U_ _i_ _[T]_ _[x]_ [:] [�] _[k]_ _i_ =1 _[y]_ _[i]_ [(] _[U]_ _i_ _[ T]_ _[x]_ [)][ for any square integrable] _[ y]_ _[i]_ [.]
+
+
+Note that _m_ controls the dimensionality of _x_ ; thus, we may make the task test generalization over
+arbitrarily high dimensions by simply increasing _m_ . This is significant because prior work shows
+that the number of samples required to generalize to a fixed precision on a regression problem scales
+_exponentially_ with the intrinsic dimensionality of the task input (McRae et al., 2020; Sharma &
+Kaplan, 2022). Thus, even with a relatively simple task construction, we may expect to produce tasks
+with _arbitrary_ difficulty as measured by sample complexity.
+
+
+**Nonlinear Sine Wave Regression Task** We also test our approach on a non-linear variation of
+our sine wave regression task. Recall that in the original sine wave regression task, outputs are
+constructed as:
+
+
+
+_i_ _[T]_ _[x]_ [:] [�] _[k]_ _i_
+
+
+
+_i_ _[ T]_ _[x]_ [)][ for any square integrable] _[ y]_ _[i]_ [.]
+
+
+
+_i_ =1 _[y]_ _[i]_ [(] _[U]_ _i_ _[ T]_
+
+
+
+_τ_
+�
+
+_j_ =1
+
+
+
+1
+_y_ ( _x_ ) =
+~~_√_~~ _k_
+
+
+
+_k_
+�
+
+
+_i_ =1
+
+
+
+_a_ _ij_ sin( _ω_ _ij_ _U_ _i_ _[T]_ _[x]_ [ +] _[ ϕ]_ _[ij]_ [)] (70)
+
+
+
+where _U_ _i_ are module projection directions. Note that this task has linear module input projections
+(the projections _U_ _i_ _[T]_ _[x]_ [ are linear functions of] _[ x]_ [ and] _[ U]_ _[i]_ [).] [In our nonlinear variant, we consider the]
+
+following outputs constructed with non-linear module input projections:
+
+
+
+_τ_
+�
+
+_j_ =1
+
+
+
+1
+_y_ ( _x_ ) =
+~~_√_~~ _k_
+
+
+
+_k_
+�
+
+
+_i_ =1
+
+
+
+_a_ _ij_ sin( _ω_ _ij_ _||U_ _i_ _−_ _x||_ 2 + _ϕ_ _ij_ ) (71)
+
+
+
+where _U_ _i_ _[T]_ _[x]_ [is] [replaced] [with] _[||][U]_ _[i]_ _[−]_ _[x][||]_ [2] [,] [which] [is] [non-linear] [in] [both] _[U]_ _[i]_ [and] _[x]_ [.] [Remaining] [task]
+
+parameters are set the same way as in the original sine wave regression task.
+
+
+**Compositional CIFAR-10** We conduct experiments on a Compositional CIFAR-10 dataset inspired
+by the Compositional MNIST dataset of (Jarvis et al., 2023). In the task, combinations of _k_ CIFAR-10
+images are concatenated together and the model is asked to predict the class of all component images
+
+
+19
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 6: An illustration of a single one-dimensional projection in our sine wave regression task with
+sampled training points. The target function in this projection direction is made of three sine wave
+components summed together.
+
+
+simultaneously. Fig 7 illustrates an example input. Inputs are flattened to remove all spatial structure.
+Outputs are _k_ -hot encoded vectors constructed by concatenating the 1 -hot encoded labels for each
+component image; thus, targets are 10 _k_ dimensional. For this task, accuracies are reported on average
+over component images (for instance, if a model correctly guesses the class of two out of four images,
+the accuracy would be 50%).
+
+
+Training and test sets for this task are constructed respectively as follows: each input in the training
+(or test) set is produced by randomly selecting _k_ images without replacement from the original
+CIFAR-10 training (or test) set and concatenating them in a random permutation. With _k_ images,
+there are 10 _[k]_ possible class permutations for each input. We use a fixed training set size of 10 [6] ; thus,
+the probability of a test set point having the same class permutation as a training set point is at most
+
+10 [6]
+
+10 _[k]_ [.] [For large] _[ k]_ [, we expect each test set point to test a class permutation unobserved in the training]
+set.
+
+
+Note that this task fits the modular structure of Equation 13: _y_ _j_ ( _x_ ; _U_ _j_ ) is a 1 -hot encoded label of
+dimensionality 10 _k_ indicating both the label of the _j_ -th component image and which of the _k_ images
+is being predicted by the module. The full output is constructed as a sum of the _k_ labels _y_ _j_ ( _x_ ; _U_ _j_ ) .
+As with the sine wave regression task, by increasing the number of component images, we may test
+generalization in arbitrarily high dimensions.
+
+
+**Class combination experiments: Compositional CIFAR-10** We consider a Compositional CIFAR10 variant in which the training inputs are constructed to have a distinct set of class label combinations
+compared to the test inputs (e.g. with _k_ = 3, if any training set input has the class combination
+cat, airplane, ship, then this class combination is not permitted on _any_ test set input). This is
+done by partitioning the full set of class combinations into a set allocated for the training inputs and
+another disjoint set allocated for the test inputs. Thus, this tests out-of-distribution generalization. All
+other dataset parameters are set the same way as in the original Compositional CIFAR-10 task.
+
+
+**Noisy inputs experiment:** **Compositional CIFAR-10** We consider a Compositional CIFAR-10
+variant in which the training inputs have added Gaussian noise drawn from _N_ (0 _, σI_ ) of varying
+magnitude _σ_ ; this is done after the concatenation of _k_ images together. Test inputs _do not_ have any
+added noise added. All other dataset settings are identical to the original Compositional CIFAR-10
+task.
+
+
+20
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 7: An example input from the Compositional CIFAR-10 task with 4 component images. The
+goal of the task is to predict the classes of all component images in the input. In this case, with 4
+component images, the output target would be a 4 -hot encoded 40 -dimensional vector representing
+the true class of each of the 10 possible classes for each component image.
+
+
+E.2 E XPERIMENTS ON M ONOLITHIC N ETWORKS
+
+
+**Architecture and hyperparameter settings:** **sine wave regression** In our experiments, all neural
+networks are fully connected and use ReLU activations except at the final layer. We do not use
+additional operations in the network such as batch normalization. Networks are trained using
+Adam (Kingma & Ba, 2015) to minimize a mean squared error loss. We perform a sweep over
+learning rates in _{_ 0 _._ 001 _,_ 0 _._ 01 _,_ 0 _._ 1 _}_ and find that the learning rate of 0 _._ 01 performs best in general
+over all experiments, as justified by Fig 8 in Appendix E. Our results are reported in this setting. All
+networks are trained for 10000 iterations which we find to be generally sufficient for convergence of
+the training loss.
+
+
+The network architectures are varied as follows: the width of the hidden layers is selected from
+_{_ 8 _,_ 32 _,_ 128 _}_, and the number of layers is selected from _{_ 3 _,_ 5 _,_ 7 _}_ . This yields 9 total architectures. In
+order to consistently measure the number of parameters for an architecture as the input dimensionality
+varies, when we count the number of parameters we treat the input dimensionality _m_ as fixed at
+_m_ = 1 . Note that this slightly underestimates the true number of parameters in each NN. The values
+of _k_ and _m_ range from 2 to 9. The value of _n_ ranges from 100 to 100000.
+
+
+All experiments are run over 5 random seeds and results are averaged. Experiments are run on a
+computing cluster with GPUs ranging in memory size from 11 GB to 80 GB.
+
+
+**Fitting our theoretical model:** **sine wave regression task** Our theoretical model of generalization
+has three free parameters _c_, Ω and _α_ . We select these parameters to best match the empirically
+observed trends of training set performance on the sine wave regression task; we find that _c_ = 1 _._ 15,
+Ω= 1 _._ 57, and _α_ = 0 _._ 85.
+
+
+**Architecture and hyperparameter settings:** **Compositional CIFAR-10** In our experiments, all
+neural networks are fully connected and use ReLU activations except at the final layer. Note that the
+inputs are flattened; our networks do not use the spatial structure of the input. Batch normalization is
+applied before each ReLU. Images are normalized with standard normalization.
+
+
+Networks are trained using Adam (Kingma & Ba, 2015) to minimize softmax cross-entropy loss using
+a learning rate of 0 _._ 0001 and batch size of 128 . Note that the loss is averaged over all component
+images for each input. All networks are trained for a single epoch on 1000000 random training
+points; note that with a moderately large number of images in each input, the total number of possible
+training inputs can be much larger. We use a test set of size 10000.
+
+
+The network architecture consists of fully connected layers of size 512, 512, 512, 256 and 128 before
+a final fully connected layer to predict the output label.
+
+
+Experiments are run over five random seeds for each hyperparameter configuration. Experiments are
+run on a computing cluster with GPUs ranging in memory size from 11 GB to 80 GB.
+
+
+21
+
+
+Under review as a conference paper at ICLR 2024
+
+
+E.3 E XPERIMENTS ON M ODULAR N ETWORKS
+
+
+**Algorithm 1** Finding a single module projection _U_ [ˆ]
+**Require:** Supervised training set ( _X_, _y_ ( _X_ ) ), iterations _iters_, number of training points _n_, learning
+
+rate _η_, batch size _b_, kernel function _κ_
+Randomly initialize _U_ [ˆ]
+**for** _iter_ = 1 _, . . ., iters_ **do**
+
+Initialize _b × b_ kernel matrix **K**
+Randomly subsample _b_ training points from _X_ and store in _X_ [˜]
+**for** _i_ = 1 _, . . ., b_ **do**
+
+**for** _j_ = 1 _, . . ., b_ **do**
+
+**K** [ _i, j_ ] = _κ_ (˜ _x_ _i_ _,_ ˜ _x_ _j_ ; _U_ [ˆ] ); index points from _X_ [˜]
+**end for**
+
+**end for**
+_L_ = _y_ ( _X_ [˜] ) _[T]_ **K** _[−]_ [1] _y_ ( _X_ [˜] )
+Computeˆ ˆ _g_ _U_ ˆ = _∇_ _U_ ˆ _L_ ; can be found with automatic differentiation
+
+_U_ = _U_ _−_ _ηg_ _U_ ˆ
+**end for**
+Return _U_ [ˆ]
+
+
+**Algorithm 2** Binary search for sample complexity
+**Require:** A training algorithm _T_ ( _n_ ) which outputs test loss of model when trained on _n_ samples;
+
+the desired error _ϵ_ ; the number of binary search iterations _B_ .
+Initialize _l_ = 0 and _r_ = _∞_ : our current guess for the number of required samples lies in [2 _[l]_ _,_ 2 _[r]_ ].
+Initialize _c_ = 12: our current guess for the number of required samples is 2 _[c]_ .
+**for** _b_ = 1 _, . . ., B_ **do**
+
+Find test loss _e_ = _T_ (2 _[c]_ )
+**if** _e > ϵ_ **then**
+
+Increase number of samples
+_l_ = _c_
+
+**if** _r_ = _∞_ **then**
+
+
+_c_ = _c_ + 2
+**else**
+
+_c_ = ( _c_ + _r_ ) _/_ 2
+**end if**
+
+**else**
+
+Decrease number of samples
+
+_r_ = _c_
+_c_ = ( _l_ + _c_ ) _/_ 2
+**end if**
+
+**end for**
+
+Return 2 _[c]_
+
+
+**Architecture and hyperparameter settings:** **sine wave regression task** Each module _y_ ˆ _j_ ( _x_ ; _U_ [ˆ] _j_ ) is
+constructed as follows: _U_ [ˆ] _j_ consists of two components _u_ ˆ _j_ and ˆ _v_ _j_ . The module output is constructed
+
+as:
+
+_y_ ˆ _j_ ( _x_ ; _U_ [ˆ] _j_ ) = _f_ _j_ (ˆ _u_ _[T]_ _j_ _[x]_ [)] (72)
+
+where _f_ _j_ represents a neural network with scalar input and output.
+
+
+We set the kernel _κ_ as follows:
+
+
+
+� 2
+
+
+
+_κ_ ( _x_ 1 _, x_ 2 ; (ˆ _u,_ ˆ _v_ )) = _e_ _−_ 2 _σ_ 1 [2]
+
+
+
+_x_ _[T]_ 1
+� _v_ ˆ _[T]_
+
+
+
+1 _[u]_ [ˆ]
+
+
+
+_v_ ˆ _[T]_ _u_ ˆ _[−]_
+
+
+
+_x_ _[T]_ 2 _[u]_ [ˆ]
+
+_v_ ˆ _[T]_ _u_ ˆ
+
+
+
+(73)
+
+
+
+2
+
+_v_ ˆ
+�
+
+
+
+_−_ 2 _σ_ 1 [2]
+
++ _e_
+
+
+22
+
+
+
+_x_ 1 _−_
+�
+
+
+
+_x_ _[T]_
+
+
+
+1 _[u]_ [ˆ]
+
+
+
+_v_ ˆ _[T]_ _u_ ˆ _[v]_ [ˆ] _[−][x]_ [2] [+]
+
+
+
+_x_ _[T]_ 2 _[u]_ [ˆ]
+
+_v_ ˆ _[T]_ _u_ ˆ
+
+
+Under review as a conference paper at ICLR 2024
+
+
+where _σ_ is a hyperparameter. Intuitively, ˆ _v_ _∈_ R _[m]_ corresponds to a direction along which projection
+directions _u_ ˆ of other modules are not sensitive. This choice of kernel is motivated by the observation
+
+
+_̸_
+
+
+
+
+_[u]_ [ˆ] _[i]_
+
+_̸_ � _x −_ _[x]_ _v_ ˆ _[T][T]_ _u_ ˆ _i_
+
+
+
+_T_
+
+ˆ ˆ
+
+_̸_ _u_ _j_ = _x_ _[T]_ _u_ _j_ and
+
+�
+
+
+
+_T_
+
+_̸_ � _u_ ˆ _i_ = 0 : _x −_ _[x]_ _v_ ˆ _[T][T]_ _u_ _[u]_ ˆ [ˆ] _i_ _[i]_
+
+
+
+ˆ ˆ
+that if _v_ _[T]_ _u_ _j_ for _j̸_ = _i_, then
+
+
+
+
+_[u]_ [ˆ] _[i]_
+
+_̸_ � _x −_ _[x]_ _v_ ˆ _[T][T]_ _u_ ˆ _i_
+
+
+
+
+_[u]_ _[i]_
+
+_̸_ _[x]_ _v_ ˆ _[T]_ _u_ ˆ _i_ _[v]_ [ˆ]
+
+
+
+ˆ ˆ _[u]_ _[i]_ ˆ ˆ _[u]_ _[i]_ ˆ _[u]_ _[i]_
+that if _v_ _u_ _j_ for _j̸_ = _i_, then _x −_ _[x]_ _v_ ˆ _[T]_ _u_ ˆ _i_ _[v]_ [ˆ] _u_ _j_ = _x_ _u_ _j_ and _x −_ _[x]_ _v_ ˆ _[T]_ _u_ ˆ _i_ _[v]_ [ˆ] _u_ _i_ = 0 : _x −_ _[x]_ _v_ ˆ _[T]_ _u_ ˆ _i_ _[v]_ [ˆ]
+
+removes all the information in _x_ relevant to module _u_ _i_ while retaining information relevant to all
+other modules.
+
+
+
+
+_[u]_ _[i]_
+
+_̸_ _[x]_ _v_ ˆ _[T]_ _u_ ˆ _i_ _[v]_ [ˆ]
+
+
+
+_̸_
+
+
+Due to the computational cost of computing sample complexity via binary search (Algorithm 2),
+we fix several hyperparameters by small-scale experiments before the final experiment to control
+the total runtime. We first sweep through some parameters of in our module initialization method
+(Algorithm 1). Specifically, we perform sweep over module batch size in _{_ 32 _,_ 128 _,_ 512 _}_, module
+learning rate in _{_ 0 _._ 001 _,_ 0 _._ 01 _,_ 0 _._ 1 _}_, and module iteration number in _{_ 100 _,_ 1000 _}_ . The combination of
+module batch size 128, module learning rate 0 _._ 1, and 1000 module iterations has the lowest test error
+in our experiment.
+
+
+Then, we sweep through number of architectural modules in _{_ 1 _, k,_ 2 _× k,_ 5 _× k}_, learning rate
+in _{_ 0 _._ 001 _,_ 0 _._ 01 _,_ 0 _._ 1 _}_ and _σ_ in _{_ 0 _._ 3 _,_ 1 _._ 0 _,_ 3 _._ 0 _}_ . We find that the combination of module number
+5 _× k_, learning rate = 0 _._ 01 and _σ_ = 1 _._ 0 achieves best test performance. In addition, for our main
+experiments on modular NNs, all networks for dimension ( _k_ = _m_ ) smaller than 7 are trained for 1000
+iterations, while dimension 7 and 8 networks are trained for 700 iterations, dimension 9 networks
+are trained for 500 iterations and dimension 10 networks are trained for 200 iterations. The highdimension networks are stopped early since a smaller number of iterations was sufficient to converge
+on the training set; these numbers are determined based on small-scale experimental observations.
+
+
+In binary search, we stop the search when the higher bound and the lower bound are close enough
+( _r −_ _l <_ 0 _._ 3 ) to shorten our runtime. Also, due to GPU memory limitations, we can only support a
+sample size up to 10 [6], so we stop our experiments when the current sample size reaches 2 [22] ( _c_ = 22 ).
+We set the maximum search iteration ( _B_ ) to be 18.
+
+
+We test our network in 9 network architectures: the width of the hidden layers is selected from
+_{_ 8 _,_ 32 _,_ 128 }, and the number of layers is selected from _{_ 2 _,_ 4 _,_ 6 }. We also have three different values
+( _{_ 0 _._ 5 _,_ 1 _._ 0 _,_ 1 _._ 5}) for the desired test error _ϵ_ in binary search so as to pinpoint the most suitable value
+for further application of our method; we select a desired error of 1 _._ 5 for our results. We keep _k_ = _m_
+in all experiments and the values range from 2 to 9 . All experiments are run over 5 random seeds and
+on the same computing cluster described in the previous section.
+
+
+**Disentanglement experiments:** **sine wave regression task** For our disentanglement experiments
+evaluating whether modular NNs can find the true modules underlying the task, we use the following
+hyperparameter settings: _m_ = _k_ = 10 _, n_ = 1000 . We use a modular NN with 20 modules. Each
+module uses a fully connected architecture with 5 layers and a hidden layer width of 32 . We train the
+modular NN with a learning rate of 0 _._ 001 for 1000 iterations.
+
+
+For learning our module initialization, we use 100 iteration steps with a learning rate of 0 _._ 01 and a
+batch size of 128. _σ_ is set to 1 _._ 0.
+
+
+For constructing a t-SNE embedding, we use a perplexity of 5. For computing similarity scores, we
+first compute the absolute value of the cosine similarity between each pair ( _U,_ _U_ [ˆ] ) . of learned and
+target module directions. For each learned module _U_ [ˆ], we then find the target module with the largest
+absolute cosine similarity. modules to produce a similarity score: Finally, we average the maximum absolute cosine similarities across all [�] _[K]_ _i_ =1 [max] _[k]_ =1 [ˆ] _U_ ˆ _i_ _[T]_ _[U]_ _[j]_ [.]
+
+
+
+_̸_
+
+
+_i_ =1 [max] _[k]_ _j_
+
+
+
+_̸_
+
+
+_U_ ˆ _[T]_
+
+
+
+_̸_
+
+
+_j_ =1
+
+
+
+_̸_
+
+
+_U_ _i_ _[U]_ _[j]_
+
+_||U_ [ˆ] _i_ _||_ 2 _||U_ _j_ _||_ 2 [.]
+
+
+
+_̸_
+
+
+**Ablation experiments: sine wave regression task** For our ablation experiments, we train on 10000
+points. _k_ = _m_ is varied from 2 to 9 and the number of architectural modules is set to 5 _× k_ . Each
+module uses a fully connected architecture with 5 layers and a hidden layer width of 32 . We train the
+modular NN with a learning rate of 0 _._ 001 for 1000 iterations.
+
+
+For learning our module initialization, we use 100 iteration steps with a learning rate of 0 _._ 01 and a
+batch size of 128. _σ_ is set to 1 _._ 0.
+
+
+**Architecture** **and** **hyperparameter** **settings:** **nonlinear** **sine** **wave** **regression** **task** To learn
+the nonlinear sine wave regression function, we consider modular architectures of the form:
+
+
+23
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+1
+~~_√_~~ _K_
+
+
+
+� _Kj_ =1 _[y]_ [ˆ] _[j]_ [(] _[||][U]_ [ ˆ] _[j]_ _[−]_ _[x][||]_ [2] [)] [where] _[y]_ [ˆ] _[j]_ [is] [a] [neural] [network] [and] _[U]_ [ˆ] _[j]_ [are] [learned] [parameters.] [We] [ap-]
+
+
+
+ply our method to learn an initialization for modules _U_ [ˆ] _j_ using the following kernel:
+
+
+_κ_ ( _x_ 1 _, x_ 2 ; _U_ [ˆ] _i_ ) = _e_ _[−]_ 2 _σ_ 1 [2] [(] _[||][x]_ [1] _[−][U]_ [ˆ] _[i]_ _[||−||][x]_ [2] _[−][U]_ [ˆ] _[i]_ _[||]_ [)] [2] (74)
+
+
+We consider modules constructed as fully connected networks with 6 layers and width 128 . We set
+_k_ = _m_ = 5 and set _n_ = 1000 . All other hyperparameter settings are consistent with our original sine
+wave regression experiments.
+
+
+**Architecture and hyperparameter settings:** **Compositional CIFAR-10** Note that given an input
+composed of _k_ images, the flattened input dimensionality is 3072 _k_ . Each module _y_ ˆ _j_ ( _x_ ; _U_ [ˆ] _j_ ) is
+constructed as follows: _U_ [ˆ] _j_ _∈_ R [3072] _[k][×]_ [512] and the module output is constructed as:
+
+
+_y_ ˆ _j_ ( _x_ ; _U_ [ˆ] _j_ ) = _f_ _j_ ( _U_ [ˆ] _j_ _[T]_ _[x]_ [)] (75)
+
+
+where _f_ _j_ represents a neural network with a 512 dimensional input and an output of dimension 10 _k_ .
+
+
+We set the kernel _κ_ as follows:
+
+_κ_ ( _x_ 1 _, x_ 2 ; _U_ [ˆ] ) = _e_ _[−]_ 2 _σ_ 1 [2] _[||]_ _[x]_ _[T]_ 1 _[U]_ [ˆ] _[−][x]_ 2 _[T]_ _[U]_ [ˆ] _[||]_ 22 _I_ (76)
+
+
+where _σ_ is a hyperparameter; we set _σ_ = 20 _._ 0 to match the scale of the distances between projected
+inputs. To make kernel optimization more efficient, we stochastically optimize only the components
+of _y_ ( _X_ ) _[T]_ **K** _[−]_ [1] _y_ ( _X_ ) corresponding to a single class at a time.
+
+
+Unless otherwise specified, hyperparameters are set to be consistent with the monolithic network.
+Additional hyperparameters are set as module batch size 128 and module learning rate 0 _._ 01 . Module
+optimization is performed over a single pass over the training data. We fix the number of architectural
+modules as 32 . Each module is a ReLU-activated neural network with hidden layer sizes 256, 128
+and 64 . Each ReLU is preceded by batch normalization. The module outputs are all concatenated
+and fed into a final linear layer to produce the 10 _k_ dimensional output. Critically, _all the modules_
+_have the same weights_ . This is done to match the properties of the task: each modular component of
+the task is the same, namely to predict the class of a single CIFAR-10 image. This is unlike the sine
+wave regression task, where each modular component corresponds to a different function.
+
+
+We vary the number of images _k_ from 1 to 8 . All experiments are run on 5 random seeds and on the
+same computing cluster described in the previous section.
+
+
+24
+
+
+Under review as a conference paper at ICLR 2024
+
+
+F A DDITIONAL E XPERIMENTS
+
+
+Figure 8: Performance of monolithic architecture on a sine wave regression task across learning rates
+of _{_ 0 _._ 001 _,_ 0 _._ 01 _,_ 0 _._ 1 _}_ (left), widths of _{_ 8 _,_ 32 _,_ 128 _}_ (center), and number of layers _{_ 3 _,_ 5 _,_ 7 _}_ (right).
+Each line represents a different architecture and desired test error, and the average performance is
+shown in bold. Note in the left plot that a learning rate of 0 _._ 01 tends to perform the best, so all our
+experiments are reported in this setting.
+
+
+Table 3: Comparison of our method with baselines on a Compositional CIFAR-10 variant in which
+the training inputs are constructed to have a distinct set of class label combinations compared to the
+test inputs (e.g., if any training set input has the class combination cat, airplane, ship, then this class
+combination is not permitted on any test set input). Thus, this tests combinatorial out-of-distribution
+generalization. We find test set accuracies for inputs with 6 component images. Standard errors over
+5 trials are reported.
+
+
+Method Test Accuracy
+
+
+Baseline monolithic 42 _._ 56% _±_ 0 _._ 07%
+Baseline modular 45 _._ 26% _±_ 0 _._ 06%
+Our method 49 _._ 90% _±_ 0 _._ 15%
+
+
+Table 4: Comparison of our method with baselines on a Compositional CIFAR-10 variant in which
+the training inputs have added Gaussian noise drawn from _N_ (0 _, σI_ ) of varying magnitude _σ_ . We
+find test set accuracies for inputs with 6 component images (note that the test points do not have
+added noise). This tests out-of-distribution generalization to small distribution shifts. Standard errors
+over 4 trials are reported.
+
+
+Noise Level Baseline Monolithic Baseline Modular Our Method
+
+
+0 42 _._ 92 _±_ 0 _._ 05% 45 _._ 66 _±_ 0 _._ 14% 50 _._ 49 _±_ 0 _._ 09%
+0.3 42 _._ 57 _±_ 0 _._ 05% 45 _._ 42 _±_ 0 _._ 10% 50 _._ 27 _±_ 0 _._ 08%
+1 39 _._ 47 _±_ 0 _._ 09% 43 _._ 07 _±_ 0 _._ 08% 46 _._ 95 _±_ 0 _._ 11%
+3 31 _._ 75 _±_ 0 _._ 03% 34 _._ 71 _±_ 0 _._ 05% 34 _._ 67 _±_ 0 _._ 13%
+10 21 _._ 76 _±_ 0 _._ 10% 24 _._ 31 _±_ 0 _._ 34% 24 _._ 41 _±_ 0 _._ 13%
+30 11 _._ 09 _±_ 0 _._ 33% 12 _._ 50 _±_ 0 _._ 55% 12 _._ 29 _±_ 0 _._ 40%
+
+
+25
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 9: Test loss of various training methods of training a modular NN on a sine wave regression
+task as the dimensionality of the task _k_ = _m_ is varied. Margins indicate standard deviations over 5
+random seeds. Ours indicates that NN module directions _U_ [ˆ] are initialized using our method and then
+trained on the task. Fixed initialization indicates that module directions are learned with our method
+and are fixed during task training. True modules indicates that _U_ [ˆ] is set to the underlying module
+directions of the task _u_ (which are generally unknown) and fixed during task training. Observe that
+when _k_ = _m_ is large, using the true, ground-truth module directions slightly outperforms our method,
+although interestingly our method performs better for low-dimensional tasks. Fixing the initialization
+found by our method results in significantly worse performance relative to allowing the module
+directions to vary.
+
+
+Figure 10: Test loss of a modular NN initialized with our method with different numbers of modules
+on a sine wave regression task. The experiment is conducted with all hyperparameters fixed at the
+optimal value detailed in App E except the learning rate and _σ_ . The experiment is run under 5 random
+seeds. The lines are averaged over all runs. Model performance increases as the number of modules
+increases. Intuitively, as the number of modules increases, the model can contain more information,
+thus achieving lower error.
+
+
+26
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+20
+
+
+0
+
+
+20
+
+
+
+150
+
+
+100
+
+
+50
+
+
+0
+
+
+
+50
+
+
+0
+
+
+50
+
+
+
+
+
+
+
+
+
+
+modular structure of the task. (d) The module in our method retains its sensitivity to the original
+
+rightmost image over the course of training.
+
+
+27
+
+

@@ -1,0 +1,3390 @@
+Published as a conference paper at ICLR 2024
+
+# P ARAMETER -E FFICIENT O RTHOGONAL F INETUNING VIA B UTTERFLY F ACTORIZATION
+
+
+**Weiyang Liu** **[1,2,*]** **Zeju Qiu** **[1,*]** **Yao Feng** **[1,3,†]** **Yuliang Xiu** **[1,†]** **Yuxuan Xue** **[4,†]** **Longhui Yu** **[2,†]** **Haiwen Feng** **[1]**
+
+**Zhen Liu** **[5]** **Juyeon Heo** **[2]** **Songyou Peng** **[1,3]** **Yandong Wen** **[1]** **Michael J. Black** **[1]** **Adrian Weller** **[2,6]** **Bernhard Sch¨olkopf** **[1]**
+
+1 Max Planck Institute for Intelligent Systems - T¨ubingen 2 University of Cambridge 3 ETH Z¨urich
+4 University of T¨ubingen 5 Mila, Universit´e de Montr´eal 6 The Alan Turing Institute **[boft.wyliu.com](https://boft.wyliu.com)**
+
+
+A BSTRACT
+
+
+Large foundation models are becoming ubiquitous, but training them from scratch
+is prohibitively expensive. Thus, efficiently adapting these powerful models to
+downstream tasks is increasingly important. In this paper, we study a principled
+finetuning paradigm – Orthogonal Finetuning (OFT) – for downstream task adaptation. Despite demonstrating good generalizability, OFT still uses a fairly large
+number of trainable parameters due to the high dimensionality of orthogonal matrices. To address this, we start by examining OFT from an information transmission
+perspective, and then identify a few key desiderata that enable better parameterefficiency. Inspired by how the Cooley-Tukey fast Fourier transform algorithm
+enables efficient information transmission, we propose an efficient orthogonal
+parameterization using butterfly structures. We apply this parameterization to OFT,
+creating a novel parameter-efficient finetuning method, called Orthogonal Butterfly (BOFT). By subsuming OFT as a special case, BOFT introduces a generalized
+orthogonal finetuning framework. Finally, we conduct an extensive empirical study
+of adapting large vision transformers, large language models, and text-to-image
+diffusion models to various downstream tasks in vision and language.
+
+
+1 I NTRODUCTION
+
+
+Recent models such as ChatGPT [ 4, 9 ] and Stable Diffusion [ 73 ], demonstrate the remarkable
+generalization ability of large foundation models. The rapid increase in the performance of such
+models is paired with a dramatic increase in the number of parameters ( _e.g._, GPT-3 has around 175B
+parameters). As a result, it has become increasingly challenging for researchers to train a foundation
+model from scratch. Broad progress in the field therefore requires the ability to adapt such models
+without retraining them from scratch. That is, we must be able to efficiently adapt existing foundation
+models to downstream tasks. There are primarily three ways to perform efficient task adaptation:
+_model finetuning_ [ 6, 23, 29, 67, 69, 92, 97 ], where the model architecture remains unchanged and a
+subset of the model parameters gets finetuned; _adapter tuning_ [ 24, 28, 48, 65, 71 ], where additional
+trainable parameters are added to the original model; and _prompt tuning_ [ 39, 42 ], where additional
+trainable prefix tokens are attached to the input. Among these methods, model finetuning distinguishes
+itself as a simple yet powerful approach, and more importantly, introduces no inference latency.
+
+
+The fundamental principle behind model finetuning is to ensure that the pretrained model and the
+finetuned model are similar based on certain measurements, such that the pretraining knowledge is
+preserved. For instance, current model finetuning methods often adopt a small learning rate. This ad
+hoc approach encourages a small discrepancy between the pretrained and the finetuned model. Given
+the structured nature of weight matrices, a more principled approach tries to preserve the relational
+information of the weight matrices, i.e. the pairwise angles between neurons. This insight leads to a
+novel model finetuning framework, known as Orthogonal Finetuning (OFT) [ 67 ], where neurons in the
+same layer are transformed by the same orthogonal matrix such that pairwise angles between neurons
+are provably preserved throughout the finetuning process. Although OFT has demonstrated promising
+generalizability and convergence for finetuning text-to-image diffusion models [ 67 ], the number of
+trainable parameters in OFT can be quite large due to the high dimensionality of orthogonal matrices.
+To address this, OFT introduces a block-diagonal structure to reduce the number of parameters.
+However, the parameter efficiency also comes at a price – the orthogonal matrix has a fixed sparsity
+pattern and the orthogonal transformation is applied independently in different blocks. This block
+
+  - Equal first author contribution.   - Equal second author contribution. Equal contributors are listed alphabetically.
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+diagonal sparsity pattern, despite saving parameters, may introduce some undesirable inductive biases
+( _e.g._, the block-diagonal orthogonal matrix reduces expressiveness and cannot approximate classic
+linear transforms), and more importantly, how to find a good sparsity pattern remains a mystery.
+
+
+The key to addressing this problem is to generate a dense orthogonal matrix, while still being
+parameter-efficient. While this may seem infeasible at first glance since a _d_ -dimensional dense
+orthogonal matrix requires _O_ ( _d_ [2] ) parameters, we take a novel route to compose a dense orthogonal
+matrix with multiple factorized sparse matrices. This approach is guided by the insight that the
+number of trainable parameters can be reduced by trading computation time for space. Since we
+represent the orthogonal matrix with the multiplication of sparse matrices, the multiplication has to
+be performed repeatedly in each training iteration. To put the matrix factorization into perspective, we
+interpret the generation of a dense orthogonal matrix as an information transmission problem. Under
+this problem formulation, generating a dense orthogonal matrix by multiplying sparse matrices can
+be understood as transmitting information on a grid-structured graph. This information transmission
+framework enables us to design many possible ways to perform sparse matrix factorization that limit
+the number of trainable parameters while still being expressive enough to generate dense matrices.
+
+
+To achieve parameter efficiency in our information transmission framework, we draw inspiration
+from the butterfly structures in the Cooley-Tukey fast Fourier transform algorithm [ 12 ] in which
+information from different nodes can be exchanged efficiently [ 36 ]. Specifically, the butterfly graph in
+the Cooley-Tukey algorithm inherently induces a way to perform sparse matrix factorization, called
+butterfly factorization. With butterfly factorization, we are able to generate a _d_ -dimensional dense
+matrix with a product of _O_ (log _d_ ) sparse matrices, each with _O_ ( _d_ ) non-zero entries. By ensuring
+that each sparse matrix is orthogonal, we arrive at an efficient orthogonal parameterization with
+only _O_ ( _d_ log _d_ ) parameters, which is a significant reduction from the original parameterization. By
+leveraging such an efficient orthogonal parameterization, we propose a novel parameter-efficient
+finetuning method – Orthogonal Butterfly (BOFT). BOFT subsumes OFT as a special case and
+provides a general orthogonal finetuning framework. There is a shared characteristic for the blockdiagonal structure and the butterfly structure – sparsity. Both structures introduce data sparsity into
+orthogonal matrices to reduce the effective number of trainable parameters. It is interesting to contrast
+our approach with the low-rank structure in LoRA [ 29 ]; both low-rank matrices and sparse matrices
+are major families of structured matrices [5] that achieve parameter efficiency.
+
+
+Compared to the block-diagonal structure that OFT uses to trade off expressivity and regularity,
+BOFT uses the butterfly structure to construct a smoother interpolation between matrices from the full
+orthogonal group (expressivity) and identity matrices (regularity). This enables us to find a smaller
+hypothesis class within the orthogonal group for downstream tasks. Given the widespread use of the
+butterfly structure in many fast linear transforms, such as the discrete Fourier and discrete cosine
+transforms, we argue that our structured approach to parameter efficiency will introduce an implicit
+inductive bias that benefits generalizability and prevents overfitting. Our intuition comes from the
+property that the butterfly structure can easily recover many classic linear transforms while it is
+impossible for the block-diagonal structure in OFT to recover any. Our contributions are listed below:
+
+
+- We study the problem of parameter efficiency in orthogonal finetuning with a novel information
+transmission framework. This framework transforms the task of crafting a parameter-efficient dense
+orthogonal matrix into an information transmission problem within a grid-structured graph.
+
+- Inspired by the butterfly structures in the Cooley-Tukey algorithm, we propose Orthogonal Butterfly,
+a parameter-efficient orthogonal finetuning method, within the information transmission framework.
+
+- We provide a few theoretical insights for why BOFT is able to significantly reduce the number of
+trainable parameters while still yielding a good expressivity and training stability. Thanks to the
+matrix factorization, BOFT also comes with an intriguing weight interpolation (see Figure 10).
+
+- For the very first time, we apply orthogonal finetuning to various tasks beyond controllable textto-image generation [ 67 ], showing its great potential as a generic model finetuning method. To
+this end, we apply BOFT to a number of adaptation applications ranging from computer vision to
+natural language processing. BOFT outperforms current state-of-the-art methods by a considerable
+margin, validating its superior parameter-efficiency and generalization ability.
+
+
+2 R ELATED W ORK
+
+
+**Parameter-efficient** **finetuning** **(PEFT)** . As foundation models ( _e.g._, [ 4, 35, 68, 73 ]) become
+increasingly large and powerful, finetunig these models for downstream tasks in a parameter-efficient
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+way has sparked considerable interest [ 18, 45, 82 ]. Among many PEFT methods [ 1, 3, 8, 10, 19,
+21, 23, 24, 28 – 31, 33, 39, 42, 46, 49, 54, 56, 78, 79, 86, 88, 92, 98 ], reparameterization-based
+methods [ 1, 19, 29 ] are the most relevant to our work. LoRA [ 29 ] updates the pretrained weight
+matrix by adding a product of two low-rank matrices, achieving promising performance on natural
+language tasks. Since the rank of all added matrices is set to a constant in LoRA, several methods
+
+[ 84, 95, 97 ] dynamically adjust the rank for different layers such that the parameter budget is
+adequately allocated. Due to its simplicity, such a low-rank weight reparameterization has gained great
+popularity [ 6, 16, 102 ]. Inspired by how hyperspherical energy characterizes generalization [ 50, 52 ],
+
+[ 67 ] proposes orthogonal finetuning, an alternative yet effective method to finetune text-to-image
+diffusion models. Specifically, OFT learns an orthogonal matrix to transform the neurons of the
+same layer, and it achieves stronger generalization and consistently more stable training than LoRA.
+Despite strong performance, OFT generally has more trainable parameters than LoRA. Therefore,
+making OFT more parameter-efficient is a useful goal. Moreover, whether OFT is applicable to
+a wider spectrum of adaptation tasks (beyond controlling text-to-image diffusion models [ 67 ]) is
+unknown. BOFT improves the parameter efficiency of OFT via butterfly factorization. Thanks to this,
+we are now able to demonstrate the power of orthogonal finetuning in general adaptation tasks.
+
+
+**Butterfly structures** . The radix-2 Cooley-Tukey algorithm recursively reduces the _N_ -point discrete
+Fourier transform to two _[N]_
+
+2 [-point discrete Fourier transforms, and this process induces a butterfly]
+structure that can be written as a product of multiple sparse matrices (the product is also called a
+butterfly matrix). Butterfly matrices have already been used to parameterize orthogonal matrices
+to avoid pivoting in Gaussian elimination and improve efficiency [ 63 ], to stabilize the training of
+recurrent neural networks [ 32 ] and in kernel approximation [ 60 ]. [ 13, 14 ] learn fast linear transforms
+with butterfly parameterizations. [ 7, 15 ] utilize butterfly matrices to enable the efficient training of
+neural networks. Butterfly structures are also found useful in fast matrix-vector multiplication [ 57, 61 ],
+data-sparse matrix approximation [ 43 ], and network transmission [ 36, 40, 70 ]. In contrast to previous
+work, we focus on harnessing butterfly structures to enhance the parameter efficiency of OFT.
+
+
+3 A N I NFORMATION T RANSMISSION V IEW ON O RTHOGONAL F INETUNING
+
+
+
+We start with some preliminaries _n_ _r_ _n_ _d_ _n_
+of OFT. To finetune the pretrained Pretrained _r_ _**B**_ _b_ Pretrained
+weight matrix, OFT reparameter- _d_ Weight Matrix _**W**_ _**0**_ + _d_ _**A**_ Low-rank Matrix OrthogonalMatrx _**R**_ x _d_ Weight Matrix _**W**_ _**0**_
+izes the new weight matrix as the _**AB**_
+
+|r<br>d A|n<br>r B|
+|---|---|
+|_r_<br>_d_<br>**_A_**|Low-rank Matrix<br>**_AB_**|
+
+
+product of a learnable orthogonal (a) Low-rank Structure in LoRA (b) Orthogonal Structure in OFT
+matrix and the frozen pretrained
+
+Figure 1: A comparison of reparameterization between LoRA and OFT.
+
+weight matrix. Compared to LoRA
+which updates the weights with an additive low-rank matrix, OFT uses a multiplicative orthogonal
+matrix to update the weights. To achieve parameter-efficiency, LoRA uses a low-rank structure, and
+in contrast, the original OFT uses a block-diagonal orthogonal structure [ 67 ] (the smaller the size of
+diagonal blocks is, the more parameter-efficient OFT is). An intuitive comparison is given in Figure 1.
+The motivation for applying orthogonal transformation to finetune the weight matrix is to preserve
+the pair-wise angles of neurons [ 50, 52, 67 ], such that the semantic knowledge from pretraining can
+be largely preserved. Concretely, OFT optimizes an orthogonal matrix _**R**_ _∈_ R _[d][×][d]_ for a pretrained
+linear layer _**W**_ [0] _∈_ R _[d][×][n]_, and modifies the forward pass from _**z**_ = ( _**W**_ [0] ) _[⊤]_ _**x**_ to _**z**_ = ( _**RW**_ [0] ) _[⊤]_ _**x**_,
+where _**x**_ _∈_ R _[d]_ and _**z**_ _∈_ R _[n]_ are the input and output vector, respectively. To achieve zero initialization,
+OFT initializes _**R**_ as an identity matrix. To ensure the orthogonality of _**R**_ throughout the finetuning
+process, we follow [ 52, 67 ] to employ Cayley parameterization, _i.e._, _**R**_ = ( _**I**_ + _**Q**_ )( _**I**_ _−_ _**Q**_ ) _[−]_ [1]
+where _**Q**_ is a skew-symmetric matrix with _**Q**_ = _−_ _**Q**_ _[⊤]_ . For parameter-efficiency, the block-diagonal
+structure is introduced by parameterizing the orthogonal matrix _**R**_ as diag( _**R**_ 1 _,_ _**R**_ 2 _, · · ·_ _,_ _**R**_ _r_ ) where
+_**R**_ _i_ _∈R_ _[b][×][b]_ _, ∀i_ is a small orthogonal matrix and _br_ = _d_ . The parameter-efficiency brought by the
+block-diagonal structure comes at a price – it introduces an assumption that the dimensions of a
+neuron ( _i.e._, a column vector of the weight matrix _**W**_ [0] ) are divided by _r_ groups and dimensions in
+different groups are transformed separately using different orthogonal matrices. Despite the empirical
+effectiveness of the block-diagonal structure, it makes no sense to divide the dimensions of a neuron
+into _r_ groups based on their indices, which makes dense orthogonal matrices desirable. A natural
+question arises: _Can we construct a dense orthogonal matrix without losing the parameter-efficiency?_
+
+
+To address this question, we propose to compose a dense orthogonal matrix with a product of multiple
+sparse orthogonal matrices. To provide a unified yet intuitive perspective to study the sparsity pattern
+
+
+
+
+
+_d_ _n_
+
+
+
+_n_
+
+
+
+
+
+
+
+
+
+Pretrained
+
+Weight Matrix
+
+
+
+_d_
+
+
+
+Pretrained
+Weight Matrix + _d_ _**A**_ Orthogonal x _d_
+
+
+
+
+
+
+
+
+
+
+
+
+
+_**W**_ _**0**_
+
+
+
+_**W**_
+
+
+
+_**0**_ _**0**_
+
+
+
+
+
+(a) Low-rank Structure in LoRA (b) Orthogonal Structure in OFT
+
+
+
+Figure 1: A comparison of reparameterization between LoRA and OFT.
+
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+of orthogonal matrix factorization, we frame the Level 6 Level 5 Level 4 Level 3 Level 2 Level 1
+problem of generating a dense orthogonal matrix in 1 1 1 1 1 1
+OFT as an information transmission problem. Specif- 2 2 2 2 2 2
+ically, generating a dense matrix _**R**_ _∈_ R _[d][×][d]_ by a
+product of _m_ square matrices _**R**_ = _**B**_ _m_ _**B**_ _m−_ 1 _· · ·_ _**B**_ 1 3 3 3 3 3 3
+can be viewed as transmitting information in a grid
+with _d×_ ( _m_ +1) nodes, as illustrated in Figure 2. The 4 4 4 4 4 4
+
+motivation behind the information transmission view _**B**_ _**5**_ _**B**_ _**4**_ _**B**_ _**3**_ _**B**_ _**2**_ _**B**_ _**1**_
+
+comes from the observation that a _d_ -dimensional
+dense square matrix can be interpreted as a dense
+connectivity from _d_ nodes to another _d_ nodes. For
+the matrix _**R**_, if the element _R_ _ij_ is zero, then it _**B**_ _**5**_ _**B**_ _**4**_ _**B**_ _**3**_ _**B**_ _**2**_ _**B**_ _**1**_ _**B**_ _**4**_ _**B**_ _**3**_ _**B**_ _**2**_ _**B**_ _**1**_ _**B**_ _**3**_ _**B**_ _**2**_ _**B**_ _**1**_ _**B**_ _**2**_ _**B**_ _**1**_
+indicates that information from the _j_ -th node can- Zero
+not flow to the _i_ -th node. If _R_ _ij_ is non-zero, then Non-zero
+the information can be transmitted. Therefore, rep
+Figure 2: An illustration of the information transmission view on
+
+resenting the dense matrix _**R**_ with multiple matrices generating dense matrices. This example uses _d_ = 4 and _m_ = 5 .
+_**B**_ _m_ _**B**_ _m−_ 1 _· · ·_ _**B**_ 1 can also be interpreted as performing sequential information exchange based on the graphs induced by _**B**_ _i_ _, ∀i_ . The information flows
+following _**B**_ 1 first and _**B**_ _n_ in the end. As a concrete example in Figure 2, we consider the factorization
+_**R**_ = _**B**_ 5 _**B**_ 4 _**B**_ 3 _**B**_ 2 _**B**_ 1 whose sparsity patterns and induced graph are visualized. The graph in Figure 2 is the result of unrolling the matrix multiplication. In the induced graph, the matrix _**B**_ _i_ is viewed
+as the connectivity matrix from the _i_ -th level nodes to the ( _i_ +1) -th level nodes. More specifically, the
+( _j_ 1 _, j_ 2 ) element of _**B**_ _i_ denotes whether there is a directed edge from the _j_ 2 -th node in the _i_ -th level to
+
+the _j_ 1 -th node in the ( _i_ + 1) -th level (zero means no edge). For _**B**_ 5 _**B**_ 4 _**B**_ 3 _**B**_ 2 _**B**_ 1 to be a dense matrix,
+every node in the first level should be able to transmit information to all the nodes in the 6 -th level. If
+we only consider _**R**_ = _**B**_ 4 _**B**_ 3 _**B**_ 2 _**B**_ 1 which corresponds to the source nodes in the first level and the
+receiver nodes in 5 -th level, then we find that information from the node 1 cannot be transmitted to
+the node 3 . Therefore, the sparsity pattern of _**B**_ 4 _**B**_ 3 _**B**_ 2 _**B**_ 1 has a zero element at the (3 _,_ 1) position.
+Considering _**R**_ = _**B**_ 3 _**B**_ 2 _**B**_ 1 and _**R**_ = _**B**_ 2 _**B**_ 1, the same correspondence holds between the induced
+graph and the sparsity pattern. Generally, for a matrix _**R**_ _∈_ R _[d][×][d]_ to be dense, the _m_ factorization
+matrices _**B**_ _m_ _, · · ·_ _,_ _**B**_ 1 needs to correspond to a set of directed edges on a _d ×_ ( _m_ + 1) grid where
+one directed edge can only connect two nodes between adjacent levels ( _i.e._, columns), such that
+information from every node in the first level can be transmitted to every node in the ( _m_ + 1) -th level.
+
+
+The information transmission view can help us gain a better understanding 1 2 3 4
+of the sparsity pattern of factorization matrices in OFT. Figure 3 visualizes
+the block-diagonal structure of _**R**_ in the original OFT. Despite reducing the
+number of trainable parameters, the block-diagonal structure cannot construct 1 2 3 4
+a dense matrix _**R**_ . Our goal is to compose a dense orthogonal matrix with
+
+_m_ sparse orthogonal matrices, using as few effective trainable parameters Figure 3: An example of block
+diagonal structure in OFT.
+
+as possible. Under the information transmission view, the general desiderata
+towards our goal are _(i)_ **dense** **connectivity** : every node in the first level has at least one path to
+every node in the last level, and _(ii)_ **minimum free edges** : the total number of edges should be as
+small as possible under the orthogonality constraint. We note that orthogonality injects a delicate
+constraint to the edges between adjacent levels. For example, for each matrix _**B**_ _i_ to be full-rank (a
+necessary condition of orthogonality), we need to have _d_ edges to form a bijection between all the
+nodes in the _i_ -th level and all the nodes in the ( _i_ = 1) -th level, which makes the number of edges
+between adjacent levels at least _d_ ( _e.g._, 4 for the example in Figure 2). These _d_ edges is necessary for
+orthogonality and should not be counted into the number of edges, because these elements are not
+trainable ( _e.g._, for a _d × d_ orthogonal with _d_ non-zero entries, these entries can only be _±_ 1 ). Because
+orthogonal matrices require less number of parameters than full matrices, the orthogonality constraint
+will bring in additional dependency among edges. As an example, for a 2 _×_ 2 orthogonal matrix, one
+zero at the (1 _,_ 1) position will imply another zero at the (2 _,_ 2) position ( _i.e._, one missing edge could
+imply another missing edge). Therefore, for each feasible set of edge connections, the orthogonality
+may sometimes add or remove some edges. By visualizing the non-zero pattern of the composed
+orthogonal matrix, the information transmission framework is particularly useful in OFT, because we
+only care about the non-zero trainable elements of _**R**_ and their specific values do not matter.
+
+
+A naive dense connection between two levels takes _O_ ( _d_ [2] ) edges ( _i.e._, a single dense orthogonal
+matrix), yielding _d_ [2] _−d_ edges (for _d_ = 4, it is 12 edges). Figure 2 gives an example of a feasible matrix
+
+
+4
+
+
+
+Level 6
+
+
+
+Level 5 Level 4 Level 3 Level 2 Level 1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_**B**_ _**5**_ _**B**_ _**4**_ _**B**_ _**3**_ _**B**_ _**2**_ _**B**_ _**1**_
+
+
+
+_**B**_ _**5**_ _**B**_ _**4**_ _**B**_ _**3**_ _**B**_ _**2**_ _**B**_ _**1**_ _**B**_ _**4**_ _**B**_ _**3**_ _**B**_ _**2**_ _**B**_ _**1**_ _**B**_ _**3**_ _**B**_ _**2**_ _**B**_ _**1**_ _**B**_ _**2**_ _**B**_ _**1**_
+
+
+
+Zero
+
+
+
+Non-zero
+
+
+
+Figure 2: An illustration of the information transmission view on
+generating dense matrices. This example uses _d_ = 4 and _m_ = 5 .
+
+
+
+1 2 3 4
+
+
+
+1 2 3 4
+
+
+
+Figure 3: An example of blockdiagonal structure in OFT.
+
+
+Published as a conference paper at ICLR 2024
+
+
+factorization and it takes 10 edges in total, which is actually less than a single dense orthogonal matrix.
+This framework enables us to study the parameter-efficiency of OFT from a graphical perspective,
+and we can easily come up with feasible factorizations with this framework. We draw inspiration from
+an interesting topology from the Cooley-Tukey algorithm, called butterfly graphs [ 12 ], which can
+densely connect _d_ source nodes and _d_ receiver nodes efficiently with _O_ ( _d_ log _d_ ) edges. For example,
+the topology in Figure 2 takes 10 edges to achieve dense connectivity, while the butterfly network
+only takes 8 edges. Next, we introduce how the butterfly structure can improve parameter efficiency.
+
+
+4 O RTHOGONAL P ARAMETERIZATION BY B UTTERFLY F ACTORIZATION
+
+
+
+The butterfly structure is originally used in the Cooley-Tukey algorithm to perform fast Fourier transform. In Fourier transform, a
+local change in the frequency domain can cause a global change in
+the spatial domain, which is conceptually similar to our information
+transmission problem – every node in the first level can transmit
+information to all the nodes in the last level. The butterfly structure
+also becomes a popular computer network topology [ 41, 75 ] used
+for efficient information exchange. Assuming that _k_ _≥_ 2 is a power
+of 2, we start by defining the _butterfly factor_ _**B**_ _[F]_ ( _k_ ) as
+
+
+
+Level 4 Level 3 Level 2 Level 1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_**B**_ _[F]_ ( _k_ ) =
+
+
+
+�diagdiag(( _**dd**_ 13 )) diagdiag(( _**dd**_ 24 ))� _∈_ R _[k][×][k]_ _,_ (1)
+
+
+
+
+
+
+
+
+
+
+
+_k_
+
+where _**d**_ _i_ _∈_ R 2 _, ∀i_ are some vectors. With _d_ = 2 _[N]_, we then define
+
+the _d_ -dimensional _butterfly matrix_ _**B**_ ( _d_ ) _∈_ R _[d][×][d]_ recursively as
+
+
+
+_**B(8,8)**_ **~** _**B(8,4)**_ **~**
+
+
+
+**~**
+
+
+
+_**B(8,8)**_
+
+
+
+_**B(8,4)**_ **~** _**B(8,2)**_ **~**
+
+
+
+2 [)]
+
+
+
+= _**B**_ [˜] ( _d, d_ ) _**B**_ [˜] ( _d,_ _[d]_
+� 2
+
+
+
+_**B**_ ( _d_ ) = _**B**_ [˜] ( _d, d_ ) _·_
+
+
+
+_**B**_ 1 ( _[d]_ 2
+� **0**
+
+
+
+( 2 [)] **0**
+
+**0** _**B**_ 2 ( _[d]_
+
+
+
+_**B**_ [˜] ( _d,_ 2) _,_ (2)
+2 [)] _[ · · ·]_
+
+
+
+where _**B**_ 1 ( _[d]_ 2 [)] [ and] _**[ B]**_ [2] [(] _[d]_ 2 [)] [ are two] _[d]_ 2 [-dimensional butterfly matrices.]
+
+We then define the _butterfly_ _component_ as _**B**_ [˜] ( _d, k_ )= diag( _**B**_ 1 _[F]_ [(] _[k]_ [)]
+
+
+
+where _**B**_ 1 ( _[d]_
+
+
+
+Figure 4: The butterfly structure ( _d_ = 8).
+
+
+
+We then define the _butterfly_ _component_ as _**B**_ ( _d, k_ )= diag( _**B**_ 1 _[F]_ [(] _[k]_ [)] _[,][ · · ·]_ _[,]_ _**[ B]**_ _d/k_ _[F]_ [(] _[k]_ [))] [that] [is] [a] [block-]
+
+diagonal matrix of size _d × d_ with the block size _k_, where _**B**_ _i_ _[F]_ [(] _[k]_ [)] _[,][ ∀][i]_ [ are butterfly factors defined in]
+
+Equation 1. Now we are ready to use the butterfly matrix to parameterize an orthogonal matrix. To
+achieve this, we only need to ensure that all multiplicative factors _**B**_ [˜] ( _d, k_ ) _, ∀k_ in the butterfly matrix
+_**B**_ ( _d_ ) are orthogonal. We first look into the block-diagonal matrix _**B**_ [˜] ( _d,_ 2) with the block size 2, and
+we can easily guarantee _**B**_ [˜] ( _d,_ 2) to be orthogonal with Cayley transform (or 2 -dimensional rotation)
+to parameterize each block, same as [ 52, 67 ]. The non-zero pattern of every butterfly component
+can be viewed as a permutation of the non-zero pattern of _**B**_ [˜] ( _d,_ 2), so all the butterfly components
+can be easily parameterized as orthogonal matrices. This gives us an efficient parameterization of
+orthogonal matrices built upon many 2 _×_ 2 orthogonal matrices. We generalize the butterfly matrices
+following [ 7 ], and define a block butterfly component _**B**_ [˜] _[b]_ ( _d, k_ ) where each entry in _**d**_ _i_ _, ∀i_ becomes a
+_b × b_ matrix. To guarantee the block butterfly component _**B**_ [˜] _[b]_ ( _d,_ 2) to be orthogonal, we parameterize
+each _**B**_ ˜ _[b]_ ( _d, k_ 2 _b ×_ ) _, k_ 2 _b>_ block matrix to be orthogonal. The non-zero pattern of the other butterfly components2 are the block-wise permutation of the non-zero pattern of _**B**_ [˜] _[b]_ ( _d,_ 2) and therefore
+
+can be similarly turned into orthogonal matrices. Combining pieces, the forward pass in BOFT is
+
+
+
+_m_
+�
+
+
+_i_ =1
+
+
+
+_**R**_ ( _m, b_ ) =
+�
+
+
+
+_**B**_ ˜ ( _[b]_ _d,i_ ) [&]
+
+
+
+( _d,j_ )
+
+
+
+_,_
+�
+
+
+
+˜ _⊤_ ˜ ˜ _⊤_
+� _**B**_ ( _[b]_ _d,j_ ) � _**B**_ ( _[b]_ _d,j_ ) [=] _**B**_ [˜] ( _[b]_ _d,j_ ) � _**B**_ ( _[b]_ _d,j_ ) � = _**I**_ _d_
+
+� �� �
+_∀j∈_ [1 _,m_ ]
+
+
+
+� _**B**_ ˜ ( _[b]_
+
+
+
+( _d,j_ )
+
+
+
+_**z**_ =
+
+
+
+� _**R**_ ( _m, b_ ) _·_ _**W**_ [0] [�] _[⊤]_ _**x**_ _,_ s.t.
+
+
+
+_⊤_ ˜
+� _**B**_ ( _[b]_
+
+
+
+( _[b]_ _d,j_ ) [=] _**B**_ [˜] ( _[b]_
+
+
+
+� _**B**_ ˜ ( _[b]_
+
+
+
+( _d,j_ )
+
+
+
+where we denote _**B**_ [˜] _[b]_ ( _d,_ 2 _[m][−][i]_ [+1] ) as _**B**_ [˜] _[b]_
+
+
+
+where we denote _**B**_ ( _d,_ 2 _[m][−]_ ) as _**B**_ ( _d,i_ ) [for] [simplicity,] [and] _**[I]**_ _[d]_ [is] [an] [identity] [matrix] [of] [size] _[d]_ [.]
+
+The orthogonal matrix _**R**_ ( _m, b_ ) _∈_ R _[d][×][d]_ is composed of a product of multiple orthogonal butterfly
+components. For convenience, we denote BOFT with _**R**_ ( _m,_ 2 _[b]_ [)] [ as BOFT(] _[m]_ [,] _[b]_ [), where] _[ b][ ≥]_ [2] [. When]
+
+_m_ =1, then BOFT( 1, _b_ ) reduces to the block-diagonal OFT [ 67 ] with the block size _b_ . BOFT( 1, _d_ )
+reduces to the original OFT [ 67 ] with an unconstrained full orthogonal matrix. BOFT( log [2] _b_ _[d]_ [,] _[b]_ [)]
+
+_b_
+
+uses the block butterfly matrix _**B**_ 2 ( _d_ ) as _**R**_, and yields a dense orthogonal matrix _**R**_ . In general,
+
+
+
+_b_
+
+uses the block butterfly matrix _**B**_ 2 ( _d_ ) as _**R**_, and yields a dense orthogonal matrix _**R**_ . In general,
+
+BOFT( _m_, _b_ ) takes [1] 2 [(] _[b]_ _[−]_ [1)] _[dm]_ [ effective trainable parameters for finetuning a linear layer of size] _[ d]_ _[×]_ _[n]_ [.]
+
+If we use the butterfly matrix, _i.e._, _m_ = log _d, b_ = 2, BOFT uses _O_ ( _d_ log _d_ ) parameters. In contrast,
+the original OFT with a full dense orthogonal matrix uses _O_ ( _d_ [2] ) parameters, and the block-diagonal
+OFT with the block number _r_ uses _O_ ( _bd_ ) . Therefore, the original OFT has to use the block size
+_b_ = _d_ to generate a dense orthogonal matrix, while BOFT can use any _b_ to achieve this.
+
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Identity initialization for BOFT** . Finetuning methods usually start with the exact pretrained model
+such that the finetuned model will not deviate too much from the pretrained one. For example, LoRA
+uses zero initialization for the low-rank weights. In BOFT, we initialize all the butterfly components
+with identity matrices ( _i.e._, the skew-symmetric matrix is initialized as zeros in Cayley transform).
+
+
+**Multiplicative Dropout for BOFT** . LoRA [ 29 ] further implements a Dropout layer for the low-rank
+weight update to prevent overfitting. The conventional Dropout [ 77 ] naturally works for LoRA, but
+not for BOFT due to our multiplicative weight update. To address this, we propose a multiplicative
+Dropout for BOFT. Because the orthogonal matrix _**R**_ ( _m, b_ ) is composed of _m_ orthogonal butterfly
+components which can be easily permuted to 2 _b ×_ 2 _b_ block-diagonal orthogonal matrices. The
+multiplicative Dropout first randomly picks _p_ 1 percent of the butterfly components and _p_ 2 percent of
+the diagonal blocks in each butterfly component, and then replaces these blocks as identity matrices.
+
+
+5 I NTRIGUING I NSIGHTS AND D ISCUSSIONS
+
+
+
+1
+
+**Expressivity of BOFT** . The butterfly structure along with permutations BOFT(1,4)
+can perfectly recover many classic fast linear transform [ 13, 14 ] ( _e.g._, 0.9 BOFT(1,2) BOFT(1,16)
+fast Fourier transform, Hadamard transform), but how well our orthogo- nal butterfly matrix can approximate a general orthogonal matrix remains 0.8 BOFT(9,2)
+unknown. We start by conducting a simulation to approximate a random 0.7 BOFT(1:9,2) ~~BOFT(1:8,4)~~ BOFT(8,2)
+dense orthogonal matrix [ 2 ] with size 512 _×_ 512 . The results in Figure 5 BOFT(1:6,16) BOFT(6,16)
+
+0.6
+
+are averaged over 10 random seeds. The y-axis denotes the approxi- 10 [3] 10 [4]
+
+|B|OF|T(|1,2)|BO|FT(1,|4)|BOFT(1,16|)|
+|---|---|---|---|---|---|---|---|---|
+|||B|OFT(|9,2)|||||
+||||||)<br><br>|BOFT|(8,2)||
+|||B<br>|OFT<br>|(1:9,2<br>|(1:9,2<br>|(1:9,2<br>|(1:9,2<br>|(1:9,2<br>|
+||||||||||
+|||B|~~OF~~<br>OFT|~~(1:8,~~<br>(1:6,1|~~)~~<br>6)|BOF|T(6,16)||
+||||||||||
+||||||||||
+
+mation error, and the x-axis denotes the number of effective trainable Number of trainable parameters
+
+Figure 5: Expressiveness of BOFT.
+
+parameters. Each curve with the same color denotes BOFT with the same
+block size, and the leftmost point is the error of BOFT( 1, _b_ ) ( _i.e._, the original block-diagonal OFT
+with block size _b_ ). BOFT generally yields better parameter efficiency than OFT. For example, the
+expressiveness of BOFT( 9, 2 ) is better than that of BOFT( 1, 16 ) but has much less parameters. BOFT
+with smaller _b_ and larger _m_ is generally more parameter-efficient. For example, BOFT( 6, 4 ) uses
+much less parameters but yields a similar approximation error to BOFT( 2, 16 ). In general, the butterfly
+matrix represents a more structured subset of the orthogonal group (compared to the block-diagonal
+structure), which makes BOFT provably more expressive than OFT with the same block size.
+
+
+**Theorem 1** (Expressivity of BOFT) **.** _BOFT is more expressive than OFT with the same block size._
+_For the butterfly matrix to approximate all orthogonal matrices of size_ _d_ _, we can multiply butterfly_
+
+
+
+1
+
+
+
+
+
+
+
+0.9
+
+
+
+
+
+0.8
+
+
+
+
+
+0.7
+
+
+
+
+
+
+
+
+
+0.6
+
+
+
+10 [3] 10 [4]
+Number of trainable parameters
+
+
+
+Figure 5: Expressiveness of BOFT.
+
+
+
+_matrices with_ _**B**_ _d−_ 1 _,_ 1 ( _d_ ) _**B**_ _d_ _[⊤]_
+
+
+
+_d_ _[⊤]_ _−_ 1 _,_ 2 [(] _[d]_ [)] _[ · · ·]_ _**[ B]**_ [1] _[,]_ [1] [(] _[d]_ [)] _**[B]**_ 1 _[⊤]_ _,_
+
+
+
+1 _,_ 2 [(] _[d]_ [)] _[, where]_ _**[ B]**_ _[i,j]_ [(] _[d]_ [)] _[,][ ∀][i,][ ∀][j]_ _[ are butterfly matrices.]_
+
+
+
+Theorem 1 suggests a simple generalization for BOFT – the final orthogonal matrix is generalized to
+_**R**_ _[G]_ ( _m_ 1 _, b_ 1 _, m_ 2 _, b_ 2 _, l_ )= _**R**_ _l,_ 1 ( _m_ 1 _, b_ 1 ) _**R**_ _[T]_ 2 [(] _[m]_ [2] _[, b]_ [2] [)] _[ · · ·]_ _**[ R]**_ [1] _[,]_ [1] [(] _[m]_ [1] _[, b]_ [1] [)] _**[R]**_ 1 _[T]_ 2 [(] _[m]_ [2] _[, b]_ [2] [)] [ where] _**[ R]**_ _i,j_ _[T]_ [(] _[m, b]_ [)]
+
+
+
+_**R**_ _[G]_ ( _m_ 1 _, b_ 1 _, m_ 2 _, b_ 2 _, l_ )= _**R**_ _l,_ 1 ( _m_ 1 _, b_ 1 ) _**R**_ _l,_ _[T]_ 2 [(] _[m]_ [2] _[, b]_ [2] [)] _[ · · ·]_ _**[ R]**_ [1] _[,]_ [1] [(] _[m]_ [1] _[, b]_ [1] [)] _**[R]**_ 1 _[T]_ _,_ 2 [(] _[m]_ [2] _[, b]_ [2] [)] [ where] _**[ R]**_ _i,j_ _[T]_ [(] _[m, b]_ [)]
+
+denotes the orthogonal matrix used in BOFT. When _m_ 1 = _m_ 2 = log _d_, _b_ 1 = _b_ 2 = 2 and _l_ = _d −_ 1,
+then _**R**_ _[G]_ ( _m_ 1 _, b_ 1 _, m_ 2 _, b_ 2 _, l_ ) can represent the entire orthogonal group. Such a matrix composition is
+also called kaleidoscope hierarchy [ 14 ]. However, we note that better expressiveness does not always
+lead to better performance in finetuning, as full finetuning, despite its universal expressiveness, often
+yields unsatisfactory performance. The trade-off between expressivity and regularity is the key to the
+generalizability of model finetuning. BOFT enlarges the finetuning parameter space with structural
+priors, which enables us to find a better trade-off between expressivity and regularity.
+
+
+**Spectral properties** . Orthogonal finetuning generally yields better spectral property than LoRA,
+because it perfectly preserves the spectral norm of the pretrained weight matrix _**W**_ [0] . We can see this
+by singular value decomposition: _**W**_ [0] = _**U**_ **Σ** _**V**_ _[⊤]_ where _**U**_ _,_ _**V**_ are orthogonal matrice and **Σ** is a
+singular value diagonal matrix. Both OFT and BOFT multiply an orthogonal matrix _**R**_ to the left
+and obtain the finetuned weights _**RU**_ **Σ** _**V**_ _[⊤]_, which does not affect the largest singular value ( _i.e._, the
+spectral norm of _**W**_ [0] ). Such a preservation has been shown to greatly benefit training stability and
+generalization [58, 90]. We introduce more interesting mathematical properties in Appendix G.
+
+
+**Orthogonal finetuning as learning bilinear similarity** . BOFT can be written as learning the bilinear
+similarity _**w**_ _i_ [0] _**[Rx]**_ [ where] _**[ w]**_ _i_ [0] [is the] _[ i]_ [-th neuron (] _[i.e.]_ [, column vector) of the weight matrix] _**[ W]**_ [ 0] [. BOFT]
+
+
+
+_l,_ _[T]_ 2 [(] _[m]_ [2] _[, b]_ [2] [)] _[ · · ·]_ _**[ R]**_ [1] _[,]_ [1] [(] _[m]_ [1] _[, b]_ [1] [)] _**[R]**_ 1 _[T]_
+
+
+
+similarity _**w**_ _i_ [0] _**[Rx]**_ [ where] _**[ w]**_ _i_ [0] [is the] _[ i]_ [-th neuron (] _[i.e.]_ [, column vector) of the weight matrix] _**[ W]**_ [ 0] [. BOFT]
+
+can be viewed as learning the bilinear similarity matrix _**R**_ with a strong regularity ( _i.e._, _**R**_ needs to
+be orthogonal), which intrinsically connects to distance metric learning [89] and bilinear form [72].
+
+
+**Inductive bias and generalization in BOFT** . Since _**R**_ ( _m, b_ ) in BOFT usually represents a structured
+subset of the orthogonal group which constrains the hypothesis class, BOFT will naturally induce
+an inductive bias. We argue that the structured inductive bias induced by butterfly factorization is
+
+
+
+_i_ [0] _**[Rx]**_ [ where] _**[ w]**_ _i_ [0]
+
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+beneficial to generalization, as it has a shared structured pattern of many classic linear transforms [ 14 ],
+such as discrete Fourier transform, discrete sine/cosine transform and Hadamard transform. Moreover,
+the sparse matrix factorization in BOFT may also bring some implicit inductive bias [22, 44, 51].
+
+
+**Comparison to butterfly-based sparse training** . There are quite a few works [ 7, 13 – 15 ] that study
+sparse training with the butterfly parameterization. They typically focus on reparameterizing the
+weight matrices directly with the butterfly parameterization and training neural networks from scratch.
+
+[ 15 ] considers finetuning the pretrained weights by first projecting the weights on a variant of butterfly
+matrices and then optimizing the projected components for downstream tasks. BOFT proposes a very
+different finetuning strategy that transforms the weights with layer-shared weight matrices.
+
+
+6 A PPLICATIONS AND E MPIRICAL R ESULTS
+
+
+We apply BOFT to finetune large language models (DeBERTaV3 [ 25 ], Llama-2 [ 81 ]), vision foundation models (DINOv2 [ 62 ], SAM [ 35 ]), and text-to-image generative models (Stable Diffusion [ 73 ])
+on various downstream tasks. To ensure a fair comparison, we use exactly the same settings for all
+the compared baselines. The results are averaged over 5 random seeds, and the gains have passed
+significant tests with _p <_ 0 _._ 05 . Experimental details and more results are provided in the appendices.
+
+
+6.1 A DAPTATION OF L ARGE L ANGUAGE M ODELS (LLM S )
+
+
+**Natural** **language** **under-** Method # Param MNLI SST-2 CoLA QQP QNLI RTE MRPC STS-B All
+**standing** . To evaluate the per- Full Finetuning 184M 89.90 95.63 69.19 **92.40** 94.03 83.75 89.46 91.60 88.25
+formance of BOFT on LLM BitFit [92] 0.1M 89.37 94.84 66.96 88.41 92.24 78.70 87.75 91.35 86.20
+adaptation, we first finetune a H-Adapter [28] 1.22M 90.13 95.53 68.64 91.91 94.11 84.48 89.95 91.48 88.28
+pretrained DeBERTaV3-base P-Adapter [65] 1.18M 90.33 95.61 68.77 92.04 94.29 85.20 89.46 91.54 88.41
+model [ 25 ] on the GLUE LoRA _r_ =8 [29] 1.33M 90.65 94.95 69.82 91.99 93.87 85.20 89.95 91.60 88.50
+
+AdaLoRA [97] 1.27M **90.76** 96.10 71.45 92.23 **94.55** 88.09 90.69 91.84 89.46
+
+benchmark [ 87 ], which consistssentenceof someclassificationrepresentativetasks OFT BOFT _b_ =16 _[m]_ _b_ =8 [=2] 0.75M 0.79M 90.33 90.25 **96.44** 96.33 **73.91** 72.95 92.10 92.10 94.07 94.23 87.36 **88.81** **92.40** 92.16 91.91 **91.92** **89.89** 89.77
+and is widely used for assess- Table Matthew’s correlation for CoLA, average correlation for STS-B and accuracy for other tasks. 1: Results on the GLUE development set. We report the matched accuracy for MNLI,
+ing the natural language understanding ability [ 17, 25, 53 ]. Results are presented in Table 1. “# Param” in the table denotes
+the total number of effective trainable parameters for each method. We note that OFT [ 67 ] with the
+block size 16 is BOFT( 1, 16 ). One can observe that orthogonal finetuning performs better than current
+state-of-the-art methods. More importantly, BOFT outperforms OFT while still using less parameters.
+
+
+as our finetuning dataset and
+
+
+Table 2: Accuracy (%) on MMLU. “# Param” denotes the percentage of finetuned parameters.
+
+use the pretrained Llama-2-7B
+model [ 81 ]. Results in Table 2 show a consistent improvement over LoRA, but BOFT uses fewer
+parameters. Notably, BOFT( 2, 8 ) produces a block-diagonal orthogonal matrix with the block size 16,
+and yet still outperforms OFT with the same block size ( _i.e._, BOFT( 1, 16 )) by a considerable margin.
+This result implies that the butterfly structure can incorporate a generalizable inductive bias.
+
+
+**Mathematical question answering** . We also evaluate our method in Method # Param GSM8K MATH
+mathematical question answering using two challenging benchmarks: Llama-2-7B - 14.6 2.5
+GSM8K [ 11 ] and MATH [ 27 ]. For all the finetuning methods, we LoRA _r_ =32 0.25% 50.2 7.8
+use MetaMathQA-40K [ 91 ] as the finetuning dataset, and the Llama- OFT _b_ =16 0.13% 50.1 8.4
+2-7B model [ 81 ] as the pretrained backbone. As can be observed in BOFT _[m]_ _b_ =8 [=2] 0.12% **50.6** **8.6**
+Table 3, BOFT excels in mathematical reasoning on both datasets. Table 3: Results on GSM8K and MATH.
+We note that even though improvement on the MATH dataset is in
+fact quite challenging, BOFT achieves more than 10% relative improvement over LoRA while only
+using half of the number of trainable parameters for LoRA. Moreover, BOFT outperforms OFT even
+with the same effective block number, again verifying that the butterfly structure can introduce a
+generalizable inductive bias. We also provide a case study of a few questions in Appendix E.
+
+
+
+Method # Param MNLI SST-2 CoLA QQP QNLI RTE MRPC STS-B All
+
+
+
+Full Finetuning 184M 89.90 95.63 69.19 **92.40** 94.03 83.75 89.46 91.60 88.25
+
+BitFit [92] 0.1M 89.37 94.84 66.96 88.41 92.24 78.70 87.75 91.35 86.20
+
+H-Adapter [28] 1.22M 90.13 95.53 68.64 91.91 94.11 84.48 89.95 91.48 88.28
+
+P-Adapter [65] 1.18M 90.33 95.61 68.77 92.04 94.29 85.20 89.46 91.54 88.41
+
+LoRA _r_ =8 [29] 1.33M 90.65 94.95 69.82 91.99 93.87 85.20 89.95 91.60 88.50
+
+AdaLoRA [97] 1.27M **90.76** 96.10 71.45 92.23 **94.55** 88.09 90.69 91.84 89.46
+
+OFT _b_ =16 0.79M 90.33 96.33 **73.91** 92.10 94.07 87.36 92.16 91.91 89.77
+BOFT _[m]_ _b_ =8 [=2] 0.75M 90.25 **96.44** 72.95 92.10 94.23 **88.81** **92.40** **91.92** **89.89**
+
+
+Table 1: Results on the GLUE development set. We report the matched accuracy for MNLI,
+Matthew’s correlation for CoLA, average correlation for STS-B and accuracy for other tasks.
+
+
+
+
+_[m]_ _b_ =8 0.75M 90.25 **96.44** 72.95 92.10 94.23 **88.81** **92.40** **91.92** **89.89**
+
+
+
+Table 2: Accuracy (%) on MMLU. “# Param” denotes the percentage of finetuned parameters.
+
+
+
+
+
+Method # Param GSM8K MATH
+
+
+
+Llama-2-7B - 14.6 2.5
+
+LoRA _r_ =32 0.25% 50.2 7.8
+
+OFT _b_ =16 0.13% 50.1 8.4
+BOFT _[m]_ [=2] 0.12% **50.6** **8.6**
+
+
+
+
+_[m]_ _b_ =8 0.12% **50.6** **8.6**
+
+
+
+Table 3: Results on GSM8K and MATH.
+
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+|#param(M)|Cifar100|Natural<br>Caltech101 Flower102<br>DTD Pets SVHN|Sun397|Camelyon|Specialized<br>EuroSAT Resisc45|Retinopathy|Clevr-Count|Structured<br>sNORB-Azim<br>Clevr-Dist DMLab KITTI-Dist dSpr-Loc dSpr-Ori sNORB-Ele|Average|
+|---|---|---|---|---|---|---|---|---|---|
+|Full Finetuning<br>304.4 <br>Linear Probing<br>0<br>BitFit [92]<br>0.27<br>FacTtt_r_=16 [31]<br>0.12<br>FacTtk_r_=32 [31] 0.12<br>LoRA_r_=4 [29]<br>1.77<br>GLoRA_r_=4 [6]<br>4.87|67.6<br>73.2<br>78.5|91.7 77.9 99.7 93.7 92.8 <br> 90.9 78.1 99.7 **95.2** 40.3 <br> 91.7 80.4 99.7 95.0 67.3 <br> 89.4 77.3 99.7 94.7 89.6 <br> 89.1 78.6 99.7 95.0 92.1 <br> 92.8 80.3 99.7 94.8 92.7 <br> **93.7** 80.2 99.7 94.4 89.6|52.3 <br> 59.3 <br> **60.2** <br>58.9 <br>58.9 <br> 59.5 <br>59.9|88.1<br> 84.2<br> 85.2<br> 87.1<br> 86.1<br> 88.3|96.1 90.9 <br> 92.9 86.8 <br> 96.1 90.7 <br> 94.3 88.7 <br> 94.6 89.5 <br> 96.4 91.4 <br> 96.0 91.0|77.2|67.2<br> 48.1<br> 84.1|59.8 58.1 82.8 83.6 **62.0** 36.9 39.4 <br> 44.4 45.9 65.4 25.5 37.0 18.5 30.9 <br> 63.0 52.7 78.9 83.8 61.9 28.0 37.7 <br> 63.3 56.2 83.1 61.7 37.1 23.3 32.6 <br> 62.0 57.7 85.2 68.4 38.3 31.2 **44.2** <br> 62.4 58.1 85.2 85.8 57.2 31.8 37.2 <br> 62.3 56.9 **85.8** 65.7 57.2 37.0 41.4|74.6<br> 62.7<br> 74.2<br> 72.1<br> 73.9<br> 76.6<br> 74.5|
+|Full Finetuning<br>304.4 <br>Linear Probing<br>0<br>BitFit [92]<br>0.27<br>FacTtt_r_=16 [31]<br>0.12<br>FacTtk_r_=32 [31] 0.12<br>LoRA_r_=4 [29]<br>1.77<br>GLoRA_r_=4 [6]<br>4.87|67.6<br>73.2<br>78.5|91.7 77.9 99.7 93.7 92.8 <br> 90.9 78.1 99.7 **95.2** 40.3 <br> 91.7 80.4 99.7 95.0 67.3 <br> 89.4 77.3 99.7 94.7 89.6 <br> 89.1 78.6 99.7 95.0 92.1 <br> 92.8 80.3 99.7 94.8 92.7 <br> **93.7** 80.2 99.7 94.4 89.6|52.3 <br> 59.3 <br> **60.2** <br>58.9 <br>58.9 <br> 59.5 <br>59.9|88.1<br> 84.2<br> 85.2<br> 87.1<br> 86.1<br> 88.3|96.1 90.9 <br> 92.9 86.8 <br> 96.1 90.7 <br> 94.3 88.7 <br> 94.6 89.5 <br> 96.4 91.4 <br> 96.0 91.0|75.6 <br> 75.7 <br> 74.0 <br> 74.2 <br> **77.4** <br> 76.2|75.6 <br> 75.7 <br> 74.0 <br> 74.2 <br> **77.4** <br> 76.2|75.6 <br> 75.7 <br> 74.0 <br> 74.2 <br> **77.4** <br> 76.2|75.6 <br> 75.7 <br> 74.0 <br> 74.2 <br> **77.4** <br> 76.2|
+|Full Finetuning<br>304.4 <br>Linear Probing<br>0<br>BitFit [92]<br>0.27<br>FacTtt_r_=16 [31]<br>0.12<br>FacTtk_r_=32 [31] 0.12<br>LoRA_r_=4 [29]<br>1.77<br>GLoRA_r_=4 [6]<br>4.87|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|83.1<br> 84.3|83.1<br> 84.3|83.1<br> 84.3|
+|Full Finetuning<br>304.4 <br>Linear Probing<br>0<br>BitFit [92]<br>0.27<br>FacTtt_r_=16 [31]<br>0.12<br>FacTtk_r_=32 [31] 0.12<br>LoRA_r_=4 [29]<br>1.77<br>GLoRA_r_=4 [6]<br>4.87|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|74.7<br> 61.8|74.7<br> 61.8|74.7<br> 61.8|
+|Full Finetuning<br>304.4 <br>Linear Probing<br>0<br>BitFit [92]<br>0.27<br>FacTtt_r_=16 [31]<br>0.12<br>FacTtk_r_=32 [31] 0.12<br>LoRA_r_=4 [29]<br>1.77<br>GLoRA_r_=4 [6]<br>4.87|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|76.2<br>75.0<br>77.2<br>**80.1**|85.9|85.9|85.9|85.9|85.9|85.9|
+|OFT _b_=16<br>2.10<br>BOFT _m_=2<br>_b_=8<br>1.99<br>BOFT _m_=4<br>_b_=4<br>1.77<br>BOFT _m_=6<br>_b_=2<br>1.11|77.7<br>78.1<br>78.2<br>78.3|91.9 80.1 99.7 94.7 92.9 <br> 92.5 **80.6** 99.7 95.0 **93.0** <br> 91.4 79.6 99.7 94.9 92.8 <br> 91.5 79.9 99.7 95.0 92.0|59.3 <br> 59.9|88.4|96.4 91.5 <br> **96.6 91.6** <br> 96.4 **91.6** <br> 96.5 91.4|77.2|81.0<br> **84.5**<br> 81.9<br> 80.5|64.7 60.5 84.0 92.2 61.1 34.8 40.3 <br> 64.9 **61.4** 84.1 **93.9 62.0** 36.2 40.0 <br> **65.4** 60.0 84.5 92.9 61.3 **37.1** 39.3 <br> 64.1 **61.4** 85.0 91.6 60.8 34.0 38.5|77.3|
+|OFT _b_=16<br>2.10<br>BOFT _m_=2<br>_b_=8<br>1.99<br>BOFT _m_=4<br>_b_=4<br>1.77<br>BOFT _m_=6<br>_b_=2<br>1.11|77.7<br>78.1<br>78.2<br>78.3|91.9 80.1 99.7 94.7 92.9 <br> 92.5 **80.6** 99.7 95.0 **93.0** <br> 91.4 79.6 99.7 94.9 92.8 <br> 91.5 79.9 99.7 95.0 92.0|59.3 <br> 59.9|**88.9**<br> 88.1<br> 88.2|**88.9**<br> 88.1<br> 88.2|77.3|77.3|77.3|**77.9**<br> 77.4|
+|OFT _b_=16<br>2.10<br>BOFT _m_=2<br>_b_=8<br>1.99<br>BOFT _m_=4<br>_b_=4<br>1.77<br>BOFT _m_=6<br>_b_=2<br>1.11|77.7<br>78.1<br>78.2<br>78.3|91.9 80.1 99.7 94.7 92.9 <br> 92.5 **80.6** 99.7 95.0 **93.0** <br> 91.4 79.6 99.7 94.9 92.8 <br> 91.5 79.9 99.7 95.0 92.0|59.4 <br> **60.2**|59.4 <br> **60.2**|59.4 <br> **60.2**|76.2 <br> 77.2|76.2 <br> 77.2|76.2 <br> 77.2|76.2 <br> 77.2|
+|OFT _b_=16<br>2.10<br>BOFT _m_=2<br>_b_=8<br>1.99<br>BOFT _m_=4<br>_b_=4<br>1.77<br>BOFT _m_=6<br>_b_=2<br>1.11|77.7<br>78.1<br>78.2<br>78.3|91.9 80.1 99.7 94.7 92.9 <br> 92.5 **80.6** 99.7 95.0 **93.0** <br> 91.4 79.6 99.7 94.9 92.8 <br> 91.5 79.9 99.7 95.0 92.0|59.4 <br> **60.2**|59.4 <br> **60.2**|59.4 <br> **60.2**|76.2 <br> 77.2|76.2 <br> 77.2|76.2 <br> 77.2|77.1|
+
+
+
+Table 4: Results (%) on the VTAB-1K benchmark. “# param” specifies the number of trainable parameters of each method. The average accuracy
+is obtained by averaging over all 19 tasks. The best results are marked with “ **bold** ”, and the second/third best results are marked with “ underline ”.
+
+
+6.2 A DAPTATION OF V ISION F OUNDATION M ODELS
+
+
+
+DIS COIFT HRSOD ThinObject Average
+Model # Param
+
+
+
+**Transfer learning on VTAB-1K** . Model # Param
+We evaluate the finetuning perfor- mIoU mBIoU mIoU mBIoU mIoU mBIoU mIoU mBIoU mIoU mBIoU
+
+SAM (baseline) 0 62.0 52.8 92.1 86.5 90.2 83.1 73.6 61.8 79.5 71.1
+
+mance of BOFT on the VTAB
+Finetune SAM 4.06M **78.9** 70.3 93.9 89.3 91.8 83.4 89.4 79.0 88.5 80.5
+
+1K benchmark [ 94 ], which has
+
+HQ-SAM [34] 1.33M 78.6 **70.4** 94.8 90.1 **93.6** **86.9** 89.5 79.9 89.1 81.8
+
+been extensively used to evaluate parameter-efficient transfer learn- OFT-SAM BOFT-SAM _b_ =16 _[m]_ _b_ =4 [=4] **0.04M** 0.07M 77.8 78.2 69.1 69.7 **94.9** 94.9 **90.5** 90.3 92.6 93.1 85.5 86.0 **91.7** 91.2 80.1 80.6 88.9 **89.5** 81.6 81.4
+ingsistsalgorithms.of 19 imageVTAB-1Kclassificationcon- BOFT-SAM _[m]_ _b_ =8 [=2] 0.06M 78.4 70.3 94.7 90.1 93.0 86.5 **91.7** **81.8** **89.5** **82.2**
+
+Table 5: Results on HQSeg-44K [ 34 ] (DIS [ 66 ], COIFT [ 47 ], HRSOD [ 93 ], ThinObject [ 47 ]).
+
+tasks that are divided into three
+categories: natural images, specialized tasks ( _e.g._, remote sensing and medical images), and structured
+tasks ( _e.g._, depth and orientation prediction). In VTAB-1k, each dataset provides 800 labeled training
+set samples, a subset of their original training set. We use them to fine-tune our base model and the
+Top-1 classification accuracy on their respective original test set is used as the performance measure.
+Notably, all compared methods introduce no inference latency, so they have the same inference speed.
+Because the final classification layer will always get retrained and the trainable parameters of that
+linear classification layer vary across different tasks, we follow the common practice and do not take
+them into account when reporting the total trainable parameters for each method. Different from [ 6 ],
+we use a much larger pretrained vision transformer [ 62 ] (DINOv2-large) with more than 300M parameters. The accuracies are given in Table 4. We observe that orthogonal finetuning achieves the best
+overall testing accuracy on the VTAB-1K benchmark, and BOFT with _m_ = 4 _, b_ = 4 again achieves
+the best performance. Remarkably, BOFT’s performance enhancement is both stable and consistent
+across tasks, as almost all our results outperform the simplest full finetuning baseline. BOFT is
+marginally worse than full finetuning on three tasks: dSpr-Ori ( _−_ 0 _._ 7% ), Caltech101 ( _−_ 0 _._ 3% ) and
+sNORB-Ele ( _−_ 0 _._ 1% ). In contrast, LoRA is significantly worse than full finetuning on sNORB-Azim
+and dSpr-Ori by 5%. These results validate the effectiveness of BOFT for vision transformers.
+
+
+**High-quality segmentation with SAM** . The Segment Anything Model (SAM) [ 35 ] is a vision
+foundation model for promptable image segmentation, demonstrating impressive zero-shot capabilities. SAM consists of three main components:
+a pre-trained image encoder to generate a feature embedding of the input image, a prompt encoder to embed prompts, and a mask decoder
+to map these input embeddings to a segmentation mask. Despite its impressive performance
+in general image segmentation, SAM lacks the
+ability to perform highly accurate segmentation
+
+Figure 6: Qualitative comparison of between SAM and BOFT-SAM.
+
+in challenging situations. To address this, HQSAM [ 34 ] proposes to train an additional HQ-Output Token and a global-local feature fusion module
+on a high-quality segmentation dataset, HQSeg-44K [ 34 ], to improve the mask quality, achieving
+state-of-the-art performance in high-quality segmentation. Using the same dataset and loss function
+
+
+
+mIoU mBIoU mIoU mBIoU mIoU mBIoU mIoU mBIoU mIoU mBIoU
+
+
+
+SAM (baseline) 0 62.0 52.8 92.1 86.5 90.2 83.1 73.6 61.8 79.5 71.1
+
+Finetune SAM 4.06M **78.9** 70.3 93.9 89.3 91.8 83.4 89.4 79.0 88.5 80.5
+
+HQ-SAM [34] 1.33M 78.6 **70.4** 94.8 90.1 **93.6** **86.9** 89.5 79.9 89.1 81.8
+
+
+OFT-SAM _b_ =16 0.07M 77.8 69.1 94.9 90.3 92.6 85.5 91.2 80.6 88.9 81.4
+
+
+Table 5: Results on HQSeg-44K [ 34 ] (DIS [ 66 ], COIFT [ 47 ], HRSOD [ 93 ], ThinObject [ 47 ]).
+
+
+
+
+
+Figure 6: Qualitative comparison of between SAM and BOFT-SAM.
+
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Text prompt** : a man with blonde hair
+
+
+
+**Text prompt** : a man wearing a hat
+
+
+
+Control signal
+
+
+Control signal
+
+
+
+LoRA
+
+
+
+OFT BOFT LoRA
+
+
+
+BOFT LoRA OFT
+
+
+
+Control signal
+
+
+
+**Text prompt** : a woman with her mouth open
+
+
+
+**Text prompt** : a woman with long black hair
+
+
+
+BOFT
+
+
+BOFT
+
+
+
+LoRA
+
+
+
+OFT BOFT LoRA OFT
+
+
+
+BOFT
+
+
+
+Control signal
+
+
+
+LoRA
+
+
+
+Figure 7: Qualitative comparison of controllable generation. The figure is best viewed digitally, in color and significantly zoomed in.
+
+
+as HQ-SAM, we finetune the original SAM with BOFT for 10 epochs. Specifically, we only apply
+BOFT to all linear layers of the mask decoder of SAM, while keeping the other part of SAM frozen.
+We compare to finetuning the entire mask decoder, training the HQ-SAM modules [ 34 ] and finetuning
+linear layers with BOFT. Table 5 shows that BOFT-SAM uses only 3% of trainable parameters used
+in HQ-SAM, and yet matches its performance. Moreover, since the multiplicative weights learned by
+BOFT can be combined back to the weights of SAM, BOFT-SAM has exactly the same inference
+speed as SAM, while, in contrast, HQ-SAM has additional modules that affect its inference speed.
+
+
+6.3 C ONTROLLING T EXT - TO -I MAGE D IFFUSION M ODELS
+
+
+
+Since OFT is originally used to control text-to-image diffusion mod- Method # Param Error _↓_
+els [ 67 ], we also evaluate BOFT with the same task for better compar- LoRA _r_ =16 2.52M 8.878
+ison. We finetune the pretrained Stable Diffusion [ 73 ] for two tasks: LoRA _r_ =64 10.08M 8.062
+controllable generation ( _e.g._, [ 59, 96 ]) and subject-driven generation LoRA _r_ =128 20.17M 8.038
+( _e.g._, [ 74 ]). Controllable generation enables adding spatial control sig- OFT _r_ =16 2.71M 8.876
+nals to the text-to-image diffusion models. Subject-driven generation OFT _r_ =4 10.50M 6.537
+aims to synthesize images of a subject in novel contexts by finetuning OFT _r_ =2 20.89M 6.407
+on a few images of that subject to learn a unique identifier. We follow the same setting as [ easily comparable to OFT, where the block structure is characterized 67 ] for evaluating controllable generation. To be BOFTBOFTBOFT _[m]_ _r_ _[m]_ _r_ _[m]_ _r_ =32=32=16 [=2][=6][=5] 12.93M2.66M7.69M 8.0706.7316.387
+by the number of blocks _r_, we also use the number of blocks to char- BOFT _[m]_ _r_ =8 [=4] 20.76M **5.667**
+acterize BOFT (instead of the block size _b_ ). Because _rd_ = _b_, larger
+
+Table 6: Face landmark error between
+
+_r_ indicates less number of parameters. For example, for BOFT with control signal and prediction.
+_r_ = 32 to generate a dense orthogonal matrix, we need to have _m_ = 6 .
+We start by comparing LoRA, OFT and BOFT with a small parameter budget (less than 3M parameters). We see from Table 6 that BOFT with _r_ = 32 _, m_ = 2 yields significantly better performance
+than both LoRA and OFT with the block number 16 under the 3M parameter budget. Under this small
+budget setting, we also provide a qualitative comparison among LoRA ( _r_ = 16), OFT ( _r_ = 16) and
+BOFT ( _r_ = 32 _, m_ = 2 ) in Figure 7. We also evaluate how BOFT performs with a dense orthogonal
+matrix using _r_ = 16 _, m_ = 4 and _r_ = 8 _, m_ = 4 . We observe that BOFT with _r_ = 8 _, m_ = 4 achieves
+the best performance and significantly outperforms LoRA with a similar number of parameters.
+
+
+Finally, we conduct an ablation study on how the number of butterfly
+components _m_ affects the performance of controllable generation. We 30 ~~OFT,~~ BOFT, ~~_r_~~ ~~=32~~ _r_ =32, _m_ =2
+first fix the block number as _r_ = 32, and then vary the number of 25 ~~BOFT,~~ BOFT, ~~_r_~~ _r_ ~~=32,~~ =32, ~~_m_~~ _m_ ~~=4~~ =6
+butterfly components in BOFT from 0 ( _i.e._, OFT with the block number 20
+32 ) to 6 (BOFT with a dense orthogonal matrix). Figure 8 shows that 15
+BOFT with a larger _m_ yields better control performance for Stable 10
+Diffusion finetuning. More interestingly, we also find that, with the 5
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||~~OFT,~~~~_r_~~<br>BOFT,<br>~~BOFT~~|~~=32~~<br> _r_=32,_m_=2<br> ~~324~~|||
+|||~~,~~<br>BOFT,|~~,~~<br>BOFT,|~~_r_=,~~~~_m_=~~<br> _r_=32,_m_=6|~~_r_=,~~~~_m_=~~<br> _r_=32,_m_=6||
+||||||||
+||||||||
+||||||||
+
+same number of blocks, an increased number of butterfly components 5 Number of epochs 10 15 20
+generally leads to faster and more stable convergence. This implies that Figure 8: How _m_ affects controllability.
+orthogonal finetuning with a denser orthogonal matrix converges faster
+in finetuning text-to-image diffusion models. This also matches our intuition that a dense orthogonal
+matrix can transform neurons more effectively due to its more efficient information transmission.
+
+
+BOFT also performs consistently better than both LoRA and the original OFT in subject-driven
+generation. A qualitative comparison is given in Figure 9 and Appendix C. For all the compared
+methods, we use the best possible hyperparameters. We empirically observe that BOFT can generally
+capture more intrinsic identity characteristics of the input subject, and therefore, the generated images
+
+
+
+Method # Param Error _↓_
+
+
+
+LoRA _r_ =16 2.52M 8.878
+
+
+LoRA _r_ =64 10.08M 8.062
+
+
+LoRA _r_ =128 20.17M 8.038
+
+
+OFT _r_ =16 2.71M 8.876
+
+
+OFT _r_ =4 10.50M 6.537
+
+
+OFT _r_ =2 20.89M 6.407
+
+
+
+
+
+
+
+Table 6: Face landmark error between
+control signal and prediction.
+
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+
+
+
+5
+
+
+
+5 10 15 20
+Number of epochs
+
+
+
+Figure 8: How _m_ affects controllability.
+
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+Input images **a [V] bowl with a wheat field in the background** Input images
+
+
+**a [V] bowl with a city in the background**
+
+
+LoRA OFT BOFT
+
+
+
+**a shiny [V] backpack**
+
+
+**a [V] backpack on top of pink fabric**
+
+
+LoRA OFT BOFT
+
+
+
+Input images **a cube shaped [V] toy** Input images **a [V] sneaker with the Eiffel Tower in the background**
+
+
+
+**a [V] toy with a tree and autumn leaves in the background**
+
+
+LoRA OFT BOFT
+
+
+
+**a [V] sneaker on the beach**
+
+
+LoRA OFT BOFT
+
+
+
+Figure 9: Qualitative comparison of subject-driven generation. The figure is best viewed digitally, in color and significantly zoomed in.
+
+
+Control signal BOFT (6 matrices) 5 matrices 4 matrices 3 matrices 2 matrices 1 matrix SD* (0 matrix)
+
+
+Figure 10: Model weight interpolation by setting the trained butterfly components one by one to identity matrix. We use BOFT( _m_ = 5 _, r_ = 16 )
+to finetune Stable Diffusion (SD). No retraining is performed when we gradually set each trained orthogonal matrix ( _**B**_ [˜] _i_ ) to an identity. The
+number in the figure denotes the number of remaining orthogonal butterfly components that has not been set to identity. Text prompt: **a man**
+**with a beard smiling** (for the first row) and **a smiling woman** (for the second row). *0 matrix is the case of SD with a learned control head.
+
+
+are visually more plausible in terms of the subject identity preservation. We can see from Figure 9
+that the original OFT also shows good performance in preserving subject identity while LoRA has
+better text prompt following ability. In sharp contrast, BOFT can achieve the best of both worlds
+by simultaneously demonstrating good subject identity preservation as well as accurate text prompt
+following ability. Notably, for the bottom-left toy duck case in Figure 9, we observe that BOFT can
+capture the essence of the toy and generate a cubed shaped toy with a conceptually similar color.
+
+
+**BOFT comes with free weight interpolation** . We have a surprising yet interesting discovery that
+uniquely distinguishes BOFT from existing methods in controllable generation. BOFT consists of
+multiple orthogonal matrices ( _i.e._, multiple butterfly components), and the product of these matrices
+gives the complete finetuned model. However, what will happen if we set the trained orthogonal
+butterfly components to identity matrix one by one without retraining? If we set all the butterfly
+components to identity, the model reduces to Stable Diffusion. If no butterfly components are set
+to identity, then we have the full BOFT-finetuned model. After the BOFT training, the structure
+of multiple butterfly components provides us with a free weight interpolation on the orthogonal
+manifold. We perform the weight interpolation for all the BOFT-finetuned layers in Stable Diffusion.
+Specifically, we use BOFT with _m_ = 5 _, r_ = 16, so we have 6 butterfly components. We set the
+butterfly components one by one to identity matrix, starting from left-hand side. The results are given
+in Figure 10. Surprisingly, although these interpolated weights have not been retrained, they can still
+generate plausible images. In fact, as we set more butterfly components to identity, the interpolated
+model produces a smooth interpolated result, from a landmark-controlled image to an uncontrolled
+Stable Diffusion image. These results well validate that the hypothesis weight space ( _i.e._, model
+space) in BOFT can well preserve the semantics and effectively eliminate many bad local minima.
+
+
+7 C ONCLUDING R EMARKS AND L IMITATIONS
+
+
+Our paper proposes Orthogonal Butterfly, a generic parameter-efficient finetuning method for foundation models based on the butterfly structure. The key insight to better parameter-efficiency is to
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+parameterize a dense orthogonal matrix with the product multiple sparse orthogonal matrices. To
+easily find feasible matrix factorizations, we propose a graphical information transmission framework.
+Under this framework, we find that the butterfly structure can effectively achieve our desiderata
+of sparse orthogonal matrix factorization. We demonstrate the empirical effectiveness of BOFT in
+finetuning large language models, large vision models and text-to-image generative models. Our
+experiments also validate the superiority of BOFT as a generic mode finetuning method.
+
+
+Despite empirical effectiveness, BOFT is by no means perfect. Since the final orthogonal matrix in
+BOFT is the product of multiple orthogonal matrix, the training runtime overhead is slightly larger
+than OFT. How to improve BOFT’s training runtime remains an open problem. Fortunately, after the
+finetuning stage, the BOFT-learned orthogonal matrices can be directly multiplied into the pretrained
+model and there is no additional inference latency. Moreover, whether the butterfly network is the
+most efficient way to transmit information is also unknown. Our information transmission framework
+further enables us to draw inspiration from a distinct research discipline – computer networking,
+where the efficiency of a network topology for transmitting information is heavily studied. We expect
+that more efficient network structures can be used for composing dense orthogonal matrices.
+
+
+A CKNOWLEDGMENT AND A UTHOR C ONTRIBUTION
+
+
+The authors would like to sincerely thank Peter Kulits for careful proofreading, Tim Z. Xiao and many
+other colleagues at Max Planck Institute for Intelligent Systems for countless helpful suggestions.
+This work was supported by the German Federal Ministry of Education and Research (BMBF):
+Tubingen AI Center, FKZ: 01IS18039B, and by the Machine Learning Cluster of Excellence, EXC
+number 2064/1 – Project number 390727645. WL was supported by the German Research Foundation
+(DFG): SFB 1233, Robust Vision: Inference Principles and Neural Mechanisms, TP XX, project
+number: 276693517. YF and SP are partially supported by the Max Planck ETH Center for Learning
+Systems. Yuliang Xiu is funded by the European Union’s Horizon 2020 research and innovation
+programme under the Marie Skłodowska-Curie grant agreement No. 860768 (CLIPE). AW acknowledges support from a Turing AI Fellowship under grant EP/V025279/1, The Alan Turing Institute,
+and the Leverhulme Trust via CFI. MJB has received research gift funds from Adobe, Intel, Nvidia,
+Meta/Facebook, and Amazon. MJB has financial interests in Amazon, Datagen Technologies, and
+Meshcapade GmbH. While MJB is a consultant for Meshcapade, his research in this project was
+performed solely at, and funded solely by, the Max Planck Society.
+
+
+Weiyang Liu and Zeju Qiu contributed equally as the joint first author. Yao Feng, Yuliang Xiu, Yuxuan
+Xue and Longhui Yu contributed equally as the joint second author. Authors with equal contributions
+are listed in alphabetical order and allowed to change their orders freely on their resume and website.
+Michael J. Black, Adrian Weller and Bernhard Scholkopf jointly supervised the project, provided ¨
+generous computing support and contributed significantly to the project (including but not limit to
+idea discussion, direction suggestion and paper writing).
+
+
+Weiyang Liu initialized the core idea, organized the project, co-developed the current method, cosupervised the experiments, and wrote the draft. Zeju Qiu co-initialized the core idea, co-developed
+the current method, implemented most of the prototypes, conducted the GLUE, VTAB-1K and SAM
+finetuning experiments, co-supervised the experiments and contributed to the draft writing. Yao Feng
+implemented a fast version of BOFT in CUDA, contributed to the method development, and conducted
+the experiments of multi-modal finetuning. Yuliang Xiu led the experimental efforts in controlling
+text-to-image diffusion models, conducted the experiments of both controllable (ControlNet) and
+subject-driven (DreamBooth) generation, contributed to the method development and paper writing.
+Yuxuan Xue contributed to the method development and the experiments of vision foundation
+
+models. Longhui Yu led the experimental efforts in MMLU and mathematical question answering
+and contributed to the method development. Haiwen Feng contributed to the method development
+and the experiments of text-to-image generation. Juyeon Heo conducted the robustness experiments.
+All the team members made necessary contributions to the method development and paper writing.
+
+
+**Large language models** : the experiments are jointly led by Zeju Qiu and Longhui Yu. Weiyang Liu
+contributed to the model debugging.
+
+**Vision foundation models** : the experiments are led by Zeju Qiu. Yuxuan Xue contributed to the
+baseline experiments and model debugging. Weiyang Liu contributed to the model debugging.
+
+**Text-to-image diffusion models** : the experiments are led by Yuliang Xiu. Zeju Qiu, Weiyang Liu
+and Haiwen Feng contributed to the model debugging.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+[1] Armen Aghajanyan, Luke Zettlemoyer, and Sonal Gupta. Intrinsic dimensionality explains the
+
+effectiveness of language model fine-tuning. _arXiv preprint arXiv:2012.13255_, 2020. 3
+
+
+[2] Theodore W Anderson, Ingram Olkin, and Les G Underhill. Generation of random orthogonal
+
+matrices. _SIAM Journal on Scientific and Statistical Computing_, 1987. 6
+
+
+[3] Alan Ansell, Edoardo Ponti, Anna Korhonen, and Ivan Vulic. ´ Composable sparse fine-tuning
+
+for cross-lingual transfer. In _ACL_, 2022. 3
+
+
+[4] Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhari
+wal, Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda Askell, et al. Language
+models are few-shot learners. In _NeurIPS_, 2020. 1, 2
+
+
+[5] Emmanuel J Candes, Xiaodong Li, Yi Ma, and John Wright. ` Robust principal component
+
+analysis? _Journal of the ACM_, 2011. 2
+
+
+[6] Arnav Chavan, Zhuang Liu, Deepak Gupta, Eric Xing, and Zhiqiang Shen. One-for-all:
+
+Generalized lora for parameter-efficient fine-tuning. _arXiv preprint arXiv:2306.07967_, 2023.
+1, 3, 8, 19
+
+
+[7] Beidi Chen, Tri Dao, Kaizhao Liang, Jiaming Yang, Zhao Song, Atri Rudra, and Christopher
+
+Re. Pixelated butterfly: Simple and efficient sparse training for neural network models. In
+_ICLR_, 2022. 3, 5, 7
+
+
+[8] Jiaao Chen, Aston Zhang, Xingjian Shi, Mu Li, Alex Smola, and Diyi Yang. Parameter-efficient
+
+fine-tuning design spaces. In _ICLR_, 2023. 3
+
+
+[9] Mark Chen, Jerry Tworek, Heewoo Jun, Qiming Yuan, Henrique Ponde de Oliveira Pinto,
+
+Jared Kaplan, Harri Edwards, Yuri Burda, Nicholas Joseph, Greg Brockman, et al. Evaluating
+large language models trained on code. _arXiv preprint arXiv:2107.03374_, 2021. 1
+
+
+[10] Shoufa Chen, Chongjian Ge, Zhan Tong, Jiangliu Wang, Yibing Song, Jue Wang, and Ping
+
+Luo. Adaptformer: Adapting vision transformers for scalable visual recognition. In _NeurIPS_,
+2022. 3
+
+
+[11] Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser,
+
+Matthias Plappert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano, et al. Training verifiers to
+solve math word problems. _arXiv preprint arXiv:2110.14168_, 2021. 7
+
+
+[12] James W Cooley and John W Tukey. An algorithm for the machine calculation of complex
+
+fourier series. _Mathematics of computation_, 19(90):297–301, 1965. 2, 5
+
+
+[13] Tri Dao, Albert Gu, Matthew Eichhorn, Atri Rudra, and Christopher Re. ´ Learning fast
+
+algorithms for linear transforms using butterfly factorizations. In _ICML_, 2019. 3, 6, 7
+
+
+[14] Tri Dao, Nimit Sohoni, Albert Gu, Matthew Eichhorn, Amit Blonder, Megan Leszczynski,
+
+Atri Rudra, and Christopher Re. ´ Kaleidoscope: An efficient, learnable representation for all
+structured linear maps. In _ICLR_, 2020. 3, 6, 7, 29
+
+
+[15] Tri Dao, Beidi Chen, Nimit S Sohoni, Arjun Desai, Michael Poli, Jessica Grogan, Alexander
+
+Liu, Aniruddh Rao, Atri Rudra, and Christopher Re. ´ Monarch: Expressive structured matrices
+for efficient and accurate training. In _ICML_, 2022. 3, 7
+
+
+[16] Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and Luke Zettlemoyer. Qlora: Efficient
+
+finetuning of quantized llms. _arXiv preprint arXiv:2305.14314_, 2023. 3
+
+
+[17] Jacob Devlin, Ming-Wei Chang, Kenton Lee, and Kristina Toutanova. Bert: Pre-training of
+
+deep bidirectional transformers for language understanding, 2019. 7
+
+
+[18] Ning Ding, Yujia Qin, Guang Yang, Fuchao Wei, Zonghan Yang, Yusheng Su, Shengding Hu,
+
+Yulin Chen, Chi-Min Chan, Weize Chen, et al. Parameter-efficient fine-tuning of large-scale
+
+pre-trained language models. _Nature Machine Intelligence_, 2023. 3
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+[19] Ali Edalati, Marzieh Tahaei, Ivan Kobyzev, Vahid Partovi Nia, James J Clark, and Mehdi
+
+Rezagholizadeh. Krona: Parameter efficient tuning with kronecker adapter. _arXiv preprint_
+_arXiv:2212.10650_, 2022. 3
+
+
+[20] Rinon Gal, Yuval Alaluf, Yuval Atzmon, Or Patashnik, Amit H Bermano, Gal Chechik, and
+
+Daniel Cohen-Or. An image is worth one word: Personalizing text-to-image generation using
+textual inversion. _arXiv preprint arXiv:2208.01618_, 2022. 20
+
+
+[21] Mozhdeh Gheini, Xiang Ren, and Jonathan May. Cross-attention is all you need: Adapting
+
+pretrained transformers for machine translation. In _EMNLP_, 2021. 3
+
+
+[22] Suriya Gunasekar, Blake E Woodworth, Srinadh Bhojanapalli, Behnam Neyshabur, and Nati
+
+Srebro. Implicit regularization in matrix factorization. In _NeurIPS_, 2017. 7
+
+
+[23] Demi Guo, Alexander M Rush, and Yoon Kim. Parameter-efficient transfer learning with diff
+
+pruning. _arXiv preprint arXiv:2012.07463_, 2020. 1, 3
+
+
+[24] Junxian He, Chunting Zhou, Xuezhe Ma, Taylor Berg-Kirkpatrick, and Graham Neubig. To
+wards a unified view of parameter-efficient transfer learning. _arXiv preprint arXiv:2110.04366_,
+2021. 1, 3
+
+
+[25] Pengcheng He, Jianfeng Gao, and Weizhu Chen. Debertav3: Improving deberta using electra
+style pre-training with gradient-disentangled embedding sharing. In _ICLR_, 2022. 7, 19
+
+
+[26] Wu Hecong. ControlLoRA: A Lightweight Neural Network To Control Stable Diffusion
+
+Spatial Information. [https://github.com/HighCWu/ControlLoRA, 2023.](https://github.com/HighCWu/ControlLoRA) 20
+
+
+[27] Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, and
+
+Jacob Steinhardt. Measuring massive multitask language understanding. In _ICLR_, 2021. 7
+
+
+[28] Neil Houlsby, Andrei Giurgiu, Stanislaw Jastrzebski, Bruna Morrone, Quentin De Laroussilhe,
+
+Andrea Gesmundo, Mona Attariyan, and Sylvain Gelly. Parameter-efficient transfer learning
+for nlp. In _ICML_, 2019. 1, 3, 7
+
+
+[29] Edward J Hu, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, Weizhu
+
+Chen, et al. Lora: Low-rank adaptation of large language models. In _ICLR_, 2022. 1, 2, 3, 6, 7,
+8
+
+
+[30] Menglin Jia, Luming Tang, Bor-Chun Chen, Claire Cardie, Serge Belongie, Bharath Hariharan,
+
+and Ser-Nam Lim. Visual prompt tuning. In _ECCV_, 2022.
+
+
+[31] Shibo Jie and Zhi-Hong Deng. Fact: Factor-tuning for lightweight adaptation on vision
+
+transformer. In _AAAI_, 2023. 3, 8
+
+
+[32] Li Jing, Yichen Shen, Tena Dubcek, John Peurifoy, Scott Skirlo, Yann LeCun, Max Tegmark,
+
+and Marin Soljaci ˇ c. ´ Tunable efficient unitary neural networks (eunn) and their application to
+rnns. In _ICML_, 2017. 3
+
+
+[33] Rabeeh Karimi Mahabadi, James Henderson, and Sebastian Ruder. Compacter: Efficient
+
+low-rank hypercomplex adapter layers. In _NeurIPS_, 2021. 3
+
+
+[34] Lei Ke, Mingqiao Ye, Martin Danelljan, Yifan Liu, Yu-Wing Tai, Chi-Keung Tang, and Fisher
+
+Yu. Segment anything in high quality. In _NeurIPS_, 2023. 8, 9, 20
+
+
+[35] Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao, Chloe Rolland, Laura Gustafson,
+
+Tete Xiao, Spencer Whitehead, Alexander C Berg, Wan-Yen Lo, et al. Segment anything.
+_arXiv preprint arXiv:2304.02643_, 2023. 2, 7, 8, 20
+
+
+[36] Ralf Klasing, Burkhard Monien, Regine Peine, and Elena A Stohr. ¨ Broadcasting in butterfly
+
+and debruijn networks. _Discrete Applied Mathematics_, 53(1-3):183–197, 1994. 2, 3
+
+
+[37] Nupur Kumari, Bingliang Zhang, Richard Zhang, Eli Shechtman, and Jun-Yan Zhu. Multi
+concept customization of text-to-image diffusion. In _CVPR_, 2023. 20
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+[38] Benjamin Lefaudeux, Francisco Massa, Diana Liskovich, Wenhan Xiong, Vittorio Caggiano,
+
+Sean Naren, Min Xu, Jieru Hu, Marta Tintore, Susan Zhang, Patrick Labatut, and Daniel
+Haziza. xformers: A modular and hackable transformer modelling library. [https://github.com/](https://github.com/facebookresearch/xformers)
+[facebookresearch/xformers, 2022.](https://github.com/facebookresearch/xformers) 20
+
+
+[39] Brian Lester, Rami Al-Rfou, and Noah Constant. The power of scale for parameter-efficient
+
+prompt tuning. _arXiv preprint arXiv:2104.08691_, 2021. 1, 3
+
+
+[40] S-YR Li, Raymond W Yeung, and Ning Cai. Linear network coding. _IEEE transactions on_
+
+_information theory_, 2003. 3
+
+
+[41] Shuo-Yen Robert Li, Qifu Tyler Sun, and Ziyu Shao. Linear network coding: Theory and
+
+algorithms. _Proceedings of the IEEE_, 2011. 5
+
+
+[42] Xiang Lisa Li and Percy Liang. Prefix-tuning: Optimizing continuous prompts for generation.
+
+In _ACL_, 2021. 1, 3
+
+
+[43] Yingzhou Li, Haizhao Yang, Eileen R Martin, Kenneth L Ho, and Lexing Ying. Butterfly
+
+factorization. _Multiscale Modeling & Simulation_, 13(2):714–732, 2015. 3
+
+
+[44] Yuanzhi Li, Tengyu Ma, and Hongyang Zhang. Algorithmic regularization in overparameterized matrix sensing and neural networks with quadratic activations. In _COLT_,
+2018. 7
+
+
+[45] Vladislav Lialin, Vijeta Deshpande, and Anna Rumshisky. Scaling down to scale up: A guide
+
+to parameter-efficient fine-tuning. _arXiv preprint arXiv:2303.15647_, 2023. 3
+
+
+[46] Dongze Lian, Daquan Zhou, Jiashi Feng, and Xinchao Wang. Scaling & shifting your features:
+
+A new baseline for efficient model tuning. In _NeurIPS_, 2022. 3
+
+
+[47] Jun Hao Liew, Scott Cohen, Brian Price, Long Mai, and Jiashi Feng. Deep interactive thin
+
+object selection. In _WACV_, 2021. 8
+
+
+[48] Zhaojiang Lin, Andrea Madotto, and Pascale Fung. Exploring versatile generative language
+
+model via parameter-efficient transfer learning. _arXiv preprint arXiv:2004.03829_, 2020. 1
+
+
+[49] Haokun Liu, Derek Tam, Mohammed Muqeeth, Jay Mohta, Tenghao Huang, Mohit Bansal, and
+
+Colin A Raffel. Few-shot parameter-efficient fine-tuning is better and cheaper than in-context
+learning. In _NeurIPS_, 2022. 3
+
+
+[50] Weiyang Liu, Rongmei Lin, Zhen Liu, Lixin Liu, Zhiding Yu, Bo Dai, and Le Song. Learning
+
+towards minimum hyperspherical energy. In _NeurIPS_, 2018. 3
+
+
+[51] Weiyang Liu, Zhen Liu, James M Rehg, and Le Song. Neural similarity learning. In _NeurIPS_,
+
+2019. 7
+
+
+[52] Weiyang Liu, Rongmei Lin, Zhen Liu, James M Rehg, Liam Paull, Li Xiong, Le Song, and
+
+Adrian Weller. Orthogonal over-parameterized training. In _CVPR_, 2021. 3, 5
+
+
+[53] Yinhan Liu, Myle Ott, Naman Goyal, Jingfei Du, Mandar Joshi, Danqi Chen, Omer Levy,
+
+Mike Lewis, Luke Zettlemoyer, and Veselin Stoyanov. Roberta: A robustly optimized bert
+pretraining approach, 2019. 7
+
+
+[54] Gen Luo, Minglang Huang, Yiyi Zhou, Xiaoshuai Sun, Guannan Jiang, Zhiyu Wang, and
+
+Rongrong Ji. Towards efficient visual adaption via structural re-parameterization. _arXiv_
+_preprint arXiv:2302.08106_, 2023. 3
+
+
+[55] Sourab Mangrulkar, Sylvain Gugger, Lysandre Debut, Younes Belkada, and Sayak Paul. Peft:
+
+State-of-the-art parameter-efficient fine-tuning methods. [https://github.com/huggingface/peft,](https://github.com/huggingface/peft)
+2022. 20
+
+
+[56] Yuning Mao, Lambert Mathias, Rui Hou, Amjad Almahairi, Hao Ma, Jiawei Han, Wen-tau Yih,
+
+and Madian Khabsa. Unipelt: A unified framework for parameter-efficient language model
+tuning. _arXiv preprint arXiv:2110.07577_, 2021. 3
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+[57] Eric Michielssen and Amir Boag. A multilevel matrix decomposition algorithm for analyzing
+
+scattering from large structures. _IEEE Transactions on Antennas and Propagation_, 1996. 3
+
+
+[58] Takeru Miyato, Toshiki Kataoka, Masanori Koyama, and Yuichi Yoshida. Spectral normaliza
+tion for generative adversarial networks. In _ICLR_, 2018. 6
+
+
+[59] Chong Mou, Xintao Wang, Liangbin Xie, Jian Zhang, Zhongang Qi, Ying Shan, and Xiaohu
+
+Qie. T2i-adapter: Learning adapters to dig out more controllable ability for text-to-image
+diffusion models. _arXiv preprint arXiv:2302.08453_, 2023. 9
+
+
+[60] Marina Munkhoeva, Yermek Kapushev, Evgeny Burnaev, and Ivan Oseledets. Quadrature
+based features for kernel approximation. In _NeurIPS_, 2018. 3
+
+
+[61] Michael O’Neil, Franco Woolfe, and Vladimir Rokhlin. An algorithm for the rapid evaluation
+
+of special function transforms. _Applied and Computational Harmonic Analysis_, 2010. 3
+
+
+[62] Maxime Oquab, Timothee Darcet, Th ´ eo Moutakanni, Huy Vo, Marc Szafraniec, Vasil Khalidov, ´
+
+Pierre Fernandez, Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, et al. Dinov2:
+Learning robust visual features without supervision. _arXiv preprint arXiv:2304.07193_, 2023.
+7, 8, 19
+
+
+[63] Douglass Stott Parker. _Random butterfly transformations with applications in computational_
+
+_linear algebra_ . UCLA Computer Science Department, 1995. 3, 30
+
+
+[64] John Peca-Medlin. _Numerical, spectral, and group properties of random butterfly matrices_ .
+
+University of California, Irvine, 2021. 30, 31, 32
+
+
+[65] Jonas Pfeiffer, Aishwarya Kamath, Andreas Ruckl ¨ e, Kyunghyun Cho, and Iryna Gurevych. ´
+
+Adapterfusion: Non-destructive task composition for transfer learning. _arXiv_ _preprint_
+_arXiv:2005.00247_, 2020. 1, 7
+
+
+[66] Xuebin Qin, Hang Dai, Xiaobin Hu, Deng-Ping Fan, Ling Shao, and Luc Van Gool. Highly
+
+accurate dichotomous image segmentation. In _ECCV_, 2022. 8
+
+
+[67] Zeju Qiu, Weiyang Liu, Haiwen Feng, Yuxuan Xue, Yao Feng, Zhen Liu, Dan Zhang, Adrian
+
+Weller, and Bernhard Scholkopf. ¨ Controlling text-to-image diffusion by orthogonal finetuning.
+In _NeurIPS_, 2023. 1, 2, 3, 5, 7, 9, 20
+
+
+[68] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, et al. Learning transferable visual
+models from natural language supervision. In _ICML_, 2021. 2
+
+
+[69] Colin Raffel, Noam Shazeer, Adam Roberts, Katherine Lee, Sharan Narang, Michael Matena,
+
+Yanqi Zhou, Wei Li, and Peter J Liu. Exploring the limits of transfer learning with a unified
+
+text-to-text transformer. _JMLR_, 2020. 1
+
+
+[70] Indra Rajasingh, Paul Manuel, N Parthiban, D Azubha Jemilet, and R Sundara Rajan. Trans
+mission in butterfly networks. _The Computer Journal_, 2016. 3
+
+
+[71] Sylvestre-Alvise Rebuffi, Hakan Bilen, and Andrea Vedaldi. Learning multiple visual domains
+
+with residual adapters. In _NeurIPS_, 2017. 1
+
+
+[72] Steven Roman, S Axler, and FW Gehring. _Advanced linear algebra_, volume 3. Springer, 2005.
+
+6
+
+
+[73] Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bjorn ¨ Ommer.
+
+High-resolution image synthesis with latent diffusion models. In _CVPR_, 2022. 1, 2, 7, 9, 20
+
+
+[74] Nataniel Ruiz, Yuanzhen Li, Varun Jampani, Yael Pritch, Michael Rubinstein, and Kfir Aber
+man. Dreambooth: Fine tuning text-to-image diffusion models for subject-driven generation.
+In _CVPR_, 2023. 9, 20
+
+
+[75] Yan Solihin. _Fundamentals of parallel multicore architecture_ . CRC Press, 2015. 5
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+
+[76] Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models. In
+
+_ICLR_, 2021. 20
+
+
+[77] Nitish Srivastava, Geoffrey Hinton, Alex Krizhevsky, Ilya Sutskever, and Ruslan Salakhutdinov.
+
+Dropout: a simple way to prevent neural networks from overfitting. _JMLR_, 2014. 6
+
+
+[78] Yi-Lin Sung, Varun Nair, and Colin A Raffel. Training neural networks with fixed sparse
+
+masks. _NeurIPS_, 2021. 3
+
+
+[79] Yi-Lin Sung, Jaemin Cho, and Mohit Bansal. Lst: Ladder side-tuning for parameter and
+
+memory efficient transfer learning. In _NeurIPS_, 2022. 3
+
+
+[80] Rohan Taori, Ishaan Gulrajani, Tianyi Zhang, Yann Dubois, Xuechen Li, Carlos Guestrin,
+
+Percy Liang, and Tatsunori B. Hashimoto. Stanford alpaca: An instruction-following llama
+model. [https://github.com/tatsu-lab/stanford](https://github.com/tatsu-lab/stanford_alpaca) ~~a~~ lpaca, 2023. 7, 20
+
+
+[81] Hugo Touvron, Louis Martin, Kevin Stone, Peter Albert, Amjad Almahairi, Yasmine Babaei,
+
+Nikolay Bashlykov, Soumya Batra, Prajjwal Bhargava, Shruti Bhosale, et al. Llama 2: Open
+foundation and fine-tuned chat models. _arXiv preprint arXiv:2307.09288_, 2023. 7
+
+
+[82] Marcos Treviso, Ji-Ung Lee, Tianchu Ji, Betty van Aken, Qingqing Cao, Manuel R Ciosici,
+
+Michael Hassid, Kenneth Heafield, Sara Hooker, Colin Raffel, et al. Efficient methods for
+natural language processing: A survey. _Transactions of the Association for Computational_
+_Linguistics_, 2023. 3
+
+
+[83] Thomas Trogdon. On spectral and numerical properties of random butterfly matrices. _Applied_
+
+_Mathematics Letters_, 95:48–58, 2019. 30
+
+
+[84] Mojtaba Valipour, Mehdi Rezagholizadeh, Ivan Kobyzev, and Ali Ghodsi. Dylora: Parameter
+
+efficient tuning of pre-trained models using dynamic search-free low-rank adaptation. _arXiv_
+_preprint arXiv:2210.07558_, 2022. 3
+
+
+[85] Patrick von Platen, Suraj Patil, Anton Lozhkov, Pedro Cuenca, Nathan Lambert, Kashif
+
+Rasul, Mishig Davaadorj, and Thomas Wolf. Diffusers: State-of-the-art diffusion models.
+[https://github.com/huggingface/diffusers, 2022.](https://github.com/huggingface/diffusers) 20
+
+
+[86] Tu Vu, Brian Lester, Noah Constant, Rami Al-Rfou, and Daniel Cer. Spot: Better frozen model
+
+adaptation through soft prompt transfer. In _ACL_, 2022. 3
+
+
+[87] Alex Wang, Amanpreet Singh, Julian Michael, Felix Hill, Omer Levy, and Samuel R. Bowman.
+
+Glue: A multi-task benchmark and analysis platform for natural language understanding, 2019.
+7, 19
+
+
+[88] Yaqing Wang, Subhabrata Mukherjee, Xiaodong Liu, Jing Gao, Ahmed Hassan Awadallah, and
+
+Jianfeng Gao. Adamix: Mixture-of-adapter for parameter-efficient tuning of large language
+models. In _EMNLP_, 2022. 3
+
+
+[89] Eric Xing, Michael Jordan, Stuart J Russell, and Andrew Ng. Distance metric learning with
+
+application to clustering with side-information. In _NeurIPS_, 2002. 6
+
+
+[90] Yuichi Yoshida and Takeru Miyato. Spectral norm regularization for improving the generaliz
+ability of deep learning. _arXiv preprint arXiv:1705.10941_, 2017. 6
+
+
+[91] Longhui Yu, Weisen Jiang, Han Shi, Jincheng Yu, Zhengying Liu, Yu Zhang, James T Kwok,
+
+Zhenguo Li, Adrian Weller, and Weiyang Liu. Metamath: Bootstrap your own mathematical
+questions for large language models. _arXiv preprint arXiv:2309.12284_, 2023. 7, 20
+
+
+[92] Elad Ben Zaken, Yoav Goldberg, and Shauli Ravfogel. BitFit: Simple Parameter-efficient
+
+Fine-tuning for Transformer-based Masked Language-models. In _ACL_, 2022. 1, 3, 7, 8
+
+
+[93] Yi Zeng, Pingping Zhang, Jianming Zhang, Zhe Lin, and Huchuan Lu. Towards high-resolution
+
+salient object detection. In _ICCV_, 2019. 8
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+[94] Xiaohua Zhai, Joan Puigcerver, Alexander Kolesnikov, Pierre Ruyssen, Carlos Riquelme,
+
+Mario Lucic, Josip Djolonga, Andre Susano Pinto, Maxim Neumann, Alexey Dosovitskiy,
+et al. A large-scale study of representation learning with the visual task adaptation benchmark.
+_arXiv preprint arXiv:1910.04867_, 2019. 8
+
+
+[95] Feiyu Zhang, Liangzhi Li, Junhao Chen, Zhouqiang Jiang, Bowen Wang, and Yiming Qian.
+
+Increlora: Incremental parameter allocation method for parameter-efficient fine-tuning. _arXiv_
+_preprint arXiv:2308.12043_, 2023. 3
+
+
+[96] Lvmin Zhang, Anyi Rao, and Maneesh Agrawala. Adding conditional control to text-to-image
+
+diffusion models. In _ICCV_, 2023. 9, 20
+
+
+[97] Qingru Zhang, Minshuo Chen, Alexander Bukharin, Pengcheng He, Yu Cheng, Weizhu Chen,
+
+and Tuo Zhao. Adaptive budget allocation for parameter-efficient fine-tuning. In _ICLR_, 2023.
+1, 3, 7, 19
+
+
+[98] Yuanhan Zhang, Kaiyang Zhou, and Ziwei Liu. Neural prompt search. _arXiv_ _preprint_
+
+_arXiv:2206.04673_, 2022. 3
+
+
+[99] Bolei Zhou, Hang Zhao, Xavier Puig, Sanja Fidler, Adela Barriuso, and Antonio Torralba.
+
+Scene parsing through ade20k dataset. In _CVPR_, 2017. 20
+
+
+[100] Bolei Zhou, Hang Zhao, Xavier Puig, Tete Xiao, Sanja Fidler, Adela Barriuso, and Antonio
+
+Torralba. Semantic understanding of scenes through the ade20k dataset. _International Journal_
+_of Computer Vision_, 2019. 20
+
+
+[101] Hao Zhu, Wayne Wu, Wentao Zhu, Liming Jiang, Siwei Tang, Li Zhang, Ziwei Liu, and
+
+Chen Change Loy. CelebV-HQ: A large-scale video facial attributes dataset. In _ECCV_, 2022.
+20
+
+
+[102] Bojia Zi, Xianbiao Qi, Lingzhi Wang, Jianan Wang, Kam-Fai Wong, and Lei Zhang. Delta
+lora: Fine-tuning high-rank parameters with the delta of low-rank matrices. _arXiv preprint_
+_arXiv:2309.02411_, 2023. 3
+
+
+17
+
+
+Published as a conference paper at ICLR 2024
+
+## **Appendix**
+
+
+**Table of Contents**
+
+
+**A** **Experimental Details** **19**
+A.1 Natural Language Understanding . . . . . . . . . . . . . . . . . . . . . . . . . 19
+A.2 Transfer Learning on VTAB-1K . . . . . . . . . . . . . . . . . . . . . . . . . 19
+A.3 Experimental Details in Llama Finetuning . . . . . . . . . . . . . . . . . . . . 19
+A.4 Experimental Details in SAM Finetuning . . . . . . . . . . . . . . . . . . . . 20
+A.5 Experimental Details in ControlNet and DreamBooth . . . . . . . . . . . . . . 20
+
+
+**B** **More Qualitative Results on High-quality Segmentation** **21**
+
+
+**C** **More Qualitative Results in Subject-driven Generation** **22**
+
+
+**D** **More Qualitative Results in Controllable Generation** **26**
+
+
+**E** **Mathematical Question-Answering Case Study** **28**
+
+
+**F** **Proof of Theorem 1** **29**
+
+
+**G** **Mathematical Properties of Butterfly Matrices** **30**
+G.1 Balanced Entry-wise Learning Rate . . . . . . . . . . . . . . . . . . . . . . . 30
+G.2 An Alternative Definition of Orthogonal Butterfly Matrices . . . . . . . . . . . 30
+G.3 Topological Properties . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 31
+G.4 Input Sensitivity . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 32
+G.5 Random Orthogonal Butterfly Matrices . . . . . . . . . . . . . . . . . . . . . 32
+
+
+**H** **Illustration of Block Butterfly Matrices** **33**
+
+
+**I** **More Results on Expressiveness of BOFT** **34**
+
+
+18
+
+
+Published as a conference paper at ICLR 2024
+
+
+A E XPERIMENTAL D ETAILS
+
+
+A.1 N ATURAL L ANGUAGE U NDERSTANDING
+
+
+For our experiments on the GLUE benchmark [ 87 ], we follow the setting of [ 97 ] and only tune
+the learning rate, the multiplicative dropout rate, and the number of training epochs. We use the
+pre-trained DeBERTaV3 [ 25 ] [1] as our base model and apply the OFT and BOFT to every linear layer
+in every transformer blocks. All runs can be trained on a single NVIDIA A100-SXM4-80GB GPU.
+See the hyperparameters used in our runs in Table 7.
+
+
+Method Dataset MNLI SST-2 MRPC CoLA QNLI QQP RTE STS-B
+
+
+
+DeBERTaV3-base
+
+
+OFT (16)
+
+
+DeBERTaV3-base
+
+
+OFT (8,1)
+
+
+
+Batch Size 32 32 32 32 32 32 32 32
+
+# Epochs 5 2 14 5 4 9 34 11
+
+Learning Rate 8E-05 2E-04 9E-04 4E-04 2E-04 3E-04 3E-04 7E-04
+
+OFT Dropout 1E-01 1E-01 1E-01 5E-02 1E-01 1E-01 5E-02 1E-01
+
+Max Seq. Len. 256 128 320 64 512 320 320 128
+
+
+Batch Size 32 32 32 32 32 32 32 32
+
+# Epochs 10 11 16 15 4 10 6 8
+
+Learning Rate 7E-05 5E-05 8E-04 5E-04 2E-04 3E-04 4E-04 7E-04
+
+OFT Dropout 15E-02 15E-02 1E-01 15E-02 5E-02 5E-02 5E-02 5E-02
+
+Max Seq. Len. 256 128 320 64 512 320 320 128
+
+
+
+Table 7: Hyperparameter setup used for DeBERTaV3-base on the GLUE benchmark.
+
+
+A.2 T RANSFER L EARNING ON VTAB-1K
+
+
+
+In our VTAB-1K experiments, we employ the DINOv2-large [ 62 ] [2] as our base model for fine-tuning.
+Our architecture design aligns with GLoRA [ 6 ], injecting trainable OFT and BOFT weights into every
+linear layer in all multihead self-attention (MSA) and MLP blocks. To ensure a fair comparison, we
+maintain the identical training setups for our and the baseline methods: a total number of 30 training
+epochs, a fixed training batch size of 64, an AdamW optimizer, and a cosine learning rate scheduler
+with a warmup ratio of 0 _._ 1 . Notably, due to the supernet structure of GLoRA [ 6 ], we tested both
+training for 30 and 100 epochs. We conduct a grid search on the learning rate for both our method
+and baseline methods and report the best final test set’s Top-1 classification accuracy after the final
+epoch. For BOFT and OFT, we additionally adopt a multiplicative dropout rate of 0 _._ 1 and apply a
+weight decay rate of 0 _._ 02 . All methods are trained on a single NVIDIA A100-SXM4-80GB GPU.
+The exact learning rate details for OFT and BOFT can be found in Table 8.
+
+
+Dataset
+
+
+
+OFT _b_ =16 8e-4 5e-4 6e-4 2e-3 3e-4 3e-3 1e-3 9e-4 9e-4 5e-4 1e-3 2e-4 4e-4 2e-3 1e-3 2e-3 3e-4 4e-3 6e-4
+BOFT _[m]_ _b_ =4 [=4] 8e-4 5e-4 6e-4 2e-3 3e-4 3e-3 1e-3 1e-3 6e-4 9e-4 2e-3 2e-4 3e-4 3e-3 9e-4 4e-3 5e-4 5e-3 8e-4
+
+BOFT _[m]_ _b_ =2 [=6] 8e-4 9e-4 1e-3 1e-3 8e-4 3e-3 1e-3 4e-3 9e-4 1e-3 2e-3 4e-4 4e-4 4e-3 3e-3 4e-3 8e-4 4e-3 9e-4
+
+
+Table 8: Hyperparameter setup ( _i.e._, learning rate) used for DINOv2-large on the VTAB-1K benchmark.
+
+
+A.3 E XPERIMENTAL D ETAILS IN L LAMA F INETUNING
+
+
+In the Llama-related finetuning experiments, language understanding and mathematical question
+answering, we fixed the batch size as 64 and the training epoch as 2. For all the Lora, OFT, and BOFT
+experiments, we use the cosine learning scheduler and the warmup of the first 100 learning steps.
+We finetune the Llama model on the first generated 512 tokens, which is sufficient for these two
+tasks. We use the AdamW optimizer with a 1e-4 learning rate and 8e-4 learning rate for the language
+understanding task and mathematical question-answering task, respectively. The multiplicative
+dropout used for language understanding and mathematical question answering is 0.1 and 0.05,
+
+
+1 [https://huggingface.co/microsoft/deberta-v3-base](https://huggingface.co/microsoft/deberta-v3-base)
+2 [https://huggingface.co/facebook/dinov2-large](https://huggingface.co/facebook/dinov2-large)
+
+
+19
+
+
+Published as a conference paper at ICLR 2024
+
+
+respectively. For language understanding, we evaluate the performance on MMLU with both zeroshot and 5-shot evaluation. For mathematical question answering, we basically follow the evaluation
+tools in MetaMathQA [ 91 ], where they use the Alpaca [ 80 ] prompt and evaluate the model in
+zero-shot. The generation temperature is set as 0 for both tasks.
+
+
+A.4 E XPERIMENTAL D ETAILS IN SAM F INETUNING
+
+
+We generally follow the training and evaluation settings as HQ-SAM [ 34 ]. Specifically, we use a
+learning rate of 0.0005, a cosine annealing learning rate scheduler, AdamW optimizer with a weight
+decay rate of 0.01 and a multiplicative dropout rate of 0.005. During fine-tuning, we keep the SAM
+model [35] [3] frozen.
+
+
+A.5 E XPERIMENTAL D ETAILS IN C ONTROL N ET AND D REAM B OOTH
+
+
+For our experiments on the ControlNet [ 96 ] and DreamBooth [ 74 ], we mainly follow the setting
+of OFT [ 67 ] but re-implement them using HuggingFace’s Diffusers [ 85 ] and Parameter-Efficient
+Fine-Tuning (PEFT) [ 55 ] [4] . Specifically, we use Stable Diffusion [ 73 ] (v2.1) [5] as our pretrained model,
+and DDIMScheduler [ 76 ] as our scheduler function. The attached fine-tuned PEFT layers within UNet
+are _{_ `to` ~~`q`~~ `,` `to` ~~`v`~~ `,` `to` ~~`k`~~ `,` `query,` `value,` `key` _}_ . Both training and testing are conducted
+on NVIDIA A100-SXM4-80GB, memory efficient attention from xFormers [ 38 ] is employed. Some
+specific settings for ControlNet and DreamBooth are as follows:
+
+
+**ControlNet** We train ControlNet image encoder (lightweight 8-conv-layer network same as ControlLoRA [ 26 ]) and the attached PEFT layers within UNet, with the learning rate of 1e-5. Regarding
+the optimizer, we use AdamW with a weight decay as 1e-2, adam epsilon as 1e-8, and a constant learning rate scheduler. For datasets, we train Segmentation-to-Image (S2I) task on ADE20K [ 99, 100 ],
+and Landmark-to-Face (L2F) task on CelebV-HQ [ 101 ], both for 20 epochs, with 16 batch size.
+Specifically, we employ dropout ( _p_ 2 = 0 _._ 1 ) and _{_ `PEFT` _}_ ~~`o`~~ `nly` bias type on PEFT layers (BOFT,
+OFT, LoRA).
+
+
+**DreamBooth** Instead of fine-tuning text transformer [ 20, 37 ], we exclusively fine-tune the crossattention layers (K, V, Q) of UNet with a learning rate of 3e-5, batch size of 4 for 2000 steps.
+Regarding the optimizer, we use AdamW with a weight decay as 1e-2 and Adam epsilon as 1e-8,
+a constant learning rate scheduler. Furthermore, we pre-generate 200 images conditioned on each
+class of input images, for prior preservation training weighted by 1.0. We use the same dataset as
+DreamBooth [ 74 ] with the resolution of 512. Same as ControlNet, we employ dropout ( _p_ 2 = 0 _._ 1 )
+and _{_ `PEFT` _}_ ~~`o`~~ `nly` bias type on PEFT layers (BOFT, OFT, LoRA).
+
+
+
+
+
+**More** **Results** For ControlNet, apart from Landmark-to- Task Metric LoRA OFT BOFT
+Face (L2F) generation, we also benchmark different fine- # Params 2.52M 20.89M 20.76M
+tuning methods on Segmentation-to-Image (S2I) generation. mIoU _↑_ 24.72 **29.44** 28.83
+The quantitative results are given in Table 9. Notably, these S2I mAcc _↑_ 37.88 **42.12** 41.24
+reported numbers represent the best possible results achieved L2F Error _↓_ 8.038 6.407 **5.667**
+by methods, across all variations of parameter configurations
+(#Param spans from 2M to 20M), trained for 20 epochs. We Table 9: Quantitative evaluation of S2I and L2F. The
+
+best results are marked with “ **bold** ”, and the second
+
+observe that different control task requires different finetun- best results are marked with “underline”.
+ing flexbility and some control task may be easier than the
+other. We find that the S2I task is generally easier than the L2F task and does not require strong
+finetuning flexibility. In the S2I task, the best performance of BOFT from 2M to 20M is similar
+to that of OFT. However, BOFT can still achieve better control performance than OFT given less
+amount of parameter budget, demonstrating its parameter efficiency.
+
+
+More qualitative results of ControlNet are shown in Figure 17 and Figure 16. Regarding DreamBooth,
+more subject-driven generations are shown from Figure 9 to Figure 15.
+
+
+3 [https://github.com/facebookresearch/segment-anything](https://github.com/facebookresearch/segment-anything)
+4 [https://huggingface.co/docs/peft](https://huggingface.co/docs/peft)
+5 [https://huggingface.co/stabilityai/stable-diffusion-2-1](https://huggingface.co/stabilityai/stable-diffusion-2-1)
+
+
+20
+
+
+
+
+
+
+
+Table 9: Quantitative evaluation of S2I and L2F. The
+best results are marked with “ **bold** ”, and the second
+best results are marked with “underline”.
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+B M ORE Q UALITATIVE R ESULTS ON H IGH - QUALITY S EGMENTATION
+
+
+Figure 11: More qualitative comparison of mask prediction between SAM and BOFT-SAM.
+
+
+21
+
+
+Published as a conference paper at ICLR 2024
+
+
+C M ORE Q UALITATIVE R ESULTS IN S UBJECT - DRIVEN G ENERATION
+
+
+**Text prompt** : a [V] backpack floating on top of water
+
+
+**Text prompt** : a [V] backpack in the snow
+
+
+**Text prompt** : a [V] backpack on top of a dirt road
+
+
+**Text prompt** : a [V] teapot with a tree and autumn leaves in the background
+
+
+**Text prompt** : a [V] teapot on top of a wooden floor
+
+
+**Text prompt** : a [V] teapot on top of a dirt road
+
+
+**Input images**
+
+
+**LoRA** **OFT** **BOFT**
+
+
+Figure 12: Qualitative comparison of Subject-driven Generation.
+
+
+22
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+**Input images**
+
+
+
+**Text prompt** : a [V] vase on a cobblestone street
+
+
+**Text prompt** : a [V] vase on top of the sidewalk in a crowded street
+
+
+**Text prompt** : a [V] vase on top of a white rug
+
+
+**Text prompt** : a [V] sneaker on top of a dirt road
+
+
+**Text prompt** : a [V] sneaker on top of green grass with sunflowers around it
+
+
+**Text prompt** : a [V] sneaker with a city in the background
+
+
+**LoRA** **OFT** **BOFT**
+
+
+Figure 13: Qualitative comparison of Subject-driven Generation.
+
+
+23
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Text prompt** : a [V] glasses with a blue house in the background
+
+
+**Text prompt** : a [V] glasses with a mountain in the background
+
+
+**Text prompt** : a [V] glasses on top of a white rug
+
+
+**Text prompt** : a [V] toy on the beach
+
+
+**Text prompt** : a shiny [V] toy
+
+
+**Text prompt** : a [V] toy with a wheat field in the background
+
+
+**Input images**
+
+
+**LoRA** **OFT** **BOFT**
+
+
+Figure 14: Qualitative comparison of Subject-driven Generation.
+
+
+24
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Text prompt** : a [V] dog with a blue house in the background
+
+
+**Text prompt** : a [V] dog wearing a santa hat
+
+
+**Text prompt** : a [V] dog on top of a purple rug in a forest
+
+
+**Text prompt** : [V] stuffed animal in the jungle
+
+
+**Text prompt** : a [V] stuffed animal floating on top of water
+
+
+**Text prompt** : a wet [V] stuffed animal
+
+
+**Input images**
+
+
+**LoRA** **OFT** **BOFT**
+
+
+Figure 15: Qualitative comparison of Subject-driven Generation.
+
+
+25
+
+
+Published as a conference paper at ICLR 2024
+
+
+D M ORE Q UALITATIVE R ESULTS IN C ONTROLLABLE G ENERATION
+
+
+**Text prompt** : a man with a beard
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a man with a beard
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a man with sunglasses on
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a man with grey hair and beards
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a man with long hair
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a man with wet hair
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a woman wearing sunglasses and holding a rose
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a woman wearing sunglasses and holding a rose
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+Figure 16: More qualitative results in landmark-to-face generation.
+
+
+26
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Text prompt** : a house
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a brick building
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a building with stairs leading up to it
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a thomas train at disneyland world
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a man with a beard
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : people looking at an aquarium
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : an empty room
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+**Text prompt** : a conference room
+
+
+**GT** **Control signal** **LoRA** **OFT** **BOFT**
+
+
+Figure 17: More qualitative results in segmentation map-to-image generation.
+
+
+27
+
+
+Published as a conference paper at ICLR 2024
+
+
+E M ATHEMATICAL Q UESTION -A NSWERING C ASE S TUDY
+
+
+
+
+
+
+
+
+
+
+
+
+
+28
+
+
+Published as a conference paper at ICLR 2024
+
+
+F P ROOF OF T HEOREM 1
+
+
+We first show that BOFT is always more expressive than OFT with the same block size. We write
+down the final orthogonal matrix in BOFT with block size 2 _b_ :
+
+
+
+_**R**_ BOFT ( _m, b_ ) =
+
+
+
+_m_
+�
+
+
+_i_ =1
+
+
+
+_**B**_ ˜ _[b]_ ( _d,_ 2 _[m][−][i]_ [+1] )
+
+
+
+= _**B**_ [˜] _[b]_ ( _d,_ 2 _[m]_ ) _· · ·_ _**B**_ [˜] _[b]_ ( _d,_ 2 [2] ) _·_ _**B**_ [˜] _[b]_ ( _d,_ 2 [1] )
+
+
+where we can let _**B**_ [˜] _[b]_ ( _d,_ 2 _[m]_ ) _, m ∈_ [2 _, m_ ] to be identity matrices. Then we have
+
+
+
+(3)
+
+
+(4)
+
+
+
+_**R**_ BOFT ( _m, b_ ) = _**B**_ [˜] _[b]_ ( _d,_ 2 _[m]_ ) _· · ·_ _**B**_ [˜] _[b]_ ( _d,_ 2 [2] )
+� �� �
+
+= _**I**_
+
+= _**B**_ [˜] _[b]_ ( _d,_ 2)
+
+
+
+
+_·_ _**B**_ [˜] _[b]_ ( _d,_ 2)
+
+
+
+which is an orthogonal matrix with the block size 2 _b_ . This is exactly the orthogonal matrix used in
+OFT with the block size 2 _b_ . Therefore, BOFT with _m >_ 1 is always more expressive than OFT with
+the same block size. When _m_ = 1, BOFT reduces to OFT.
+
+
+Then we proceed to prove that the following expression can represent any orthogonal matrix:
+
+
+
+_d_ _[⊤]_ _−_ 1 _,_ 2 [(] _[d]_ [)] _[ · · ·]_ _**[ B]**_ [1] _[,]_ [1] [(] _[d]_ [)] _**[B]**_ 1 _[⊤]_ _,_
+
+
+
+_**R**_ Ext = _**B**_ _d−_ 1 _,_ 1 ( _d_ ) _**B**_ _d_ _[⊤]_
+
+
+
+1 _,_ 2 [(] _[d]_ [)] (5)
+
+
+
+where _**B**_ _i,j_ ( _d_ ) _, ∀i, ∀j_ are butterfly matrices. _**R**_ Ext fall into the category of kaleidoscope matrices [ 14 ]
+(with the diagonal matrix being an identity). [ 14 ] has shown that the orthogonal kaleidoscope matrix
+can represent any orthogonal matrices. The overall proof idea is simple and can be given by the
+following two results from [14]:
+
+
+    - Any orthogonal matrix can be represented by QR factorization which can be decomposed
+by _n −_ 1 Householder reflections.
+
+    - All Householder reflections can be represented by _**B**_ _i_ ( _d_ ) _**B**_ _i_ _[⊤]_ [(] _[d]_ [)][.]
+
+
+Then we can easily arrive at the conclusion that _**R**_ Ext can represent any orthogonal matrix.
+
+
+29
+
+
+Published as a conference paper at ICLR 2024
+
+
+G M ATHEMATICAL P ROPERTIES OF B UTTERFLY M ATRICES
+
+
+Due to its nice spectral and numerical properties, butterfly structures (especially random butterfly
+matrices) are introduced by [ 63 ] to remove the need of pivoting in Gaussian elimination. In this
+section, we discuss a few intriguing mathematical properties of butterfly matrices. Because orthogonal
+butterfly matrices are a special subset of the orthogonal matrices, they introduce additional inductive
+biases that help to further regularize the finetuned model. To gain a deeper understanding of the
+induced inductive biases, we delve into the mathematical properties of orthogonal butterfly matrices
+with the hope to understand the effect of such additional inductive biases. We note that these properties
+are natural and direct consequences of the established results in [ 64, 83 ]. For our results to be selfcontained, we also provide the brief proof of the results here.
+
+
+G.1 B ALANCED E NTRY - WISE L EARNING R ATE
+
+
+Butterfly matrices also have an interesting balanced learning rate property. We take 8 -dimensional
+butterfly matrix as an example. Assume that we fill all the entries in each butterfly component with 1 .
+
+
+
+1 0 0 0 1 0 0 0
+
+0 1 0 0 0 1 0 0
+
+0 0 1 0 0 0 1 0
+
+0 0 0 1 0 0 0 1
+
+1 0 0 0 1 0 0 0
+
+0 1 0 0 0 1 0 0
+
+0 0 1 0 0 0 1 0
+
+0 0 0 1 0 0 0 1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1 1 0 0 0 0 0 0
+
+1 1 0 0 0 0 0 0
+
+0 0 1 1 0 0 0 0
+
+0 0 1 1 0 0 0 0
+
+0 0 0 0 1 1 0 0
+
+0 0 0 0 1 1 0 0
+
+0 0 0 0 0 0 1 1
+
+0 0 0 0 0 0 1 1
+
+
+
+
+
+
+
+
+
+
+_·_
+
+
+
+1 0 1 0 0 0 0 0
+
+0 1 0 1 0 0 0 0
+
+1 0 1 0 0 0 0 0
+
+0 1 0 1 0 0 0 0
+
+0 0 0 0 1 0 1 0
+
+0 0 0 0 0 1 0 1
+
+0 0 0 0 1 0 1 0
+
+0 0 0 0 0 1 0 1
+
+
+1 1 1 1 1 1 1 1
+
+1 1 1 1 1 1 1 1
+
+1 1 1 1 1 1 1 1
+
+1 1 1 1 1 1 1 1
+
+1 1 1 1 1 1 1 1
+
+1 1 1 1 1 1 1 1
+
+1 1 1 1 1 1 1 1
+
+1 1 1 1 1 1 1 1
+
+
+
+
+_·_
+
+
+
+
+
+
+
+=
+
+
+
+
+
+
+
+
+
+which means that the butterfly matrix preserves the learning rate in each entry of the butterfly
+component. For block butterfly matrices, we consider the following example:
+
+
+
+1 1 0 0 1 1 0 0
+
+1 1 0 0 1 1 0 0
+
+0 0 1 1 0 0 1 1
+
+0 0 1 1 0 0 1 1
+
+1 1 0 0 1 1 0 0
+
+1 1 0 0 1 1 0 0
+
+0 0 1 1 0 0 1 1
+
+0 0 1 1 0 0 1 1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+2 2 2 2 2 2 2 2
+
+2 2 2 2 2 2 2 2
+
+2 2 2 2 2 2 2 2
+
+2 2 2 2 2 2 2 2
+
+2 2 2 2 2 2 2 2
+
+2 2 2 2 2 2 2 2
+
+2 2 2 2 2 2 2 2
+
+2 2 2 2 2 2 2 2
+
+
+
+
+
+
+
+
+
+
+_·_
+
+
+
+
+
+
+
+
+
+1 1 1 1 0 0 0 0
+
+1 1 1 1 0 0 0 0
+
+1 1 1 1 0 0 0 0
+
+1 1 1 1 0 0 0 0
+
+0 0 0 0 1 1 1 1
+
+0 0 0 0 1 1 1 1
+
+0 0 0 0 1 1 1 1
+
+0 0 0 0 1 1 1 1
+
+
+
+=
+
+
+
+which shows that the product of all-one block butterfly components still have the balanced learning
+rate property. However, we also note that whenever we initialize a butterfly component, the elements
+are not the same (Each butterfly component is initialized as an identity matrix). While butterfly
+matrices have the property of balanced entry-wise learning rate, we note that the same property does
+not necessarily exist for general sparse matrix factorization.
+
+
+G.2 A N A LTERNATIVE D EFINITION OF O RTHOGONAL B UTTERFLY M ATRICES
+
+
+In the main paper, we define the butterfly matrices by first constructing the pattern of non-zero
+elements in each butterfly component and then constraining each block matrix as an orthogonal
+matrix. Alternatively, orthogonal butterfly matrices can also be defined in an reverse order by first
+constructing orthogonal matrices and then build the butterfly matrix from ground up.
+
+
+30
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Definition 1** (Generalized Rotation Matrix) **.** _A generalized rotation matrix is a_ _N_ _× N_ _matrix (_ _N_ _is_
+_even) of the following form:_
+
+_**C**_ _**S**_
+_−_ _**S**_ _**C**_ _,_ (6)
+� �
+
+
+_where_ _**C**_ _and_ _**S**_ _are commuting, symmetric real matrices of the size_ _[N]_ 2 _[×]_ _[N]_ 2 _[, and]_ _**[ C]**_ [2] [+] _**[ S]**_ [2] [=] _**[I]**_ _[.]_
+
+_The scalar rotation matrices use scalar matrices_ _**C**_ _,_ _**S**_ _. The diagonal rotation matrices use diagonal_
+
+_matrices_ _**C**_ _,_ _**S**_ _._
+
+
+**Definition 2** (Orthogonal Butterfly Matrix) **.** _An orthogonal butterfly matrix, denoted collectively as_
+_OB_ ( _N_ ) _, is an iteratively defined matrix of order N_ = 2 _[n]_ _:_
+
+
+
+_**CA**_ 1 _**SA**_ 2
+� _−_ _**SA**_ 1 _**CA**_ 2
+
+
+
+=
+�
+
+
+
+_,_ (7)
+�
+
+
+
+_**C**_ _**S**_
+
+_−_ _**S**_ _**C**_
+�
+
+
+
+� _·_ � _**A**_ **0** 1 _**A**_ **0** 2
+
+
+
+_**C**_ _**S**_
+
+_where_ _**A**_ 1 _,_ _**A**_ 2 _∈OB_ ( _[N]_ 2 [)] _[, and]_ _−_ _**S**_ _**C**_
+
+�
+
+
+
+_is a generalized rotation matrix. An orthogonal butterfly_
+�
+
+
+
+_matrix is simple if_ _**A**_ 1 = _**A**_ 2 _at each iteration step, and is non-simple otherwise. When_ _N_ = 1 _, the_
+_orthogonal butterfly matrix is defined as_ 1 _._
+
+
+
+**Definition 3** (Diagonal and Scalar Butterfly Matrix) **.** _The diagonal and scalar butterfly matrices are_
+_the orthogonal butterfly matrices constructed iteratively with diagonal and scalar rotation matrices,_
+_respectively. We denote the order-_ _N_ _simple scalar butterfly matrices as_ _OB_ _s_ ( _N_ ) _. For_ _**B**_ _∈OB_ _s_ ( _N_ ) _,_
+_we define_ _**B**_ = _OB_ ( _**A**_ _, θ_ ) _where_ _**A**_ = _OB_ _s_ ( _[N]_ [)] _[ if]_ _**[ B]**_ _[ is of the following form:]_
+
+
+
+( _**A**_ _, θ_ ) _where_ _**A**_ = _OB_ _s_ ( 2 [)] _[ if]_ _**[ B]**_ _[ is of the following form:]_
+
+
+cos( _θ_ ) _**A**_ sin( _θ_ ) _**A**_ = cos( _θ_ ) _**I**_ sin( _θ_ ) _**I**_ _·_ _**A**_
+� _−_ sin( _θ_ ) _**A**_ cos( _θ_ ) _**A**_ � � _−_ sin( _θ_ ) _**I**_ cos( _θ_ ) _**I**_ � � **0**
+
+
+
+=
+�
+
+
+
+cos( _θ_ ) _**I**_ sin( _θ_ ) _**I**_
+� _−_ sin( _θ_ ) _**I**_ cos( _θ_ ) _**I**_
+
+
+
+_**A**_ **0**
+
+_·_ **0** _**A**_
+� �
+
+
+
+�
+
+
+_._
+�
+
+
+
+(8)
+
+
+
+
+_·_ cos( _θ_ ) _**I**_ sin( _θ_ ) _**I**_
+� � _−_ sin( _θ_ ) _**I**_ cos( _θ_ ) _**I**_
+
+
+
+=
+
+
+
+_**A**_ **0**
+
+**0** _**A**_
+�
+
+
+
+_We use OB_ ( _N_ ) _to denote the non-simple scalar butterfly matrices._
+
+
+We also define that
+
+
+
+_OB_ ( _**θ**_ ) =
+
+
+
+_n_
+�
+
+
+_i_ =1
+
+
+
+_OB_ ( _n −_ _i_ + 1) = _OB_ ( _θ_ _n_ ) _⊗· · · ⊗OB_ ( _θ_ 1 ) _._ (9)
+
+
+
+where _⊗_ denotes the Kronecker product and _OB_ ( _θ_ _i_ ) _∈_ SO(2).
+
+
+**Remark** **1.** _We_ _note_ _that_ _the_ _butterfly_ _matrices_ _considered_ _in_ _the_ _main_ _paper_ _is_ _what_ _we_ _define_
+_as_ _non-simple_ _diagonal_ _butterfly_ _matrices_ _here._ _Despite_ _not_ _directly_ _discussing_ _the_ _properties_ _of_
+_such family of butterfly matrices, we aim to provide some useful insights through a few necessary_
+_simplifications._
+
+
+G.3 T OPOLOGICAL P ROPERTIES
+
+
+**Proposition 1** ([ 64 ]) **.** _OB_ ( _N_ ) _and_ _OB_ _s_ ( _N_ ) _are compact spaces in_ SO( _N_ ) _, which are homeomorphic_
+_to quotients of higher dimensional tori_ T _[n]_ _and_ T _[N]_ _[−]_ [1] _where N_ = 2 _[n]_ _._
+
+
+**Proposition 2** ([ 64 ]) **.** _The diagonal simple and non-simple butterfly matrices are compact spaces in_
+
+1
+
+SO( _N_ ) _, which are homeomorphic to quotients of higher dimensional tori_ T _[N]_ _[−]_ [1] _and_ T 2 _[Nn]_ _(_ _N_ = 2 _[n]_ _),_
+
+_respectively._
+
+
+These two propositions characterize the topological properties of orthogonal butterfly matrices. There
+are also many interesting group properties. For example, _OB_ _s_ ( _N_ ) is a compact abelian subgroup
+of SO( _N_ ) . These topological and group structures and connections provide many unique inductive
+biases for the orthogonal finetuning.
+
+
+31
+
+
+Published as a conference paper at ICLR 2024
+
+
+G.4 I NPUT S ENSITIVITY
+
+
+One interesting property to study for the butterfly matrices is how the input parameter changes the
+output matrix norm. Specifically, we can upper bound the difference between the input-perturbed
+butterfly matrix and the original butterfly matrix. Specifically, we have the following result from [ 64 ]:
+
+
+**Proposition 3** (Upper Bound for Simple Scalar Butterfly Matrices) **.** _Let_ _OB_ ( _**θ**_ ) _∈OB_ _s_ ( _N_ ) _and_
+_**ϵ**_ _∈_ R _[n]_ _where N_ = 2 _[n]_ _. Then we have that_
+
+
+
+_N ∥_ _**ϵ**_ _∥_ 1 (10)
+
+
+
+_∥OB_ ( _**θ**_ ) _−OB_ ( _**θ**_ + _**ϵ**_ ) _∥_ _F_ _≤_
+
+
+
+_√_
+
+
+
+**Proposition 4** (Upper Bound for General Scalar Butterfly Matrices) **.** _Let_ _OB_ ( _**θ**_ ) _∈OB_ ( _N_ ) _and_
+_**ϵ**_ _∈_ R _[N]_ _[−]_ [1] _. Then we have that_
+
+
+
+_N_ _−_ 1 _∥_ _**ϵ**_ _∥_ 2 (11)
+
+
+
+_∥OB_ ( _**θ**_ ) _−OB_ ( _**θ**_ + _**ϵ**_ ) _∥_ _F_ _≤_
+
+
+
+_√_
+
+
+
+The above two propositions show that the map _**θ**_ _→OB_ ( _**θ**_ ) is Lipshitz continuous.
+
+
+G.5 R ANDOM O RTHOGONAL B UTTERFLY M ATRICES
+
+
+**Definition** **4** (Random Orthogonal Butterfly Matrix) **.** _A_ _random_ _orthogonal_ _butterfly_ _matrix_ _is_ _a_
+_butterfly matrix that is generated by random generalized rotation matrices with_
+
+
+Σ := _{_ _**C**_ _j_ _,_ _**S**_ _j_ _}_ _j≥_ 1 (12)
+
+
+_which_ _is_ _an_ _independent_ _sequence_ _of_ _pairs_ _of_ _matrices._ _Each_ _pair_ _{_ _**C**_ _j_ _,_ _**S**_ _j_ _}_ _generates_ _a_ _random_
+_generalized rotation matrix of order_ 2 _[j][−]_ [1]
+
+
+32
+
+
+Published as a conference paper at ICLR 2024
+
+
+H I LLUSTRATION OF B LOCK B UTTERFLY M ATRICES
+
+
+We provide an illustration for block butterfly components and matrices in Figure 18.
+
+
+
+**~**
+
+
+
+_**B(16,8)**_ **~** _**B(16,4)**_ **~**
+
+
+
+_**B(16,16)**_ _**B(16,8)**_ **~** _**B(16,4)**_ **~** **~**
+
+
+
+_**B(16,8)**_
+
+
+
+_**B(16,4)**_ **~** _**B(16,2)**_ **~**
+
+
+
+(a) 16-dimensional butterfly matrix with the block size 1
+
+
+
+_**B (8,8)**_ **~** _**2**_ _**B (8,4)**_ **~** _**2**_
+
+
+
+_**2**_ **~** _**2**_ **~** _**2**_
+
+
+
+_**B (8,8)**_
+
+
+
+_**B (8,4)**_ **~** _**2**_ _**B (8,2)**_ **~** _**2**_
+
+
+
+(b) 8-dimensional butterfly matrix with the block size 2
+
+
+
+_**B (4,4)**_ **~** _**4**_ _**B (4,2)**_ **~** _**4**_
+
+
+
+_**4**_ **~** _**4**_
+
+
+
+_**B (4,4)**_
+
+
+
+(c) 4-dimensional butterfly matrix with the block size 4
+
+
+Figure 18: Block butterfly components and matrices with the block size 1, 2 and 4.
+
+
+33
+
+
+Published as a conference paper at ICLR 2024
+
+
+I M ORE R ESULTS ON E XPRESSIVENESS OF BOFT
+
+
+
+We use a full dense orthogonal matrix to finetune DINOv2 on downstream tasks and then obtain
+such a dense orthogonal matrix (with 10 random seeds). We finally obtain 10 finetuned 1024 _×_ 1024
+dense orthogonal matrices and conduct the same experiment as Figure 5. The results in Figure 19 still
+validate that BOFT yields better expressiveness under the same number of parameters.
+
+
+1.85
+
+
+1.8
+
+
+1.75
+
+
+
+1.7
+
+
+
+
+
+1.65
+
+
+1.6
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|Col10|Col11|Col12|Col13|Col14|Col15|Col16|Col17|Col18|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|||||||||||||||||||
+|||||||||||||||||||
+||||||BO<br>BO<br>|FT<br>FT<br>|(<br> (<br>|1:1<br> 1:9,<br>|0, 2)<br> 4)<br>|||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+||||||~~BO~~<br>BO|~~FT~~<br>FT|~~ (~~<br> (|~~ :7,~~<br> 1:5,|~~ 16)~~<br> 64)|~~ 16)~~<br> 64)||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+|||||||||||||||||||
+
+
+10 [3] 10 [4] 10 [5]
+
+Number of trainable parameters
+
+
+Figure 19: Expressiveness of BOFT for learned dense orthogonal matrices (10 random seeds).
+
+
+34
+
+

@@ -1,0 +1,2203 @@
+Published as a conference paper at ICLR 2025
+
+# - SPAM: S PIKE -A WARE A DAM WITH M OMENTUM R E SET FOR S TABLE LLM T RAINING
+
+
+Tianjin Huang [1,5], Ziquan Zhu [2], Gaojie Jin [1], Lu Liu [1], Zhangyang Wang [4], and Shiwei Liu [3,5]
+
+
+1 Department of Computer Science, University of Exeter, Exeter, UK
+2 Department of Computer Science, University of Leicester, Leicester, UK
+3 Mathematical Institute, University of Oxford, Oxford, UK
+4 Department of Electrical and Computer Engineering, The University of Texas at Austin, Austin, US
+5 Department of Mathematics and Computer Science, Eindhoven University of Technology, Eindhoven, NL
+
+
+A BSTRACT
+
+
+Large Language Models (LLMs) have demonstrated exceptional performance
+across diverse tasks, yet their training remains highly resource-intensive and susceptible to critical challenges such as training instability. A predominant source
+of this instability stems from gradient and loss spikes, which disrupt the learning process, often leading to costly interventions like checkpoint recovery and
+experiment restarts, further amplifying inefficiencies. This paper presents a comprehensive investigation into gradient spikes observed during LLM training, revealing their prevalence across multiple architectures and datasets. Our analysis
+shows that these spikes can be up to 1000 _×_ larger than typical gradients, substantially deteriorating model performance. To address this issue, we propose
+Spike-Aware Adam with Momentum Reset (SPAM), a novel optimizer designed to
+counteract gradient spikes through momentum reset and spike-aware gradient clipping. Extensive experiments, including both pre-training and fine-tuning, demonstrate that SPAM consistently surpasses Adam and its variants across a range of
+model scales. Additionally, SPAM facilitates memory-efficient training by enabling sparse momentum, where only a subset of momentum terms are maintained and updated. When operating under memory constraints, SPAM outperforms state-of-the-art memory-efficient optimizers such as GaLore and AdamMini. Our work underscores the importance of mitigating gradient spikes in
+LLM training and introduces an effective optimization strategy that enhances
+both training stability and resource efficiency at scale. Code is available at
+[https://github.com/TianjinYellow/SPAM-Optimizer.git.](https://github.com/TianjinYellow/SPAM-Optimizer.git)
+
+
+1 I NTRODUCTION
+
+
+Large Language Models (LLMs) have become fundamental in advancing state-of-the-art AI systems. Scaling LLMs, such as GPT-3 (Brown, 2020) and LLaMA (Touvron et al., 2023), has showcased unprecedented capabilities. However, training these large-scale models is fraught with challenges, particularly training instability. A major factor contributing to this instability is the occurrence of gradient and loss spikes during training, which disrupt the learning process at unpredictable
+intervals (Chowdhery et al., 2023; Zhang et al., 2022; Le Scao et al., 2023).
+
+
+While architectural innovations have been proposed to mitigate these issues (Nguyen & Salazar,
+2019; Shoeybi et al., 2019; Zeng et al., 2022; Ding et al., 2021; Wang et al., 2024; Dettmers et al.,
+2021; Scao et al., 2022; Takase et al., 2023), none can completely prevent the occurrence of spikes.
+In practice, the most widely adopted solution is to manually intervene by restarting training from a
+previous checkpoint and skipping data affected by the spike (Chowdhery et al., 2023). This method
+is resource-intensive, requiring frequent checkpoint saves, manual monitoring, and repeated experiment runs - all inefficient and undesirable.
+
+
+Moreover, the sheer scale of LLMs necessitates vast computational resources. For example, training
+LLaMA required over 2048 A100-80GB GPUs (Touvron et al., 2023), posing significant environ
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+mental and financial costs (Rillig et al., 2023; Patterson et al., 2021). These challenges highlight
+the need for more efficient training paradigms that reduce resource consumption without sacrificing
+performance.
+
+
+
+(2) LLaMA-130M
+30
+
+
+27
+
+
+25
+
+
+
+(3) LLaMA-1B
+19
+
+
+17
+
+
+
+45
+
+
+
+(1) LLaMA-60M
+
+
+
+40
+
+
+35
+
+
+
+30
+
+
+
+23
+
+
+
+15
+
+
+14
+
+
+
+
+
+3K 5K 7K 9K
+Update Steps
+
+
+
+7K 11K 15K 19K
+Update Steps
+
+
+
+30K 50K 70K 90K
+Update Steps
+
+
+
+Adam Adam-Gradient-Clip Adafactor Adam-mini SPAM
+
+
+Figure 1: Perplexity of LLaMA models on C4 trained with various optimizers.
+
+
+In this paper, we approach the issue from an optimization perspective rather than an architectural
+one. We first conduct an in-depth investigation of loss and gradient spikes during the training of
+various LLM architectures, spanning models from 60M to 1B parameters. Our study reveals several
+key observations:
+
+
+- _Small_ _yet_ _frequent_ _loss_ _bumps:_ Although catastrophic loss spikes are rare, we observe frequent
+small loss bumps that can easily be overlooked without close scrutiny.
+
+
+- _Gradient_ _spikes_ _accompanying_ _loss_ _bumps:_ These loss bumps, depiste small by their own, are
+consistently accompanied by significant gradient spikes, whose magnitudes can reach up to 1000
+_×_ greater than typical gradients. These spikes persist across layers, architectures, and datasets,
+even with established techniques applied.
+
+
+- _Harmfulness of gradient spikes:_ By nullifying the spiked gradients, we observe notable improvements in training performance, confirming that these spikes have a detrimental effect. Momentumbased optimizers, like Adam (Kingma, 2014; Loshchilov, 2017), suffer particularly from the accumulation of these spikes in their momentum terms, as we demonstrate both empirically and
+theoritically.
+
+
+Inspired by these findings, we introduce **Sp** ike-Aware **A** dam with **M** omentum Reset ( **SPAM** ), an optimizer designed to counteract the negative effects of gradient spikes. SPAM introduces two key innovations: (1) periodic reset of the first and second moments to eliminate the harmful accumulation
+of spiked gradients, and (2) identification and adaptive re-scaling of spiked gradients to manageable
+levels, preserving their directional information while mitigating their magnitude. We validate SPAM
+through extensive experiments, demonstrating its superior performance across various LLM sizes in
+both pre-training and fine-tuning tasks.
+
+
+Furthermore, momentum reset enables the development of sparse momentum, where only a selected
+subset of momentum terms is computed and stored during training, drastically reducing memory
+costs. Our results show that SPAM surpasses leading memory-efficient optimizers such as GaLore
+(Zhao et al., 2024) and Adam-Mini (Zhang et al., 2024a) with good margins, even under memory
+constraints.
+
+
+**Summary of Contributions:**
+
+
+_⋆_ Comprehensive analysis of gradient spikes across multiple LLM architectures, revealing their
+
+significant impact on training stability and performance.
+
+
+_⋆_ Introduction of SPAM, a novel optimizer with momentum reset and spike-aware clipping that
+
+outperforms existing methods like Adam and Adafactor.
+
+
+_⋆_ A memory-efficient version of SPAM that leverages sparse momentum to reduce memory usage
+
+while maintaining superior performance compared to state-of-the-art memory-efficient optimiz
+ers.
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+2 G RADIENT S PIKES
+
+
+In this section, we formally define gradient spikes and then present the intriguing findings from our
+investigation into the training loss and gradient dynamics during LLM training.
+
+
+Gradient spikes refer to a phenomenon that occurs during training where the magnitude of certain
+gradients significantly exceeds their historical values. To more precisely identify and analyze instances of gradient spikes, we introduce the Gradient Spike Score as a measurement of the deviation
+of a gradient’s magnitude from its typical behavior over time. By quantifying this relative change,
+we can monitor the dynamics of gradients during training.
+**Definition** **2.1** ( **Gradient** **Spike** **Score** ) **.** _Let_ _{g_ 0 _,_ _g_ 1 _,_ _. . .,_ _g_ _T −_ 1 _,_ _g_ _T_ _}_ _be_ _the_ _sequence_ _of_ _gradient_
+_obtained during the training process from time step_ 0 _to T_ _._ _The Spike Score of the gradient at the_
+_i_ _[th]_ _step, denoted as_ GSS( _g_ _i_ ) _, is defined as the ratio of the magnitude of the gradient at that step to_
+_the average magnitude of the gradients across all steps:_
+
+
+
+_|g_ _i_ _|_
+GSS( _g_ _i_ ) =
+
+
+
+1
+_T_ +1
+
+
+
+� _Tj_ =0 _[|][g]_ _[j]_ _[|]_
+
+
+
+A gradient _g_ _i_ is considered a spiked gradient if its GSS( _g_ _i_ ) exceeds a predetermined threshold _θ_,
+i.e., GSS( _g_ _i_ ) _>_ _θ_ indicating a significant increase from typical fluctuations, often amounting to
+increases of two or three orders of magnitude.
+
+
+2.1 P RESENCE OF G RADIENT S PIKES D URING LLM T RAINING
+
+
+Building upon the above concepts, we further explore the presence of gradient spikes during LLM
+training. Specifically, we monitor the gradients of the entire model over the initial 1 _,_ 000 training
+steps and identify gradient spikes using the condition GSS( _g_ _i_ ) _>_ 50. Our investigation encompasses
+two widely adopted LLM architectures, LLaMA (Touvron et al., 2023) [1] and Pythia (Biderman et al.,
+2023), with model sizes varying from 60M to 1B parameters. Experiments were conducted on two
+datasets: the well-known C4 dataset (Raffel et al., 2020) and a cleaner high-quality dataset, SlimPajama (Soboleva et al., 2023). Please refer to Appendix D for more details. Our key observations can
+be summarized as follows:
+
+
+① **Loss** **bumps** **accompanying** **gradient** **spikes** **occur** **irregularly** **during** **LLM** **training.** Although we do not observe severe loss spikes that lead to catastrophic divergence (Takase et al.,
+2023; Chowdhery et al., 2023), we do observe subtle loss bumps that happen quite frequently. For
+instance, Figure 2-top illustrates the training loss of LLaMA-60M, 350M, and 1B models, where
+several loss bumps can be seen during training, marked with red circles. We further investigate the
+model’s gradients at these moments and observe that gradient spikes coincide with the loss bumps,
+as demonstrated in Figure 2-bottom. While gradients remain small for most of the training, they
+suddenly become extremely large when loss spikes occur.
+
+
+② **Gradient** **spikes** **are** **widely** **presented** **in** **different** **layers,** **across** **different** **architectures,**
+**model** **sizes,** **and** **datasets.** Overall, we observed many gradient spikes across all layer types, as
+detailed in Figure 3-(4) and Appendix A & B, with LayerNorm layers, in particular, experiencing
+an exceptionally high frequency of spikes. Figure 2 demonstrates that models of varying sizes, from
+60M to 1B, all exhibit gradient spikes. To verify whether architecture is the root cause of these
+spikes, we conducted experiments with Pythia-70M, which also suffers from numerous gradient
+anomalies, as shown in Figure 3. Additionally, we found that gradient spikes occur even when using
+cleaner, high-quality datasets such as SlimPajama, although the frequency of spikes is reduced with
+this cleaner dataset.
+
+
+③ **Advanced** **spike** **mitigation** **approaches** **cannot** **completely** **eliminate** **gradient** **spikes.** We
+also evaluate whether previously proposed techniques for addressing spikes can eliminate gradient spikes. Specifically, we assess multiple approaches, including Scaled Initialization (Nguyen &
+Salazar, 2019; Shoeybi et al., 2019), Embed LN (Dettmers et al., 2021), Scaled Embed (Takase
+et al., 2023), and Embed Detach (Zeng et al., 2022). The results in Figure 4 show that while some
+approaches perform better than others, they cannot completely eliminate gradient spikes. More
+specifically, we find that Scaled Embed and Embed LN significantly reduce the number of gradient
+
+
+1 We adopt the LLaMa models used in Lialin et al. (2023b); Zhao et al. (2024).
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+spikes, while the other methods offer little to no improvement, consistent with the findings reported
+in Takase et al. (2023).
+
+
+Our observation of loss bumps likely relates to the edge of stability (EoS) phenomenon (Cohen
+et al., 2021), where the sharpness of the network hovers near the stability threshold for the remainder of training while the loss continues to decrease, albeit non-monotonically. However, the EoS
+phenomenon has not been extensively studied at the scale of LLMs. Moreover, our study reveals
+that these loss bumps have harmful effects on LLM training, which were not observed in previous
+studies.
+
+
+
+2
+
+
+1
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+0.5
+
+
+1.0
+
+
+
+1.0
+
+
+0.5
+
+
+1
+
+
+0
+
+
+1
+
+
+
+
+
+2
+
+
+1
+
+
+2
+
+
+0
+
+
+2
+
+
+
+(1) LLaMA-60M
+
+
+1e 2
+
+
+
+(2) LLaMA-350M
+
+
+1e 3
+
+
+
+(3) LLaMA-1B
+
+
+1e 3
+
+
+|pike|Col2|
+|---|---|
+|||
+|||
+
+
+
+0 200 400 600 800 1000
+Update steps
+
+
+
+0 200 400 600 800 1000
+Update steps
+
+
+
+0 200 400 600 800 1000
+Update steps
+
+
+
+Figure 2: **Training loss lumps and their corresponding gradient spikes.** Gradient trajectories are
+collected with LLaMa-60M _,_ 350M _,_ 1B models on C4 datasets. Gradient spikes are detected using
+GSS( _g_ _i_ ) _>_ 50.
+
+
+Figure 3: **Spike gradients present across different architectures and datasets.** (1) _−_ (3): Plots
+of 100 randomly selected spike gradients (using GSS( _g_ _i_ ) _>_ 50) of LLaMa-60M and Pythia-70M
+on C4 and SlimPajama datasets. (4): Number of spiked gradients every 5 layers during the first 1K
+steps in LLaMa-60M on C4.
+
+
+
+
+
+1 1e 3
+
+
+0
+
+
+1
+
+0 500 1000
+Update Steps
+
+
+
+2
+
+
+0
+
+
+2
+
+
+
+1e 3
+
+
+0 500 1000
+Update Steps
+
+
+
+1
+
+
+0
+
+
+1
+
+
+
+1e 3
+
+
+0 500 1000
+Update Steps
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+||||
+
+
+
+Embed LN Embed Detach Scaled Embed Scaled Initialization
+
+
+Figure 4: **Advanced spike mitigation approaches can not completely eliminate gradient spikes.**
+Gradient trajectories are collected with LLaMa-60M on C4. The spike gradient is detected via
+GSS( _g_ _i_ ) _>_ 50.
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+34.2
+
+
+1.0
+
+34.0
+
+
+
+3
+
+
+2
+
+
+1
+
+
+0
+
+
+
+33.8
+
+
+33.6
+
+
+
+0.7
+
+
+0.5
+
+
+0.2
+
+
+
+Vanilla 1K 500 200 100 80 50 0 50 100 150 200 0 50
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+||50<br>100<br>150<br>2|50<br>100<br>150<br>2|50<br>100<br>150<br>2|50<br>100<br>150<br>2|50<br>100<br>150<br>2|
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+||50<br>100<br>150<br>2|50<br>100<br>150<br>2|50<br>100<br>150<br>2|50<br>100<br>150<br>2|50<br>100<br>150<br>2|
+
+
+Spike Noise Spike Noise
+
+
+
+
+
+0 50 100 150 200 0 50 100 150 200
+
+Spike Noise
+
+
+
+Threshold
+
+
+
+Update Steps
+
+
+
+Update steps
+
+
+
+W/o Spike W/ Spike Spike Gradient Remove
+
+
+Figure 5: **Left** : Perplexity of the final model after zeroing out spiked gradients using various
+_θ,_ GSS( _g_ _i_ ) _> θ_ . Experiments are conducted using LLaMa-60M on C4. **Middle and Right** : Impact
+of spiked Gradients on the first and second Moments. Simulated gradients ( _g_ _i_ _∼N_ ( _µ, σ_ [2] ) are used
+to visualize the prolonged effects of gradient spikes on the first and second moments, with a large
+spike noise introduced at the 30th step.
+
+
+2.2 E FFECTS OF G RADIENT S PIKES ON LLM T RAINING
+
+
+After identifying the presence of gradient spikes during training, a crucial question arises: are these
+gradient spikes detrimental or, perhaps counterintuitively, beneficial to the training of LLMs? To
+address this, we conducted a series of experiments as follows. Our findings confirm that gradient
+spikes are indeed harmful to LLM training, exerting prolonged negative effects on both the first and
+second moments, as discussed below.
+
+
+**Gradient spikes negatively impact LLM training.** One direct way to assess the impact of gradient
+spikes is by nullifying the spiked gradients during training and observing the final training performance. We first detect spiked gradients using various thresholds _θ_ and then set those gradients to
+zero. Figure 5-Left reports the results of LLaMA-60M on C4. Surprisingly, zeroing out these spiked
+gradients leads to improved model performance, evidenced by a reduction in perplexity. This observation clearly indicates that gradient spikes hinder effective training, and their removal is beneficial
+to overall model performance.
+
+
+**Gradient spikes have prolonged detrimental effects on the first and second moments.** Due to the
+exponential averaging of the momentum mechanism, the influence of a gradient spike decays slowly
+over time. To demonstrate this, we conduct a simulation experiment using Adam. In this experiment,
+we model the gradients as random variables drawn from a Gaussian distribution with mean _µ_ = 0 _._ 1
+and variance _σ_ [2] = 0 _._ 1, i.e., _g_ _i_ _∼N_ ( _µ, σ_ [2] ). We sample gradients and track their corresponding
+moments over 200 steps, introducing a gradient spike at step 30 with a large magnitude of 10. As
+shown in Figure 5-Middle and Right, the spike’s amplification persists, influencing both moments
+across subsequent steps. For example, it takes approximately 50 steps for the first moment to recover
+from the spike, while the second moment takes significantly longer, with the effect persisting beyond
+200 steps. Two key factors plausibly contribute to this difference: (1) the second moment typically
+employs a larger exponential decay rate than the first (0 _._ 999 vs. 0 _._ 9); and (2) the second moment
+depends on the squared gradients, making it more sensitive to large spikes.
+
+
+2.3 P RELINMINARY A NALYSIS WITH T HEORY I MPLICATIONS
+
+
+We hereby provide a very preliminary analysis to help probe _why gradient spikes have a significant_
+_impact_ _on_ _the_ _regret_ _bound_ _of_ _Adam-like_ _algorithms_ . We strictly follow the setting and notations
+used in Alacaoglu et al. (2020). Specifically, referring to **Theorem 1** in the paper, the regret bound
+consists of two main terms:
+
+
+
+~~�~~
+� _T_
+��
+� _t_ =1
+
+
+
+_D_ [2] _[√]_ _T_
+_R_ ( _T_ ) _≤_
+
+2 _α_ (1 _−_ _β_ 1 )
+
+
+
+_d_
+�
+
+
+_i_ =1
+
+
+
+_T,i_ [1] _[/]_ [2] [+] _α_ _[√]_ 1 + log _T_
+~~�~~ (1 _−_ _β_ 2 )(1 _−_ _γ_ )
+
+
+
+_d_
+�
+
+
+_i_ =1
+
+
+
+_v_ ˆ [1] _[/]_ [2]
+
+
+
+_g_ _t,i_ [2] _[,]_
+
+
+
+where _γ_ = _β_ 1 [2]
+
+
+
+where _γ_ = _β_ 12 [.] [Gradient] [spikes] [directly] [affect] [these] [terms] [by] [increasing] [the] [magnitudes] [of] [the]
+
+gradients _g_ _t_ . In their **Lemma 3**, it is shown that the norm _∥m_ _t_ _∥_ [2] ˆ _[−]_ [1] _[/]_ [2] depends on the accumulated
+
+
+
+depends on the accumulated
+_t_ _[−]_ [1] _[/]_ [2]
+
+
+
+_v_ ˆ _[−]_ [1] _[/]_ [2]
+
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+gradients:
+
+
+
+_t_
+�
+
+_j_ =1
+
+
+
+_d_
+�
+
+
+_i_ =1
+
+
+
+_∥m_ _t_ _∥_ [2] ˆ
+
+
+
+(1 _−_ _β_ 1 ) [2]
+_≤_
+_t_ _[−]_ [1] _[/]_ [2] ~~�~~ (1 _−_ _β_ 2 )(1 _−_ _γ_ )
+
+
+
+_v_ ˆ _[−]_ [1] _[/]_ [2]
+
+
+
+_β_ 1 _[t][−][j]_ _|g_ _j,i_ _|._
+
+
+
+When gradient spikes occur, the values of _g_ _j,i_ become significantly larger for some _j_ and _i_, which
+in turn increases the bound on _∥m_ _t_ _∥_ [2] ˆ _[−]_ [1] _[/]_ [2] . This enlargement propagates through the analysis, par
+
+
+. This enlargement propagates through the analysis, par_t_ _[−]_ [1] _[/]_ [2]
+
+
+
+_v_ ˆ _[−]_ [1] _[/]_ [2]
+
+
+
+ticularly affecting the accumulation term [�] _[T]_ _t_
+
+
+
+_v_ ˆ _[−]_ [1] _[/]_ [2]
+
+
+
+_t_ =1 _[α]_ _[t]_ _[∥][m]_ _[t]_ _[∥]_ [2] ˆ
+
+
+
+in their **Lemma 4**, which is bounded
+_t_ _[−]_ [1] _[/]_ [2]
+
+
+
+by:
+
+
+
+~~�~~
+� _T_
+��
+� _t_ =1
+
+
+
+_T_
+�
+
+
+_t_ =1
+
+
+
+_≤_ [(][1] _[ −]_ _[β]_ [1] [)] _[α][√]_ [1 + lo][g] _[ T]_
+_t_ _[−]_ [1] _[/]_ [2] �(1 _−_ _β_ 2 )(1 _−_ _γ_ )
+
+
+
+_d_
+�
+
+
+_i_ =1
+
+
+
+_α_ _t_ _∥m_ _t_ _∥_ [2] ˆ
+
+
+
+_v_ ˆ _[−]_ [1] _[/]_ [2]
+
+
+
+_g_ _t,i_ [2] _[.]_
+
+
+
+Here, gradient spikes increase [�] _[T]_ _t_
+
+
+
+_t_ =1 _[g]_ [2]
+
+
+
+Here, gradient spikes increase [�] _t_ =1 _[g]_ _t,i_ [significantly, especially in the coordinates where the spikes]
+
+occur, leading to a larger bound.
+
+
+Finally, in the main regret bound ( **Equation** **(9)** in the paper), these enlarged terms result in a
+looser (larger) overall regret bound due to the presence of gradient spikes. The increased _v_ ˆ _T,i_ [1] _[/]_ [2] [and]
+
+� _Tt_ =1 _[g]_ _t,i_ [2] [directly] [contribute] [to] [the] [regret] [bound] [becoming] [less] [tight.] [This] [theoretical] [implication]
+
+highlights that while adaptive algorithms like AMSG RAD adjust learning rates based on gradient
+history, they may perform worse in terms of regret when large gradient spikes are present due to the
+increased cumulative squared gradients and decreased effective learning rate.
+
+
+It is important to note that our goal is **not** to claim theoretical innovations, but rather to quantitatively assess how gradient spikes degrade Adam-like optimization, and that is only explored in a
+very limited context. We would like to clarify the limitations of this analysis: (1) The analysis assumes convexity, which may not apply in non-convex settings (but is often mitigated by assuming
+Polyak-Lojasiewicz condition or so). (2) The assumption _∥g_ _t_ _∥_ _∞_ _≤_ _G_, where _G_ denotes the maximum allowable gradient bound, may be in conflict with the presence of gradient spikes if _G_ is not
+sufficiently large to capture them. (3) There is a significant dependence on _G_, and if _G_ is set too high
+to accommodate spikes, the constants in the regret bound grow disproportionately, potentially making the bound meaningless. Nonetheless, we find that our analysis aligns well with our experimental
+results, and we leave a more rigorous theoretical exploration for future work.
+
+
+3 S PIKE -A WARE A DAM WITH WITH M OMENTUM R ESET (SPAM)
+
+
+In this section, we introduce Spike-Aware Adam with Momentum Reset (SPAM). Unlike previous
+solutions that introduce architectural innovations to mitigate the decremental effects of gradient
+spikes (Nguyen & Salazar, 2019; Zeng et al., 2022; Dettmers et al., 2021; Takase et al., 2023), we
+attempt to address this issue from an optimization perspective. Concretely, we integrate Momentum
+Reset and Spike-Aware Clipping into Adam to deal with gradient spikes. In addition, we introduce
+a memory-efficient version of SPAM, which incorporates Sparse Momentum, significantly reducing
+the memory footprint during LLM training. Pseudocode of SPAM is in Algorithm 1.
+
+
+**Momentum** **Reset.** To mitigate the detrimental effects of gradient spikes on training stability, we
+introduce Momentum Reset. Momentum Reset involves periodically resetting the accumulated first
+and second moments used by adaptive optimizers such as Adam. These optimizers rely on exponential moving averages of past gradients to inform parameter updates. However, when a gradient spike
+occurs, it can significantly inflate these moments, causing the impact of the spike to persist over
+many subsequent iterations. By resetting the momentum terms at regular intervals of ∆ _T_ training
+iterations, we can prevent the lingering influence of anomalously large gradients on the optimizer’s
+state. This practice ensures that parameter updates are based on recent, more normal gradients rather
+than being skewed by gradient spikes. To mitigate potential instability caused by momentum reset,
+we perform _N_ steps ( _N_ = 150 by default) of cosine warmup following each reset operation.
+
+
+**Spike-Aware** **Clipping.** To further mitigate gradient spikes during intervals, we introduce SpikeAware Clipping. While our initial experiments indicate that setting spiked gradients to zero can
+enhance performance, this approach completely removes the learning signal for those parameters,
+including valuable directional information critical to the optimization process. To address this, SPAM
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+identifies gradients that exceed a predefined threshold _θ_ and scales them to a manageable value,
+preserving their directional information while controlling their magnitude.
+
+
+Detecting gradient spikes using GSS defined in Definition 2.1 would require knowing and storing
+all gradients in advance—a method that is impractical for LLM training due to memory constraints.
+We adopt a more memory-efficient, on-the-fly approach by leveraging the components already calculated by Adam. Formally, we detect gradient spikes by identifying gradients _g_ _i_ that meet the
+following condition: _G_ = _g_ _i_ _|_ _[g]_ _i_ [2] _[> θ]_ where _V_ _i_ is the second moment of Adam and _θ_ is the
+
+
+
+� _g_ _i_ _|_ _[g]_ _V_ _i_ [2] _i_
+
+
+
+_i_
+_V_ _i_ _[> θ]_
+
+
+
+where _V_ _i_ is the second moment of Adam and _θ_ is the
+�
+
+
+
+threshold used for the approximate GSS = _[g]_ _V_ _i_ [2] _i_ [.] [Note that we only use][ GSS][ defined in Definition 2.1]
+
+for the gradient spike analysis in Section 2. For real training, we employ the above approximation
+version. Since _V_ _i_ is essentially the moving average of _g_ _i_ [2] [,] [this] [method] [efficiently] [identifies] [spikes]
+
+without incurring additional overhead or the need to store the entire gradient history. Once detected,
+these spikes are clipped by scaling them to a manageable value. Specifically, for each spike gradient,
+we apply the operation: _g_ _i_ = sign( _g_ _i_ ) _·_ _[√]_ _θV_ _i_ . This technique is particularly useful when combined
+with Momentum Reset. By incorporating these strategies, SPAM effectively mitigates the negative
+impact of gradient spikes, improving training stability and performance.
+
+
+Note that unlike the Update Clipping used in Adafactor (Shazeer & Stern, 2018), which is applied
+to the whole weight update matrix when its Root Mean Square is larger than 1, our spike-aware
+clipping is directly applied to the spiked gradients _g_ _i_ whose magnitudes are significantly larger than
+its _[√]_ _v_ _i_, e.g., _>_ 50 _×_ .
+
+
+**Sparse** **Momentum.** Momentum reset paves the way for the development of sparse momentum,
+a technique designed to reduce memory usage and computation during the training of LLMs. In
+traditional momentum-based optimizers, such as Adam, momentum is updated and stored for all
+parameters, which can be memory-intensive for large-scale models. Sparse momentum offers a
+more memory-efficient alternative by updating and maintaining only a dynamically selected subset
+of moments at each iteration. The percentange of selected subset is denoted by % _d_ .
+
+
+Key questions surrounding sparse momentum include how to effectively select parameter subsets,
+how to determine the sampling frequency, and whether to retain momentum for weights that are
+sampled consecutively . Our empirical analysis shows that random sampling is the most effective
+strategy for selecting subsets of parameters. For the other questions, we find that they align well
+with the momentum reset strategy. Specifically, setting the sampling frequency to match the momentum reset frequency, and resetting the momentum of all weights, even when they are sampled
+consecutively, yield the most robust results.
+
+
+
+Table 1: Comparison with various optimizers on pre-training
+various sizes of LLaMA models on C4. Perplexity is reported.
+
+
+**Model Size** 60 **M** 130 **M** 350 **M** 1 **B**
+
+
+Adam-mini 34 _._ 10 24 _._ 85 19 _._ 05 16 _._ 07
+
+Adam 34 _._ 09 24 _._ 91 18 _._ 77 16 _._ 13
+Adam+Gradient-Clip-Value 33 _._ 65 24 _._ 72 18 _._ 52 15 _._ 77
+Adam+Gradient-Clip-Norm 33 _._ 33 24 _._ 88 18 _._ 51 15 _._ 22
+Adafactor 32 _._ 57 23 _._ 98 17 _._ 74 15 _._ 19
+
+SPAM **30.46** **23.36** **17.42** **14.66**
+
+
+Training Tokens 1 _._ 1B 2 _._ 2B 6 _._ 4B 11 _._ 6B
+
+
+4 E XPERIMENTS
+
+
+
+Table 2: Perplexity of Applying Advanced
+Techniques on LLaMA-60M.
+
+
+Optimizer Perplexity
+
+
+Adam 34 _._ 09
+
+Adam+Embed LN 33 _._ 61
+
+Adam+Embed Detach 34 _._ 48
+
+Adam+Scaled Embed 33 _._ 87
+
+Adam+Scaled Initalization 34 _._ 29
+
+
+
+To demonstrate the efficacy of our proposed method, we conduct experiments on both pre-training
+and supervised fine-tuning using various sizes of the LLaMA model on C4 dataset.
+
+
+**Baselines.** We adopt several widely-used optimizers as our baselines. Since SPAM is built upon
+Adam, Adam serves as our most direct baseline. We also incorporate two common gradient clipping approaches with Adam: (1) Value Clip, which clips all gradients when their absolute value
+exceeds a threshold; and (2) Norm Clip, which scales the entire gradient if the L2 norm of the
+gradient vector exceeds a certain threshold. Additionally, we compare against another widely-used
+optimizer, Adafactor (Shazeer & Stern, 2018). In terms of spike mitigation techniques, we eval
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+uate SPAM against previous approaches, including Scaled Initialization (Nguyen & Salazar, 2019;
+Shoeybi et al., 2019), Embed LN (Dettmers et al., 2021), Scaled Embed (Takase et al., 2023), and
+Embed Detach (Zeng et al., 2022). For memory-efficient optimization methods, we include AdamMini (Zhang et al., 2024a), Galore (Zhao et al., 2024), LoRA (Hu et al., 2021), and ReLoRA (Lialin
+et al., 2023a).
+
+
+**Architecture and hyperparameters.** Following (Lialin et al., 2023a; Zhao et al., 2024), we conduct
+our experiments using the LLaMA-based architecture with various sizes from 60M to 1B parameters,
+incorporating RMSNorm (Shazeer, 2020) and SwiGLU activations (Zhang & Sennrich, 2019). For
+each model size, we use the same set of hyperparameters across methods, varying only the learning
+rate, where we sweep over a set of learning rates from 1 _e −_ 4 to 1 _e −_ 3, incrementing by 2 _e −_ 4
+for each optimizer. All experiments are conducted using the BF16 format. We set clip threshold
+as 1 and 1 _e −_ 3 for Norm Clip and Value Clip, respectively, following the setting in Takase et al.
+(2023). We set hyper-parameters for Adafactor following the original paper (Shazeer & Stern, 2018)
+where _ϵ_ 1 = 10 _[−]_ [30] _, ϵ_ 2 = 10 _[−]_ [3] and _d_ = 1 _._ 0. For SPAM, we set reset intervals ∆ _T_ = 500, lr
+warmup step _N_ = 150 and GSS threshold _θ_ = 5000. Detailed descriptions of our task setups and
+hyperparameters are provided in the Appendix D.
+
+
+4.1 P ERFORMANCE OF LLM P RE - TRAINING
+
+
+**Pre-training.** We report the training curves of various LLaMA models on the C4 dataset as well
+as the final perplexity in Figure 1 and Table 1, respectively. Overall, we observe that SPAM consistently achieves superior performance. As a memory-efficient approach, Adam-mini performs
+on par with Adam, consistent with the results reported in Zhang et al. (2024a). Commonly used
+gradient clipping techniques such as Value Clip and Norm Clip improve performance over Adam,
+with the latter achieving slightly better results. Adafactor further outperforms the aforementioned
+approaches, demonstrating its effectiveness. SPAM consistently outperforms all baselines across
+various LLaMA model sizes, highlighting the benefits of integrating momentum reset and spikeaware clipping techniques. All spike mitigation approaches fall short of SPAM as shown in Table 2.
+Additionally, Appendix E shows that SPAM can perform on par with or better than Adam in vision
+tasks and Appendix G shows that SPAM outperforms Adam in time series forescasting tasks.
+
+
+Table 3: Comparison with memory-efficient algorithms on pre-training various sizes of LLaMA models on C4
+dataset. Validation perplexity is reported, along with a memory estimate of the total of parameters, optimizer
+states based on BF16 format.The results of GaLore, Full-Rank, LoRA and ReLoRA are obtained from Zhao
+et al. (2024).
+
+
+60 **M** 130 **M** 350 **M** 1 **B**
+
+
+Adam 34 _._ 06 (0 _._ 36G) 25 _._ 08 (0 _._ 76G) 18 _._ 80 (2 _._ 06G) 15 _._ 56 (7 _._ 80G)
+
+
+ReLoRA 37 _._ 04 (0 _._ 36G) 29 _._ 37 (0 _._ 80G) 29 _._ 08 (1 _._ 76G) 18 _._ 33 (6 _._ 17G)
+LoRA 34 _._ 99 (0 _._ 26G) 33 _._ 92 (0 _._ 54G) 25 _._ 58 (1 _._ 08G) 19 _._ 21 (6 _._ 17G)
+GaLore 34 _._ 88 (0 _._ 24G) 25 _._ 36 (0 _._ 52G) 18 _._ 95 (1 _._ 22G) 15 _._ 64 (4 _._ 38G)
+SPAM **32.39** (0.24G) **23.98** (0.52G) **18.28** (1.22G) **15.60** (4.38G)
+
+
+Training Tokens 1 _._ 1B 2 _._ 2B 6 _._ 4B 11 _._ 6B
+
+
+**Memory-efficient Pre-training.** We evaluate SPAM by specifying _d_ % such that its memory usage,
+including both parameters and optimizer states, matches that of Galore. For Galore, LoRA, and
+ReLoRA baselines, we set the ranks _r_ = 128 _,_ 256 _,_ 256 _,_ 512 for the 60M, 130M, 350M, and 1B
+models, respectively, following the setup in Galore (Zhao et al., 2024). The results in Table 3
+show that SPAM consistently outperforms all the baselines by a good margin, demonstrating its
+effectiveness as a memory-efficient optimizer.
+
+
+4.2 P ERFORMANCE OF LLM F INE - TUNING
+
+
+In this section, we evaluate the effectiveness of SPAM for supervised fine-tuning. Following Li
+et al. (2024a), we fine-tune LLaMA2-7B on Commonsense170K (Hu et al., 2023) and test on 8
+downstream tasks. We do not apply layer-wise weight updates for GaLore and SPAM. The rank is
+set to 8 for all low-rank baselines. Correspondingly, the density of SPAM is set to 0 _._ 25% to maintain
+a comparable memory cost. The results are reported in Table 4. We observe that SPAM substantially
+outperforms other memory-efficient methods, exceeding full fine-tuning by a notable margin.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 4: Fine-tuning performance of LLaMa2-7B on various downstream tasks. The “Mem.” denotes the running GPU memory. The mean and standard deviation of 10 repeated experiments are
+reported.
+
+
+**Method** **Mem.** **BoolQ** **PIQA** **SIQA** **HellaSwag** **WinoGrande** **ARC-e** **ARC-c** **OBQA** **Avg.**
+
+
+Adam (Full FT) 61G 79.7 _±_ 0.1 79.1 _±_ 0.1 51.3 _±_ 0.05 58.5 _±_ 0.02 74.8 _±_ 0.2 79.2 _±_ 0.1 48.2 _±_ 0.01 36.2 _±_ 0.2 63.4 _±_ 0.1
+LoRA 26G 75.8 _±_ 0.4 79.0 _±_ 0.1 56.3 _±_ 0.1 59.9 _±_ 0.04 79.6 _±_ 0.2 77.6 _±_ 0.1 46.9 _±_ 0.1 34.4 _±_ 0.3 63.7 _±_ 0.2
+
+GaLore 36G 82.8 _±_ 0.7 78.4 _±_ 0.2 55.8 _±_ 0.4 56.3 _±_ 0.5 79.0 _±_ 0.1 75.9 _±_ 0.4 46.2 _±_ 0.5 34.2 _±_ 0.1 63.6 _±_ 0.4
+SPAM ( _d_ = 0 _._ 25%) 36G 85.0 _±_ 0.2 78.9 _±_ 0.2 55.7 _±_ 0.2 57.8 _±_ 0.1 78.9 _±_ 0.2 76.5 _±_ 0.2 47.3 _±_ 0.2 35.1 _±_ 0.3 64.4 _±_ 0.2
+SPAM ( _d_ = 100%) 61G 87.1 _±_ 0.2 79.5 _±_ 0.1 58.3 _±_ 0.1 58.1 _±_ 0.04 83.3 _±_ 0.2 79.2 _±_ 0.2 48.6 _±_ 0.1 40.1 _±_ 0.2 66.7 _±_ 0.1
+
+
+5 A BLATION S TUDY
+
+
+
+30
+
+
+28
+
+
+26
+
+
+24
+
+
+|R<br>M|andom<br>axGr<br>_|adient|Col4|
+|---|---|---|---|
+|M|ax_We|ight||
+|||||
+
+
+
+0 10 50 100 150 200
+(4) Warmup Steps N
+
+
+
+27
+
+
+26
+
+
+25
+
+
+24
+
+
+None 10K 1K 100 10
+(3) Theshold
+
+
+
+27
+
+
+26
+
+
+25
+
+
+24
+
+
+2.5K 1K 500 250 100 50
+(2) Interval T
+
+
+
+40
+
+
+35
+
+
+30
+
+
+
+0 0.25 0.5 0.750.9
+(1) Sparsity (1-d)
+
+
+
+Figure 6: Ablations for sparse subset selection strategy, momentum reset inteval, GSS threshold and
+warmup steps. “None” denote that the spike-aware clipping is not applied.
+
+
+**Selection strategy for sparse momentum.** Many strategies have been proposed to select subsets of
+parameters for sparse training, such as random selection (Liu et al., 2022a), max weight magnitude
+(Mocanu et al., 2018), and max gradient magnitude (Evci et al., 2020). Among these strategies, the
+most effective approach for sparse momentum training remains unclear. To investigate this, we conduct experiments with LLaMA-60M on the C4 dataset. The results are reported in Figure 6-(1). Interestingly, we find that randomly selecting subsets of parameters performs significantly better than
+the other two strategies for our sparse momentum. One plausible explanation for this discrepancy
+is that random selection allows for rapid exploration across all model parameters, whereas gradientor weight-based strategies might be confined to the same subset of parameters during training.
+
+
+**Momentum reset interval** ∆ _T_ **.** To investigate the impact of interval ∆ _T_, we conduct experiments
+based on LLaMA-130M and C4 with varying ∆ _T_ fromm 50 to 2500. The warmup steps is set to
+150 and the thresthold _θ_ is set to 5000. The results are reported in Figure 6-(2). We observe a
+performance improvement as the interval ∆ _T_ decreases from 2500 to 500. However, when ∆ _T_ is
+further shortened, performance begins to degrade. This suggests that while momentum resets can
+enhance performance, excessively frequent resets may be detrimental to overall results.
+
+
+**GSS** **threshold** _θ_ **.** Threshold _θ_ decides which gradient are detected as spikes. To illustrate the
+impact of _θ_ on SPAM, we present the results of LLaMA-130M in Figure 6-(3) with varying _θ_ from
+20000 to 10. The warmup steps is set to 150 and the interval ∆ _T_ is set to 500. We observe that
+performance improves as _θ_ is reduced from extremely large values to smaller values, such as 1000,
+indicating that spike gradient clipping and momentum reset techniques have a mutually reinforcing
+effect. However, excessively small _θ_ may interfere with the true gradient, ultimately leading to a
+degradation in performance.
+
+
+**Warmup steps** _N_ **.** We assess the impact of the warmup procedure following each momentum reset
+by presenting the performance of LLaMA-130M with different warmup steps, ranging from 0 to
+200, in Figure 6-(4). The results indicate a significant performance drop when no warmup is applied
+( _N_ = 0), compared to when a warmup is used. In addition, performance reach to optimal when the
+warmup duration is set to approximately 150 steps.
+
+
+6 R ELATED W ORK
+
+
+**Instability** **of** **Training** **Large** **Language** **Models.** LLMs are well-known for their training instability (Molybog et al., 2023), often experiencing irregular loss spikes that can lead to catastrophic
+divergence (Chowdhery et al., 2023). To address this issue, researchers have developed various sta
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+bilization techniques. While we outline several key approaches, we acknowledge that this overview
+may not cover all significant contributions in the field.
+
+
+One prominent approach involves architectural modifications. Xiong et al. (2020) demonstrated that
+using Post-LN in Transformers leads to larger gradients near the output layer, resulting in training
+instability, especially with large learning rates. In contrast, Pre-LN helps maintain well-behaved
+gradients during initialization, promoting more stable training. _Embed LN_, introduced by Dettmers
+et al. (2021), adds an additional LayerNorm after the embedding layer to improve stability, though
+it may cause performance degradation, as noted by Scao et al. (2022). _Embed_ _Detach_, proposed
+by Ding et al. (2021) and further extended by Zeng et al. (2022) for LLMs, addresses loss spikes
+by shrinking embedding gradients. _DeepNorm_, developed by Wang et al. (2024), enhances stability
+in deep Transformers by scaling up the residual connection before applying LayerNorm. Additionally, _αReparam_ (Zhai et al., 2023) re-parameterizes all linear layers using spectral normalization to
+prevent attention entropy collapse.
+
+
+Another set of approaches focuses on improving initialization to mitigate training instability. _Scaled_
+_Embed_, proposed by Takase et al. (2023), scales up embeddings to stabilize LayerNorm gradients.
+_Scaled Initialization_ (Nguyen & Salazar, 2019) introduces a parameter initialization strategy using a
+smaller normal distribution _N_ (0 _,_ ~~�~~ 2 _/_ 5 _d/√_ 2 _N_ ) to stabilize training dynamics. Additionally, _Fixup_
+
+(Zhang et al., 2019; Huang et al., 2020) claims that proper initialization can entirely eliminate the
+need for LayerNorm.
+
+
+Very recently, Sun et al. (2025) introduced the concept of “the Curse of Depth”, emphasizing that
+nearly half of the deep layers in modern LLMs underperform relative to expectations. They attribute
+this issue to the widespread adoption of Pre-LN (Li et al., 2024b) and propose scaling down the
+LayerNorm output as an effective solution.
+
+
+**Momentum Reset.** Momentum reset is not a new approach. It has been used in Gu et al. (2013);
+Nesterov (2013) to solve the rippling behavior of Nesterov’s Accelerated Gradient (NAG) (Nesterov,
+1983) in the high-momentum regime, particularly in the context of convex optimization problems.
+O’donoghue & Candes (2015) further proposed adaptive reset where the momentum will be reset
+when an increase in the function value is observed. Unlike these earlier work, we leverage momentum reset to mitigate the detrimental effects of gradient spikes that arise during the training of
+billion-parameter language models, which present a large-scale, non-convex optimization challenge.
+
+
+**Memory-Efficient** **Optimizers.** There have been several efforts to reduce Adam’s memory footprint. SM3 (Anil et al., 2019), a lightweight variant of AdaGrad (Duchi et al., 2011), selects the
+learning rate for the _i_ -th parameter by taking the minimum value from a set of candidates, each
+associated with the maximum squared gradient under a predetermined cover. Adafactor (Shazeer
+& Stern, 2018) and its variant CAME (Luo et al., 2023) utilize non-negative low-rank factorization
+over Adam’s second-moment estimate, _v_ . Adam-mini (Zhang et al., 2024a) partitions the parameters
+into blocks and assigns a single learning rate _v_ to each block to reduce memory. Similar approaches
+were proposed in (Zheng & Kwok, 2019; Ginsburg et al., 2019). Low-precision optimizers are studied in (Dettmers et al., 2021). Recently, GaLore (Zhao et al., 2024; Zhang et al., 2024b) enables the
+full-parameter training of LLMs through low-rank gradient updates.
+
+
+7 C ONCLUSION
+
+
+In this paper, we presented a comprehensive study of gradient and loss spikes in LLM training,
+demonstrating their detrimental impact on training stability and performance across a variety of
+architectures and datasets. To address this issue, we propose Spike-Aware Adam with Momentum
+Reset (SPAM), a novel optimizer designed to counteract gradient spikes through momentum reset and
+spike-aware gradient clipping. The effectiveness of SPAM is backed up with extensive experiments
+across various LLM model sizes, where SPAM consistently outperformed Adam and other state-ofthe-art optimizers by a good margin. When operating under memory constraints, SPAM motivates the
+feasibility of sparse momentum training, outperforms state-of-the-art memory-efficient optimizers
+such as GaLore and Adam-Mini.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGMENTS
+
+
+This work used the Dutch national e-infrastructure with the support of the SURF Cooperative using
+the funding of the projects EINF-12538, EINF-10925 and NWO-2023.027. This work is partially
+supported by the SLAIDER project. We would like to express our deepest gratitude to the anonymous reviewers whose insightful comments and suggestions significantly improved the quality of
+this paper. Shiwei Liu is supported by the Royal Society with the Newton International Fellowship.
+
+
+R EFERENCES
+
+
+Ahmet Alacaoglu, Yura Malitsky, Panayotis Mertikopoulos, and Volkan Cevher. A new regret anal
+ysis for adam-type algorithms. In _International_ _conference_ _on_ _machine_ _learning_, pp. 202–210.
+PMLR, 2020.
+
+
+Rohan Anil, Vineet Gupta, Tomer Koren, and Yoram Singer. Memory efficient adaptive optimiza
+tion. _Advances in Neural Information Processing Systems_, 32, 2019.
+
+
+Stella Biderman, Hailey Schoelkopf, Quentin Gregory Anthony, Herbie Bradley, Kyle O’Brien, Eric
+
+Hallahan, Mohammad Aflah Khan, Shivanshu Purohit, USVSN Sai Prashanth, Edward Raff, et al.
+Pythia: A suite for analyzing large language models across training and scaling. In _International_
+_Conference on Machine Learning_, pp. 2397–2430. PMLR, 2023.
+
+
+Tom B Brown. Language models are few-shot learners. _arXiv preprint arXiv:2005.14165_, 2020.
+
+
+Pratik Chaudhari and Stefano Soatto. Stochastic gradient descent performs variational inference,
+
+converges to limit cycles for deep networks. In _2018 Information Theory and Applications Work-_
+_shop (ITA)_, pp. 1–10. IEEE, 2018.
+
+
+Aakanksha Chowdhery, Sharan Narang, Jacob Devlin, Maarten Bosma, Gaurav Mishra, Adam
+
+Roberts, Paul Barham, Hyung Won Chung, Charles Sutton, Sebastian Gehrmann, et al. Palm:
+Scaling language modeling with pathways. _Journal_ _of_ _Machine_ _Learning_ _Research_, 24(240):
+1–113, 2023.
+
+
+Jeremy Cohen, Simran Kaur, Yuanzhi Li, J Zico Kolter, and Ameet Talwalkar. Gradient descent on
+
+neural networks typically occurs at the edge of stability. In _International Conference on Learning_
+_Representations_, 2021.
+
+
+Tim Dettmers, Mike Lewis, Sam Shleifer, and Luke Zettlemoyer. 8-bit optimizers via block-wise
+
+quantization. _arXiv preprint arXiv:2110.02861_, 2021.
+
+
+Ming Ding, Zhuoyi Yang, Wenyi Hong, Wendi Zheng, Chang Zhou, Da Yin, Junyang Lin, Xu Zou,
+
+Zhou Shao, Hongxia Yang, et al. Cogview: Mastering text-to-image generation via transformers.
+_Advances in neural information processing systems_, 34:19822–19835, 2021.
+
+
+John Duchi, Elad Hazan, and Yoram Singer. Adaptive subgradient methods for online learning and
+
+stochastic optimization. _Journal of machine learning research_, 12(7), 2011.
+
+
+Utku Evci, Trevor Gale, Jacob Menick, Pablo Samuel Castro, and Erich Elsen. Rigging the lottery:
+
+Making all tickets winners. In _International_ _conference_ _on_ _machine_ _learning_, pp. 2943–2952.
+PMLR, 2020.
+
+
+Boris Ginsburg, Patrice Castonguay, Oleksii Hrinchuk, Oleksii Kuchaiev, Vitaly Lavrukhin, Ryan
+
+Leary, Jason Li, Huyen Nguyen, Yang Zhang, and Jonathan M Cohen. Stochastic gradient methods with layer-wise adaptive moments for training of deep networks. _arXiv_ _preprint_
+_arXiv:1905.11286_, 2019.
+
+
+Ming Gu, Lek-Heng Lim, and Cinna Julie Wu. Parnes: a rapidly convergent algorithm for accu
+rate recovery of sparse and approximately sparse signals. _Numerical Algorithms_, 64(2):321–347,
+2013.
+
+
+Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+
+and Weizhu Chen. Lora: Low-rank adaptation of large language models. _arXiv_ _preprint_
+_arXiv:2106.09685_, 2021.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Zhiqiang Hu, Lei Wang, Yihuai Lan, Wanyu Xu, Ee-Peng Lim, Lidong Bing, Xing Xu, Soujanya
+
+Poria, and Roy Ka-Wei Lee. Llm-adapters: An adapter family for parameter-efficient fine-tuning
+of large language models. _arXiv preprint arXiv:2304.01933_, 2023.
+
+
+Xiao Shi Huang, Felipe Perez, Jimmy Ba, and Maksims Volkovs. Improving transformer opti
+mization through better initialization. In _International_ _Conference_ _on_ _Machine_ _Learning_, pp.
+4475–4483. PMLR, 2020.
+
+
+Diederik P Kingma. Adam: A method for stochastic optimization. _arXiv preprint arXiv:1412.6980_,
+
+2014.
+
+
+Teven Le Scao, Angela Fan, Christopher Akiki, Ellie Pavlick, Suzana Ili´c, Daniel Hesslow, Roman
+
+Castagn´e, Alexandra Sasha Luccioni, Franc¸ois Yvon, Matthias Gall´e, et al. Bloom: A 176bparameter open-access multilingual language model. _arXiv preprint arXiv:2211.05100_, 2023.
+
+
+Pengxiang Li, Lu Yin, Xiaowei Gao, and Shiwei Liu. Owlore: Outlier-weighed layerwise sam
+pled low-rank projection for memory-efficient llm fine-tuning. _arXiv preprint arXiv:2405.18380_,
+2024a.
+
+
+Pengxiang Li, Lu Yin, and Shiwei Liu. Mix-ln: Unleashing the power of deeper layers by combining
+
+pre-ln and post-ln. _arXiv preprint arXiv:2412.13795_, 2024b.
+
+
+Vladislav Lialin, Sherin Muckatira, Namrata Shivagunde, and Anna Rumshisky. Relora: High
+rank training through low-rank updates. In _The_ _Twelfth_ _International_ _Conference_ _on_ _Learning_
+_Representations_, 2023a.
+
+
+Vladislav Lialin, Namrata Shivagunde, Sherin Muckatira, and Anna Rumshisky. Stack more lay
+ers differently: High-rank training through low-rank updates. _arXiv preprint arXiv:2307.05695_,
+2023b.
+
+
+Shiwei Liu, Tianlong Chen, Xiaohan Chen, Li Shen, Decebal Constantin Mocanu, Zhangyang
+
+Wang, and Mykola Pechenizkiy. The unreasonable effectiveness of random pruning: Return
+of the most naive baseline for sparse training. _arXiv preprint arXiv:2202.02643_, 2022a.
+
+
+Zhuang Liu, Hanzi Mao, Chao-Yuan Wu, Christoph Feichtenhofer, Trevor Darrell, and Saining Xie.
+
+A convnet for the 2020s. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _conference_ _on_ _computer_ _vision_ _and_
+_pattern recognition_, pp. 11976–11986, 2022b.
+
+
+I Loshchilov. Decoupled weight decay regularization. _arXiv preprint arXiv:1711.05101_, 2017.
+
+
+Yang Luo, Xiaozhe Ren, Zangwei Zheng, Zhuo Jiang, Xin Jiang, and Yang You. Came: Confidence
+guided adaptive memory efficient optimization. _arXiv preprint arXiv:2307.02047_, 2023.
+
+
+Stephan Mandt, Matthew Hoffman, and David Blei. A variational analysis of stochastic gradient
+
+algorithms. In _International conference on machine learning_, pp. 354–363. PMLR, 2016.
+
+
+Decebal Constantin Mocanu, Elena Mocanu, Peter Stone, Phuong H Nguyen, Madeleine Gibescu,
+
+and Antonio Liotta. Scalable training of artificial neural networks with adaptive sparse connectivity inspired by network science. _Nature communications_, 9(1):2383, 2018.
+
+
+Igor Molybog, Peter Albert, Moya Chen, Zachary DeVito, David Esiobu, Naman Goyal, Punit Singh
+
+Koura, Sharan Narang, Andrew Poulton, Ruan Silva, et al. A theory on adam instability in largescale machine learning. _arXiv preprint arXiv:2304.09871_, 2023.
+
+
+Yu Nesterov. Gradient methods for minimizing composite functions. _Mathematical programming_,
+
+140(1):125–161, 2013.
+
+
+Yurii Nesterov. A method for solving the convex programming problem with convergence rate o
+
+(1/k2). In _Dokl akad nauk Sssr_, volume 269, pp. 543, 1983.
+
+
+Toan Q Nguyen and Julian Salazar. Transformers without tears: Improving the normalization of
+
+self-attention. _arXiv preprint arXiv:1910.05895_, 2019.
+
+
+Yuqi Nie, Nam H Nguyen, Phanwadee Sinthong, and Jayant Kalagnanam. A time series is worth 64
+
+words: Long-term forecasting with transformers. _arXiv preprint arXiv:2211.14730_, 2023.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Brendan O’donoghue and Emmanuel Candes. Adaptive restart for accelerated gradient schemes.
+
+_Foundations of computational mathematics_, 15:715–732, 2015.
+
+
+David Patterson, Joseph Gonzalez, Quoc Le, Chen Liang, Lluis-Miquel Munguia, Daniel Rothchild,
+
+David So, Maud Texier, and Jeff Dean. Carbon emissions and large neural network training. _arXiv_
+_preprint arXiv:2104.10350_, 2021.
+
+
+Colin Raffel, Noam Shazeer, Adam Roberts, Katherine Lee, Sharan Narang, Michael Matena, Yanqi
+
+Zhou, Wei Li, and Peter J Liu. Exploring the limits of transfer learning with a unified text-to-text
+transformer. _Journal of machine learning research_, 21(140):1–67, 2020.
+
+
+Matthias C Rillig, Marlene Agerstrand, Mohan Bi, Kenneth A Gould, and Uli Sauerland. [˚] Risks and
+
+benefits of large language models for the environment. _Environmental Science & Technology_, 57
+(9):3464–3466, 2023.
+
+
+Teven Le Scao, Thomas Wang, Daniel Hesslow, Lucile Saulnier, Stas Bekman, M Saiful Bari, Stella
+
+Biderman, Hady Elsahar, Niklas Muennighoff, Jason Phang, et al. What language model to train
+if you have one million gpu hours? _arXiv preprint arXiv:2210.15424_, 2022.
+
+
+Noam Shazeer. Glu variants improve transformer. _arXiv preprint arXiv:2002.05202_, 2020.
+
+
+Noam Shazeer and Mitchell Stern. Adafactor: Adaptive learning rates with sublinear memory cost.
+
+In _International Conference on Machine Learning_, pp. 4596–4604. PMLR, 2018.
+
+
+Mohammad Shoeybi, Mostofa Patwary, Raul Puri, Patrick LeGresley, Jared Casper, and Bryan
+
+Catanzaro. Megatron-lm: Training multi-billion parameter language models using model parallelism. _arXiv preprint arXiv:1909.08053_, 2019.
+
+
+Umut Simsekli, Levent Sagun, and Mert Gurbuzbalaban. A tail-index analysis of stochastic gradient
+
+noise in deep neural networks. In _International Conference on Machine Learning_, pp. 5827–5837.
+PMLR, 2019.
+
+
+Daria Soboleva, Faisal Al-Khateeb, Robert Myers, Jacob R Steeves, Joel Hestness, and Nolan Dey. SlimPajama: A 627B token cleaned and deduplicated version of RedPajama. [https://www.cerebras.net/blog/](https://www.cerebras.net/blog/slimpajama-a-627b-token-cleaned-and-deduplicated-version-of-redpajama)
+[slimpajama-a-627b-token-cleaned-and-deduplicated-version-of-redpajama,](https://www.cerebras.net/blog/slimpajama-a-627b-token-cleaned-and-deduplicated-version-of-redpajama)
+2023. [URL https://huggingface.co/datasets/cerebras/SlimPajama-627B.](https://huggingface.co/datasets/cerebras/SlimPajama-627B)
+
+
+Wenfang Sun, Xinyuan Song, Pengxiang Li, Lu Yin, Yefeng Zheng, and Shiwei Liu. The curse of
+
+depth in large language models. _arXiv preprint arXiv:2502.05795_, 2025.
+
+
+Sho Takase, Shun Kiyono, Sosuke Kobayashi, and Jun Suzuki. Spike no more: Stabilizing the
+
+pre-training of large language models. _arXiv preprint arXiv:2312.16903_, 2023.
+
+
+Hugo Touvron, Matthieu Cord, Matthijs Douze, Francisco Massa, Alexandre Sablayrolles, and
+
+Herv´e J´egou. Training data-efficient image transformers & distillation through attention. In
+_International conference on machine learning_, pp. 10347–10357. PMLR, 2021.
+
+
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timoth´ee
+
+Lacroix, Baptiste Rozi`ere, Naman Goyal, Eric Hambro, Faisal Azhar, Aurelien Rodriguez, Armand Joulin, Edouard Grave, and Guillaume Lample. Llama: Open and efficient foundation
+language models. _arXiv preprint arXiv:2302.13971_, 2023.
+
+
+Hongyu Wang, Shuming Ma, Li Dong, Shaohan Huang, Dongdong Zhang, and Furu Wei. Deep
+net: Scaling transformers to 1,000 layers. _IEEE Transactions on Pattern Analysis and Machine_
+_Intelligence_, 2024.
+
+
+Ruibin Xiong, Yunchang Yang, Di He, Kai Zheng, Shuxin Zheng, Chen Xing, Huishuai Zhang,
+
+Yanyan Lan, Liwei Wang, and Tieyan Liu. On layer normalization in the transformer architecture.
+In _International Conference on Machine Learning_, pp. 10524–10533. PMLR, 2020.
+
+
+Aohan Zeng, Xiao Liu, Zhengxiao Du, Zihan Wang, Hanyu Lai, Ming Ding, Zhuoyi Yang, Yifan Xu,
+
+Wendi Zheng, Xiao Xia, et al. Glm-130b: An open bilingual pre-trained model. _arXiv preprint_
+_arXiv:2210.02414_, 2022.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Shuangfei Zhai, Tatiana Likhomanenko, Etai Littwin, Dan Busbridge, Jason Ramapuram, Yizhe
+
+Zhang, Jiatao Gu, and Joshua M Susskind. Stabilizing transformer training by preventing attention
+entropy collapse. In _International Conference on Machine Learning_, pp. 40770–40803. PMLR,
+2023.
+
+
+Biao Zhang and Rico Sennrich. Root mean square layer normalization. _Advances in Neural Infor-_
+
+_mation Processing Systems_, 32, 2019.
+
+
+Hongyi Zhang, Yann N Dauphin, and Tengyu Ma. Fixup initialization: Residual learning without
+
+normalization. _arXiv preprint arXiv:1901.09321_, 2019.
+
+
+Susan Zhang, Stephen Roller, Naman Goyal, Mikel Artetxe, Moya Chen, Shuohui Chen, Christo
+pher Dewan, Mona Diab, Xian Li, Xi Victoria Lin, et al. Opt: Open pre-trained transformer
+language models. _arXiv preprint arXiv:2205.01068_, 2022.
+
+
+Yushun Zhang, Congliang Chen, Ziniu Li, Tian Ding, Chenwei Wu, Yinyu Ye, Zhi-Quan Luo, and
+
+Ruoyu Sun. Adam-mini: Use fewer learning rates to gain more. _arXiv preprint arXiv:2406.16793_,
+2024a.
+
+
+Zhenyu Zhang, Ajay Jaiswal, Lu Yin, Shiwei Liu, Jiawei Zhao, Yuandong Tian, and Zhangyang
+
+Wang. Q-galore: Quantized galore with int4 projection and layer-adaptive low-rank gradients.
+_arXiv preprint arXiv:2407.08296_, 2024b.
+
+
+Jiawei Zhao, Zhenyu Zhang, Beidi Chen, Zhangyang Wang, Anima Anandkumar, and Yuandong
+
+Tian. Galore: Memory-efficient llm training by gradient low-rank projection. _arXiv_ _preprint_
+_arXiv:2403.03507_, 2024.
+
+
+Shuai Zheng and James T Kwok. Blockwise adaptivity: Faster training and better generalization in
+
+deep learning. _arXiv preprint arXiv:1905.09899_, 2019.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+A S TATISTICS A NALYSIS OF G RADIENT S PIKES ACROSS V ARIOUS T YPES OF
+
+L AYERS
+
+
+It is important to examine whether gradient spikes exhibit a preference for certain layers. To do
+so, we report the number of gradient spikes across various types of layers and the ratio of gradient
+spikes to the number of parameters in five types of layers: Embedding Layer, Attention Layer, FFN
+Layer, LayerNorm Layer, and LM ~~H~~ ead Layer. The experiments were conducted with LLaMA-60M
+on the C4 dataset, with gradient spikes detected over 1000 training steps. The detailed statistics are
+provided in Table 5. We observe the following: ❶ The Embedding Layer exhibits the highest number
+of gradient spikes, also it has the largest parameter count. ❷ The LayerNorm Layer, however,
+experiences an exceptionally high frequency of spikes, even with the smallest number of parameters.
+
+
+Table 5: Number and Ratio of Gradient Spikes in each layer style of LLaMA. # _Spikes_ are collected
+from 1000 training steps. Experiments are conducted with LLaMA-60M on C4.
+
+
+Module Name **#Total Spikes** **#Total Params** ## **TotalTotal** **ParamsSpikes**
+
+Embed 11954001 16384000 0 _._ 729
+
+Attention 86302 8388608 0 _._ 010
+
+FFN 105415 16908288 0 _._ 006
+LayerNorm 949302 8704 109 _._ 06
+LM ~~H~~ ead 13893 16384000 0 _._ 000848
+
+
+B L OCATIONS OF L OSS B UMPS AND G RADIENT S PIKES
+
+
+To further investigate the correlation between loss bumps and gradient spikes, we present the locations of gradient spikes associated with the loss bumps in Table 6. The results reveal two key
+findings: ❶ Gradient spikes are presented in different layers associated with the loss bump; ❷ Gradient spikes typically occur before loss bumps, indicating that these gradient spikes may trigger loss
+bumps.
+
+
+Table 6: Location of Spike Gradient at Each Layer for Different Tasks. The spike gradient is detected
+via GSS( _g_ _i_ ) _>_ 50. The experiments are based on LLaMA-60M and Pythia-70M.
+
+
+
+
+
+|Model|TrainingStepWhen<br>LossBu mpO ccurs|TrainingStepWhenSpikeGradientOccursinEachLayer<br>0th 5th 10th 1 5th 20th 25th 30th 35th 40 th 4 5th 50th 55th|
+|---|---|---|
+|LLaMA-60M (C4)|198|202<br>196<br>197<br>197<br>196<br>196<br>197<br>197<br>197<br>197<br>197<br>197<br>205<br>197<br>197<br>198<br>205<br>198<br>198<br>198<br>198<br>278<br>198<br>198<br>201<br>199<br>202<br>199<br>205|
+|LLaMA-60M (SlimPajama)|207<br>328<br>394|206<br>206<br>206<br>205<br>206<br>206<br>206<br>206<br>206<br>392<br>206<br>207<br>206<br>207<br>207<br>210<br>207<br>393<br>207<br>207<br>209<br>209<br>394<br>209<br>328|
+|Pythia-70M (C4)|358<br>578|571<br>573<br>357<br>357<br>577<br>577<br>571<br>358<br>578<br>577<br>574<br>578<br>576<br>577<br>578|
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+C P SEUDOCODE
+
+
+**Algorithm 1:** SPAM
+
+
+**Input:** A layer weight matrix _w_ _∈_ R _[m][×][n]_, learning rate _α_, decay rates _β_ 1 = 0 _._ 9 _, β_ 2 = 0 _._ 999, initial
+
+parameters _w_ 0, randomly initialize mask **M** with _d_ density for each layer, the first moment _m_, the
+second moment _v_, threshold _θ_ for GSS, momentum rerest interval ∆ _T_, warmup scale total steps
+_N_, small constant _ϵ_ = 1 _×_ 10 _[−]_ [6] . _T_ is total training steps.
+**Output:** optimized parameters _w_ _T_ .
+**while** _t < T_ **do**
+
+Get _g_ _t_ _∈_ R _[m][×][n]_ _←−∇_ _W_ _ϕ_ _t_ ( _w_ _t_ ) _▷Generate Gradients_
+_warmup_ ~~_s_~~ _cale_ = 1 _−_ CosineAnnealing( _Mod_ ( _t,_ ∆ _T_ ) _, N_ )
+**if** _Mod_ ( _t,_ ∆ _T_ ) = 0 **then**
+
+**M** _←_ random.rand( _θ.shape_ ) _< d_ _▷_ _Random initialize the binary mask_
+**m** _←_ zeros ~~l~~ ike( _θ_ [ **M** ]) _▷_ _reset the first moment to zero_
+**v** _←_ zeros ~~l~~ ike( _θ_ [ **M** ]) _▷_ _reset the second moment to zero_
+_Spike_ ~~M~~ = _g_ _t_ [ **M** ] _∗∗_ 2 _> θ ∗_ **v** _▷_ _Detect spiked gradients_
+**if** _sum_ ( _Spike_ ~~M~~ ) _>_ 0 **then**
+
+
+
+_g_ _t_ [ **M** ][ _Spike_ ~~M~~ ] = sign( _g_ _n_ [ **M** ][ _Spike_ ~~M~~ ]) _·_ ~~�~~ _θ ∗_ **v** [ _Spike_ ~~M~~ ] _▷_ _Spike Gradients CLIP_
+
+**m** _t_ = _β_ 1 **m** _t−_ 1 + (1 _−_ _β_ 1 ) _g_ _t_
+**v** _t_ = _β_ 2 **v** _t−_ 1 + (1 _−_ _β_ 2 ) _g_ _t_ [2]
+
+
+
+_g_ _t_ [ **M** ][ _Spike_ ~~M~~ ] = sign( _g_ _n_ [ **M** ][ _Spike_ ~~M~~ ]) _·_
+
+
+
+_t_ _t−_ _−_ _t_
+
+**mv** _w_ ˆˆ _ttt_ === _w_ 11 _−_ **v** _t−_ **m** _−_ _t_ _ββ_ 2 _t_ _[t]_ 1 1 _[t]_ _−_ _α ∗_ _warmup_ ~~_s_~~ _cale ∗_ ~~_√_~~ **vm** ˆˆ _tt_ + _ϵ_
+t=t+1
+**Return:** optimized parameters _w_ _T_
+
+
+
+D A RCHITECTURE AND H YPERPARAMETERS
+
+
+We introduce details of the LLaMA architecture and hyperparameters used for pre-training, following Lialin et al. (2023a); Zhao et al. (2024). Table 7 shows the most hyperparameters of LLaMA
+models across model sizes. We use a max sequence length of 256 for all models, with a batch size
+of 512, with a batch size of 131K tokens. For all experiments, we adopt learning rate warmup of
+1000 training steps, and use cosine annealing for the learning rate schedule, decaying to 10% of the
+initial learning rate.
+
+
+Table 7: Configurations of LLaMA models used in this paper. Data amount are specified in #tokens.
+
+
+Params Hidden Intermediate Heads Layers Steps Data amount
+
+
+60M 512 1376 8 8 10K 1 _._ 3B
+
+130M 768 2048 12 12 20K 2 _._ 6B
+
+350M 1024 2736 16 24 60K 7 _._ 8B
+
+1 B 2048 5461 24 32 89K 11 _._ 6B
+
+
+For all methods across each model size (from 60M to 1B), we tune the learning rates from 1 _e −_ 4 to
+1 _e−_ 3 with an increasing step of 2 _×_ 10 _[−]_ [4] for pre-training tasks, and the best learning rate is selected
+based on the validation perplexity. We find that the hyperparameters, Interval ∆ _T_ and warmup step
+_N_, are insensitive to model size and remain stable with the same learning rate across different model
+sizes. The detailed hyperparameter of SPAM on pre-training and fine-tuning are reported in Table 8
+and Table 9.
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 8: Hyperparameters of SPAM for pre-training experiments in this paper.
+
+
+Hyper-Parameters LLaMA-60M LLaMA-130M LLaMA-350M LLaMA-1B
+
+
+Standard Pretraining
+
+
+Learning rate 1 _e −_ 3 8 _e −_ 4 4 _e −_ 4 2 _e −_ 4
+Interval ∆ _T_ 500 500 500 500
+
+Threshold _θ_ 5000 5000 5000 5000
+Warmup steps _N_ 150 150 150 150
+
+
+Memory-Efficient Pretraining
+
+
+Learning rate 4 _e −_ 3 4 _e −_ 3 2 _e −_ 3 5 _e −_ 4
+Interval ∆ _T_ 500 500 500 1000
+
+Threshold _θ_ 5000 5000 5000 5000
+Warmup steps _N_ 150 150 150 300
+
+
+Table 9: Hyperparameters of SPAM for fine-tuning experiments in this paper.
+
+
+Hyper-Parameters LLaMA2-7B
+
+
+Standard Fine-tuning
+
+
+Learning rate 5 _e −_ 5
+Interval ∆ _T_ 1000
+
+Threshold _θ_ 5000
+Warmup steps _N_ 300
+
+
+Memory-Efficient Fine-tuning
+
+
+Learning rate 1 _e −_ 4
+Interval ∆ _T_ 250
+
+Threshold _θ_ 5000
+Warmup steps _N_ 5
+
+
+E V ISION T ASKS
+
+
+We further evaluate SPAM on vision task. Specifically, we conducted experiments on ImageNet-1K
+using ConvNeXt-Tiny (Liu et al., 2022b) and ViT-Tiny (Touvron et al., 2021). We adopt the default
+training recipe from the official code of ConvNeXT [2] and train all models for 120 epochs. We set
+∆ _T_ = 25K, _N_ = 20 and _θ_ = 5000 for SPAM. The results in Table 10 demonstrate that SPAM can
+achieve on par or better performance than vanilla AdamW.
+
+
+Table 10: SPAM performs on par or better than AdamW on vision tasks.
+
+
+Optimizer Model Metric 25% steps 50% steps 75% steps 100% steps
+
+
+AdamW ConNeXt-T Test Acc ( _↑_ ) 68 _._ 15 74 _._ 00 78 _._ 83 80 _._ 89
+SPAM ConNeXt-T Test Acc ( _↑_ ) 68 _._ 36 73 _._ 63 78 _._ 85 81 _._ 04
+
+
+AdamW ViT-Tiny Test Acc ( _↑_ ) 48 _._ 09 56 _._ 93 65 _._ 06 69 _._ 71
+SPAM ViT-Tiny Test Acc ( _↑_ ) 47 _._ 34 56 _._ 47 65 _._ 57 69 _._ 98
+
+
+2 [https://github.com/facebookresearch/ConvNeXt](https://github.com/facebookresearch/ConvNeXt)
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+F M ORE A BLATION S TUDY OF S UBSET S ELECTIOIN S TRATEGIES
+
+
+Key questions surrounding sparse momentum include how to effectively select parameter subset and
+whether to retain momentum for weights that are sampled multiple times. To answer this questions,
+we conduct comparative studies based on LLaMA-60M and C4 and the results are shown in Figure 7.
+Figure 7-Left shows the performence of three subset selection strategies where we will reset all
+moments after each momentum reset and keep gradients for all unselected parameters. Figure 7Middle shows the performence of three subset selection strategies where we will keep the overlapped
+moments after each momentum reset and keep gradients for all unselected parameters. Figure 7Right shows the performence of three subset selection strategies where we will reset all the moments
+after each momentum reset and drop gradients for all unselected parameters in each updating step.
+We observe the following: ❶ Among the three subset selection strategies—Max weight magnitudebased, Max gradient magnitude-based, and Random selection—the Random selection consistently
+outperforms the other two approaches. ❷ Comparing Figure 7-Left and Figure 7-Right, we see
+that resetting all moments after each momentum reset yields better performance than preserving
+overlapping moments.
+
+
+
+Keep Moments Keep Gradient
+
+
+0.25 0.50 0.75 1.00
+Density (d)
+
+
+
+40
+
+
+35
+
+
+30
+
+
+
+Zero Moments Zero Gradient
+
+
+0.25 0.50 0.75 1.00
+Density
+
+
+
+40
+
+
+35
+
+
+30
+
+
+
+Zero Moments Keep Gradient
+
+
+0.25 0.50 0.75 1.00
+Density
+
+
+
+45
+
+
+40
+
+
+35
+
+
+
+Weight-Max Random Gradient-Max
+
+
+Figure 7: Ablations for subset selection strategies. The experiments are conducted with LLaMA60M on C4.
+
+
+G E XPERIMENTS ON T IME S ERIES D ATA
+
+
+To showcase SPAM’s ability to mitigate gradient spikes across a broader range of applications,
+we conducted additional experiments on time-series prediction tasks. In these experiments, we
+intentionally introduced anomalous data with a 10% probability to simulate gradient anomalies.
+Experiments are conducted with 10 repeated runs on Weather time series data [3] using PatchTST (Nie
+et al., 2023) model. The results are presented in Figure 8
+
+
+The findings demonstrate that as the severity of anomalous data increases, SPAM’s performance
+advantage over Adam becomes more pronounced, highlighting its effectiveness in mitigating the
+adverse impact of gradient spikes.
+
+
+H P ROLONGED D ETRIMENTAL E FFECTS OF G RADIENT S PIKES D URING
+
+R EAL T RAINING
+
+
+We also measure the values of gradient, first moment, and second moment during the training of
+LLaMA-60M on the C4 dataset. The results are now presented in Figure 9.
+
+
+From the figure, we observe that during actual training, gradient spikes also have a significant and
+prolonged detrimental impact on moments, especially on the second moment, providing further
+evidence to support our claims.
+
+
+3 [https://www.bgc-jena.mpg.de/wetter/](https://www.bgc-jena.mpg.de/wetter/)
+
+
+18
+
+
+Figure 8: **Test** **Loss** **during** **Training** **Process** **on** **Weather** **Time-series** **Data.** Anomalous data
+is generated by adding Gaussian noise to 10% of randomly selected input values. Specifically, the
+anomalies data are conducted with _X_ = _X_ + Gaussin(0 _,_ Severity _∗_ Max( _X_ )) where _X_ is the
+inputs.
+
+
+
+1e 9
+
+
+
+
+
+1e 5
+
+
+
+0.0004
+
+
+0.0002
+
+
+0.0000
+
+
+0.0002
+
+
+0.0004
+
+
+0.0006
+
+
+0.0008
+
+
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+
+
+
+
+2
+
+
+0
+
+
+2
+
+
+4
+
+
+
+
+
+0 500 1000
+Update Steps
+
+
+
+0 500 1000
+Update Steps
+
+
+
+0 500 1000
+Update Steps
+
+
+
+Figure 9: **Gradient spikes have prolonged detrimental effects on the first and second moments.**
+Experiments are conducted on C4 dataset with LLaMA-60M.
+
+
+I S ENSITIVITY A NALYSIS OF H YPERPARAMETER _θ_ ON LLM
+
+A RCHITECTURES
+
+
+We conducted experiments to evaluate the sensitivity of the gradient spike clipping threshold, _θ_,
+across three widely used LLM architectures: LLaMA, Pythia, and OPT. These experiments were
+performed on pre-training tasks using the C4 dataset. The final perplexity is reported in Table 11.
+
+
+The results indicate that the gradient spike clipping threshold is not highly sensitive to the choice of
+LLM architecture. SPAM consistently outperforms Adam across a wide range of _θ_ . Furthermore,
+the optimal range for _θ_ lies between 1000 and 5000.
+
+
+Table 11: Sensitivity Analysis of Hyperparameter _θ_ on LLM architectures. Perplexity is reported.
+
+
+Architectures _θ_ = 500 _θ_ = 1000 _θ_ = 2500 _θ_ = 5000 _θ_ = 10000 Adam
+
+
+LLaMA-60M 30.77 30.59 30.57 30.46 30.82 34.09
+Pythia-70M 34.4 34.1 34.1 34.2 35.1 38.34
+OPT-125M 28.7 28.4 28.5 28.6 29.0 32.20
+
+
+J GSS VS. D ISTRIBUTION B ASED C LIPPING
+
+
+We conducted an experiment using an outlier detection mechanism based on the assumption that
+stochastic gradient distributions follow a Gaussian distribution, as suggested in (Simsekli et al.,
+2019; Chaudhari & Soatto, 2018; Mandt et al., 2016):
+
+
+_G_ _batch_ _∼N_ ( _G, δ_ [2] **I** ) _,_
+
+
+where _G_ _batch_ is the stochastic gradient, _G_ represents the gradient over the entire dataset, and
+_δ_ [2] is the variance. Since calculating _G_ on-the-fly during training is computationally infeasible,
+we approximate it using the moving average of _G_ _batch_ . The variance _δ_ [2] is estimated online as:
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+_G_ [(] _batch_ _[n]_ [)] _[−]_ _[G]_ [(] _[n]_ [)] [�] [2]
+�
+
+
+
+_δ_ [2] = [1]
+
+_N_
+
+
+
+� _Nn_ =1
+
+
+
+_,_ where _N_ is the total training steps. Gradients are then evaluated
+
+
+
+element-wise, and any element _G_ [(] _[n]_ [)]
+
+
+
+
+[(] _batch_ _[n]_ [)] [satisfying:] _[|][G]_ [(] _[n]_ [)]
+
+
+
+element-wise, and any element _G_ _batch_ _[n]_ [satisfying:] _[|][G]_ _batch_ _[n]_ _[−]_ _[G]_ [(] _[n]_ [)] _[|]_ _[>]_ [3] _[δ]_ [is identified as an outlier.]
+
+Such outlier elements are clipped to satisfy: _|G_ [(] _batch_ _[n]_ [)] _[−]_ _[G]_ [(] _[n]_ [)] _[|]_ [ = 3] _[δ.]_
+
+
+We conducted experiments using LLaMA-60M and LLaMA-130M to evaluate the performance of
+this Gaussian-based Clipping and compare it with our proposed GSS-based clipping. The results are
+reported in Table 12. As the table indicates, Gaussian-based clipping falls short of our GSS-based
+clipping. One possible explanation is that stochastic gradient distributions are very complex and
+Gaussian distribution can not reflect the true distribution.
+
+
+Table 12: Comparison between SPAM with spike-aware clipping and Gaussian-based clipping.
+
+
+Methods LLaMA-60M LLaMA-130M
+
+
+SPAM w/GSS based clipping 30.46 23.36
+SPAM w/ Gaussian based Clipping 30.83 25.93
+
+
+K GSS BASED C LIPPING VS. N ULLIFYING
+
+
+We conducted experiments on LLaMA-60M and LLaMA-130M to compare the performance of
+Spike-Aware Clipping and Nullifying Gradient Spikes. As shown in Table 13 and Table 14, SPAM
+with Spike-Aware Clipping outperforms SPAM with Nullifying on both pre-training and fine-tuning
+tasks, demonstrating the effectiveness of Spike-Aware Clipping.
+
+
+Table 13: Comparison between SPAM w/ spike-aware clipping and SPAM w/ nullifying gradient spikes.
+
+
+Methods LLaMA-60M LLaMA-130M
+SPAM w/ Spike Aware Clipping 30.46 23.36
+SPAM w/ Nullifying 30.86 23.62
+
+
+Table 14: Comparison between SPAM w/ spike-aware clipping and SPAM w/ nullifying gradient spikes on
+fine-tuning task. The experiments are based on a pre-trained OPT-1.3B model.
+
+
+Methods WinoGrande COPA
+SPAM w/ Spike Aware Clipping (d=100%) 59.4 79.0
+SPAM w/ Spike Aware Clipping (d=0.25%) 58.3 75.0
+SPAM w/ Nullifying(d=100%) 58.0 78.0
+SPAM w/ Nullifying (d=0.25%) 57.4 75.0
+
+
+L C OMPUTATIONAL A NALYSIS
+
+
+We measured the running time per iteration for both LLaMA-60M and LLaMA-130M. The results,
+presented in Table 15, indicate that SPAM incurs a slightly higher computational overhead compared
+to Adam, Adam-mini, and Adafactor. This overhead is primarily due to the gradient spike detection
+operation and the gradient selection based on sparse masks. However, we believe that such a small
+overhead is negligible compared to the overall pre-training time which can be dozens or hundreds
+of hours.
+
+
+20
+
+
+
+
+_[n]_
+
+_batch_ _[−]_ _[G]_ [(] _[n]_ [)] _[|]_ [ = 3] _[δ.]_
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 15: Running Time per Iteration (second). The runtime is measured by the average of 100
+iterations under one H100 GPU.
+
+
+Method Time per Iteration (LLaMA-60M) Time per Iteration (LLaMA-130M)
+
+
+Adam 0.3666 (s) 0.6397 (s)
+Adam-mini 0.3614 (s) 0.6472 (s)
+Adafactor 0.3778 (s) 0.6565 (s)
+GaLore (rank=128) 0.3871 (s) 0.6702 (s)
+SPAM(d=100%) 0.3814 (s) 0.6683 (s)
+SPAM(d=25%) 0.3799 (s) 0.6658 (s)
+
+
+21
+
+

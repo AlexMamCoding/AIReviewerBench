@@ -1,0 +1,1438 @@
+Under review as a conference paper at ICLR 2024
+
+# - I SOMETRIC R EPRESENTATION L EARNING FOR D ISEN TANGLED L ATENT S PACE OF D IFFUSION M ODELS
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Diffusion models have made remarkable progress in capturing and reproducing
+real-world data. Despite their success and further potential, their latent space, the
+core of diffusion models, mostly still remains unexplored. In fact, the latent spaces
+of existing diffusion models still do not align close with the human perception, entangling multiple concepts in a distorted space. In this paper, we present _Isometric_
+_Diffusion_, equipping a diffusion model with isometric representation learning to
+better reflect human intuition and understanding of visual data. Specifically, we
+propose a novel loss to promote isometry of the mapping between the latent space
+and the data manifold, enabling a semantically and geometrically better latent
+space. This approach allows diffusion models to learn a more disentangled latent
+space, enabling smoother interpolation and precise control over attributes directly
+in the latent space. Our extensive experiments demonstrate the effectiveness of
+_Isometric_ _Diffusion_, suggesting that our method helps to align latent space with
+perceptual semantics. This work paves the way for fine-grained data generation
+and manipulation.
+
+
+1 I NTRODUCTION
+
+
+Generative models produce images, texts, or other types of data by learning the distribution of the
+observed samples in its latent space and how to map it to the actual data space. In general, we desire
+the latent space to reflect the human perception. That is, we wish we could find a linear subspace
+of the latent space that is aligned with an attribute that human perceives important to distinguish the
+observed samples. Equivalently, we would locate samples that look semantically similar to human
+nearby, and vice versa, in the latent space. Such a latent space easily disentangles the key attributes
+from the human’s perspective, allowing us to control the generated samples as desired.
+
+
+Recently, diffusion models (Sohl-Dickstein et al., 2015; Song & Ermon, 2019; Ho et al., 2020; Song
+et al., 2020b) have achieved unprecedented success across multiple fields, including image generation (Dhariwal & Nichol, 2021; Nichol et al., 2021; Ramesh et al., 2022; Saharia et al., 2022;
+Rombach et al., 2022), image editing (Kawar et al., 2023; Ruiz et al., 2023; Hertz et al., 2022), and
+video generation (Ho et al., 2022; Blattmann et al., 2023). However, compared to other generative
+models like generative adversarial network (GAN) (Goodfellow et al., 2014) or variational autoencoder (VAE) (Kingma & Welling, 2013), there are few studies exploring the latent space of diffusion
+models. Due to their iterative sampling process that progressively removes noise from random initial
+vectors, it is complicated to analyze or manipulate the latent vectors. A naive latent walking by linear
+interpolation between two latent vectors, for example, turns out to produce unwanted intermediate
+images, as illustrated in Fig. 1 (top).
+
+
+A couple of recent works report important observations about the latent space _X_ learned by diffusion
+models. First of all, Kwon et al. (2023) discovers that a diffusion model already has a semantic latent
+space _H_ in the intermediate feature space of its score model. They suggest that _H_ is semantically
+well-defined and locally Euclidean, and thus linear perturbations in _H_ would lead to approximately
+linear changes in semantic attributes.
+
+
+However, manipulating attributes indirectly through _H_ is not fully desirable. One reason is additional computations accompanied with this indirect manipulation, as it requires two times of entire
+reverse diffusion process. According to Kwon et al. (2023), asymmetric reverse process is required
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 1: **An illustration of latent traversal between two latents** _**x**_ **and** _**x**_ _[′]_ with DDPM (Ho et al.,
+2020), trained on 256 _×_ 256 CelebA-HQ. _Top_ : naive linear interpolation (Lerp) assuming Euclidean
+space, _Mid_ : spherical interpolation (Slerp) between _**x**_ and _**x**_ _[′]_ (direction _**x**_ _→_ _**x**_ _[′]_ is entangled with
+unwanted gender axis inducing abrupt changes), _Bottom_ : spherical interpolation with the same latents with our Isometric Diffusion resolving unwanted entanglement.
+
+
+for image change, and this requires two independent inferences of the score model with different inputs: _ϵ_ _t_ ( _**x**_ _t_ ) and _ϵ_ ˜ _t_ ( _**x**_ _t_ ) = _ϵ_ _t_ ( _**x**_ _t_ _|f_ ( _**x**_ _t_ _, t_ )), where _f_ is an additional neural network to find the editing
+direction. Another computational cost comes from training _f_ to find local editing directions at every
+point of _H_ for accounting every time after stepping forward in _H_ . With this indirect approach, a
+clear relationship between _X_ and _H_ has not been established, leaving it as an open question how to
+directly manipulate a particular attribute from the latent vector _**x**_ _∈X_ instead of ( _**x**_ _,_ _**h**_ ) _∈X_ _⊗H_ .
+
+
+A subsequent work (Park et al., 2023b) suggests that a spherical linear interpolation (Slerp) in _X_
+is close to geodesic in _H_, which implies it approximates a linear interpolation (Lerp) in _H_ . This
+discovery indicates that we may be able to manipulate semantics of a generated image directly in _X_,
+with some care on the spherical geometry of the latent space.
+
+
+To illustrate, we explore _X_ by sequentially generating images on a spherically interpolated trajectory
+between two latent vectors, _**x**_ _,_ _**x**_ _[′]_ _∈X_ . Fig. 1 (mid) illustrates that it is not a geodesic on the data
+manifold; on the trajectory between two men, it unnecessarily goes through an woman. This can be
+interpreted that there exists some distortion in the latent space of diffusion models, implying that they
+fail to adequately preserve the geometric structure of the data manifold. In other words, the latent
+space and perceptual semantics do not align well. Such a misalignment often leads to entanglement
+of multiple semantic concepts, making it tricky to conduct fine-grained manipulations.
+
+
+Motivated from the desire to directly align the latent space with the data manifold, we present _Iso-_
+_metric Diffusion_, a diffusion model equipped with isometric representation learning, where isometry
+is a distance preserving map between metric spaces, which also preserves geodesics. More specifically, we introduce a novel loss to encourage isometry between _X_ and the data manifold. With
+this additional supervision, the learned _X_ allows semantically disentangled geodesic traversal and
+smoother interpolation with less abrupt changes when navigating _X_, as illustrated in Fig. 1 (bottom). We demonstrate the effectiveness of our proposed method through extensive experiments,
+both quantitatively and qualitatively with several widely-used metrics, on multiple datasets.
+
+
+2 L ATENT S PACE OF D IFFUSION M ODELS
+
+
+In this section, we briefly review the latent spaces of diffusion models and illustrate the objective to
+achieve a better disentangled latent space.
+
+
+2.1 L ATENT S PACE _X_ OF D IFFUSION M ODELS
+
+
+Given an observed image space, denoted by _X_ 0, the forward process of diffusion models repeatedly
+perturbs an image _**x**_ 0 _∈X_ 0 by _**x**_ _t_ = _[√]_ _α_ ¯ _t_ _**x**_ 0 + _[√]_ 1 _−_ _α_ ¯ _t_ _ϵ_ 0, with noise _ϵ_ 0 _∼N_ (0 _,_ _**I**_ ) for _t_ = 1 _, ..., T_
+and _α_ ¯ _t_ = [�] _[t]_ _i_ =1 _[α]_ _[i]_ [.] [These perturbed images] _**[ x]**_ _[t]_ [construct a chain of latent spaces for] _[ t]_ [=] [1] _[, ..., T]_ [,]
+
+and the image space at each time step _t_ is denoted by _X_ _t_ . For simplicity, we denote _X_ _T_ = _X_ . To
+recover the original image _**x**_ 0 from _**x**_ _T_, diffusion models train a score model **s** _θ_ by minimizing the
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) _S_ [2] manifold (b) Reconstruction only (c) _L_ iso with **G** = _**I**_ (d) _L_ iso with full Eq. (6)
+
+
+Figure 2: (a) Illustration of the input _S_ [2] manifold. (b–d) Mapped contours in latent coordinates
+learned by an autoencoder; (b) with reconstruction loss only, (c) with isometric loss assuming navie
+Euclidean geometry, and (d) with our isometric loss considering _S_ [2] geometry.
+
+
+following denoising score matching loss (Vincent, 2011; Song et al., 2020b):
+
+
+
+� _∥_ **s** _θ_ ( _**x**_ _t_ _, t_ ) _−∇_ _**x**_ _t_ log _p_ _t_ ( _**x**_ _t_ _|_ _**x**_ 0 ) _∥_ 2 [2] �� _,_ (1)
+
+
+
+_L_ dsm = E _t_
+
+
+
+� _λ_ ( _t_ )E _**x**_ 0 E _**x**_ _t_ _|_ _**x**_ 0
+
+
+
+where _θ_ is a set of learnable parameters of the score model and _λ_ ( _t_ ) is a positive weighting function.
+
+
+With the trained **s** _θ_, we can generate an image _**x**_ 0 from a sample _**x**_ _T_ _∼N_ (0 _, I_ ) through the reverse
+diffusion process. Here, the distribution of the norm of completely noised images _∥_ _**x**_ _T_ _∥_ 2 follows a
+_χ_ -distribution, and they are distributed on the shell of a sphere, not uniformly within the sphere (see
+Sec. 3.1 for more details). For this reason, linearly interpolating two images within _X_, as shown in
+Fig. 1 (top), results in path far from geodesic on the data manifold, while spherical linear interpolation follows a shorter path. As seen in Fig. 1 (mid), however, the spherical linear interpolation is
+still semantically not disentangled, indicating that _X_ _T_ is not isometric to the data manifold.
+
+
+2.2 I NTERMEDIATE L ATENT S PACE _H_ AS A S EMANTIC S PACE
+
+
+Kwon et al. (2023) claims that the learned intermediate feature space _H_ of the score model **s** _θ_
+sufficiently preserves the semantics of the observed images. They report that a linear scaling by
+∆ **h** on _H_ controls the magnitude of semantic changes, and applying the same ∆ **h** on a different
+sample results in a similar magnitude of effect. This implies that, by minimizing the loss in Eq. (1),
+_H_ reasonably learns the low-dimensional data manifold with its geometry preserved and _H_ is close
+to isometric to the data manifold. Therefore, we claim that as the mapping from _X_ to _H_ becomes
+closer to isometric, the mapping of the data manifold from _X_ can also become more isometric. The
+advantages by achieving this objective is covered in Appendix E.
+
+
+Motivated from these observations, we aim to train the encoder of the score model in a way to ensure
+isometry. By aligning a spherical trajectory in _X_ with a geodesic in _H_, our encoder paves the way
+for a more coherent utilization of _X_ as a semantic space.
+
+
+3 I SOMETRIC R EPRESENTATION L EARNING FOR D IFFUSION MODELS
+
+
+The goal of our work is to learn a latent space _X_ which reflects semantics perceived by human. As
+this is not straightforward to achieve directly, we rely on a recent observation by Kwon et al. (2023)
+that the bottleneck layers _H_ in diffusion models reasonably reflect semantics (Sec. 2.2). Thus,
+instead of building a semantic latent space from scratch, our approach aims to learn a geodesicpreserving mapping between _X_ and _H_ .
+
+
+For this, we claim that a scaled isometric mapping (Lee et al., 2021) guides the encoder of the
+diffusion model to preserve geodesics between the two spaces (Sec. 3.2), between an approximated
+spherical latent space _X_ (Sec. 3.1) and the semantic latent space _H_ . Fig. 3 illustrates the overall
+flow of our approach. With stereographic coordinates for _X_ and Cartesian coordinates for _H_ as local
+coordinates, respectively, we equip with an appropriate Riemannian metric to the local coordinate
+spaces. Then, we guide the encoder of the score model to map from _X_ to _H_ so as to preserve
+geodesic between them. Lastly, we discuss computational considerations (Sec. 3.3).
+
+
+**Illustration.** Before introducing our method, we first illustrate the purpose of isometric representation learning with a toy autoencoder model, learning an encoding map from _S_ [2] to R [2] . The autoencoder is trained with the reconstruction loss, regularized with the isometric loss in Eq. (6).
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 3: Illustration of _X_ _, H_, and local coordinates of those two manifolds. Our isometric loss
+regularizes the encoder of the score model to map a spherical trajectory in _X_ to a linear trajectory in
+_H_, preserving a geodesic in _X_ to a geodesic in _H_ . Π _n−_ 1 _,_ Φ are charts mapping from Riemmanian
+manifolds to local coordinate spaces. _**z**_ _,_ _**z**_ _[′]_ denote the local coordinates of _X_ _, H_, respectively.
+
+
+Fig. 2 illustrates an autoencoder flattening the given _S_ [2] manifold in (a) with three different losses.
+Only with reconstruction loss in (b), we see that the manifold is significantly distorted, points far
+away in the input often are located closely. We observe less distortion with the isometric loss under
+the assumption of the Euclidean metric in local coordinates of _S_ [2] ( **G** = **I** ) in (c), but it still does not
+preserve geodesic. With our full loss in (d), we may see that the geometry of input space is more
+preserved with **G** = **G** stereographic from Eq. (3). We provide more illustrations in Appendix B.
+
+
+Recall that the sampling process of diffusion models starts from a Gaussian noise, _**x**_ _T_ _∼N_ (0 _,_ _**I**_ _n_ ) _∈_
+R _[n]_, where _T_ is the number of reverse time steps. Then, the radii of Gaussian noise vectors _**x**_ _T_
+
+
+_n_
+
+follow _χ_ -distribution: _r_ = �� _i_ =1 _**[x]**_ [2] _T,i_ _[∼]_ _[χ]_ [(] _[n]_ [)][, whose mean and variance are approximately] _[ √][n]_
+
+and variance of 1, respectively. For a sufficiently large _n_ ( _e.g._, _n_ = 3 _×_ 256 [2] to generate an image
+of size 256 _×_ 256), the noise vectors reside within close proximity of a hypersphere with _r_ = _[√]_ _n_ .
+
+
+3.1 S PHERICAL A PPROXIMATION OF THE L ATENT S PACE
+
+
+From this observation, we approximate the noise vectors _**x**_ _∈X_ (we omit subscripts to be uncluttered) reside on the hypersphere manifold _S_ _[n][−]_ [1] ( _r_ ) = _{_ _**x**_ _∈_ R _[n]_ : _∥_ _**x**_ _∥_ = _r}_ . To define a
+Riemannian metric on _S_ _[n][−]_ [1] ( _r_ ), we need to choose charts and local coordinates to represent the
+Riemannian manifolds (Miranda, 1995). We choose the stereographic coordinates (Apostol, 1974)
+as the local coordinate to represent _X_ and Φ = id following the linearity argument of _H_ (Kwon
+et al., 2023). Stereographic projection Π _n−_ 1 : _S_ _[n][−]_ [1] ( _r_ ) _\{N_ _} →_ R _[n][−]_ [1] is a bijective transformation
+from every point except for the north pole ( _N_ ) on the hypersphere to a plane with north pole as the
+reference point. Π _n−_ 1 and its inverse projection Π _[−]_ _n−_ [1] 1 [are given by]
+
+
+1 _r_
+Π _n−_ 1 ( _**x**_ ) = _[,]_ _**[ x]**_ _[n][−]_ [1] [)] _[,]_ Π _[−]_ _n−_ [1] 1 [(] _**[z]**_ [) =] _[,]_ [ 2] _**[z]**_ _[n][−]_ [1] _[,][ |]_ _**[z]**_ _[|]_ [2] _[ −]_ [1)] _[.]_ (2)
+_r −_ _**x**_ _n_ [(] _**[x]**_ [1] _[,]_ _**[ x]**_ [2] _[,][ · · ·]_ _|_ _**z**_ _|_ [2] + 1 [(2] _**[z]**_ [1] _[,]_ [ 2] _**[z]**_ [2] _[,][ · · ·]_
+
+
+In stereographic coordinates, the Riemannian metric of the
+_S_ _[n][−]_ [1] ( _r_ ) (do Carmo, 1992) is given by
+
+
+
+� _ni_ =1 _**[x]**_ [2]
+�
+
+
+
+
+[2] _T,i_ _[∼]_ _[χ]_ [(] _[n]_ [)][, whose mean and variance are approximately] _[ √][n]_
+
+
+
+4 _r_ [4]
+**G** stereographic ( _**z**_ ) = ( _|_ _**z**_ _|_ [2] + _r_ [2] ) [2] _**[I]**_ _[n][−]_ [1] _[,]_ _∀_ _**z**_ _∈_ R _[n][−]_ [1] _._ (3)
+
+
+Recall that a diffusion model consists of a chain of latent spaces. Hence, it is needed to verify at every time
+step the validity of spherical approximation. From _**x**_ _t_ =
+_√α_ ¯ _t_ _**x**_ 0 + _√_ 1 _−_ _α_ ¯ _t_ _ϵ_ 0, the variance of perturbation kernels is
+Var[ _p_ ( _**x**_ _t_ _|_ _**x**_ 0 )] = 1 _−α_ ¯ _t_ = 1 _−e_ � _−β_ ( _t_ ) _dt_ (Song et al., 2020b).
+
+
+4
+
+
+
+Figure 4: Scheduling of _α_
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+We use a linear noise schedule _β_ _t_ = _β_ 0 (1 _−_ _[t]_
+
+
+
+_T_ _[t]_ [) +] _[ β]_ _[T]_ _T_ _[t]_
+
+
+
+We use a linear noise schedule _β_ _t_ = _β_ 0 (1 _−_ _T_ [) +] _[ β]_ _[T]_ _T_ [with] _[β]_ _[t]_ [=] [1] _[ −]_ _[α]_ _[t]_ [,] [where] [the] [variance]
+
+schedule is illustrated in Fig. 4. We claim that for a sufficiently large _t_, _[√]_ 1 _−_ _α_ ¯ _t_ _≈_ 1 and thus
+the latent space can be approximated to a sphere. That is, we approximate _X_ _t_ _≈_ _S_ _[n][−]_ [1] ( _r_ ) with
+_r_ = _[√]_ 1 _−_ _α_ ¯ _t_ _·_ E[ _χ_ ( _n_ )] _≈_ � _n_ (1 _−_ _α_ ¯ _t_ ) for _t > pT_, where we set _p ∈_ [0 _,_ 1] as a hyperparamter.
+
+
+
+¯
+� _n_ (1 _−_ _α_ _t_ ) for _t > pT_, where we set _p ∈_ [0 _,_ 1] as a hyperparamter.
+
+
+
+3.2 I SOMETRIC MAPPINGS
+
+
+
+**Definition.** An isometric mapping (or isometry) is a transformation between two metric spaces
+that globally preserves distances and angles. A mapping between two Riemannian manifolds **e** _[′]_ _θ_ [:]
+
+_M_ 1 _→M_ 2 ( _f_ in local coordinates; _f_ = Φ _◦_ _e_ _[′]_ _θ_ _[◦]_ [Π] _n_ _[−]_ _−_ [1] 1 [) is a] _[ scaled isometry]_ [ (Lee et al., 2021) if]
+
+and only if
+
+**G** ( _**z**_ ) = _c_ **J** _f_ ( _**z**_ ) _[⊤]_ **H** ( _f_ ( _**z**_ )) **J** _f_ ( _**z**_ ) _,_ _∀_ _**z**_ _∈_ R _[n][−]_ [1] _,_ (4)
+
+where _c_ _∈_ R is a constant, **J** _f_ ( _**z**_ ) = _∂∂_ _**z**_ _f_ [(] _**[z]**_ [)] _[∈]_ [R] [(] _[n][−]_ [1)] _[×][m]_ [is] [the] [Jacobian] [of] _[f]_ [,] **[G]** [(] _**[z]**_ [)] _[∈]_
+R [(] _[n][−]_ [1)] _[×]_ [(] _[n][−]_ [1)] and **H** ( _**z**_ _[′]_ ) _∈_ R _[m][×][m]_ are the Riemannian metrics defined at the local coordinates
+_**z**_ _,_ _**z**_ _[′]_ of _M_ 1 = R _[n][−]_ [1] and _M_ 2 = R _[m]_, respectively. Equivalently, _f_ is a scaled isometry if and only
+if **J** _[⊤]_ _f_ **[HJ]** _[f]_ **[G]** _[−]_ [1] [=] _[c]_ _**[I]**_ [where] _[c]_ _[∈]_ [R] [is] [a] [global] [constant.] [If] _[c]_ [=] [1] [globally,] _[f]_ [is] [a] [strict] [isometry.]
+
+Scaled isometry allows the constant _c_ to vary, preserving only the _scaled_ distances and angles. This
+relaxation makes it easier to optimize a function to preserve geodesic with less restrictions.
+
+
+In our problem formulation, _M_ 1 = _S_ _[n][−]_ [1] ( _X_ ), _M_ 2 = R _[m]_ ( _H_ ), and **H** ( _**z**_ _[′]_ ) = _**I**_ _m_, as introduced in
+Sec. 3.1. Although evaluation of **J** _[⊤]_ _f_ **[HJ]** _[f]_ **[G]** _[−]_ [1] [is coordinate-invariant,] [our choice of stereographic]
+
+coordinates is computationally advantageous, as its Riemannian metric in Eq. (3) is proportional to
+the identity matrix.
+
+
+**Geodesic-preserving** **Property.** In order for an encoding mapping from _X_ to _H_ to respect the
+semantic structure embedded in the image space, we would like to make this mapping geodesicpreserving. We claim that the scaled isometry leads to a geodesic-preserving mapping
+
+
+
+1
+
+~~�~~ _γ_ ˙ ( _t_ ) _[⊤]_ **G** ( _γ_ ( _t_ )) ˙ _γ_ ( _t_ )d _t_ = arg min
+
+_γ_ ( _t_ ) � 0
+
+
+
+arg min
+
+_γ_ ( _t_ )
+
+
+
+� 01
+
+
+
+~~�~~ _γ_ ˙ ( _t_ ) _[⊤]_ **J** ( _γ_ ( _t_ )) _[⊤]_ **H** ( _f_ ( _γ_ ( _t_ ))) **J** ( _γ_ ( _t_ )) ˙ _γ_ ( _t_ )d _t,_ (5)
+
+
+
+for an arbitrary trajectory _γ_ : [0 _,_ 1] _→_ R _[n]_ in local coordinates of _M_ 1 with fixed endpoints ( _γ_ (0) =
+_**x**_ 0 _, γ_ (1) = _**x**_ 1 ), where _**x**_ 0 _,_ _**x**_ 1 _∈_ R _[n]_ are constant vectors and _γ_ ˙ ( _t_ ) = _[d]_ _dt_ _[γ]_ [(] _[t]_ [)][.]
+
+
+**Isometry Loss.** To sum up, we can encourage the mapping from _X_ to _H_ to preserve geodesics by
+regularizing **R** ( _**z**_ ) = **J** _f_ ( _**z**_ ) _[⊤]_ **H** ( _f_ ( _**z**_ )) **J** _f_ ( _**z**_ ) **G** _[−]_ [1] ( _**z**_ ) = _c_ _**I**_, for some _c_ _∈_ R. It can be achieved by
+minimizing the following isometry loss:
+
+
+
+
+[E] _**[x]**_ _[t]_ _[∼][P]_ [(] _**[x]**_ _[t]_ [)] [[][Tr][(] **[R]** [2] [(] _**[z]**_ _[t]_ [))]] [E] _**[x]**_ _[t]_ _[∼][P]_ [(] _**[x]**_ _[t]_ [)] [E] _**[v]**_ _[∼N]_ [(][0] _[,]_ _**[I]**_ [)] [[] _**[v]**_ _[⊤]_ **[R]** [(] _**[z]**_ _[t]_ [)] _[⊤]_ **[R]** [(] _**[z]**_ _[t]_ [)] _**[v]**_ []]
+
+E _**x**_ _t_ _∼P_ ( _**z**_ _t_ ) [Tr( **R** ( _**z**_ _t_ ))] [2] [=] E _**x**_ _t_ _∼P_ ( _**x**_ _t_ ) E _**v**_ _∼N_ (0 _,_ _**I**_ ) [ _**v**_ _[⊤]_ **R** ( _**z**_ _t_ ) _**v**_ ] [2]
+
+
+
+_L_ iso ( _e_ _θ_ _, t_ ) = [E] _**[x]**_ _[t]_ _[∼][P]_ [(] _**[x]**_ _[t]_ [)] [[][Tr][(] **[R]** [2] [(] _**[z]**_ _[t]_ [))]]
+
+
+
+E _**x**_ _t_ _∼P_ ( _**x**_ _t_ ) E _**v**_ _∼N_ _[,]_ (0 _,_ _**I**_ ) [ _**v**_ _[⊤]_ **R** ( _**z**_ _t_ ) _**v**_ ] [2] _,_ (6)
+
+
+
+where _P_ ( _**x**_ _t_ ) is the noise probability distribution at timestep _t_, and _**z**_ _t_ = Π _n−_ 1 ( _**x**_ _t_ ). The second
+equality holds due to the stochastic trace estimator (Hutchinson, 1989), where _**v**_ _∈_ R _[n][−]_ [1] is a random
+vector such that E[ _**vv**_ _[⊤]_ ] = _**I**_ . As a result, our final loss to train the score model is defined by
+
+
+_L_ = _L_ dsm + _λ_ iso ( _p, t_ ) _L_ iso _,_ (7)
+
+
+where _λ_ iso ( _p, t_ ) is a non-negative weighting function to control the relative importance of isometry
+regularizer for each _X_ _t_ and _p_ _∈_ [0 _,_ 1] is the ratio of steps that we do not apply _L_ iso . We use
+_λ_ iso ( _p, t_ ) = _λ_ iso **1** _t_ _′_ _>pT_ ( _t_ _[′]_ = _t_ ) where **1** ( _·_ ) is the indicator function, and the denoising process starts
+from _t_ = _T_ .
+
+
+**Applying to Diffusion Models.** The isometric loss is not directly applicable to a diffusion model,
+since it iteratively generates the samples. To guide a geodesic mapping between _**h**_ _T_ _∈H_ and _**x**_ 0
+(an actual image), we may regularize each step of the iterative sequence; that is, the encoding map
+between _**x**_ _i_ and _**h**_ _i_ for _i_ = 1 _, ..., T_ .
+
+
+Instead of regularizing all steps, we may selectively apply it. For time steps closer to _T_, samples
+are closer to a Gaussian, so our assumption may reasonably hold. For time steps closer to 0, however, samples are not sufficiently perturbed yet and thus they follow some intermediate distribution
+between the Gaussian and the original data distribution as described in Sec. 3.1. Hence, we may not
+assume these samples lie on _S_ _[n][−]_ [1] manifold.
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+3.3 C OMPUTATIONAL C ONSIDERATIONS
+
+
+
+To sidestep the heavy computation of full Jacobian matrices, we use stochastic trace estimator to
+substitute the trace of Jacobian to Jacobian-vector product (JVP). Exploiting the commutativity
+of the Riemmanian metric in stereographic coordinates, we utilize E _**v**_ _∼N_ (0 _,I_ ) [ _**v**_ _[⊤]_ **J** _[⊤]_ **JG** _[−]_ [1] _**v**_ ] =
+E _**v**_ _∼N_ (0 _,_ _**I**_ ) [ _**v**_ _[⊤]_ _[√]_ **G** _[−]_ [1] **J** _[⊤]_ **J** _√_ **G** _[−]_ [1] _**v**_ ] to reduce the number of JVP evaluations. We provide more
+
+
+
+**G** _[−]_ [1] **J** _[⊤]_ **J**
+
+
+
+_√_
+
+
+
+E _**v**_ _∼N_ (0 _,_ _**I**_ ) [ _**v**_ _[⊤]_ _[√]_ **G** _[−]_ [1] **J** _[⊤]_ **J** _√_ **G** _[−]_ [1] _**v**_ ] to reduce the number of JVP evaluations. We provide more
+
+details about the computation of stochastic trace estimator in Appendix A.2.
+
+
+
+4 E XPERIMENTS
+
+
+We conduct extensive experiments to verify the effectiveness of our method to diffusion models and
+corroborate that latent space of diffusion models can be disentangled with isometric loss _L_ iso .
+
+
+4.1 E XPERIMENTAL S ETTINGS
+
+
+**Dataset.** We evaluate our approach on CIFAR-10, CelebA-HQ (Huang et al., 2018), LSUNChurch (Wang et al., 2017), and LSUN-Bedrooms (Wang et al., 2017). The training partition of
+each dataset consists of 50,000, 14,342, 126,227, and 3,033,042 samples, respectively. We resize
+each image to 256 _×_ 256 except for CIFAR-10 and horizontally flip it with probability 0.5.
+
+
+**Evaluation Metrics.** _Fr´echet inception distance (FID)_ (Heusel et al., 2017) is a widely-used metric
+to assess the quality of images created by a generative model by comparing the distribution of
+generated images with that of ground truth images. _Perceptual_ _Path_ _Length_ _(PPL)_ (Karras et al.,
+2019) evaluates how well the generator interpolates between points in the latent space, defined as
+PPL = E[ _ϵ_ [1] [2] _[d]_ [(] _**[x]**_ _[t]_ _[,]_ _**[ x]**_ _[t]_ [+] _[ϵ]_ [)]][,] [where] _[d]_ [(] _[·][,][ ·]_ [)] [is] [a] [distance] [function.] [We] [use] [LPIPS] [(Zhang] [et] [al.,] [2018)]
+
+distance using AlexNet (Krizhevsky et al., 2012) for _d_ . A lower PPL indicates that the latent space
+is better disentangled, since when two or more axes are entangled and geodesic interpolation in _X_
+induces a sub-optimal trajectory in the semantic space, the LPIPS distance gets larger and thereby
+so does the PPL. For experimentation, we perform 20 and 100 steps of DDIM sampling for FID and
+PPL, computed with 10,000 and 50,000 images, respectively. _Linear separability (LS)_ (Karras et al.,
+2019) measures the degree of disentanglement of a latent space, by measuring how much the latent
+space is separable by a hyperplane. _Mean_ _condition_ _number_ (MCN) and _variance_ _of_ _Riemannian_
+_metric_ (VoR) measure how much a mapping is close to a scaled-isometry, proposed by (Lee et al.,
+2021). We provide further details on these metrics in Appendix D.
+
+
+We additionally design a new metric called _mean Relative Trajectory Length (mRTL)_, measuring the
+extent to which a trajectory in _X_ is mapped to geodesic in _H_ . Specifically, mRTL is defined as the
+mean ratio between the L2 distance _d_ 2 ( _t_ ) between _**h**_ _,_ _**h**_ _[′]_ _∈H_ features corresponding to two latents
+_**x**_ _,_ _**x**_ _[′]_ _∈X_ and another distance measured on the manifold _d_ _M_ ( _t_ ), following along a path on _{H_ _t_ _}_ .
+That is, RTL( _t_ ) = E _**x**_ _,_ _**x**_ _′_ _∈X_ [ _d_ _M_ ( _t_ ) _/d_ 2 ( _t_ )] and mRTL = E _t_ [RTL( _t_ )], where _t_ denotes the timesteps
+of the sampling schedule. Intuitively, it represents the degree of isometry of the encoder **f** .
+
+
+**Implementation** **Details.** Our network architecture follows the backbone of DDPM (Ho et al.,
+2020), which uses a U-Net (Ronneberger et al., 2015) internally. We take a DDPM (Ho et al., 2020)
+pre-trained on CelebA (Liu et al., 2015) as a starting point, and further train it with each competing
+method until it achieves the lowest FID. If not specified, we train with batch size 32, learning rate
+10 _[−]_ [4], _p_ = 0 _._ 5, and _λ_ iso = 10 _[−]_ [4] for 10 epochs by default. We use Adam optimizer and exponential
+moving average (Brown, 1956) on model parameters with a decay factor of 0.9999. We set the
+number of inference steps to 100. We use 4 NVIDIA A100 GPUs with 40GB memory.
+
+
+4.2 Q UANTITATIVE C OMPARISON
+
+
+**Overall** **Comparison.** In Tab. 1–2, we quantitatively compares the performance of our method
+and DDPM (Base) in various metrics. The results indicate that the diffusion models trained with
+our isometric loss regularizer exhibit substantial drop (improvement) in PPL implying smoother
+transitions during latent traversal. Decrease of mRTL, MCN, and VoR signified the encoder of score
+model became successfully closer to scaled-isometry. For CelebA-HQ, LS and LS measured by
+SVM with radial basis fucntion kernel significantly decreased, indicating the disentanglement of
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+FID-10k _↓_ PPL-50k _↓_ mRTL _↓_ MCN _↓_ VoR _↓_
+Dataset Base Ours Base Ours Base Ours Base Ours Base Ours
+
+
+CIFAR-10 **10.27** 12.50 105 **76** 2.03 **1.92** 155 **107** **0.50** 0.57
+CelebA-HQ **15.89** 16.18 648 **570** 2.67 **2.50** 497 **180** 1.42 **0.85**
+LSUN-Church **10.56** 13.01 2028 **1587** 3.71 **3.21** 375 **217** 1.92 **1.37**
+
+LSUN-Bedrooms **9.49** 11.95 4515 **3809** 3.38 **3.21** 320 **186** 1.69 **1.12**
+
+
+Table 1: **Quantitative comparison.** Diffusion models trained with our isometric loss achieve consistent improvement over the baseline on multiple datasets, with slight sacrifice in FID scores.
+
+
+
+LS _↓_ LS (radial) _↓_
+Dataset Base Ours Base Ours
+
+
+CelebA-HQ 4.39 **2.65** 12.3 **6.8**
+
+
+Table 2: **Quantitative** **comparison** **of**
+**linear** **separability** **(LS).** LS measures
+the disentanglement of latent space.
+
+
+
+Figure 5: **RTL** **with**
+**various** _λ_ **iso** **.** A
+stronger regularization
+reduces the ratio to 1,
+flattening the trajectories in _H_ .
+
+
+
+latent space. This further implies better alignment between the latent space and semantic space,
+disentangling semantic components in the latent space, as desired.
+
+
+We notice a trade-off between FID and other metrics. Using our isometry loss, PPL and mRTL
+significantly drop, while FID sometimes marginally increases. In spite of slightly increased FID,
+however, the quality of the generated images is not significantly damaged, _e.g._, as seen in examples
+in Fig. V. With the improved PPL and mRTL, however, latent traversal gets smoother without abrupt
+changes, easing controlled image manipulation (see Sec. 4.3 for more details).
+
+
+**Mean Relative Trajectory Length.** Fig. 5 shows the measured Relative Trajectory Length (RTL)
+scores across the reverse timesteps in DDIM ( _T_ = 20). As the guidance of isometric loss gets larger
+with a larger _λ_ iso, the RTL tends to decrease, indicating the geodesic in _X_ (slerp) maps to geodesic
+in _{H_ _t_ _}_ . We notice a significant drop when _t ≤_ 10 especially with a larger _λ_ iso, where the isometric
+loss is applied. This indeed shows the isometric loss is accurately guiding the encoder of the score
+model to learn an isometric representation.
+
+
+4.3 A NALYSIS ON THE D ISENTANGLEMENT OF L ATENT S PACE _X_
+
+
+**Interpolation.** We first conduct traversals on the latent space _X_ between two points _**x**_ _,_ _**x**_ _[′]_ _∈X_,
+illustrating the generated images from interpolated points between them in Fig. 6. We observe
+that with our isometric loss the latent space is better disentangled, resulting in smoother transitions
+without abrupt changes in gender. More examples are provided in Fig. VII–VIII in Appendix H.
+
+
+**Linearity.** We also claim that the latent space _X_ learned with our isometric loss has a property
+of linearity. Specifically, we compare the generated images with ours to baseline. Both cases are
+naively moved along the slerp in their latent spaces. We illustrate this in Fig. 7 by demonstrating that
+a spherical perturbation on _X_ with various intensity of ∆ _**x**_ adds or removes specific attributes from
+the generated images accordingly. We find the editable direction by employing Local Basis (Jang
+et al., 2022), an unsupervised method for identifying semantic-factorizing directions in the latent
+space based on its local geometry, and perturb the latents through this direction both for baseline and
+our model. This method discovers the principal variations of the latent space in the neighborhood
+of the base latent code. As seen in Fig. 7, the baseline often changes multiple factors (age, gender)
+abruptly and inconsistently with _γ_ ( _e.g._, when _γ_ = _−_ 1 on the right example, it suddenly shows a
+male-like output), while ours show smoother changes.
+
+
+With previous diffusion-based image editing methods, one needed to take into account the geometry
+of _H_ for every step in the editing trajectory (Park et al., 2023b). This requires computation of the
+Jacobian and its eigenvectors at every step forward in the trajectory via parallel transport along _H_ .
+This is usually approximated via a projection, referred as geodesic shooting. Using our isometric
+loss, on the other hand, the editing trajectory becomes closer to the trivial geodesic of the latent
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 6: Examples of latent traversal between two images _**x**_ and _**x**_ _[′]_ with DDPM (Ho et al., 2020),
+trained on 256 _×_ 256 CelebA-HQ. We observe unnecessary changes of female _→_ male in the baseline, while smoother transitions in ours. For quantitative support, we plot LPIPS distance between
+each adjacent frames (Blue: Baseline, Orange: Ours).
+
+
+-2 1 0 1 2 -2 1 0 1 2
+
+
+Figure 7: **Linearity.** Images generated from a latent vector _**x**_ (corresponds to the boxed columns)
+and from slightly perturbed ones, _**x**_ + _γ_ ∆ _**x**_ with _γ_ _∈{−_ 2 _, −_ 1 _,_ 0 _,_ 1 _,_ 2 _}_, where ∆ _**x**_ corresponds to
+the age axis.
+
+
+space; slerp in _X_ . Thus, we can directly move along the slerp in _X_ without requiring any additional
+computations or approximations to find the editing direction of image.
+
+
+4.4 A BLATION STUDY
+
+
+Tab. 3 shows the ablation study on the choice of optimal _p_ and **G** . With _p_ = 0 _._ 5 and **G** =
+**G** stereographic, we observe the best performance in FID and PPL. FID increases with _p_ _<_ 0 _._ 5, while
+PPL improvement gets marginal when _p >_ 0 _._ 5. Also, when calculating the isometric loss, using an
+appropriate Riemannian metric **G** of the latent space turns out to be important. That is, the model
+with **G** = **G** stereographic achieves competitive FID and PPL scores at the same time, while either
+of them gets significantly worse with **G** = **I** . This result supports our spherical assumption on
+the latent space _X_ of diffusion models and modeling it as a Riemannian manifold _S_ _[n][−]_ [1] is indeed
+reasonable.
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_p_ **G** _λ_ iso FID-10k _↓_ PPL-50k _↓_
+
+
+1            -            - 15.89 653
+0 **I** 10 _[−]_ [4] 24.07 447
+0.5 **I** 10 _[−]_ [3] 30.28 441
+0.5 **I** 10 _[−]_ [4] 16.60 619
+
+
+0.5 **G** stereographic 10 _[−]_ [4] 16.18 570
+
+
+Table 3: **Ablation** **study** on _p_ (the ratio of steps to skip isometric loss) and **G** (the choice of Riemannian metric). This experiment has been conducted on CelebA-HQ 256 _×_ 256.
+
+
+5 R ELATED W ORKS
+
+
+**Diffusion models.** Recently, diffusion models (Sohl-Dickstein et al., 2015; Song & Ermon, 2019;
+Song et al., 2020b) have achieved a great success in eclectic fields, containing image generation
+(Dhariwal & Nichol, 2021; Baranchuk et al., 2021; Choi et al., 2021b; Sehwag et al., 2022; Meng
+et al., 2023), image synthesis (Meng et al., 2021; Tumanyan et al., 2023; Liu et al., 2023), video
+generation (Ho et al., 2022; Blattmann et al., 2023) and sound generation (Yang et al., 2023). From
+a pure Gaussian noise, DDPM (Ho et al., 2020) samples the image by predicting the next distribution
+using Markov chain property. With non-Markovian process, DDIM (Song et al., 2020a) accelerates
+the denoising process of DDPM by skipping sampling steps.
+
+
+**Latent** **Space** **of** **Generative** **Models.** On traditional Generative Adversarial Networks (GANs)
+(Goodfellow et al., 2014; Radford et al., 2015; Zhu et al., 2017; Choi et al., 2018; Ramesh et al.,
+2018; H¨ark¨onen et al., 2020; Abdal et al., 2021) models, StyleGAN (Karras et al., 2019) is a pioneering work on latent space analysis and improvement. In StyleGANv2 (Karras et al., 2020), a
+path length regularizer guides the generator to learn an isometric mapping from the latent space to
+the image space. Recently, additional studies on GANs (Shen et al., 2020a;b; Shen & Zhou, 2021)
+and VAEs (Hadjeres et al., 2017; Zheng & Sun, 2019; Zhou & Wei, 2020) have examined the latent
+spaces of generative models. Kwon et al. (2023) found that the internal feature space of U-Net in
+diffusion models, _H_, plays the same role as a semantic latent space. Preechakul et al. (2022) discovered that using a semantic encoder enables the access to the semantic space of diffusion models.
+However, this method utilizes conditional diffusion model, while our work proposes a method that
+can directly utilize the latent space without any condition.
+
+
+**Isometric Latent Space for Generative Models.** There exist some previous works on utilizing Riemannian geometry to understand the latent spaces. (Arvanitidis et al., 2021) claimed understanding
+Riemmanian geometry of latent space can improve analysis of representations as well as generative
+modeling. (Chen et al., 2020) proposed that interpreting the latent space as Riemannian manifold
+and regularizing the Riemannian metric to be a scaled identity help VAEs learn a good latent representation. (Lee et al., 2021) proposed an isometric regularization method for geometry-preserving
+latent space coordinates in scale-free and coordinate invariant form. However, due to the iterative
+property of diffusion models, unlike VAEs and GANs, it is demanding to apply isometric representation learning on diffusion models. Thus, to the best of our knowledge, no previous works have
+been done on applying an isometric mapping to the semantic space of diffusion models.
+
+
+6 S UMMARY AND L IMITATIONS
+
+
+In this paper, we have addressed a critical issue in the field of generative models, specifically unconditional diffusion models. In spite of their advances in generating photorealistic samples, they have
+lagged behind in terms of understanding and controlling their latent spaces.
+
+
+The proposed approach, _Isometric_ _Diffusion_, leverages isometric representation learning to bridge
+the gap between the latent space _X_ and the data manifold. With a mapping from latent space to data
+manifold being close to isometry learned by our approach, we demonstrate that a more intuitive and
+disentangled latent space for diffusion models can be achieved both quantitatively and qualitatively.
+
+
+**Limitations.** Our proposed method is applicable primarily in noise spaces close to a Gaussian
+distribution, limiting its applicability. Overcoming this limitation would be an interesting direction
+for future work.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+E THICS S TATEMENT
+
+
+The proposed approach in this paper aims to ease the image or video editing, selectively adjusting
+certain aspects of them as intended. Our work shares ethical issues of generative models that are
+currently known in research community; to name some, deep fake, fake news, malicious editing to
+manipulate evidence, and so on. We believe our work does not significantly worsen these concerns
+in general, but a better disentangled latent semantic space with our approach might ease these abuse
+cases as well. Also, other relevant ethical issues regarding potential discrimination caused by a
+biased dataset still remain the same with our approach, neither improving nor worsening ethical
+concerns in this aspect. A collective effort within the entire research community and society will be
+important to keep generative models beneficial.
+
+
+R EPRODUCIBILITY S TATEMENT
+
+
+We submit our code used for experiments in this paper as a supplementary material. We also plan to
+publicly release this upon acceptance. The readers would be able to reproduce the reported results
+by running this code. We also describe the detailed experimental settings including hyperparameters
+and hardware environments we use in Sec. 4.1 and 4.4.
+
+
+R EFERENCES
+
+
+Rameen Abdal, Peihao Zhu, Niloy J Mitra, and Peter Wonka. StyleFlow: Attribute-conditioned
+
+exploration of stylegan-generated images using conditional continuous normalizing flows. _ACM_
+_Transactions on Graphics (ToG)_, 40(3):1–21, 2021.
+
+
+T.M. Apostol. _Mathematical_ _Analysis_ . Addison-Wesley series in mathematics. Addison-Wesley,
+
+1974. ISBN 9780201002881.
+
+
+Georgios Arvanitidis, Lars Kai Hansen, and Søren Hauberg. Latent space oddity: on the curvature
+
+of deep generative models, 2021.
+
+
+Dmitry Baranchuk, Ivan Rubachev, Andrey Voynov, Valentin Khrulkov, and Artem Babenko. Label
+efficient semantic segmentation with diffusion models. _arXiv:2112.03126_, 2021.
+
+
+Andreas Blattmann, Robin Rombach, Huan Ling, Tim Dockhorn, Seung Wook Kim, Sanja Fidler,
+
+and Karsten Kreis. Align your latents: High-resolution video synthesis with latent diffusion
+models. In _CVPR_, 2023.
+
+
+Robert G. Brown. Exponential smoothing for predicting demand, 1956.
+
+
+Nutan Chen, Alexej Klushyn, Francesco Ferroni, Justin Bayer, and Patrick van der Smagt. Learning
+
+flat latent manifolds with vaes. _arXiv:2002.04881_, 2020.
+
+
+Jaewoong Choi, Junho Lee, Changyeon Yoon, Jung Ho Park, Geonho Hwang, and Myungjoo Kang.
+
+Do not escape from the manifold: Discovering the local coordinates on the latent space of gans.
+_arXiv:2106.06959_, 2021a.
+
+
+Jooyoung Choi, Sungwon Kim, Yonghyun Jeong, Youngjune Gwon, and Sungroh Yoon. Ilvr: Con
+ditioning method for denoising diffusion probabilistic models. _arXiv:2108.02938_, 2021b.
+
+
+Yunjey Choi, Minje Choi, Munyoung Kim, Jung-Woo Ha, Sunghun Kim, and Jaegul Choo. Star
+GAN: Unified generative adversarial networks for multi-domain image-to-image translation. In
+_CVPR_, 2018.
+
+
+Prafulla Dhariwal and Alexander Nichol. Diffusion models beat gans on image synthesis. _NIPS_, 34,
+
+2021.
+
+
+M.P. do Carmo. _Riemannian Geometry_ . Mathematics (Birkh¨auser) theory. Birkh¨auser Boston, 1992.
+
+ISBN 9780817634902.
+
+
+Ian Goodfellow, Jean Pouget-Abadie, Mehdi Mirza, Bing Xu, David Warde-Farley, Sherjil Ozair,
+
+Aaron Courville, and Yoshua Bengio. Generative adversarial nets. _NIPS_, 27, 2014.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Ga¨etan Hadjeres, Frank Nielsen, and Franc¸ois Pachet. GLSR-VAE: Geodesic latent space regular
+ization for variational autoencoder architectures. In _IEEE_ _symposium_ _series_ _on_ _computational_
+_intelligence (SSCI)_, 2017.
+
+
+Erik H¨ark¨onen, Aaron Hertzmann, Jaakko Lehtinen, and Sylvain Paris. Ganspace: Discovering
+
+interpretable gan controls. _NIPS_, 33, 2020.
+
+
+Amir Hertz, Ron Mokady, Jay Tenenbaum, Kfir Aberman, Yael Pritch, and Daniel Cohen-Or.
+
+Prompt-to-prompt image editing with cross attention control. _arXiv:2208.01626_, 2022.
+
+
+Martin Heusel, Hubert Ramsauer, Thomas Unterthiner, Bernhard Nessler, and Sepp Hochreiter.
+
+GANs trained by a two time-scale update rule converge to a local Nash equilibrium. _NIPS_, 30,
+2017.
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. _NeurIPS_, 33:
+
+6840–6851, 2020.
+
+
+Jonathan Ho, William Chan, Chitwan Saharia, Jay Whang, Ruiqi Gao, Alexey Gritsenko, Diederik P
+
+Kingma, Ben Poole, Mohammad Norouzi, David J Fleet, et al. Imagen video: High definition
+video generation with diffusion models. _arXiv:2210.02303_, 2022.
+
+
+Huaibo Huang, Ran He, Zhenan Sun, Tieniu Tan, et al. Introvae: Introspective variational autoen
+coders for photographic image synthesis. _NIPS_, 31, 2018.
+
+
+Michael F. Hutchinson. A stochastic estimator of the trace of the influence matrix for laplacian
+
+smoothing splines. _Communications in Statistics-Simulation and Computation_, 18(3):1059–1076,
+1989.
+
+
+Cheongjae Jang, Yonghyeon Lee, Yung-Kyun Noh, and Frank C Park. Geometrically regularized
+
+autoencoders for non-euclidean data. In _ICLR_, 2022.
+
+
+Jaeseok Jeong, Mingi Kwon, and Youngjung Uh. Training-free style transfer emerges from h-space
+
+in diffusion models. _arXiv:2303.15403_, 2023.
+
+
+Tero Karras, Samuli Laine, and Timo Aila. A style-based generator architecture for generative
+
+adversarial networks. _arXiv:1812.04948_, 2019.
+
+
+Tero Karras, Samuli Laine, Miika Aittala, Janne Hellsten, Jaakko Lehtinen, and Timo Aila. Analyz
+ing and improving the image quality of stylegan. _arXiv:1912.04958_, 2020.
+
+
+Bahjat Kawar, Shiran Zada, Oran Lang, Omer Tov, Huiwen Chang, Tali Dekel, Inbar Mosseri, and
+
+Michal Irani. Imagic: Text-based real image editing with diffusion models. In _CVPR_, 2023.
+
+
+Diederik P. Kingma and Max Welling. Auto-encoding variational bayes. _arXiv:1312.6114_, 2013.
+
+
+Alex Krizhevsky, Ilya Sutskever, and Geoffrey E Hinton. Imagenet classification with deep convo
+lutional neural networks. _NIPS_, 25, 2012.
+
+
+Mingi Kwon, Jaeseok Jeong, and Youngjung Uh. Diffusion models already have a semantic latent
+
+space. _arXiv:2210.10960_, 2023.
+
+
+Yonghyeon Lee, Sangwoong Yoon, MinJun Son, and Frank C Park. Regularized autoencoders for
+
+isometric representation learning. In _ICLR_, 2021.
+
+
+Xihui Liu, Dong Huk Park, Samaneh Azadi, Gong Zhang, Arman Chopikyan, Yuxiao Hu,
+
+Humphrey Shi, Anna Rohrbach, and Trevor Darrell. More control for free! image synthesis
+with semantic diffusion guidance. In _WACV_, 2023.
+
+
+Ziwei Liu, Ping Luo, Xiaogang Wang, and Xiaoou Tang. Deep learning face attributes in the wild.
+
+In _ICCV_, 2015.
+
+
+Chenlin Meng, Yang Song, Jiaming Song, Jiajun Wu, Jun-Yan Zhu, and Stefano Ermon. SDEdit:
+
+Image synthesis and editing with stochastic differential equations. _arXiv:2108.01073_, 2021.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Chenlin Meng, Robin Rombach, Ruiqi Gao, Diederik Kingma, Stefano Ermon, Jonathan Ho, and
+
+Tim Salimans. On distillation of guided diffusion models. In _CVPR_, 2023.
+
+
+Rick Miranda. _Algebraic_ _curves_ _and_ _Riemann_ _surfaces_, volume 5. American Mathematical Soc.,
+
+1995.
+
+
+Alex Nichol, Prafulla Dhariwal, Aditya Ramesh, Pranav Shyam, Pamela Mishkin, Bob McGrew,
+
+Ilya Sutskever, and Mark Chen. Glide: Towards photorealistic image generation and editing with
+text-guided diffusion models. _arXiv:2112.10741_, 2021.
+
+
+Yong-Hyun Park, Mingi Kwon, Jaewoong Choi, Junghyo Jo, and Youngjung Uh. Understanding the
+
+latent space of diffusion models through the lens of riemannian geometry, 2023a.
+
+
+Yong-Hyun Park, Mingi Kwon, Junghyo Jo, and Youngjung Uh. Unsupervised discovery of seman
+tic latent directions in diffusion models. _arXiv:2302.12469_, 2023b.
+
+
+Konpat Preechakul, Nattanat Chatthee, Suttisak Wizadwongsa, and Supasorn Suwajanakorn. Diffu
+sion autoencoders: Toward a meaningful and decodable representation, 2022.
+
+
+Alec Radford, Luke Metz, and Soumith Chintala. Unsupervised representation learning with deep
+
+convolutional generative adversarial networks. _arXiv:1511.06434_, 2015.
+
+
+Aditya Ramesh, Youngduck Choi, and Yann LeCun. A spectral regularizer for unsupervised disen
+tanglement. _arXiv:1812.01161_, 2018.
+
+
+Aditya Ramesh, Prafulla Dhariwal, Alex Nichol, Casey Chu, and Mark Chen. Hierarchical text
+conditional image generation with CLIP latents. _arXiv:2204.06125_, 1(2):3, 2022.
+
+
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bj¨orn Ommer. High
+resolution image synthesis with latent diffusion models. In _CVPR_, 2022.
+
+
+Olaf Ronneberger, Philipp Fischer, and Thomas Brox. U-Net: Convolutional networks for biomedi
+cal image segmentation. In _Proc. of the Medical Image Computing and Computer-Assisted Inter-_
+_vention (MICCAI)_, 2015.
+
+
+Nataniel Ruiz, Yuanzhen Li, Varun Jampani, Yael Pritch, Michael Rubinstein, and Kfir Aberman.
+
+Dreambooth: Fine tuning text-to-image diffusion models for subject-driven generation. In _CVPR_,
+2023.
+
+
+Chitwan Saharia, William Chan, Saurabh Saxena, Lala Li, Jay Whang, Emily L Denton, Kamyar
+
+Ghasemipour, Raphael Gontijo Lopes, Burcu Karagol Ayan, Tim Salimans, et al. Photorealistic
+text-to-image diffusion models with deep language understanding. _NIPS_, 35, 2022.
+
+
+Vikash Sehwag, Caner Hazirbas, Albert Gordo, Firat Ozgenel, and Cristian Canton. Generating
+
+high fidelity data from low-density regions using diffusion models. In _CVPR_, 2022.
+
+
+Yujun Shen and Bolei Zhou. Closed-form factorization of latent semantics in gans. In _CVPR_, 2021.
+
+
+Yujun Shen, Jinjin Gu, Xiaoou Tang, and Bolei Zhou. Interpreting the latent space of gans for
+
+semantic face editing. In _CVPR_, 2020a.
+
+
+Yujun Shen, Ceyuan Yang, Xiaoou Tang, and Bolei Zhou. InterfaceGAN: Interpreting the disen
+tangled face representation learned by gans. _IEEE transactions on pattern analysis and machine_
+_intelligence_, 44(4):2004–2018, 2020b.
+
+
+Jascha Sohl-Dickstein, Eric Weiss, Niru Maheswaranathan, and Surya Ganguli. Deep unsupervised
+
+learning using nonequilibrium thermodynamics. In _Proc._ _of_ _the_ _International_ _Conference_ _on_
+_Machine Learning (ICML)_, 2015.
+
+
+Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models.
+_arXiv:2010.02502_, 2020a.
+
+
+Yang Song and Stefano Ermon. Generative modeling by estimating gradients of the data distribution.
+
+_NIPS_, 32, 2019.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Yang Song, Jascha Sohl-Dickstein, Diederik P. Kingma, Abhishek Kumar, Stefano Ermon,
+
+and Ben Poole. Score-based generative modeling through stochastic differential equations.
+_arXiv:2011.13456_, 2020b.
+
+
+Narek Tumanyan, Michal Geyer, Shai Bagon, and Tali Dekel. Plug-and-play diffusion features for
+
+text-driven image-to-image translation. In _CVPR_, 2023.
+
+
+Pascal Vincent. A connection between score matching and denoising autoencoders. _Neural compu-_
+
+_tation_, 23(7):1661–1674, 2011.
+
+
+Limin Wang, Sheng Guo, Weilin Huang, Yuanjun Xiong, and Yu Qiao. Knowledge guided disam
+biguation for large-scale scene classification with multi-resolution cnns. _IEEE_ _Transactions_ _on_
+_Image Processing_, 26(4):2055–2068, 2017.
+
+
+Saining Xie, Ross Girshick, Piotr Doll´ar, Zhuowen Tu, and Kaiming He. Aggregated residual trans
+formations for deep neural networks, 2017.
+
+
+Dongchao Yang, Jianwei Yu, Helin Wang, Wen Wang, Chao Weng, Yuexian Zou, and Dong Yu.
+
+Diffsound: Discrete diffusion model for text-to-sound generation. _IEEE/ACM_ _Transactions_ _on_
+_Audio, Speech, and Language Processing_, 2023.
+
+
+Richard Zhang, Phillip Isola, Alexei A Efros, Eli Shechtman, and Oliver Wang. The unreasonable
+
+effectiveness of deep features as a perceptual metric. In _CVPR_, 2018.
+
+
+Zhilin Zheng and Li Sun. Disentangling latent space for vae by label relevant/irrelevant dimensions.
+
+In _CVPR_, 2019.
+
+
+Ding Zhou and Xue-Xin Wei. Learning identifiable and interpretable latent models of highdimensional neural activity using pi-vae. _NIPS_, 33, 2020.
+
+
+Jun-Yan Zhu, Taesung Park, Phillip Isola, and Alexei A Efros. Unpaired image-to-image translation
+
+using cycle-consistent adversarial networks. In _ICCV_, 2017.
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A S TOCHASTIC T RACE E STIMATOR
+
+
+A.1 E STIMATION A CCURACY
+
+
+In Eq. 6 of the main text, we explained that the second quality holds because of the stochastic trace
+estimator (Hutchinson, 1989) which is an algorithm to obtain such an estimate from matrix-vector
+products:
+
+
+
+Tr( _A_ ) = E[ _**v**_ _[⊤]_ _A_ _**v**_ ] _≃_ [1]
+
+_N_
+
+
+
+_N_
+�
+
+
+_i_ =1
+
+
+
+_v_ _i_ _[T]_ _[Av]_ _[i]_ _[,]_ (8)
+
+
+
+where _A_ is any square matrix and _**v**_ is random vector such that E[ _**vv**_ _[⊤]_ ] = _**I**_ .
+
+
+As shown in Fig. III the error of stochastic trace estimator increases as the number of sample _N_ . In
+this experiment, _A_ follows _N_ (0 _,_ _**I**_ ) _∈_ R [256] _[×]_ [256] and _**v**_ follows _N_ (0 _,_ _**I**_ ) _∈_ R [256] _[×]_ [1] .
+
+
+Figure I: **Approximation** **error** **of** **stochastic** **trace** **estimator** **against** **the** **number** **of** **samples.**
+Each point on the graph represents the error corresponding to a particular sample size.
+
+
+Despite the inherent errors of estimator, we conduct a simple experiment in the setting similar to
+Fig. 2 to investigate whether optimizing with estimated trace converges similar to optimizing with
+exact trace. As shown in Fig. II, optimizing the model by approximating the trace of the matrix
+with the stochastic trace estimator yields similar results to those obtained by using the actual trace
+of the matrix. Furthermore, Fig. III demonstrates that the approximated trace exhibits a similar
+convergence pattern in loss over training time. These results suggest that the final convergence point
+is similar even when the loss function is optimized by estimating the trace of the matrix through
+stochastic trace estimator.
+
+
+(a) _S_ [2] manifold (b) _L_ iso with estimator (c) _L_ iso with exact trace
+
+
+Figure II: (a) Illustration of the input _S_ [2] manifold. (b) latent coordinates learned with isometric
+regularizer, estimated with the stochastic trace estimator. (c) latent coordinates learned with exact
+iosmetric regularizer.
+
+
+A.2 C OMPUTATIONAL C OMPARISON
+
+
+Given that _X_ _⊂_ R [256] _[×]_ [256] _[×]_ [3] and _H ⊂_ R [8] _[×]_ [8] _[×]_ [512], the encoder’s Jacobian, J, contains 6,442,450,944
+elements. With float32 data type, the Jacobian matrix uses approximately 24 GB of memory.
+The computation time for a single Jacobian takes 202.77 seconds under our environment (NVidia
+A100).
+
+
+i
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure III: **Loss plot during training of the toy model.** Loss calculated with trace estimator successfully converges compared to that calculated with the exact trace value. Loss calculated with
+trace estimator was repeated 5 times.
+
+
+(a) _S_ [2] manifold (b) Reconstruction only (c) _L_ iso with **G** = _**I**_ (d) _L_ iso with full Eq. (6)
+
+
+Figure IV: (a) Illustration of the input _S_ [2] manifold. (b–d) Mapped contours in latent coordinates
+learned by an autoencoder; (b) with reconstruction loss only, (c) with isometric loss assuming navie
+Euclidean geometry, and (d) with our isometric loss considering _S_ [2] geometry.
+
+
+In contrast, the Jacobian Vector Product (JVP) does not explicitly calculate the entire Jacobian matrix, but it directly computes the product of the Jacobian matrix with a specific vector, requiring only
+(256 _×_ 256 _×_ 3+8 _×_ 8 _×_ 512) _×_ 4 = 91,750 bytes, which is approximately 0.875MB of memory. In our
+isometry loss, we utilize three times of JVPs for estimating a trace of J acobian. The computation
+time for a single JVP takes 0.6 seconds under our environment.
+
+
+B I LLUSTRATION ON ISOMETRIC LOSS
+
+
+At Fig IV, We provide more illustrations of the latent space of an autoencoder, regularized with
+isometric loss.
+
+
+C L INEARITY E XAMPLES
+
+
+Fig. V further illustrates the linearity of _X_ with images manipulated in two directions in _X_ . We
+followed (Choi et al., 2021a) to find the editing directions. Comparing the results of baseline and
+ours, we observe that our method better disentangles the concept of age and gender, successfully
+drawing a young male and an old female (marked with red boxes), where the baseline fails to. This
+indicates that the latent space trained with out approach is better disentangled, and they can be easily
+combined back with a linear combination.
+
+
+ii
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Young Old
+
+
+(a) Baseline (DDPM)
+
+
+
+Young Old
+
+
+(b) Ours
+
+
+
+Figure V: **An** **illustration** **of** **linear** **combination** **in** _X_ . With ours, age and gender axes (marked
+with red boxes) are better disentangled, and can be naturally combined back.
+
+
+D D ETAILS ON E VALUATION M ETRICS
+
+
+We provide further details of the evaluation metrics we use throughout this paper.
+
+
+
+_Linear_ _separability_ _(LS)_ (Karras et al., 2019) measures the degree of disentanglement of a latent
+space. Karras et al. (2019) argues that if a latent space is disentangled, it should be able to find a
+consistent direction that changes an image attribute independently, and thus the latent space labeled
+according to the specific attribute should be separable by a hyperplane. The formal definition of this
+metric is as follows:
+
+LS = _e_ � _i_ _[H]_ [(] _[Y]_ _[i]_ _[|][X]_ _[i]_ [)] _,_ (9)
+
+where _i_ is the attribute index, _H_ ( _·|·_ ) is conditional entropy, _X_ are the classes predicted by SVM, and
+_Y_ are the classes predicted by a pre-trained classifier. Intuitively, it measures how much additional
+information is needed to fully determine the label determined by the classifier, knowing the label
+predicted by SVM, hence indicating how much the latent space is separable by a hyperplane.
+
+
+We train a classifier with ResNeXt (Xie et al., 2017) to predict the 40 attribute confidence scores
+with CelebA annotated for each image, and then follow the method in (Karras et al., 2019). We
+calculate it with SVMs using linear kernel and radial basis function kernel, regarding the spherical
+geometry of the latent space. We compute it with 1,000 images pruned after sorting with classifier
+confidence scores, from 2,000 images generated.
+
+
+_Mean condition number_ (MCN) and _variance of Riemannian metric_ (VoR) are the metrics measuring
+how much a mapping is close to a scaled-isometry, proposed by (Lee et al., 2021). We measure
+MCN and VoR of the score models’ encoders to measure how much our isometric regularizer has
+successfully guided the encoder to be isometric. Formally, the mean condition number (MCN) is
+defined as
+
+
+
+�
+
+
+
+LS = _e_
+
+
+
+_,_ (10)
+�
+
+
+
+MCN = E _**x**_ 0 E _**x**_ _t_ _∼p_ ( _**x**_ _t_ _|_ _**x**_ 0 )
+
+
+
+_σ_ _M_ ( _**J**_ ( _**x**_ _t_ ))
+� _σ_ _m_ ( _**J**_ ( _**x**_ _t_ ))
+
+
+
+where _σ_ _M_ _, σ_ _m_ are the maximum and minimum singular values. MCN measures how isotropic the
+Riemannian metric is. Note that _σ_ _i_ ( _**J**_ ( _**x**_ _t_ )) = _λ_ [2] _i_ [(] _**[J]**_ _[⊤]_ [(] _**[x]**_ _[t]_ [)] _**[J]**_ [(] _**[x]**_ _[t]_ [))][, where] _[ λ]_ _[i]_ [is the] _[ i]_ [-th eigenvalue.]
+
+The variance of Riemannian metric (VoR) is defined as
+
+
+
+VoR =
+
+
+
+�
+
+
+
+Var _**x**_ 0 _,_ _**x**_ _t_ _∼p_ ( _**x**_ _t_ _|_ _**x**_ 0 ) [ _σ_ _i_ ( _**J**_ ( _**x**_ _t_ ))] _,_ (11)
+
+
+
+_i_
+
+
+where we measure how homogeneous Riemannian metric is. Note that we slightly modify its definition to bypass the exact calculation of Jacobian by exploiting SVD. Satisfying both isotropicity
+
+
+iii
+
+
+Under review as a conference paper at ICLR 2024
+
+
+FID-10k _↓_ PPL-50k _↓_ mRTL _↓_ MCN _↓_ VoR _↓_
+Model Base Ours Base Ours Base Ours Base Ours Base Ours
+
+
+DDPM **15.89** 16.18 648 **570** 2.67 **2.50** 497 **180** 1.42 **0.85**
+
+LDM **10.79** 11.46 439 **397** 2.89 **2.73** 322 **198** 1.04 **0.54**
+
+
+Table I: **Quantitative** **comparison** **on LDM.** We trained unconditional LDM on CelebA-HQ, and
+compared various metrics measuring the quality of the latent space.
+
+
+and homogeneity of Riemannian metric, a mapping can be determined its proximity to isometry. We
+measure them with 1,000 images.
+
+
+E A DVANTAGES OF SMOOTH LATENT SPACE
+
+
+While there exists some topological discrepancy between Gaussian prior and the true image distribution, generative modeling have often modeled their latent spaces as Gaussian (e.g. GANs, VAEs)
+and there have been studies on the advantages of geometric regularizing in learning a ‘better’ latent
+space modeled as Gaussian, even though the target distribution will be quite different from it. We
+believe that such geodesic preserving property is motivated from various literatures in generative
+models.
+
+
+For example, StyleGAN2 (Karras et al., 2020) uses path length regularizer to guide the generator
+to become closer to isometry and achieves a smoother latent space. Their work shows that the
+path-length-regularized StyleGAN2 improves 1) to lower PPL (a consistency and stability metric in
+image generation), and 2) to have invertibility from image to its latent codes. We believe the latter is
+potentially related to the existence of smooth inverse function of the generator, which is an important
+feature for image manipulation. In diffusion models, this corresponds to DDIM inversion (Dhariwal
+& Nichol, 2021), and we believe our method can improve the inversion quality in diffusion models
+and hence contribute to high quality latent manipulations, with similar effects with that of path
+length regularized StyleGAN2.
+
+
+Additionally, FMVAE Chen et al. (2020) uses isometric regularizer to the decoder of VAE to learn
+a mapping from Gaussian latent space to image space close to isometry, obtaining advantages in
+downstream tasks using geometrically aligned latent space. As also illustrated in Karras et al. (2020);
+Chen et al. (2020), we admit that it somehow penalizes the FID score, possibly due to the nature of
+regularizer. We leave the exploration of minimizing the tradeoff as a promising future work.
+
+
+Regarding the various literatures in geometric deep learning for generative modeling (Jeong et al.,
+2023), we would like to emphasize that our work introduces the first approach to learn a geometrically sound latent space of diffusion models which better aligns with human perceptions. Also, it
+advances the latent interpolation and disentanglement, which relatively has not been explored in the
+community.
+
+
+F R EGARDING SCALABILITY OF THE METHOD
+
+
+As discussed in Park et al. (2023a), the complexity of _H_ increases as the complexity of the training
+dataset increases.
+
+
+While intervention of large-scale training data, latent encoder/decoder, and text encoder in latent
+diffusion models (LDM)/Stable Diffusion complicates the relation between the noise space (X) and
+the semantic space (H), [E] demonstrates the efficacy of H space also in StableDiffusion in a textconditioned setting, hence validating the method also in large-scale setting.
+
+
+Therefore we believe the method can be scaled up, and also can incorporate text-to-image models
+such as StableDiffusion, which can be an interesting direction for future work. At Tab. I, we provide
+an additional experiment to verify our method on latent diffusion models following Dhariwal &
+Nichol (2021), on CelebA-HQ. As long as the H space is effective, our approach can be easily
+adopted to further regularize it with minimal additional cost.
+
+
+iv
+
+
+Under review as a conference paper at ICLR 2024
+
+
+G P RESERVATION OF _H_ AFTER ISOMETRIC TRAINING
+
+
+Trained with our isometric loss acting as a regularizer to the denoising score matching loss, it is not
+trivial if the model eventually learns the semantic space in _H_ . However, Kwon et al. (2023) argues
+that _H_ exists in the bottleneck layer of the U-Net, for all pretrained diffusion models. Hence, it is
+reasonable to deduce that _H_ space exists given that the denoising score matching (DSM) loss has
+converged. Therefore, it can be inferred that _H_ -space exists if the DSM loss converges to a similar
+point, even when the isometric loss is added.
+
+
+We observe that the addition of the isometry loss does not significantly alter the convergence point
+of the diffusion loss and still shows comparable FID scores. From this, we can naturally conclude
+that _H_ -space also still exists in our model.
+
+
+As empirical evidence, we provide some qualitative results of image editing with the _H_ in Fig. VI.
+We aim to edit the image _**x**_ 0 to the direction toward _**x**_ _[′]_ 0 [, manipulating only the content of the image]
+
+while preserving the person’s identity. Specifically, we first calculate features _{_ _**h**_ _t_ _}_ and _{_ _**h**_ _[′]_ _t_ _[}]_ [ corre-]
+
+sponding to _**x**_ _t_ and _**x**_ _[′]_ _t_ [, respectively, where] _[ t]_ [ is the DDIM time steps.] [Then, we use] _[ {]_ _**[h]**_ _[t]_ [+ 1] _[.]_ [5] _**[h]**_ _[′]_ _t_ _[}]_ [ to]
+
+inject contents during the reverse process starting from _**x**_ _T_, following Jeong et al. (2023). Note that
+the leftmost image for each row is _**x**_ 0, and other images in the same row are the edited ones.
+
+
+H L ATENT T RAVERSAL E XAMPLES
+
+
+We provide additional examples to compare the latent traversals with the baseline (DDPM) and with
+our model trained with isometric loss. Fig. VII–VIII extend Fig. 6 with more examples.
+
+
+v
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+Figure VI: **Empirical** **observation** **regarding** **existence** **of** _H_ **in** **our** **model.** Images in the same
+row share the original image _**x**_ 0, images in the same column share the source image _**x**_ _[′]_ 0 [for editing]
+
+direction _{h_ _[′]_ _t_ _[}]_ [.]
+
+
+vi
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure VII: **Additional** **examples** **of** **latent** **traversal** between two images _**x**_ and _**x**_ _[′]_ with DDPM
+(Ho et al., 2020) and model trained with isometric loss, trained on 256 _×_ 256 CelebA-HQ.
+
+
+vii
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure VIII: Additional examples of latent traversal between two images _**x**_ and _**x**_ _[′]_ with DDPM (Ho
+et al., 2020) and model trained with isometric loss, trained on 256 _×_ 256 LSUN-Church.
+
+
+viii
+
+

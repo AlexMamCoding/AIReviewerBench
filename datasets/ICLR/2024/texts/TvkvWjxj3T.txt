@@ -1,0 +1,2477 @@
+Under review as a conference paper at ICLR 2024
+
+# Negative-prompt Inversion: Fast Image In- version for Editing with Text-guided Diffu- sion Models
+
+
+**Anonymous** **authors**
+Paper under double-blind review
+
+
+Abstract
+
+
+In image editing employing diffusion models, it is crucial to preserve the
+reconstruction quality of the original image while changing its style. Although existing methods ensure reconstruction quality through optimization, a drawback of these is the significant amount of time required for
+optimization. In this paper, we propose **negative-prompt** **inversion**,
+a method capable of achieving equivalent reconstruction solely through
+forward propagation without optimization, thereby enabling much faster
+editing processes. We experimentally demonstrate that the reconstruction
+quality of our method is comparable to that of existing methods, allowing for inversion at a resolution of 512 pixels and with 50 sampling steps
+within approximately 5 seconds, which is more than 30 times faster than
+null-text inversion. Reduction of the computation time by the proposed
+method further allows us to use a larger number of sampling steps in diffusion models to improve the reconstruction quality with a moderate increase
+in computation time.
+
+
+
+Our Editing
+
+
+Children drawing ~
+
+
+
+Null-text Inv
+
+(130 s)
+
+
+
+Ours
+
+(5 s)
+
+
+
+Input
+
+
+
+DDIM Inv
+
+(5 s)
+
+
+
+Prompt: "a person jumping a skate board in the air"
+
+
+
+Prompt: "small toys riding skate boards on a street" street sea
+
+
+Figure 1: **Negative-prompt** **inversion.** Comparison in reconstruction quality and time
+between the proposed method (negative-prompt inversion; Ours), DDIM inversion (Song
+et al., 2021a; Dhariwal & Nichol, 2021), and null-text inversion (Mokady et al., 2023).
+The rightmost column shows the results of image editing obtained using prompt-toprompt (Hertz et al., 2023) with our reconstruction.
+
+
+1 Introduction
+
+
+Diffusion models (Ho et al., 2020) are known to yield high-quality results in the fields
+of image generation (Song & Ermon, 2019; Ho et al., 2020; Song et al., 2021b; Saharia
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+et al., 2022; Dhariwal & Nichol, 2021; Rombach et al., 2022), video generation (Harvey
+et al., 2022; Ho et al., 2022; Höppe et al., 2022; Blattmann et al., 2023), and text-tospeech conversion (Chen et al., 2021a;b). Text-guided diffusion models (Kim et al., 2022)
+are diffusion models conditional on given texts (“prompts”), which can generate data with
+various modalities that fit well with the prompts. It is known that by strengthening the
+text conditioning through classifier-guidance (Dhariwal & Nichol, 2021) or classifier-free
+guidance (CFG) (Ho & Salimans, 2021), the fidelity to the text can be improved further. In
+image editing using text-guided diffusion models, elements in images, such as objects and
+styles, can be changed with high quality and diversity guided by text prompts.
+
+
+In applications based on image editing methods, one must be able to generate images that
+are of high fidelity to original images in the first place, including reproduction of their
+details, and then one will be able to perform appropriate editing of images according to
+the prompts therefrom. To achieve high-fidelity image generation, most existing research
+exploits optimization of parameters such as model weights, text embeddings, and latent
+variables, which results in high computational costs and memory usage.
+
+
+In this paper, we propose a method that can obtain latent variables and text embeddings
+yielding high-quality reconstruction of real images while using only forward computations.
+Our method requires neither optimization nor backpropagation, enabling faster processing
+and reducing memory usage. The proposed method is based on null-text inversion (Mokady
+et al., 2023), which has the denoising diffusion implicit model (DDIM) inversion (Song
+et al., 2021a; Dhariwal & Nichol, 2021) and CFG as its principal building blocks. Null-text
+inversion improves the reconstruction accuracy by optimizing an embedding which is used
+in CFG so that the diffusion process calculated by DDIM inversion aligns with the reverse
+diffusion process calculated using CFG. We discovered that the optimal solution embedding
+obtained by this method can be approximated by the embedding of the conditioning text
+prompt, and that editing also works by using an embedding of a source prompt instead of
+the optimal embedding.
+
+
+Figure 1 shows a comparison between the proposed method and existing ones. Our method
+generated high-quality reconstructions when a real image and a corresponding prompt were
+given. DDIM inversion had noticeably lower reconstruction accuracy. Null-text inversion
+achieved high-quality results, nearly indistinguishable from the input image, but required
+more computation time. The proposed method, which we call **negative-prompt** **inver-**
+**sion**, allows for computation at the same speed as DDIM inversion, while achieving accuracy
+comparable to null-text inversion. Furthermore, combining our method with image editing
+methods such as prompt-to-prompt (Hertz et al., 2023) allows fast single-image editing
+(Editing).
+
+
+We summarize our contributions as follows:
+
+
+1. We propose a method for fast reconstruction of real images with diffusion models
+without optimization.
+
+
+2. We experimentally demonstrated that our method achieves visually equivalent reconstruction quality to existing methods while enabling a more than 30-fold increase
+in processing speed.
+
+
+3. Combining our method with existing image editing methods like prompt-to-prompt
+allows fast real image editing.
+
+
+2 Related work
+
+
+**Image** **editing** **by** **diffusion** **models.** In the field of image editing using diffusion models such as Imagen (Saharia et al., 2022) and Stable Diffusion (Rombach et al., 2022),
+Imagic (Kawar et al., 2023), UniTune (Valevski et al., 2023), and SINE (Zhang et al., 2023)
+are models for editing compositional structures, as well as states and styles of objects, in a
+single image. These methods ensure fidelity to original images via fine-tuning models and/or
+text embeddings.
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Prompt-to-prompt (Hertz et al., 2023), another image editing methods based on diffusion
+models, reconstructs original images via making use of null-text inversion. Null-text inversion successfully reconstructs real images by optimizing the null-text embedding (the
+embedding for unconditional prediction) at each prediction step. All these methods attempt to reconstruct real images by incorporating an optimization process, which typically
+takes several minutes for editing a single image.
+
+
+Plug-and-Play (Tumanyan et al., 2023) edits a single image without optimization. It obtains
+latent variables corresponding to the input image using DDIM inversion and reconstructs
+it according to the edited prompt, inserting attention and feature maps to preserve image
+structures. Our inversion method is independent of editing methods, allowing for the freedom to choose an editing method while maintaining a high-quality image structure regardless
+of the editing method.
+
+
+**Image** **reconstruction** **by** **diffusion** **models.** Textual Inversion (Gal et al., 2023a) and
+DreamBooth (Ruiz et al., 2023) are methods that reconstruct common concepts from a
+few real images by fine-tuning the model. On the other hand, ELITE (Wei et al., 2023)
+and Encoder for Tuning (E4T) (Gal et al., 2023b) seek text embeddings that reconstruct
+real images using an encoder. The former ones are aimed at concept acquisition, making
+them difficult to reconstruct the original image with high fidelity. Although the latter ones
+require less computation time compared with the former ones, the ease of editing operations
+is limited, as the corresponding text is not explicitly obtained.
+
+
+The proposed method realizes nearly the same reconstruction as null-text inversion, but
+with only forward computation, enabling image editing in just a few seconds. By combining
+our method with image editing methods such as prompt-to-prompt, it becomes possible to
+achieve flexible and advanced editing using text prompts.
+
+
+3 Method
+
+
+3.1 Overview
+
+
+In this section, we describe our method for obtaining latent variables and text embeddings
+which reconstruct a real image using diffusion models without optimization. Our goal is
+that when given a real image _I_ and an appropriate prompt _P_, we calculate latent variables
+( _**z**_ _t_ ), where _t_ is the index for the diffusion steps, in the reverse diffusion process so as to
+reconstruct _I_ .
+
+
+3.2 DDIM inversion
+
+
+A diffusion model has a forward diffusion process over diffusion steps from 0 to _T_ (e.g.,
+_T_ = 1000 in Ho et al. (2020)), which degrades the representation _**z**_ 0 of an original sample
+into a pure noise _**z**_ _T_, and an associated reverse diffusion process, which generates _**z**_ 0 from
+_**z**_ _T_ . In the training process, a latent variable _**z**_ _t_ for _t_ _∈{_ 1 _, · · ·_ _, T_ _}_ is calculated by adding
+noise _**ϵ**_, and the model is trained to predict the noise _**ϵ**_ from the latent variables _**z**_ _t_ . In
+text-guided diffusion models, the model is further conditioned by an embedding _C_ of a text
+prompt _P_, which is obtained via a text encoder like CLIP (Radford et al., 2021). The loss
+function is the mean squared error (MSE) between the predicted noise _**ϵ**_ _θ_ and the actual
+noise _**ϵ**_,
+
+_L_ ( _θ_ ) = E _t∼U_ (1 _,T_ ) _,_ _**ϵ**_ _∼N_ (0 _,_ _**I**_ ) _∥_ _**ϵ**_ _−_ _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) _∥_ 2 [2] _[,]_
+
+where _U_ (1 _, T_ ) denotes the uniform distribution on the set _{_ 1 _, · · ·_ _, T_ _}_, and where _N_ ( _**µ**_ _,_ **Σ** )
+denotes the multivariate Gaussian distribution with mean _**µ**_ and covariance **Σ** .
+
+Stable Diffusion (Rombach et al., 2022) considers diffusion processes in a latent space:
+during the training process, a feature representation _**z**_ 0 is obtained by passing a sample
+_x_ 0 through an encoder. In the inference stage, a sample _x_ 0 is generated by passing the
+generated representation _**z**_ 0 through a decoder.
+
+CFG is used to strengthen text conditioning. During the computation of the reverse diffusion
+process, the null-text embedding ∅, which corresponds to the embedding of a null text “”,
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**(a) Image generation**
+
+
+
+**Generated**
+
+
+**Image**
+
+
+
+
+
+
+
+**Image**
+
+**(c) Image editing with negative-prompt inversion**
+
+**a**
+
+
+Figure 2: **Illustration** **of** **our** **framework.** (a) Image generation with CFG. A random
+noise _**z**_ _T_ is sampled from a standard normal distribution _N_ ( **0** _,_ _**I**_ ), then denoising _**z**_ _t_ with
+CFG over diffusion steps from _T_ to 1. CFG( _C,_ ∅) denotes that using a prompt embedding _C_
+for conditional prediction and the null-text embedding ∅ for unconditional prediction. (b)
+Image reconstruction with negative-prompt inversion. We replace the null-text embedding
+∅ with the prompt embedding _C_ in CFG. (c) Image editing with negative-prompt inversion.
+We use the edited prompt embedding _C_ edit as the text condition and use the original prompt
+embedding _C_ instead of the null-text ∅ in CFG with an image editing method such as
+prompt-to-prompt (P2P).
+
+
+is used as a reference for unconditional prediction to enhance the conditioning:
+
+
+˜
+_**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C,_ ∅) = _**ϵ**_ _θ_ ( _**z**_ _t_ _, t,_ ∅) + _w_ ( _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) _−_ _**ϵ**_ _θ_ ( _**z**_ _t_ _, t,_ ∅)) _,_ (1)
+
+
+where the guidance scale _w_ _≥_ 0 controls strength of the condition.
+
+
+In the inference phase, DDIM (Song et al., 2021a) calculates from the latent variable _**z**_ _t_ the
+latent variable _**z**_ _t−_ 1 via
+
+
+
+1
+
+_α_ _t−_ 1
+� ~~�~~
+
+
+
+1
+� _α_ _t_
+
+
+
+_−_ 1
+
+
+
+�
+
+
+
+_**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) _,_ (2)
+
+
+
+_**z**_ _t−_ 1 =
+
+
+
+_α_ _t−_ 1
+~~�~~ _α_ _t_
+
+
+
+_**z**_ _t_ + _[√]_ _α_ _t−_ 1
+
+
+
+_−_ 1 _−_
+
+
+
+where _**α**_ := ( _α_ 1 _, . . ., α_ _T_ ) _∈_ R _[T]_ _≥_ 0 [are hyper-parameters to determine noise scales at] _[ T]_ [diffusion]
+
+steps. The forward process can be represented in terms of _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) by inverting the reverse
+diffusion process (DDIM inversion) (Song et al., 2021a; Dhariwal & Nichol, 2021), as
+
+
+
+_−_ 1
+
+�
+
+
+
+1
+� ~~�~~ _α_ _t_ +1
+
+
+
+1
+~~�~~ _α_ _t_
+
+
+
+_**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) _._ (3)
+
+
+
+_**z**_ _t_ +1 =
+
+
+
+_α_ _t_ +1
+� _α_ _t_
+
+
+
+_**z**_ _t_ + _[√]_ _α_ _t_ +1
+
+
+
+_−_ 1 _−_
+
+
+
+3.3 Null-text inversion
+
+
+DDIM is known to work well: Given an original sample, by performing the forward process
+starting from the representation _**z**_ 0 of the sample to obtain _**z**_ _T_ and then by inverting the
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+forward process, one can reconstruct the original sample with high quality when we do not
+use CFG (i.e., _w_ = 1). However, since CFG is useful to strengthen the text conditioning,
+it is necessary to reconstruct original samples well even when one uses CFG (i.e., _w_ _>_ 1).
+Null-text inversion enables us to faithfully reconstruct given samples even when using CFG
+by optimizing the null-text embedding ∅ at each diffusion step _t_ .
+
+
+
+First,sion.∅ _t_ forNext,we _t_ =calculate _T_ wetodo1 asinitializationthefollows:sequenceAtwithofeachlatent _**z**_ ¯ _T_ diffusion=variables _**z**_ _T_ _[∗]_ [and] step( [∅] _**z**_ _t_ _[T]_ _t_ _[∗]_, [)] assuming _t_ [=] _∈{_ [∅] 1 _,···_ [.] _,T_ [We] _}_ that [from][then] we _**[z]**_ [iteratively] [0] have [via] [DDIM] _**z**_ ¯ _t_, [optimize] one [inver-] can
+
+calculate _**z**_ _t−_ 1 via DDIM (13) and CFG (1) with the null-text embedding ∅ _t_ as
+
+
+
+_−_ 1
+
+�
+
+
+
+_**z**_ _t−_ 1 (¯ _**z**_ _t_ _, t, C,_ ∅ _t_ ) =
+
+
+
+_α_ _t−_ 1
+~~�~~ _α_ _t_
+
+
+
+¯
+_**z**_ _t_ + _[√]_ _α_ _t−_ 1
+
+
+
+1
+
+_α_ _t−_ 1
+� ~~�~~
+
+
+
+_−_ 1 _−_
+
+
+
+1
+� _α_ _t_
+
+
+
+˜
+_**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C,_ ∅ _t_ ) _._ (4)
+
+
+
+Then, we optimize ∅ _t_ to minimize the MSE between the predicted _**z**_ _t−_ 1 (¯ _**z**_ _t_ _, t, C,_ ∅ _t_ ) and
+_**z**_ _t_ _[∗]_ _−_ 1 [:]
+
+
+
+_t_
+
+∅ _t_ _[∥]_ _**[z]**_ _[t][−]_ [1] [(¯] _**[z]**_ _[t]_ _[, t, C,]_ [ ∅] _[t]_ [)] _[ −]_ _**[z]**_ _[∗]_
+
+
+
+min
+
+
+
+_t_ _[∗]_ _−_ 1 _[∥]_ [2] 2
+
+
+
+2 _[,]_
+
+
+
+withset _**z**_ ¯ _t_ the _−_ 1 =initialization _**z**_ _t−_ 1 (¯ _**z**_ _t_ _, t, C,_ ∅ ∅ _t_ = _t_ ) ∅. By _t_ +1 .performingAfter severaltheupdatesoptimization(e.g., 10at iterations), _t_ = _T, . . .,_ 1wesequentially,fix ∅ _t_ and
+we can reconstruct the original image with high quality even when using CFG with _w_ _>_ 1.
+
+
+3.4 Negative-prompt inversion
+
+
+The proposed method, **negative-prompt** **inversion**, utilizes the text prompt embeddings
+_C_ instead of the optimized null-text embeddings (∅ _t_ ) _t∈{_ 1 _,...,T }_ in null-text inversion. As a
+result, we can perform reconstruction with only forward computation without optimization,
+significantly reducing computation time.
+
+
+We now discuss how one can avoid optimization in our proposal, by more closely investigating
+the process of null-text inversion. Let us assume, for the following argument by induction,
+thatone canat diffusionregard _**z**_ ¯ _t_ step= _**z**_ _t_ _t_ _[∗]_ in [to] null-text [hold.] [In] [null-text] inversion [inversion,] one has _**z**_ ¯ _t_ [one] that [obtains] is close _**[z]**_ _[t][−]_ enough [1] [from] to _**[z]**_ [¯] _[t]_ _**z**_ [by] _t_ _[∗]_ [,] [moving][so] [that]
+
+one diffusion step backward using (4). Recall that _**z**_ _t_ _[∗]_ [was] [calculated] [from] _**[z]**_ _t_ _[∗]_ _−_ 1 [by] [moving]
+
+one diffusion step forward in the diffusion process using (3):
+
+
+
+_−_ 1
+
+�
+
+
+
+_**z**_ _t_ _[∗]_ [=]
+
+
+
+_α_ _t_
+� _α_ _t−_ 1
+
+
+
+_**z**_ _t_ _[∗]_ _−_ 1 [+] _[ √][α]_ _[t]_
+
+
+
+_**z**_ _[∗]_
+
+
+
+1
+� ~~�~~ _α_ _t_
+
+
+
+_−_ 1 _−_
+
+
+
+1
+
+_α_ _t−_ 1
+�
+
+
+
+_**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_ _−_ 1 _[, t][ −]_ [1] _[, C]_ [)] _[.]_
+
+
+
+As we have assumed _**z**_ ¯ _t_ = _**z**_ _t_ _[∗]_ [,] [one] [can] [substitute] [the] [above] [into] [(4),] [yielding]
+
+
+
+˜ _∗_
+� _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C,_ ∅ _t_ ) _−_ _**ϵ**_ _θ_ ( _**z**_ _t−_ 1 _[, t][ −]_ [1] _[, C]_ [)]
+�
+
+
+
+_**z**_ ¯ _t−_ 1 = _**z**_ _t_ _[∗]_ _−_ 1 [+] _[ √][α]_ _[t][−]_ [1]
+
+
+
+1
+
+_α_ _t−_ 1
+��
+
+
+
+_−_ 1 _−_
+
+
+
+1
+� _α_ _t_
+
+
+
+_−_ 1
+
+
+
+� _._ (5)
+
+
+
+¯
+It implies that the discrepancy between _**z**_ _t−_ 1 and _**z**_ _t_ _[∗]_ _−_ 1 [in null-text inversion will be minimized]
+
+when the predicted noises are equal:
+
+
+
+_**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_ _−_ 1 _[, t][ −]_ [1] _[, C]_ [) =] _**[ϵ]**_ [˜] _[θ]_ [(¯] _**[z]**_ _[t]_ _[, t, C,]_ [ ∅] _[t]_ [)]
+
+
+
+= _w_ _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ) + (1 _−_ _w_ ) _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t,_ ∅ _t_ )
+
+If furthermore we are allowed to assume that the predicted noises at adjacent diffusion steps
+are equal, i.e., _**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_ _−_ 1 _[, t]_ _[−]_ [1] _[, C]_ [) =] _**[ ϵ]**_ _[θ]_ [(] _**[z]**_ _t_ _[∗]_ _[, t, C]_ [) =] _**[ ϵ]**_ _[θ]_ [(¯] _**[z]**_ _[t]_ _[, t, C]_ [)][, then we can deduce that at the]
+
+optimum the conditional and unconditional predictions are equal:
+
+
+_**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ) = _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t,_ ∅ _t_ ) (6)
+
+
+Therefore, the optimized ∅ _t_ can be approximated by the prompt embedding _C_, so that we
+can discard the optimization of the null-text embedding ∅ _t_ in null-text inversion altogether,
+simply by replacing the null-text embedding ∅ _t_ with _C_ . See Appendix A for more detail
+on a theoretical justification and empirical validation in practical settings. The argument
+so far has the following two consequences:
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+1. For˜ reconstruction, letting ∅ _t_ = _C_ amounts to not using CFG at all (since
+_**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C, C_ ) = _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) holds for any _w_ ). The above argument can thus be
+regarded as providing a justification to the empirically well-known observation that
+DDIM works well without CFG.
+
+
+2. For editing, optimizing ∅ _t_ in null-text inversion can be replaced by the simple
+substitution ∅ _t_ = _C_ src and _C_ = _C_ edit during the sampling process, where _C_ src and
+_C_ edit denote an embedding of a source prompt and an edited prompt respectively.
+
+
+Figure 2 illustrates our framework. (a) represents the image generation using CFG, while (b)
+represents our proposal, negative-prompt inversion, which replaces the null-text embedding
+with the input prompt embedding _C_ . Additionally, in case of image editing like promptto-prompt (P2P), we can set the embedding _C_ edit of edited prompt as the text condition
+and set the original prompt embedding _C_ as the negative-prompt embedding instead of the
+null-text embedding, as shown in Fig. 2 (c).
+
+
+4 Experiments
+
+
+4.1 Setting
+
+
+In this section, we evaluate the proposed method qualitatively and quantitatively. We experimented it using Stable Diffusion v1.5 in Diffusers (von Platen et al., 2022) implemented
+with PyTorch (Paszke et al., 2019). Our code used in the experiments is provided in SM.
+Following Mokady et al. (2023), we used 100 images and captions, randomly selected from
+validation data in COCO dataset (Lin et al., 2014), in our experiments. The images were
+trimmed to make them square and resized to 512 _×_ 512. Unless otherwise specified, in both
+DDIM inversion and sampling we set the number of the sampling steps to be 50 via using
+the stride of 20 over the _T_ = 1000 diffusion steps.
+
+
+We compared our method with DDIM inversion followed by DDIM sampling with CFG
+and null-text inversion, and evaluated its reconstruction quality by peak signal-to-noise
+ratio (PSNR) and learned perceptual image patch similarity (LPIPS) (Zhang et al., 2018),
+whereas its editing quality by CLIP score (Radford et al., 2021). See Appendix B for our
+setting of null-text inversion. The inference speed was measured on one NVIDIA RTX
+A6000 connected to one AMD EPYC 7343 (16 cores, 3.2 GHz clockspeed).
+
+
+4.2 Reconstruction
+
+
+The left three columns of Table 1 shows PSNR, LPIPS, and inference time of reconstruction
+by the three methods compared. In terms of PSNR (higher is better) and LPIPS (lower
+is better), the reconstruction quality of the proposed method was slightly worse than that
+of null-text inversion but far better than that of DDIM inversion. On the other hand, the
+inference speed was 30 times as fast as null-text inversion. This remarkable acceleration
+is achieved since the iterative optimization and backpropagation processing required for
+null-text inversion are not necessary for our method.
+
+
+In Figure 3, the left four columns display examples of reconstruction by the three methods.
+DDIM inversion reconstructed images with noticeable differences from the input images,
+such as object position and shape. In contrast, null-text inversion and negative-prompt
+inversion (Ours) were capable of reconstructing images that are nearly identical to the
+input images, and the proposed method achieved a high reconstruction quality comparable
+to that of null-text inversion. See Appendix C.1 for additional reconstruction examples.
+These results suggest that the proposed method can achieve reconstruction quality nearly
+equivalent to null-text inversion, with a speedup of over 30 times. Additionally, we also
+measured the memory usage of the three methods, and found that our method and DDIM
+inversion used half as much memory as null-text inversion.
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 1: **Evaluation** **of** **reconstruction/editing** **quality** **and** **speed** **in** **each** **method.**
+_±_ represents 95% confidence intervals. Note that as DDIM inversion and ours perform the
+same process, they are theoretically at the same speed.
+
+Method PSNR _↑_ LPIPS _↓_ Speed (s) CLIP _↑_
+
+
+Imagic 17.17 ± 0.66 0.356 ± 0.025 552.86 ± 0.16 22.99 ± 0.77
+DDIM inversion 14.05 ± 0.34 0.528 ± 0.022 4.61 ± 0.03 25.10 ± 0.74
+
+Null-text inversion 26.11 ± 0.81 0.075 ± 0.007 129.77 ± 2.97 24.07 ± 0.72
+
+**Ours** 23.38 ± 0.66 0.160 ± 0.016 4.63 ± 0.02 23.77 ± 0.74
+
+
+
+Input DDIM Inv Null-text Inv Ours
+
+
+Prompt: "There is traffic passing by a large building"
+
+
+
+Ours + Editing
+
+
+building mountain
+
+
+
+Prompt: "A yellow bird stands perched on a tree branch." yellow blue
+
+
+Prompt: "A bicyclist waiting in the roadway until two horses pass." ~ in the snow
+
+
+Figure 3: **Evaluation** **of** **reconstructed** **images.** The left 4 columns show the reconstruction results of each method, and the right column shows the image editing results using our
+method and prompt-to-prompt. The editing prompts are described below the edited images, that were created by replacing words or adding new words to the original prompt.
+Our method reconstructs input images as well as null-text inversion and edited images also
+preserve the structure of the input images.
+
+
+4.3 Editing
+
+
+We next demonstrate the feasibility of editing real images by combining our inversion method
+with existing image editing methods. Our method is independent of the image editing
+approach and is principally compatible with any method that uses CFG, allowing for the
+selection of an appropriate image editing method depending on the objective. Here, we
+verify the effectiveness of our method for real-image editing using prompt-to-prompt (Hertz
+et al., 2023) in the same manner as in Mokady et al. (2023).
+
+
+The rightmost column of Table 1 shows CLIP scores of editing results by prompt-to-prompt
+with the three methods compared. Taking account of the standard errors, one can see
+that the proposed method and null-text inversion achieved almost the same CLIP scores.
+Although the score of DDIM inversion was the best, by considering the scores in conjunction
+with reconstruction quality, the editing quality of the proposed method was comparable to
+null-text inversion. In addition, we also compared our method with Imagic (Kawar et al.,
+2023) as another editing method, the editing quality of the proposed method was also
+better than that of Imagic. For qualitative evaluation, the rightmost column of Fig. 3 shows
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+25
+
+
+20
+
+
+15
+
+
+
+0.4
+
+
+0.2
+
+
+
+300
+
+
+200
+
+
+100
+
+
+0
+
+
+
+20 50 100 200 500
+
+
+Number of sampling steps
+
+
+
+20 50 100 200 500
+
+
+Number of sampling steps
+
+
+
+20 50 100 200 500
+
+
+Number of sampling steps
+
+
+
+Figure 4: **Reconstruction** **quality** **and** **speed** **versus** **the** **number** **of** **sampling** **steps.**
+Higher PSNR is better (left), lower LPIPS is better (middle), and shorter execution time is
+better (right). Shadings indicate 95% confidence intervals.
+
+
+Number of sampling steps
+
+Input 20 50 100 200
+
+
+Prompt: "A little girl sitting on a bed inside a room."
+
+
+Prompt: "a number of people walking on a side walk near a building"
+
+
+Figure 5: **Reconstructed** **images** **when** **changing** **the** **number** **of** **sampling** **steps.**
+The images become more similar to the input images as the number of sampling steps
+increases.
+
+
+examples of real-image editing via prompt-to-prompt using the proposed method. The
+proposed method managed to maintain the composition while editing the image according to
+the modified prompt, such as replacing the objects and changing the background. Additional
+editing examples are provided in Appendices C.2 and C.3. These observations show that our
+inversion method can be combined with editing methods like prompt-to-prompt to enable
+rapid real-image editing.
+
+
+4.4 Number of sampling steps
+
+
+As the proposed method allows fast reconstruction/editing, one may be able to use a larger
+number of sampling steps to further improve reconstruction quality, at the expense of reduced speed. To investigate the relationship between the number of sampling steps and
+reconstruction quality, we measured the PSNR and LPIPS using five different sampling
+steps: 20, 50, 100, 200, and 500.
+
+
+Figure 4 shows PSNR, LPIPS, and speed versus the number of sampling steps by the three
+methods. Although results with high enough quality were obtained with 50 sampling steps,
+increasing the number of sampling steps further improved the reconstruction quality of the
+proposed method, approaching that by null-text inversion. It should be noted that the total
+execution time is roughly given by the product of the execution time per sampling step and
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+the number of sampling steps so that even if the proposed inversion method is performed
+with 500 sampling steps, it would still take less time than executing null-text inversion with
+50 sampling steps thanks to the 30 _×_ speedup. In fact, Figure 4 right shows the time taken
+for inversion; with 500 sampling steps, it took 46 seconds, which is approximately three
+times faster than the null-text inversion with 50 sampling steps, which took 130 seconds.
+We would like to note that in Fig. 4 right the execution time of null-text inversion was
+not proportional to the number of sampling steps, since in our experimental setting the
+early stopping employed in the null-text optimization was more effective as the number of
+sampling steps became larger.
+
+
+Figure 5 describes how the reconstructed image changed as the number of sampling steps
+was increased. Even with a small number of sampling steps, such as 20, the input image’s
+objects and composition were successfully reconstructed. Focusing on the finer details, for
+example, the head of the bed and the desk in the first row, and the wall color and pipes
+on the wall in the second row, we observe that the reconstruction quality improved as the
+number of sampling steps was increased. This improvement is generally imperceptible at
+first glance, suggesting that conventionally adopted numbers of sampling steps, such as
+20 and 50 sampling steps, yield sufficiently satisfactory reconstruction results for practical
+
+purposes.
+
+
+5 Limitations
+
+
+A limitation of the proposed method is that the average reconstruction quality does not
+reach that of null-text inversion. As demonstrated in the previous section, the difference is
+generally imperceptible at first glance; however, there were instances where our inversion
+method failed significantly. For example, we observed that the proposed method tended
+to fail in reconstructing persons. Such failures could be attributed to characteristics of
+Stable Diffusion’s AutoEncoder, which struggles to reconstruct human faces. In such cases,
+employing a more effective encoder-decoder pair may result in improvements. Moreover,
+some failure cases were improved by increasing the number of sampling steps. Failure
+images are presented in Appendix C.4.
+
+
+Although failures in post-reconstruction image editing may occur, our inversion method is
+independent of editing methods, making the related discussion beyond the scope of this
+
+paper.
+
+
+6 Conclusions
+
+
+We have proposed negative-prompt inversion, which enables real-image inversion in diffusion
+models without the need for optimization. Experimentally, it produced visually high-quality
+reconstruction results comparable to inversion methods requiring optimization, while achieving a remarkable speed-up of over 30 times. Furthermore, we discovered that increasing the
+number of sampling steps further improved the reconstruction quality while maintaining
+faster computational time than existing methods.
+
+
+On the basis of these results, our method provides a practical approach for real-image reconstruction. This utility excels in high-computational-cost scenarios, such as video editing,
+where our method proves to be even more beneficial. Moreover, by parallelizing multiple
+GPUs and optimizing the program, there is potential for our method to achieve higher
+throughput and lower latency, where even the real-time processing would be possible. Although the proposed approach reduces computational costs and is available to any user, it
+does not encourage socially inappropriate use.
+
+
+7 Reproducibility Statement
+
+
+We provide the details of our method and experimental settings in the appendices to help
+with reproducibility. In Appendix A, we provide the theoretical details of the derivation of
+our method with empirical validation of the derivation. Appendix B provides the imple
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+mentation details of null-text inversion used in our experiments. Additionally, our code is
+also made available in Supplemental Materials.
+
+
+References
+
+
+Andreas Blattmann, Robin Rombach, Huan Ling, Tim Dockhorn, Seung Wook Kim, Sanja
+
+Fidler, and Karsten Kreis. Align your latents: High-resolution video synthesis with latent
+diffusion models. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_
+_Pattern_ _Recognition_ _(CVPR)_, pp. 22563–22575, 2023. arXiv:2304.08818v1 [cs.CV].
+
+
+Nanxin Chen, Yu Zhang, Heiga Zen, Ron J. Weiss, Mohammad Norouzi, and William Chan.
+
+WaveGrad: Estimating gradients for waveform generation. In _International_ _Conference_
+_on_ _Learning_ _Representations_, 2021a. arXiv:2009.00713v2 [eess.AS].
+
+
+Nanxin Chen, Yu Zhang, Heiga Zen, Ron J. Weiss, Mohammad Norouzi, Najim Dehak,
+
+and William Chan. WaveGrad 2: Iterative refinement for text-to-speech synthesis. In
+_Proceedings_ _of_ _Interspeech_ _2021_, pp. 3765–3769, 2021b. arXiv:2106.09660v2 [eess.AS].
+
+Prafulla Dhariwal and Alexander Nichol. Diffusion models beat GANs on image synthesis.
+
+In M. Ranzato, A. Beygelzimer, Y. Dauphin, P.S. Liang, and J. Wortman Vaughan (eds.),
+_Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 34, pp. 8780–8794. Curran
+Associates, Inc., 2021. URL `[https://proceedings.neurips.cc/paper_files/paper/](https://proceedings.neurips.cc/paper_files/paper/2021/file/49ad23d1ec9fa4bd8d77d02681df5cfa-Paper.pdf)`
+`[2021/file/49ad23d1ec9fa4bd8d77d02681df5cfa-Paper.pdf](https://proceedings.neurips.cc/paper_files/paper/2021/file/49ad23d1ec9fa4bd8d77d02681df5cfa-Paper.pdf)` . arXiv:2105.05233v4
+
+[cs.LG].
+
+
+Rinon Gal, Yuval Alaluf, Yuval Atzmon, Or Patashnik, Amit H. Bermano, Gal Chechik, and
+
+Daniel Cohen-Or. An image is worth one word: Personalizing text-to-image generation
+using textual inversion. In _Proceedings_ _of_ _the_ _11th_ _International_ _Conference_ _on_ _Learning_
+_Representations_, 2023a. URL `[https://openreview.net/forum?id=NAQvF08TcyG](https://openreview.net/forum?id=NAQvF08TcyG)` .
+
+
+Rinon Gal, Moab Arar, Yuval Atzmon, Amit H. Bermano, Gal Chechik, and Daniel Cohen
+Or. Encoder-based domain tuning for fast personalization of text-to-image models. _ACM_
+_Transactions_ _on_ _Graphics_, 42(4):150 (13 pages), 2023b. arXiv:2302.12228v3 [cs.CV].
+
+
+William Harvey, Saeid Naderiparizi, Vaden Masrani, Christian Weilbach, and Frank
+
+Wood. Flexible diffusion modeling of long videos. In S. Koyejo, S. Mohamed,
+A. Agarwal, D. Belgrave, K. Cho, and A. Oh (eds.), _Advances_ _in_ _Neural_ _In-_
+_formation_ _Processing_ _Systems_, volume 35, pp. 27953–27965. Curran Associates,
+Inc., 2022. URL `[https://proceedings.neurips.cc/paper_files/paper/2022/file/](https://proceedings.neurips.cc/paper_files/paper/2022/file/b2fe1ee8d936ac08dd26f2ff58986c8f-Paper-Conference.pdf)`
+`[b2fe1ee8d936ac08dd26f2ff58986c8f-Paper-Conference.pdf](https://proceedings.neurips.cc/paper_files/paper/2022/file/b2fe1ee8d936ac08dd26f2ff58986c8f-Paper-Conference.pdf)` . arXiv:2205.11495v3
+
+[cs.CV].
+
+Amir Hertz, Ron Mokady, Jay Tenenbaum, Kfir Aberman, Yael Pritch, and Daniel Cohen
+Or. Prompt-to-Prompt image editing with cross attention control. In _Proceedings_ _of_
+_the_ _11th_ _International_ _Conference_ _on_ _Learning_ _Representations_, 2023. URL `[https://](https://openreview.net/forum?id=_CDixzkzeyb)`
+`[openreview.net/forum?id=_CDixzkzeyb](https://openreview.net/forum?id=_CDixzkzeyb)` . arXiv:2208.01626v1 [cs.CV].
+
+Jonathan Ho and Tim Salimans. Classifier-free diffusion guidance. In _NeurIPS_ _2021_ _Work-_
+
+_shop_ _on_ _Deep_ _Generative_ _Models_ _and_ _Downstream_ _Applications_, 2021. URL `[https:](https://openreview.net/forum?id=qw8AKxfYbI)`
+`[//openreview.net/forum?id=qw8AKxfYbI](https://openreview.net/forum?id=qw8AKxfYbI)` . arXiv:2207.12598v1 [cs.LG].
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. In
+
+H. Larochelle, M. Ranzato, R. Hadsell, M.F. Balcan, and H. Lin (eds.), _Advances in Neural_
+_Information_ _Processing_ _Systems_, volume 33, pp. 6840–6851, 2020. arXiv:2006.11239v2
+
+[cs.LG].
+
+
+Jonathan Ho, Tim Salimans, Alexey Gritsenko, William Chan, Mohammad Norouzi,
+
+and David J. Fleet. Video diffusion models. In S. Koyejo, S. Mohamed,
+A. Agarwal, D. Belgrave, K. Cho, and A. Oh (eds.), _Advances_ _in_ _Neural_
+_Information_ _Processing_ _Systems_, volume 35, pp. 8633–8646. Curran Associates,
+Inc., 2022. URL `[https://proceedings.neurips.cc/paper_files/paper/2022/file/](https://proceedings.neurips.cc/paper_files/paper/2022/file/39235c56aef13fb05a6adc95eb9d8d66-Paper-Conference.pdf)`
+`[39235c56aef13fb05a6adc95eb9d8d66-Paper-Conference.pdf](https://proceedings.neurips.cc/paper_files/paper/2022/file/39235c56aef13fb05a6adc95eb9d8d66-Paper-Conference.pdf)` . arXiv:2204.03458v2
+
+[cs.CV].
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Tobias Höppe, Arash Mehrjou, Stefan Bauer, Didrik Nielsen, and Andrea Dittadi. Diffu
+sion models for video prediction and infilling. _Transactions_ _on_ _Machine_ _Learning_ _Re-_
+_search_, November 2022. ISSN 2835-8856. URL `[https://openreview.net/forum?id=](https://openreview.net/forum?id=lf0lr4AYM6)`
+`[lf0lr4AYM6](https://openreview.net/forum?id=lf0lr4AYM6)` . arXiv:2206.07696v3 [cs.CV].
+
+
+Bahjat Kawar, Shiran Zada, Oran Lang, Omer Tov, Huiwen Chang, Tali Dekel, Inbar
+
+Mosseri, and Michal Irani. Imagic: Text-based real image editing with diffusion models.
+In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_
+_(CVPR)_, pp. 6007–6017, 2023. arXiv:2210.09276v3 [cs.CV].
+
+Gwanghyun Kim, Taesung Kwon, and Jong Chul Ye. DiffusionCLIP: Text-guided diffusion
+
+models for robust image manipulation. In _2022_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vi-_
+_sion_ _and_ _Pattern_ _Recognition_ _(CVPR)_, pp. 2426–2435, 2022. arXiv:2110.02711v6 [cs.CV].
+
+
+Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan,
+
+Piotr Dollár, and C. Lawrence Zitnick. Microsoft COCO: Common objects in context.
+In David Fleet, Tomas Pajdla, Bernt Schiele, and Tinne Tuytelaars (eds.), _Computer_
+_Vision_ _–_ _ECCV_ _2014_, pp. 740–755, Cham, 2014. Springer International Publishing. ISBN
+978-3-319-10602-1. arXiv:1405.0312v3 [cs.CV].
+
+
+Chenlin Meng, Yutong He, Yang Song, Jiaming Song, Jiajun Wu, Jun-Yan Zhu, and Stefano
+
+Ermon. SDEdit: Guided image synthesis and editing with stochastic differential equations. In _International Conference on Learning Representations_, 2022. arXiv:2108.01073v2
+
+[cs.CV].
+
+Ron Mokady, Amir Hertz, Kfir Aberman, Yael Pritch, and Daniel Cohen-Or. Null-text inver
+sion for editing real images using guided diffusion models. In _Proceedings of the IEEE/CVF_
+_Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_, pp. 6038–6047, 2023.
+GitHub: `[https://null-text-inversion.github.io/](https://null-text-inversion.github.io/)` .
+
+
+Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer, James Bradbury, Gregory Chanan, Trevor Killeen, Zeming Lin, Natalia Gimelshein, Luca Antiga,
+Alban Desmaison, Andreas Kopf, Edward Yang, Zachary DeVito, Martin Raison, Alykhan Tejani, Sasank Chilamkurthy, Benoit Steiner, Lu Fang, Junjie Bai,
+and Soumith Chintala. PyTorch: An imperative style, high-performance deep
+learning library. In _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_ _32_, pp.
+8024–8035. Curran Associates, Inc., 2019. URL `[http://papers.neurips.cc/paper/](http://papers.neurips.cc/paper/9015-pytorch-an-imperative-style-high-performance-deep-learning-library.pdf)`
+```
+ 9015-pytorch-an-imperative-style-high-performance-deep-learning-library.
+```
+
+`[pdf](http://papers.neurips.cc/paper/9015-pytorch-an-imperative-style-high-performance-deep-learning-library.pdf)` . arXiv:1912.01703v1 [cs.LG].
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agar
+wal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Klueger, and
+Ilya Sutskever. Learning transferable visual models from natural language supervision.
+In _Proceedings_ _of_ _the_ _38th_ _International_ _Conference_ _on_ _Machine_ _Learning_, volume 139,
+pp. 8748–8763. PMLR, 2021. arXiv:2103.00020v1 [cs.CV].
+
+
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Björn Om
+mer. High-resolution image synthesis with latent diffusion models. In _Proceedings_ _of_
+_the_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_, pp.
+10684–10695, June 2022. arXiv:2112.10752v2 [cs.CV].
+
+Nataniel Ruiz, Yuanzhen Li, Varun Jampani, Yael Pritch, Michael Rubinstein, and Kfir
+
+Aberman. DreamBooth: Fine tuning text-to-image diffusion models for subject-driven
+generation. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition_ _(CVPR)_, pp. 22500–22510, 2023. arXiv:2208.12242v2 [cs.CV].
+
+
+Chitwan Saharia, William Chan, Saurabh Saxena, Lala Li, Jay Whang, Emily L. Den
+ton, Kamyar Ghasemipour, Raphael Gontijo Lopes, Burcu Karagol Ayan, Tim Salimans, Jonathan Ho, David J. Fleet, and Mohammad Norouzi. Photorealistic textto-image diffusion models with deep language understanding. In S. Koyejo, S. Mohamed, A. Agarwal, D. Belgrave, K. Cho, and A. Oh (eds.), _Advances_ _in_ _Neu-_
+_ral_ _Information_ _Processing_ _Systems_, volume 35, pp. 36479–36494. Curran Associates,
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Inc., 2022. URL `[https://proceedings.neurips.cc/paper_files/paper/2022/file/](https://proceedings.neurips.cc/paper_files/paper/2022/file/ec795aeadae0b7d230fa35cbaf04c041-Paper-Conference.pdf)`
+`[ec795aeadae0b7d230fa35cbaf04c041-Paper-Conference.pdf](https://proceedings.neurips.cc/paper_files/paper/2022/file/ec795aeadae0b7d230fa35cbaf04c041-Paper-Conference.pdf)` . 2205.11487v1 [cs.CV].
+
+Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models. In _International_ _Conference_ _on_ _Learning_ _Representations_, 2021a. URL `[https:](https://openreview.net/forum?id=St1giarCHLP)`
+`[//openreview.net/forum?id=St1giarCHLP](https://openreview.net/forum?id=St1giarCHLP)` . arXiv:2010.02502v4 [cs.LG].
+
+
+Yang Song and Stefano Ermon. Generative modeling by estimating gradients of the data
+
+distribution. In H. Wallach, H. Larochelle, A. Beygelzimer, F. d'Alché-Buc, E. Fox, and
+R. Garnett (eds.), _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 32, 2019.
+arXiv:1907.05600v3 [cs.LG].
+
+
+Yang Song, Jascha Sohl-Dickstein, Diederik P Kingma, Abhishek Kumar, Stefano Er
+mon, and Ben Poole. Score-based generative modeling through stochastic differential equations. In _International_ _Conference_ _on_ _Learning_ _Representations_, 2021b. URL
+`[https://openreview.net/forum?id=PxTIG12RRHS](https://openreview.net/forum?id=PxTIG12RRHS)` . arXiv:2011.13456v2 [cs.LG].
+
+Narek Tumanyan, Michal Geyer, Shai Bagon, and Tali Dekel. Plug-and-play diffusion fea
+tures for text-driven image-to-image translation. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Con-_
+_ference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_, pp. 1921–1930, 2023.
+arXiv:2211.12572v1 [cs.CV].
+
+
+Dani Valevski, Matan Kalman, Yossi Matias, and Yaniv Leviathan. UniTune: Text-driven
+
+image editing by fine tuning an image generation model on a single image. _ACM_ _Trans-_
+_actions_ _on_ _Graphics_, 42(4):128 (10 pages), 2023. arXiv:2210.09477v3 [cs.CV].
+
+
+Patrick von Platen, Suraj Patil, Anton Lozhkov, Pedro Cuenca, Nathan Lambert, Kashif
+
+Rasul, Mishig Davaadorj, and Thomas Wolf. Diffusers: State-of-the-art diffusion models.
+`[https://github.com/huggingface/diffusers](https://github.com/huggingface/diffusers)`, 2022.
+
+
+Yuxiang Wei, Yabo Zhang, Zhilong Ji, Jinfeng Bai, Lei Zhang, and Wangmeng Zuo. ELITE:
+
+Encoding visual concepts into textual embeddings for customized text-to-image generation. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _International_ _Conference_ _on_ _Computer_ _Vision_
+_(ICCV)_, 2023. arXiv:2302.13848v1 [cs.CV].
+
+
+Richard Zhang, Phillip Isola, Alexei A. Efros, Eli Shechtman, and Oliver Wang. The un
+reasonable effectiveness of deep features as a perceptual metric. In _Proceedings_ _of_ _the_
+_IEEE_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_, June 2018.
+arXiv:1801.03924v2 [cs.CV].
+
+
+Zhixing Zhang, Ligong Han, Arnab Ghosh, Dimitris Metaxas, and Jian Ren. SINE: SINgle
+
+image Editing with text-to-image diffusion models. In _Proceedings_ _of_ _the_ _IEEE/CVF_
+_Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_, pp. 6027–6037, 2023.
+arXiv:2212.04489v1 [cs.CV].
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A Justifying arguments
+
+
+A.1 Theoretical consideration
+
+
+In this appendix, we firstly provide a continuous-time description of DDPM and DDIM
+processes. We start with the stochastic differential equation describing continuous-time
+random diffusion of particles in a _D_ -dimensional space:
+
+
+
+_d_ _**z**_ = _−γ_ _t_ _**z**_ +
+
+
+
+�2 _γ_ _t_ _d_ _**W**_ _,_ (7)
+
+
+
+where _W_ is the _D_ -dimensional Wiener process and where _γ_ _t_ _>_ 0 is a deterministic and
+integrable function of _t_ . If one lets _γ_ _t_ to be independent of _t_, then (7) describes what is
+called the Ornstein-Urlenbech (OU) process, so that (7) can be regarded as a generalized
+version of the OU process. The distribution _p_ _t_ ( _**z**_ ) of the random particles following the
+diffusion process (7) at time _t_ is known to follow the Fokker-Planck equation
+
+
+_∂p_ _t_
+
+(8)
+_∂t_ [=] _[ γ]_ _[t]_ _[{∇]_ [(] _**[z]**_ _[p]_ _[t]_ [) + ∆] _[p]_ _[t]_ _[}]_
+
+
+The solution of (8) given the initial condition _p_ 0 ( _**z**_ ) = _δ_ ( _**z**_ _|_ _t_ =0 _−_ _**z**_ 0 ), i.e., all the random
+particles are located at the position _**z**_ 0 at time 0, or equivalently, one starts the diffusion
+process with a sample located at _**z**_ 0, is evaluated as
+
+
+_p_ _t_ ( _**z**_ _|_ _**z**_ _|_ _t_ =0 = _**z**_ 0 ) = _N_ ( _[√]_ _α_ _t_ _**z**_ 0 _,_ (1 _−_ _α_ _t_ ) _**I**_ ) _,_ (9)
+
+
+where
+
+
+
+_._ (10)
+�
+
+
+
+� 0 _t_
+
+
+
+_α_ _t_ := exp
+
+
+
+_−_
+�
+
+
+
+_γ_ _s_ _ds_
+0
+
+
+
+We also write it as
+
+_**z**_ _t_ _|_ _**z**_ 0 _∼N_ ( _[√]_ _α_ _t_ _**z**_ 0 _,_ (1 _−_ _α_ _t_ ) _**I**_ ) _._ (11)
+
+Furthermore, for _s ≤_ _t_, the conditional distribution of the particles at time _t_ conditional on
+the particle located at _**z**_ _s_ at time _s_ is given by
+
+
+
+_**I**_ _._ (12)
+� �
+
+
+
+_**z**_ _t_ _|_ _**z**_ _s_ _∼N_
+
+
+
+_α_ _t_
+� ~~�~~ _α_ _s_
+
+
+
+_**z**_ _s_ _,_
+
+
+
+1 _−_ _[α]_ _[t]_
+� _α_ _s_
+
+
+
+Comparing these formulas with those in Ho et al. (2020, Section 2) reveals that discretizing
+the above process in time will give us the formulation of DDPM.
+
+
+Assuming that the Fokker-Planck equation (8) is given, the corresponding random process
+is not unique, and there are several other random processes which are consistent with (8)
+than the above generalized OU process (7). For example, we may take a specific time instant
+_t_ = _T_ _>_ 0 and require the particle position _**z**_ _T_ at time _T_ given the initial position _**z**_ 0 at
+time _t_ = 0 to follow the Gaussian distribution
+
+
+_**z**_ _T_ _|_ _**z**_ 0 _∼N_ ( _[√]_ _α_ _T_ _**z**_ 0 _,_ (1 _−_ _α_ _T_ ) _**I**_ ) _,_ (13)
+
+
+and then determine the particle position _**z**_ _t_ at any time _t ≥_ 0 as
+
+
+
+_α_ _T_
+_√α_ _t_ _−_
+� ~~�~~ 1 _−_ _α_ _T_
+
+
+
+_**z**_ 0 _._ (14)
+�
+
+
+
+_**z**_ _t_ =
+
+
+
+1 _−_ _α_ _t_
+_**z**_ _T_ +
+� 1 _−_ _α_ _T_
+
+
+
+_√_ 1 _−_ _α_ _t_
+
+
+
+One can then confirm that the conditional distribution of the particle position _**z**_ _t_ at time
+_t_ conditional on _**z**_ 0 is given by _N_ � _√α_ _t_ _**z**_ 0 _,_ (1 _−_ _α_ _t_ ) _**I**_ �, which demonstrates that the distri
+bution of the particles following the above process also satisfies the same Fokker-Planck
+equation (8). One can furthermore show that discretizing the above process in time will
+give us the formulation of DDIM (Song et al., 2021a).
+
+
+When considering _**z**_ _t_ given _**z**_ 0 and _**z**_ _T_, let _**d**_ _t_ := ( _**z**_ _t_ _−_ _[√]_ _α_ _t_ _**z**_ 0 )/ _[√]_ 1 _−_ _α_ _t_ be the normalized
+noise component in _**z**_ _t_ relative to _[√]_ _α_ _t_ _**z**_ 0 . One can show, by rearranging terms in (14),
+that _**d**_ _t_ = _**d**_ _T_ holds for any _t_ . Letting _**d**_ := _**d**_ _t_ due to the independence of _**d**_ _t_ on _t_, one
+can furthermore show, via (13), that _**d**_ given _**z**_ 0 follows the standard Gaussian distribution
+_N_ (0 _,_ _**I**_ ). In other words, given _**z**_ 0 and _**z**_ _T_, the normalized noise component _**d**_ _t_ in DDIM
+does not depend on _t_ . Therefore, the diffusion paths in DDIM are straight half-lines _{_ _**z**_ _t_ =
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_√α_ _t_ _**z**_ 0 + _[√]_ 1 _−_ _α_ _t_ _**d**_ : _t ≥_ 0 _,_ _**d**_ _∼N_ (0 _,_ _**I**_ ) _}_ starting from _**z**_ 0 with random velocity _**d**_ _∼N_ (0 _,_ _**I**_ ).
+
+
+Assuming that _**z**_ _t_ is available, the model _**ϵ**_ _θ_ ( _**z**_ _t_ _, t_ ) attempts to estimate the velocity _**d**_ _t_ from
+_**z**_ _t_, which in turn yields an estimate _f_ _θ_ [(] _[t]_ [)] [(] _**[z]**_ _[t]_ [) := (] _**[z]**_ _[t]_ _[ −√]_ [1] _[ −]_ _[α]_ _[t]_ _**[ϵ]**_ _[θ]_ [(] _**[z]**_ _[t]_ _[, t]_ [))/] _[√][α]_ _[t]_ [of] _**[z]**_ [0] [,] [and] [then]
+
+one can use it to estimate _**z**_ _s_ for any _s_ by plugging it into the equality _**d**_ _t_ = _**d**_ _s_ . Specifically,
+_**z**_ _s_ is estimated via
+
+
+
+_**z**_ _s_ = _[√]_ _α_ _s_ _**z**_ 0 + _√_
+
+
+
+_**z**_ _t_ _−_ _[√]_ _α_ _t_ _**z**_ 0
+1 _−_ _α_ _s_ ~~_√_~~ 1 _−_ _α_ _t_
+
+
+
+_**z**_ _t_ _−_ _√_ 1 _−_ _α_ _t_ _**ϵ**_ _θ_ ( _**z**_ _t_ _, t_ )
+� ~~_√_~~ _α_ _t_
+
+
+
+_≈_ _[√]_ _α_ _s_
+
+
+
++
+�
+
+
+
+_√_
+
+
+
+1 _−_ _α_ _s_ _**ϵ**_ _θ_ ( _**z**_ _t_ _, t_ )
+
+
+
+1 _−_ _α_ _t_
+
+_**ϵ**_ _θ_ ( _**z**_ _t_ _, t_ ) _._ (15)
+
+� _α_ _t_ �
+
+
+
+1 _−_ _α_ _s_ _−_
+� ~~�~~ _α_ _s_
+
+
+
+=
+
+
+
+_α_ _s_ _**z**_ _t_ + _[√]_ _α_ _s_
+� _α_ _t_
+
+
+
+When one takes _s_ = _t ±_ 1, the above formula is reduced to
+
+
+
+_−_ 1
+
+�
+
+
+
+1
+
+_α_ _t±_ 1
+��
+
+
+
+1
+~~�~~ _α_ _t_
+
+
+
+_**ϵ**_ _θ_ ( _**z**_ _t_ _, t_ ) _,_ (16)
+
+
+
+_**z**_ _t±_ 1 _≈_
+
+
+
+_α_ _t±_ 1
+
+_**z**_ _t_ + _[√]_ _α_ _t±_ 1
+
+~~�~~ _α_ _t_
+
+
+
+_−_ 1 _−_
+
+
+
+which corresponds to (3) and (13) in the main text.
+
+The argument presented so far is based on conditioning on sample _**z**_ 0, which is not justifiable
+in the actual process of DDIM sampling where there exists more than one sample and where
+the model does not look at _**z**_ 0 . We thus extend the above argument via assuming _**z**_ 0 to be
+generated according to a certain probability distribution _p_ ( _**z**_ 0 ). More concretely, we assume
+_**z**_ 0 _∼_ _p_ ( _**z**_ 0 ) and _**d**_ _∼N_ (0 _,_ _**I**_ ), which induces the diffusion path _**z**_ _t_ = _[√]_ _α_ _t_ _**z**_ 0 + _[√]_ 1 _−_ _α_ _t_ _**d**_,
+_t ≥_ 0, in DDIM according to the above discussion. Consequently, at position _**z**_ and at time
+_t_, the “velocity field” _**ϵ**_ ( _**z**_ _, t_ ) to be learned by the model _**ϵ**_ _θ_ ( _**z**_ _, t_ ) is not determined by a
+single sample _**z**_ 0 but given by the posterior mean of _**d**_ = ( _**z**_ _−_ _[√]_ _α_ _t_ _**z**_ 0 )/ _[√]_ 1 _−_ _α_ _t_ with respect
+to the posterior distribution of _**z**_ 0 given _**z**_, which is obtained from the prior distributions
+_**z**_ 0 _∼_ _p_ ( _**z**_ 0 ) and _**d**_ _∼N_ (0 _,_ _**I**_ ), as well as the likelihood _p_ ( _**z**_ _|_ _**z**_ 0 _,_ _**d**_ ) = _δ_ ( _**z**_ _−_ _[√]_ _α_ _t_ _**z**_ 0 _−_ _[√]_ 1 _−_ _α_ _t_ _**d**_ ).
+**Proposition** **1.** _Assume_ _**z**_ 0 _∼_ _p_ ( _**z**_ 0 ) _and_ _**d**_ _∼N_ (0 _,_ _**I**_ ) _._ _Then_ _the_ _velocity_ _field_ _**ϵ**_ ( _**z**_ _, t_ ) _in_
+_DDIM_ _at_ _position_ _**z**_ _and_ _at_ _time_ _t,_ _which_ _is_ _to_ _be_ _learned_ _by_ _the_ _model_ _**ϵ**_ _θ_ ( _**z**_ _, t_ ) _,_ _is_ _given_ _by_
+
+
+
+_**z**_ _−_ ~~_[√]_~~ _α_ _t_ _**z**_ 0
+� ~~_√_~~ 1 _−α_ _t_
+
+
+
+��
+
+
+
+_,_ (17)
+
+
+
+_**ϵ**_ ( _**z**_ _, t_ ) =
+
+
+
+_**z**_ _−_ ~~_[√]_~~ _α_ _t_ _**z**_ 0
+� ~~_√_~~ 1 _−α_ _t_ _p_ _G_
+
+
+
+_**z**_ 0
+
+
+_**z**_ _−_ ~~_[√]_~~ _α_ _t_ _**z**_ 0
+
+� _p_ _G_ � ~~_√_~~ 1 _−α_ _t_ �� _**z**_
+
+
+
+_**z**_ _−_ ~~_[√]_~~ _α_ _t_ _**z**_ 0
+� ~~_√_~~ 1 _−α_ _t_
+
+
+
+��
+
+
+
+_**z**_ 0
+
+
+
+_where_
+
+
+
+1
+_p_ _G_ ( _**d**_ ) = (2 _π_ ) _[D]_ [/2] _[e]_ _[−∥]_ _**[d]**_ _[∥]_ 2 [2] [/2] (18)
+
+
+
+_denotes the probability density function of the D-dimensional standard Gaussian distribution,_
+_and_ _where_ _⟨·⟩_ _**z**_ 0 _denotes_ _expectation_ _with_ _respect_ _to_ _**z**_ 0 _∼_ _p_ ( _**z**_ 0 ) _._
+
+
+_Proof._ The joint distribution of _**z**_ 0 and _**z**_ is given by
+
+
+
+_p_ ( _**z**_ 0 _,_ _**z**_ ) =
+
+
+=
+
+
+
+_p_ ( _**z**_ _|_ _**z**_ 0 _,_ _**d**_ ) _p_ ( _**z**_ 0 ) _p_ _G_ ( _**d**_ ) _d_ _**d**_
+�
+
+
+
+_δ_ ( _**z**_ _−_ _[√]_ _α_ _t_ _**z**_ 0 _−_
+�
+
+
+
+_√_ 1 _−_ _α_ _t_ _**d**_ ) _p_ ( _**z**_ 0 ) _p_ _G_ ( _**d**_ ) _d_ _**d**_
+
+
+
+_p_ ( _**z**_ 0 ) _,_ (19)
+�
+
+
+
+= _p_ _G_
+
+
+
+_**z**_ _−_ _√α_ _t_ _**z**_ 0
+� ~~_√_~~ 1 _−_ _α_ _t_
+
+
+
+from which the posterior distribution of _**z**_ 0 given _**z**_ is obtained as
+
+
+
+_p_ _G_
+
+
+
+_**z**_ _−_ ~~_[√]_~~ _α_ _t_ _**z**_ 0
+� ~~_√_~~ 1 _−α_ _t_
+
+
+
+_p_ ( _**z**_ 0 _|_ _**z**_ ) =
+
+
+
+_**z**_ _−_ ~~_[√]_~~ _α_ _t_ _**z**_ 0
+
+_p_ _G_ � ~~_√_~~ 1 _−α_ _t_ � _p_ ( _**z**_ 0 )
+
+
+_**z**_ _−_ ~~_[√]_~~ _α_ _t_ _**z**_ 0
+
+� _p_ _G_ � ~~_√_~~ 1 _−α_ _t_ �� _**z**_
+
+
+
+_**z**_ _−_ ~~_[√]_~~ _α_ _t_ _**z**_ 0
+� ~~_√_~~ 1 _−α_ _t_
+
+
+
+��
+
+
+
+_**z**_ 0
+
+
+
+(20)
+
+
+
+The velocity _**ϵ**_ ( _**z**_ _, t_ ) at _**z**_ and _t_, to be learned by the model, is given by the posterior mean
+of _**d**_ = ( _**z**_ _−_ _[√]_ _α_ _t_ _**z**_ 0 )/ _[√]_ 1 _−_ _α_ _t_, which is represented as (17), proving the proposition.
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Despite its complex appearance, one can see that the velocity field _**ϵ**_ ( _**z**_ _, t_ ) in (17) is continuous in _**z**_ and _t >_ 0. This continuity implies that, for _t, s >_ 0, when _|α_ _t_ _−_ _α_ _s_ _|_ and _∥_ _**z**_ _−_ _**z**_ _[′]_ _∥_
+are small, one can expect _**ϵ**_ ( _**z**_ _, t_ ) _≈_ _**ϵ**_ ( _**z**_ _[′]_ _, s_ ) to hold.
+
+
+In what follows, we provide a justifying argument for the proposed method, via extending
+the argument so far by incorporating conditioning into the model. It is straightforward
+to incorporate conditioning in the DDIM inversion formula (3) and the DDIM sampling
+formula (13), by replacing the model _**ϵ**_ _θ_ ( _**z**_ _t_ _, t_ ) without conditioning with the conditional
+model _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ), where _C_ is the prompt embedding. In various applications, on the other
+hand, the reverse process using the DDIM sampling formula (3) is often combined with
+CFG to strengthen the effects of the conditioning, where the conditional model _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ )
+is further replaced with
+
+
+˜
+_**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C,_ ∅) = _**ϵ**_ _θ_ ( _**z**_ _t_ _, t,_ ∅) + _w_ ( _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) _−_ _**ϵ**_ _θ_ ( _**z**_ _t_ _, t,_ ∅)) _,_ (21)
+
+
+where _w_ _≥_ 0 is the guidance scale, which controls the strength of the conditioning, and
+where ∅ is the null-text embedding.
+
+
+
+The first step of null-text inversion is to obtain _**z**_ _t_ _[∗]_
+
+
+
+_t_ _[∗]_ [for] _[t]_ [=] [1] _[, . . ., T]_ [by] [initializing] _**[z]**_ 0 _[∗]_
+
+
+
+_**z**_ _t_ [=] _**[z]**_ 0 [=] _**[z]**_ [0]
+
+and successively applying the forward process derived as the DDIM inversion formula:
+
+
+
+1
+
+_−_ 1 _−_
+
+_α_ _t−_ 1
+�
+
+
+
+_**z**_ _t_ _[∗]_ [=]
+
+
+
+_α_ _t_
+� _α_ _t−_ 1
+
+
+
+_**z**_ _t_ _[∗]_ _−_ 1 [+] _[ √][α]_ _[t]_
+
+
+
+_**z**_ _[∗]_
+
+
+
+1
+� ~~�~~ _α_ _t_
+
+
+
+_−_ 1
+
+
+
+�
+
+
+
+_**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_ _−_ 1 _[, t][ −]_ [1] _[, C]_ [)] _[,]_ (22)
+
+
+
+where the model _**ϵ**_ _θ_ ( _**z**_ _t−_ 1 _, t_ _−_ 1) in (3) without conditioning has been replaced with the
+conditional model _**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_ _−_ 1 _[, t][ −]_ [1] _[, C]_ [)][.]
+
+
+
+where the model _**ϵ**_ _θ_ ( _**z**_ _t−_ 1 _, t_ _−_ 1) in (3) without conditioning has been replaced with the
+conditional model _**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_ _−_ 1 _[, t][ −]_ [1] _[, C]_ [)][.]
+
+Next, starting from _**z**_ ¯ _T_ = _**z**_ _T_ _[∗]_ [,] [we] [calculate] [the] [reverse] [diffusion] [process] [to] [obtain] _**[z]**_ [¯] _[t]_ [in] [the]
+
+backwardthat _**z**_ ¯ _t_ welldirection,reproduceswhile _**z**_ _t_ _[∗]_ [.] optimizing [More] [specifically,] the null-text [for] _[t]_ [ =] embedding _[ T, T]_ _[−]_ [1] _[, . . .,]_ ∅ _t_ at [ 1][,] each _**[z]**_ [¯] _[t][−]_ [1] diffusion [is] [calculated] step [via] so
+
+
+
+Next, starting from _**z**_ ¯ _T_ = _**z**_ _T_ _[∗]_
+
+
+
+that _**z**_ ¯ _t_ well reproduces _**z**_ _t_ _[∗]_ [.] [More] [specifically,] [for] _[t]_ [ =] _[ T, T]_ _[−]_ [1] _[, . . .,]_ [ 1][,] _**[z]**_ [¯] _[t][−]_ [1] [is] [calculated] [via]
+
+combining the DDIM sampling (16) and CFG (21) as
+
+
+
+_−_ 1
+
+�
+
+
+
+1
+
+_α_ _t−_ 1
+��
+
+
+
+1
+~~�~~ _α_ _t_
+
+
+
+˜
+_**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C,_ ∅ _t_ ) _._ (23)
+
+
+
+_**z**_ ¯ _t−_ 1 =
+
+
+
+_α_ _t−_ 1
+� _α_ _t_
+
+
+
+¯
+_**z**_ _t_ + _[√]_ _α_ _t−_ 1
+
+
+
+_−_ 1 _−_
+
+
+
+The null-text embedding ∅ _t_ is optimized to minimize the MSE between _**z**_ _t_ _[∗]_ _−_ 1 [and] _**[z]**_ [¯] _[t][−]_ [1] [as]
+
+
+
+_t_
+
+∅ _t_ _[∥]_ _**[z]**_ _[∗]_
+
+
+
+2 _[,]_ (24)
+
+
+
+min
+
+
+
+_t_ _[∗]_ _−_ 1 _[−]_ _**[z]**_ [¯] _[t][−]_ [1] _[∥]_ [2] 2
+
+
+
+¯
+where _**z**_ _t−_ 1 is dependent on ∅ _t_ via (23). The following proposition shows that the choice
+∅ _t_ = _C_ does minimize the MSE between _**z**_ _t_ _[∗]_ _−_ 1 [and] _**[z]**_ [¯] _[t][−]_ [1] [under] [an] [ideal] [situation.]
+
+
+**Proposition** **2.** _Assume_ _that_ _there_ _is_ _only_ _one_ _sample,_ _and_ _that_ _the_ _guidance_ _scale_ _w_ _in_
+_CFG_ _is_ _not_ _equal_ _to_ _1._ _For_ _any_ _t,_ _if_ _the_ _model_ _**ϵ**_ ( _**z**_ _, t, C_ ) _is_ _able_ _to_ _correctly_ _predict_ _the_
+_velocity field and if_ _**z**_ _t_ _[∗]_ [=] _**[z]**_ [¯] _[t]_ _[holds true,]_ _[then the difference between]_ _**[ z]**_ _t_ _[∗]_ _−_ 1 _[and]_ _**[z]**_ [¯] _[t][−]_ [1] _[in null-text]_
+
+_inversion_ _is_ _made_ _equal_ _to_ _zero_ _if_ _and_ _only_ _if_ _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t,_ ∅ _t_ ) _is_ _equal_ _to_ _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ) _._
+
+
+
+_Proof._ The difference between _**z**_ _t_ _[∗]_ _−_ 1 [and] _**[z]**_ [¯] _[t][−]_ [1] [is] [expressed] [as]
+
+
+
+_**ϵ**_ ˜ _θ_ (¯ _**z**_ _t_ _, t, C,_ ∅ _t_ )
+
+
+_**ϵ**_ ˜ _θ_ (¯ _**z**_ _t_ _, t, C,_ ∅ _t_ )
+
+
+
+_−_ 1
+
+�
+
+
+
+�
+
+�
+
+
+
+_**z**_ _[∗]_
+
+
+
+_t_ _[∗]_ _−_ 1 _[−]_ _**[z]**_ [¯] _[t][−]_ [1] [=] _**[ z]**_ _t_ _[∗]_
+
+
+
+_t−_ 1 _[−]_
+
+
+
+1
+
+_α_ _t−_ 1
+��
+
+
+1
+
+_α_ _t−_ 1
+� ~~�~~
+
+
+
+1
+
+_−_ 1 _−_
+
+� _α_ _t_
+
+
+1
+
+_−_ 1 _−_
+
+� _α_ _t_
+
+
+
+_α_ _t−_ 1
+� _α_ _t_
+
+
+_α_ _t−_ 1
+� _α_ _t_
+
+
+
+¯
+_**z**_ _t_ _−_ _[√]_ _α_ _t−_ 1
+
+
+_**z**_ _t_ _[∗]_ _[−√][α]_ _[t][−]_ [1]
+
+
+
+= _**z**_ _t_ _[∗]_ _−_ 1 _[−]_
+
+
+
+_−_ 1
+
+
+
+1
+
+= _[√]_ _α_ _t−_ 1
+
+_α_ _t−_ 1
+��
+
+
+
+� _**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_
+�
+
+
+
+_−_ 1 _−_
+
+
+
+1
+� _α_ _t_
+
+
+
+_−_ 1
+
+
+
+_t_ _[∗]_ _−_ 1 _[, t][ −]_ [1] _[, C]_ [)] _[ −]_ _**[ϵ]**_ [˜] _[θ]_ [(¯] _**[z]**_ _[t]_ _[, t, C,]_ [ ∅] _[t]_ [)]
+
+
+
+_._
+�
+
+
+
+(25)
+
+
+
+In the second line of the above equation we used the assumption _**z**_ _t_ _[∗]_
+
+
+
+In the second line of the above equation we used the assumption _**z**_ _t_ _[∗]_ [=] _**[z]**_ [¯] _[t]_ [,] [and] [in] [the] [third]
+
+line we substituted (22) into _**z**_ _t_ _[∗]_ [above.]
+
+
+
+_t_ _[∗]_ [above.]
+
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Optimized vs Input prompt Optimized vs Other prompts Input prompt vs Other prompts
+
+
+_̸_
+
+
+
+0.04
+
+
+0.03
+
+
+0.02
+
+
+0.01
+
+
+0.00
+
+
+_̸_
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+|||||Initia|l|
+|||||||
+
+
+
+_̸_
+
+
+
+0 200 400 600 800 1000
+Diffusion steps (T =1000)
+
+
+_̸_
+
+
+
+0.06
+
+
+0.04
+
+
+0.02
+
+
+0.00
+
+
+0.02
+
+
+_̸_
+
+
+
+0 200 400 600 800 1000
+Diffusion steps (T =1000)
+
+
+_̸_
+
+
+
+Figure 6: **Similarity** **between** **the** **optimized** **null-text** **and** **the** **input** **prompt.** (Left)
+The mean _L_ 1 distance between predicted noises using the optimized null-text embedding and
+the input prompt. (Right) The mean similarity between the optimized null-text embedding
+and the input prompt. The solid line shows the similarity between the optimized null-text
+and the input prompt. The dashed line shows the similarity between the optimized null-text
+and the other prompts. The dotted line shows the similarity between the input prompt and
+the other prompts. **Initial** represents the starting point of optimization, and optimization is
+performed in the order indicated by the direction of the arrow in 50 sampling steps. Shaded
+regions indicate 95% confidence intervals.
+
+
+_̸_
+
+
+
+As described above, the model _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) attempts to estimate noise _**d**_ _t_ from _**z**_ _t_, and the
+assumption that the model correctly predicts the noise, together with the discussion at the
+beginning of this section, implies that _**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_ _[, t, C]_ [)] [=] _**[ϵ]**_ _[θ]_ [(] _**[z]**_ _t_ _[∗]_ _−_ 1 _[, t][ −]_ [1] _[, C]_ [)] [should] [hold.] [One]
+
+therefore has
+
+
+_̸_
+
+
+
+_**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_
+
+
+_̸_
+
+
+
+_t_ _[∗]_ _−_ 1 _[, t][ −]_ [1] _[, C]_ [)] _[ −]_ _**[ϵ]**_ [˜] _[θ]_ [(¯] _**[z]**_ _[t]_ _[, t, C,]_ [ ∅] _[t]_ [) =] _**[ ϵ]**_ _[θ]_ [(] _**[z]**_ _t_ _[∗]_
+
+
+_̸_
+
+
+
+_t_ _[∗]_ _[, t, C]_ [)] _[ −]_ _**[ϵ]**_ [˜] _[θ]_ [(¯] _**[z]**_ _[t]_ _[, t, C,]_ [ ∅] _[t]_ [)]
+
+
+_̸_
+
+
+
+˜
+= _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ) _−_ _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C,_ ∅ _t_ )
+= (1 _−_ _w_ ) ( _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ) _−_ _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t,_ ∅ _t_ )) _._ (26)
+
+
+As we have assumed _w̸_ = 1, _**z**_ _t_ _[∗]_ _−_ 1 _[−]_ _**[z]**_ [¯] _[t][−]_ [1] [is] [proportional] [to] _**[ϵ]**_ _[θ]_ [(¯] _**[z]**_ _[t]_ _[, t, C]_ [)] _[ −]_ _**[ϵ]**_ _[θ]_ [(¯] _**[z]**_ _[t]_ _[, t,]_ [ ∅] _[t]_ [)][,] [and] [it]
+
+is made equal to zero if and only if _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ) and _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t,_ ∅ _t_ ) are equal.
+
+
+
+_̸_
+
+
+Since we initializeunder the ideal situation that the model has learned perfectly, that one will have _**z**_ ¯ _T_ = _**z**_ _T_ _[∗]_ [at diffusion step] _[ T]_ [, recursive application of Proposition 2 shows,] _**z**_ ¯ _t_ = _**z**_ _t_ _[∗]_ [for]
+
+
+
+_̸_
+
+
+Since we initialize _**z**_ ¯ _T_ = _**z**_ _[∗]_
+
+
+
+_̸_
+
+
+under the ideal situation that the model has learned perfectly, that one will have _**z**_ ¯ _t_ = _**z**_ _t_ _[∗]_ [for]
+
+all _t_ via letting ∅ _t_ = _C_ . In other words, one can regard that null-text inversion optimizes
+the unconditional prediction to approach the conditional prediction at each diffusion step.
+
+
+
+_̸_
+
+
+Under practical situations, one can no longer expect the equality _**ϵ**_ _θ_ ( _**z**_ _t_ _[∗]_
+
+
+
+_̸_
+
+
+_t_ _[∗]_ _[, t, C]_ [) =] _**[ ϵ]**_ _[θ]_ [(] _**[z]**_ _t_ _[∗]_
+
+
+
+_̸_
+
+
+Under practical situations, one can no longer expect the equality _**ϵ**_ _θ_ ( _**z**_ _t_ _[, t, C]_ [) =] _**[ ϵ]**_ _[θ]_ [(] _**[z]**_ _t−_ 1 _[, t][ −]_
+
+1 _, C_ ) to hold. One can still expect, however, that the above equality approximately holds:
+One typically takes small timesteps so that _α_ _t−_ 1 _≈_ _α_ _t_ and _**z**_ _t_ _[∗]_ _−_ 1 _[≈]_ _**[z]**_ _t_ _[∗]_ [,] [so] [that] [the] [argument]
+
+given after Proposition 1 assures that the above equality holds approximately.
+
+
+
+_̸_
+
+
+_t_ _[∗]_ _−_ 1 _[≈]_ _**[z]**_ _t_ _[∗]_
+
+
+
+_̸_
+
+
+A.2 Empirical evaluations
+
+
+The assumption of perfect learning of the model adopted in Proposition 2 in the previous
+section is certainly too strong to be applied to practical situations. We have already discussed the issue of conditioning on _**z**_ 0 in the previous section. Another reason is that it is
+almost always the case that the model learns only approximately. Accordingly, what one
+can expect in practice would be that _**z**_ ¯ _t_ = _**z**_ _t_ _[∗]_ [holds] [only] [approximately,] [which] [would] [then]
+
+make the validity of the optimality of ∅ _t_ = _C_ in null-text inversion rather questionable. In
+this section, we investigate empirically how good the prompt-text embedding _C_ is compared
+with the optimized null-text embedding ∅ _t_, in terms of the noise prediction by the model,
+as well as their representation in the embedding space. In the experiments in this section,
+we used the same 100 image-prompt pairs from the COCO dataset as those used in the
+experiments in the main text.
+
+We first investigated how close the noise prediction _**ϵ**_ _θ_ ( _**z**_ _t_ _, t,_ ∅ _t_ ) using the optimized nulltext embedding ∅ _t_ and the prediction _**ϵ**_ _θ_ ( _**z**_ _t_ _, t, C_ ) using the prompt embedding _C_ are. More
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+specifically, we performed null-text inversion, starting from _**z**_ _T_ _[∗]_ [obtained via DDIM inversion]
+
+using the embedding _C_, and with the resulting sequences (¯ _**z**_ _t_ ) _t∈{_ 1 _,...,T }_ and (∅ _t_ ) _t∈{_ 1 _,...,T }_
+we evaluated the _L_ 1 distance between _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t,_ ∅ _t_ ) and _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ). For comparison, we
+also calculated the _L_ 1 distance between _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t,_ ∅ _t_ ) and the noise prediction _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ _[′]_ )
+obtained using the embeddings _C_ _[′]_ of the prompts associated with images other than the
+target image, as well as the _L_ 1 distance between _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ) and _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ _[′]_ ). Figure 6
+left shows the mean _L_ 1 distance of the predicted noises. The predicted noises using the
+optimized embeddings (∅ _t_ ) _t∈{_ 1 _,...,T }_ were closer to those using _C_ than those using _C_ _[′]_, with
+a smaller distance than the distance between the predicted noise using _C_ and that using _C_ _[′]_ .
+One observes that the distance between the noise predictions using ∅ _t_ and _C_ became larger
+as _t_ became smaller, which would be ascribed to the accumulation of optimization errors.
+One can also notice that the distance between the noise predictions using (∅ _t_ ) _t∈{_ 1 _,...,T }_
+and _C_ were larger than that between those using _C_ and _C_ _[′]_ near _t_ = 0. Noise predictions
+near _t_ = 0, however, would have almost no impact on generated samples since they are
+added at very small scales. The results suggest that the predicted noise _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t,_ ∅ _t_ ) using
+the optimized embedding ∅ _t_ in null-text inversion can be well approximated by the noise
+prediction _**ϵ**_ _θ_ (¯ _**z**_ _t_ _, t, C_ ) using the embedding _C_ of the input prompt in (6).
+
+
+We next calculated the cosine similarity in the 768-dimensional embedding space between
+the embeddings _C_ for 100 prompts and optimized embeddings (∅ _t_ ) _t∈{_ 1 _,...,T }_ for each image.
+For each embedding sequence we took its average along the length of the sequence, and we
+centered the resulting average 768-dimensional prompt embeddings by subtracting the mean
+of 25,014 prompt embeddings, which are all the prompts included in the COCO validation
+dataset, and took a mean of embeddings over all tokens included in each prompt as the
+prompt embedding. Figure 6 right shows the mean cosine similarity. As _t_ became smaller,
+the similarity between the optimized null-text embedding (∅ _t_ ) and the embedding _C_ of
+the given prompt became positive, whereas the similarity between (∅ _t_ ) and embeddings _C_ _[′]_
+of the prompts for images other than the target image, as well as that between _C_ and _C_ _[′]_,
+remained around zero. (We postulate that the small negative values of the similarity between
+_C_ and _C_ _[′]_ throughout the entire range of _t_ are due to the bias induced from the centering.)
+This suggests that, although the implicit “meaning” represented by the optimized null-text
+embedding was almost orthogonal to the “meanings” of those of randomly-chosen prompts,
+it was closer to the “meaning” represented by the input prompt embedding _C_ in the region
+distant from _t_ = _T_, as can be observed by the larger values of similarity between the
+optimized null-text embedding and the embedding of the input prompt (Optimized vs Input
+prompt). In the region distant from _t_ = _T_, except the region near _t_ = 0, the model is thought
+to generate detailed information about the image, which should be crucial in obtaining a
+high-quality reconstruction, so that the higher values of similarity in this region would
+suggest that embeddings that would be good in the sense of yielding a good reconstruction
+are closer to the embedding _C_ of the target prompt. In the large- _t_ region, on the other hand,
+the optimized null-text embedding (∅ _t_ ) had small similarity with the embedding _C_ of the
+given prompt, which can be ascribed to the fact that the null-text optimization is initialized
+with the same null-text embedding ∅, and is performed from _t_ = _T_ down to _t_ = 1. Note
+that, in the large- _t_ region, the similarity values were around zero because early stopping in
+optimizing ∅ _t_ was effective and optimization barely progressed.
+
+
+From these results, we can say that the optimized embedding ∅ _t_ becomes semantically
+similar to the input prompt embedding _C_ as the optimization progresses. Therefore, it has
+been confirmed that our inversion method approximates null-text inversion.
+
+
+B Implementation details
+
+
+In our experiments, for the null-text inversion, we used the same settings at 50 sampling
+steps as those in the implementation available on the GitHub page of Mokady et al. (2023).
+Optimization was performed with the Adam optimizer, and the learning rate was set to
+reach 5 _×_ 10 _[−]_ [3] at the last sampling step, changing linearly by the factor of 10 _[−]_ [4] with the
+number of sampling steps. We further employed early stopping, and the threshold for early
+stopping was increased linearly in the number of sampling steps from 10 _[−]_ [5] by the factor of
+2 _×_ 10 _[−]_ [5] . We observed that when scheduling the learning rate and threshold with a function
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+0.30
+
+
+0.25
+
+
+0.20
+
+
+0.15
+
+
+0.10
+
+
+5 10 15 20 25 30
+Times (s)
+
+
+Figure 7: Comparison of LPIPS when calculation time is limited to less than 30 seconds.
+
+
+of diffusion steps, the reconstruction quality was getting worse. See our code included in
+SM for details for more detailed implementation settings of our experiments.
+
+
+C Additional experimental results
+
+
+C.1 Comparison of reconstructed images
+
+
+Figure 7 shows a comparison of LPIPS between null-text inversion and our method when
+the computation time is limited to less than 30 seconds. The number of sampling steps in
+null-text inversion is 2, 5, and 10. LPIPS of null-text inversion below 10 sampling steps
+is degraded, and our method outperforms it. To consider realistic processing times, the
+reconstruction quality of our method is better than that of null-text inversion.
+
+
+Figure 8 shows additional images reconstructed by the three methods compared. All the
+results show that DDIM inversion produced reconstructions that were not similar to the
+input images, while null-text inversion almost perfectly reconstructed the input images, and
+that our method also yielded results which were close to the reconstructions by null-text
+inversion.
+
+
+C.2 Comparison of edited images using prompt-of-prompt
+
+
+Figure 9 shows additional images edited by prompt-to-prompt. As can be seen, DDIM
+inversion failed to perform editing while maintaining the details of the original images. On
+the other hand, null-text inversion and the proposed method are both capable of editing
+while maintaining details of the original images, including object replacement and style
+changes.
+
+
+C.3 Comparison of edited images using other editing methods
+
+
+We demonstrate the advantage of the proposed method that it can be combined with various editing methods. For this purpose, we performed editing experiments by combining the
+proposal with other editing methods, SDEdit (Meng et al., 2022) and Plug-and-Play (Tumanyan et al., 2023). In SDEdit, a certain ratio _t_ 0 is used as a hyperparameter to add noise
+to the sample _**z**_ 0, and the latent variable _**z**_ _t_ at the diffusion step _t_ = _t_ 0 _· T_ is obtained,
+which is then reconstructed by tracing the inverse diffusion process. For image editing, _**z**_ 0 is
+obtained from the original image and an edited prompt is used during the inverse diffusion
+process calculation. We set the noisy sample _**z**_ _t_ calculated by DDIM inversion for null-text
+inversion and our negative-prompt inversion since they assume starting the sampling from
+_**z**_ _T_ calculated by DDIM inversion. In Plug-and-Play, the null-text is used as a prompt for
+
+
+18
+
+
+Under review as a conference paper at ICLR 2024
+
+### Input DDIM Inv Null-text Inv Ours
+
+
+Prompt: "there is a woman about to ski down a hill"
+
+
+Prompt: "a few people running around some kind of animal"
+
+
+Prompt: "A brightly colored flower vase sits in front of a wall map."
+
+
+Prompt: "A black and brown doberman carries a frisbee."
+
+
+Prompt: "A cat sits on top of a toilet bowl."
+
+
+Figure 8: Additional results of reconstructed images by the three methods.
+
+
+19
+
+
+Under review as a conference paper at ICLR 2024
+
+## Input DDIM Inv Null-text Inv Ours
+
+
+Prompt: "A yellow bird stands perched on a tree branch."
+
+
+~
+A watercolor painting of
+
+
+Prompt: "a few people running around some kind of animal"
+
+
+animal statue
+
+
+running sitting
+
+
+Prompt: "A black and brown doberman carries a frisbee."
+
+
+~
+in the snow
+
+
+doberman bear
+
+
+Figure 9: Additional results of edited images by prompt-to-prompt combined with the three
+methods.
+
+
+20
+
+
+Under review as a conference paper at ICLR 2024
+
+
+DDIM inversion. To combine the proposed method with it, we employ a prompt for the
+original image instead of the null-text for DDIM inversion.
+
+
+Figure 10 shows images edited by SDEdit. As can be observed, SDEdit could not reconstruct
+the input images, while negative-prompt inversion and the proposed method were able to
+reconstruct details of the input images and appropriately edit them as specified by the
+prompts. Next, Figure 11 shows images edited by Plug-and-Play. Although the results of
+the proposed method are not generally better, the first, second, and fourth rows show better
+reconstruction quality and editing results in combination with the proposed method than
+the original method.
+
+
+C.4 Failure cases
+
+
+Figure 12 shows failure cases of our method. In all the cases shown, our method failed
+to reconstruct the images in 50 sampling steps, whereas null-text inversion successfully
+reconstructed them. The first two rows show failures due to the disappearance of people,
+where the objects were either reconstructed as non-human or as different persons. The
+third and fourth rows show failures due to the color gradient being reconstructed as separate
+objects, such as a single duck being reconstructed as scattered pieces, and a tree trunk being
+reconstructed as a different object. The last row shows a failure due to the disappearance of a
+tiny object, where one of the ski poles was missing. In the duck example, the reconstruction
+quality improved by increasing the number of sampling steps.
+
+
+21
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Input SDEdit + Null-text Inv + Ours
+
+
+Edited Prompt: "A blue bird stands perched on atree branch."
+
+
+t 0 =0.5
+
+
+t 0 =0.6
+
+
+t 0 =0.7
+
+
+Edited Prompt: " A black and brown doberman carries a frisbee in the snow."
+
+
+t 0 =0.5
+
+
+t 0 =0.6
+
+
+t 0 =0.7
+
+
+Figure 10: Additional results of edited images by SDEdit combined with null-text inversion
+or the proposed method.
+
+
+22
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Input Plug-and-Play + Ours
+
+
+Prompt: "A yellow bird stands perched on a tree branch."
+
+
+~
+A watercolor painting of
+
+Prompt: "a few people running around some kind of animal"
+
+
+animal statue
+
+
+running sitting
+Prompt: "A black and brown doberman carries a frisbee."
+
+
+~
+in the snow
+
+
+doberman bear
+
+
+Figure 11: Additional results of edited images by Plug-and-Play combined with the proposed
+method.
+
+
+23
+
+
+Under review as a conference paper at ICLR 2024
+
+
+### Ours (200 steps)
+
+
+### Input Null-text Inv
+
+
+### Ours (50 steps)
+
+
+
+Prompt: "A baby who is being held by a man."
+
+
+Prompt: "an image of a woman about to eat a slice of cake"
+
+
+Prompt: "The young ducks are following their mother down the sunny sidewalk.."
+
+
+Prompt: "The four giraffes are standing next to a tree."
+
+
+Prompt: "a person riding skis on a snowy slope"
+
+
+Figure 12: Additional failure cases of our method.
+
+
+24
+
+

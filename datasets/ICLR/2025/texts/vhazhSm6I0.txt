@@ -1,0 +1,4620 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# - O PTIMIZING A CTIVATIONS B EYOND E NTROPY M IN IMIZATION FOR T EST -T IME A DAPTATION OF G RAPH N EURAL N ETWORKS
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Test-time adaptation (TTA) of classification models, which aims to optimize classifiers without labeled training samples, often employs entropy minimization as
+a key objective. While this approach addresses the relationship between model
+performance and prediction confidence or cluster structure, it can lead to model
+collapse due to the lack of ground truth labels. This work optimizes activations
+within batch normalization (BN) layers for TTA of graph neural networks (GNNs).
+Our proposed method optimizes BN activations in a two-step process. First, we
+determine weights and masks for the empirical batch mean and variance, considering training and test data statistics. Subsequently, we refine the scale and shift
+parameters of the BN layers using a reformulated loss function incorporating an
+energy-based model, aiming to enhance the model’s generalization capabilities.
+Our approach leverages pseudo-labels derived from test samples to mitigate the
+potential forgetting of training data. Empirical evaluation across seven challenging datasets demonstrates the superior performance of our approach compared to
+state-of-the-art TTA methods.
+
+
+1 I NTRODUCTION
+
+
+We study test-time adaptation (TTA) on graph neural networks (GNN) in this paper. TTA addresses
+the issue of the model’s performance degrading when deployed in a scenario where the target (test)
+data differs from the training data. This discrepancy restricting the model’s generalization lies in
+the data distribution shift between the training and the test data. TTA handles the issue by adjusting
+or fine-tuning the model with respect to the characteristics of the test data during inference before
+making predictions.
+
+
+Most TTA methods are designed under the context of image classification, where the data distribution
+shift is usually a consequence of natural variation (Koh et al., 2021) or corruption (Hendrycks
+and Dietterich, 2019). Under the assumption that the unknown distribution shift is caused by the
+combination of known variates or corruptions across all domains (Gao et al., 2023), these TTA
+methods do not work well on graph data where the distribution shift is complicated. Various
+data distribution shifts exist (Quiñonero-Candela et al., 2022) when deploying GNN models in an
+environment inconsistent with the one during training, such as full-distribution shift, covariate shift,
+class-prior shift, class-conditional shift, or simply noise.
+
+
+One SOTA method that could avoid shift-type identification is entropy minimization (EM) (Wang
+et al., 2021; Press et al., 2024). EM-based methods adapt classifiers by iteratively updating the model’s
+parameters to minimize the entropy of the model’s predictions, i.e., to maximize the likelihood of the
+observed data belonging to the most likely classes. However, entropy minimization-based methods
+have limitations. They often fight hard against the catastrophic forgetting of the ground truth in
+training data. Due to the lack of ground truth labels, they can further introduce error signals, leading
+to increased sensitivity to the learning rate and potential issues like model collapse.
+
+
+The general guideline is to maintain a small divergence between the pre- and post-adaptation models,
+thereby retaining the model’s inference capabilities acquired from the training data. Common
+approaches to implementing the general guideline include: (1) fine-tuning only a subset of parameters,
+such as those within batch normalization (BN) layers, (2) introducing regularization based on the
+
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+distance between pre- and post-adaptation parameter values, (3) limiting training epochs or employing
+small learning rates during adaptation.
+
+
+In this paper, our approach for GNN is somewhat similar to optimizing activations in batch normalization layers. A BN layer comprises four parameters: mean ( _µ_ ), variance ( _σ_ [2] ), scale ( _γ_ ), and shift
+( _β_ ). The statistics _µ_ and _σ_ [2] are derived from activations within a batch and maintained by moving
+averages for normalization purposes. The parameters _γ_ and _β_ are learned to optimally scale and shift
+activations, thereby enhancing the model’s expressive power. Many TTA methods focus on adjusting
+only the statistics _µ_ and _σ_ [2], leaving the parameters _γ_ and _β_ unchanged (You et al., 2021; Mirza et al.,
+2022). However, it is evident that adjusting _µ_ and _σ_ [2] without modifying _γ_ and _β_ may not achieve
+the optimal scale and shift for the updated statistics. We propose a two-step fine-tuning method to
+address this limitation. In the first step, we fine-tune the mean ( _µ_ ) and variance ( _σ_ [2] ) parameters based
+on the activation distribution to better align training and test data. Subsequently, we fine-tune the
+scale ( _γ_ ) and shift ( _β_ ) parameters based on an augmented loss function incorporating an energy-based
+model, potentially enhancing the generalization ability of the model.
+
+
+Regularizing the distance between pre- and post-adaptation parameter values may seem counterintuitive (Niu et al., 2022). This approach involves a trade-off: while we aim to modify parameters for
+adaptation, we also constrain the extent of these changes. This sacrifice of potential improvement is
+intended to preserve the ground truth from the training data, ensuring it is not entirely forgotten during
+adaptation. It is the same reason that most methods based on entropy minimization limit the number
+of training epochs during adaptation (Mounsaveng et al., 2024; Wang et al., 2021; Mummadi et al.,
+2021; Zhao et al., 2023) to avoid the risk of model collapse (Press et al., 2024): EM-based adaptation
+is effective for a few steps but eventually deteriorates performance after prolonged adaptation. They
+appear to save the computational cost, but determining the optimal number of adaptation steps is hard.
+To deal with this, we propose utilizing the predictions on test data as pseudo-labels to introduce the
+constraint rather than directly constraining the parameters themselves. Additionally, we employ a
+filtering and pruning mechanism to remove potentially incorrect and harmful pseudo-labels.
+
+
+The contributions of this paper are summarized as follows:
+
+
+    - We introduce a data-driven, two-step TTA framework for GNNs. This approach first adapts
+BN layer statistics to the test data distribution. Then, it refines BN layer parameters using
+a joint energy-based model, overcoming the limitations of existing entropy minimizationbased methods.
+
+    - We propose a data-driven method for determining optimal adaptation weights, leveraging
+non-parametric density estimation, the Jensen-Shannon divergence, and a learnable mask
+matrix to effectively balance contributions from training and test statistics. This mask matrix
+M allows for selective adjustment of specific dimensions within the BN layer, leading to
+more effective adaptation. (Section 3.1)
+
+    - We integrate an energy-based model (EBM) into our TTA framework to enhance model
+generalization and calibration. High-quality soft pseudo-labels are ensured through entropybased selection and confidence-based filtering. The EBM approach contributes to more
+reliable adapted predictions and further enhances model calibration. (Section 3.2)
+
+
+Besides, compared with popular TTA methods, the results from extensive experiments demonstrate
+the proposed framework’s effectiveness. It is worth noting that TTA methods that do not require
+access to the training data are often referred to as Fully TTA methods. While our proposed method
+maintains a small histogram matrix to store activation distributions in BN layers, this information
+can be obtained solely by observing the last training epoch. Inherently, BN layers also store the
+activations’ first and second moments (mean and variance) from the training dataset.
+
+
+2 T EST -T IME A DAPTATION ON G RAPH N EURAL N ETOWRKS
+
+
+2.1 P ROBLEM S TATEMENT
+
+
+Let _G_ = _{V, E, X}_ denote an attributed graph, where _V_ represents the set of nodes, _E_ represents
+the set of edges, and _X_ _∈_ R _[N]_ _[×][d]_ is the feature matrix. Here, _N_ = _|V |_ denotes the number of nodes,
+and _d_ represents the dimensionality of the features. Let _A_ be the adjacency matrix of _G_ . For any two
+nodes _u_ and _v_, if there exists an edge connecting them, then _A_ _u,v_ = 1. Otherwise, _A_ _u,v_ = 0.
+
+
+2
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+We evaluate test-time adaptation on the node classification task, where a distribution shift exists
+between the training and test datasets. Let _Y_ = _{y_ 1 _, y_ 2 _, ..., y_ _C_ _}_ denote the set of class labels, where
+_y_ _i_ represents one of the _C_ possible labels. _D_ _tr_ and _D_ _ts_ represent the training and test datasets,
+respectively. Let _θ_ denote the parameters of the GNN-based classification model _f_ _θ_ : _G →_ _Y_, trained
+on _D_ _tr_ . TTA is typically performed in an online fashion. Given a graph _G_ _i_ _∈_ _D_ _te_, TTA fine-tunes
+the model parameters _θ_ before inferring the labels of nodes in _G_ _i_ . The objective is to find improved
+parameters _θ_ _[∗]_ for the model _f_, such that the updated model _f_ _θ_ _∗_ can achieve enhanced generalization
+ability and superior performance on _G_ _i_ compared to the original model _f_ _θ_ .
+
+
+Our approach for TTA on graph neural networks optimizes activations by fine-tuning the parameters
+within the batch normalization layers in the GNN architecture. We do not assume a specific type of
+data distribution shift, as our method operates on the activations within these layers rather than the
+original data space. Notably, some existing research, such as Jin et al. (Jin et al., 2022b), explores
+modifying the input graphs for TTA, which we will discuss further in the experimental evaluation
+section.
+
+
+2.2 P RELIMINARY : B ATCH N ORMALIZATION
+
+
+
+During training, the parameters (ˆ _µ,_ ˆ _σ_ [2] ) in BN layers are maintained using a moving average to capture
+
+ˆ ˆ
+the overall statistical information of the training samples as follows: _µ_ _k_ = (1 _−_ _ρ_ ) _·_ _µ_ _k−_ 1 + _ρ · µ_ _b_,
+and _σ_ ˆ _k_ [2] [= (1] _[ −]_ _[ρ]_ [)] _[ ·]_ [ ˆ] _[σ]_ _k_ [2] _−_ 1 [+] _[ ρ][ ·][ σ]_ _b_ [2] [, where] _[µ]_ [ˆ] [0] [= 0] [,] _[σ]_ [ˆ] 0 [2] [= 1] [.] [The momentum parameter] _[ ρ]_ [ controls the]
+
+update rate of these values. At test time, These maintained values, which remain fixed at test time,
+are then utilized to normalize the activations during inference, with the same equation as in Eq. 1.
+
+
+BN layers are crucial in modern GNNs, contributing to improved model training stability. Many
+state-of-the-art GNN architectures incorporate BN layers (Xu et al., 2019; Jin et al., 2022b; Wu et al.,
+2022). In GNNs, BN is usually applied after each GNN layer, with the input to the BN layers being
+the _i_ -th GNN layer embeddings _H_ [(] _[i]_ [)] . The normalized representations effectively stabilize the output
+of each GNN layer and avoid overflow of popular aggregation functions in deep GNNs (Li et al.,
+2019).
+
+
+3 P ROPOSED M ETHOD
+
+
+Recall that BN layers comprise four parameters: mean ( _µ_ ), variance ( _σ_ [2] ), scale ( _γ_ ), and shift ( _β_ ). We
+can divide these parameters into two groups:
+
+
+    - Statistic group: The mean ( _µ_ ) and variance ( _σ_ [2] ) are estimated from the data and capture the
+statistical properties of the activations within a batch.
+
+
+    - Parameter group: The scale ( _γ_ ) and shift ( _β_ ) are learnable and optimized by the loss. They
+allow the model to adjust the normalized activations to better suit the task at hand.
+
+
+Our approach for TTA on GNNs optimizes activations within BN layers by fine-tuning the statistic
+and parameter groups separately. The process comprises two successive steps: batch normalization
+statistic adaptation (BNSA) and batch normalization parameter adaptation (BNPA). The overall
+process of BNSA and BNPA is presented in Fig. 1(a) and Fig. 1(b), respectively.
+
+
+3
+
+
+
+Batch normalization (Ioffe and Szegedy, 2015) is a key advancement in deep neural networks, which
+improves both model performance and training speed by regularizing the distribution of activations.
+In the training stage, let _{x_ _i_ _}_ _[b]_ _i_ =1 [represent the input activations of a BN layer in a batch of size] _[ b]_ [.]
+
+_b_
+
+The mean ( _µ_ _b_ ) and variance ( _σ_ _b_ [2] [) of the activations are calculated as follows:] _[µ]_ _[b]_ [=] [1] � _i_ =1 _[x]_ _[i]_ [, and]
+
+
+
+_b_
+
+The mean ( _µ_ _b_ ) and variance ( _σ_ _b_ [2] [) of the activations are calculated as follows:] _[µ]_ _[b]_ [=] [1] _b_ � _i_ =1 _[x]_ _[i]_ [, and]
+
+_σ_ _b_ [2] [=] [1] _b_ � _bi_ =1 [(] _[x]_ _[i]_ _[ −]_ _[µ]_ _[b]_ [)] [2] [.] [The BN operation is then performed as shown in Eq. 1, where] _[ γ]_ [and] _[ β]_
+
+are learnable scale and shift parameters used to optimize the distribution of activations. _ε_ is a small
+constant added to the denominator to prevent division by zero.
+
+
+
+_b_ [2] [) of the activations are calculated as follows:] _[µ]_ _[b]_ [=] [1] _b_
+
+
+
+_b_
+
+
+
+_b_ [2] [=] [1] _b_
+
+
+
+_b_
+
+
+
+
+_[′]_ _i_ [=] _[x]_ _[i]_ _[ −]_ _[µ]_ _[b]_
+
+� _σ_ _b_ [2] [+]
+
+
+
+_x_ _[′]_
+
+
+
+
+_· γ_ + _β._ (1)
+
+
+
+_b_ [+] _[ ε]_
+
+
+
+_k_ [2] [= (1] _[ −]_ _[ρ]_ [)] _[ ·]_ [ ˆ] _[σ]_ _k_ [2]
+
+
+
+_k_ [2] _−_ 1 [+] _[ ρ][ ·][ σ]_ _b_ [2]
+
+
+
+_b_ [2] [, where] _[µ]_ [ˆ] [0] [= 0] [,] _[σ]_ [ˆ] 0 [2]
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+(a) BNSA: optimizing _µ_ and _σ_ [2] (Section 3.1) (b) BNPA: optimizing _γ_ and _β_ (Section 3.2)
+
+
+Figure 1: Batch normalization parameter adaptation and batch normalization parameter adaptation
+
+
+3.1 B ATCH N ORMALIZATION S TATISTIC A DAPTATION
+
+
+BN demonstrates strong empirical performance. However, a comprehensive theoretical understanding
+of its underlying mechanisms is acknowledged. The original paper (Ioffe and Szegedy, 2015)
+proposed that BN reduces internal covariate shift, where the distribution of activations changes across
+layers during training. However, subsequent research, such as Santurkar et al. (Santurkar et al., 2018),
+has argued that BN works due to its ability to smooth the optimization landscape significantly.
+
+
+While the theoretical foundation of BN is still under no consensus, we focus on a practical observation:
+the scale ( _γ_ ) and shift ( _β_ ) are optimized based on the mean ( _µ_ ) and variance ( _σ_ [2] ) during the training
+stage. If the values of _µ_ and _σ_ [2] change significantly on the test data, the batch normalization process
+using these altered statistics, along with the unchanged _γ_ and _β_ parameters optimized based on the
+original _µ_ and _σ_ [2], may not perform effectively.
+
+
+Several works (Li et al., 2017; You et al., 2021; Lim et al., 2023) have verified that a weighted average
+of the source (training) and target (test) data statistics can improve model inference, as shown in
+Eq. 2:
+
+
+
+_JS_ ( _P_ _m_ [(] _[i,d]_ [)]
+
+
+
+_m_ [(] _[i,d]_ [)] _||P_ _n_ [(] _[i,d]_ [)]
+
+
+
+_µ_ = (1 _−_ _α_ ) _· µ_ _s_ + _α · µ_ _t_ _,_
+
+
+
+_s_ [2] [+] _[ α][ ·][ σ]_ _t_ [2]
+
+
+
+_σ_ [2] = (1 _−_ _α_ ) _· σ_ _s_ [2]
+
+
+
+(2)
+_t_ [2] _[,]_
+
+
+
+where ( _µ, σ_ [2] ) represents the fine-tuned statistic group of the BN layer, and other parameters in the
+neural model remain unchanged. _µ_ _s_ and _σ_ _s_ [2] [are] [estimated] [from] [the] [training] [data,] _[µ]_ _[t]_ [and] _[σ]_ _t_ [2] [are]
+
+estimated from the test data, and _α_ is a weighting factor that controls the contribution of each set of
+statistics.
+
+
+Most methods (Li et al., 2017; Nado et al., 2020; Schneider et al., 2020; You et al., 2021) determine
+the value of _α_ empirically, either through experience or grid search. In this paper, we propose a
+simple yet effective method to determine the value of _α_ by directly calculating the distribution shift
+between the training and the test data covariates. In Eq. 2, _α_ serves as an indicator of the degree
+to which the statistic group should favor the test data. If significant differences exist between the
+covariate distributions, then _α_ should be larger, indicating a stronger reliance on the statistics of
+test data. Conversely, when differences are minimal, _α_ should be smaller or even zero, favoring the
+statistics of training data.
+
+
+
+As mentioned at the end of Section 1, relying solely on the first and second moments, ( _µ_ _s_ _, σ_ _s_ [2] [)]
+
+and ( _µ_ _t_ _, σ_ _t_ [2] [)] [, may not fully capture the distribution shift between training and test data unless the]
+
+distributions are assumed to be normal or Gaussian. Therefore, we employ non-parametric density
+estimation to estimate the activation distribution _P_ _m_ [(] _[i,d]_ [)] ( _G_ _m_ ) in the _i_ -th BN layer for training instances
+
+_G_ _m_ _∈_ _D_ _tr_, _d_ is the dimensionality of vectors. Similarly, we obtain the estimated distribution
+_P_ _n_ [(] _[i,d]_ [)] ( _G_ _n_ ) for test instances _G_ _n_ _∈_ _D_ _te_ . The Jensen-Shannon (JS) divergence, a suitable metric for
+
+measuring the distance between two probability distributions, is then used to determine the value of
+_α_, as shown in Eq. 3 and Eq. 4:
+
+
+
++ _P_ _n_
+
+) + [1]
+2 2
+
+
+
+_m_
+
+[1] 2 _[KL]_ [(] _[P]_ _n_ [ (] _[i,d]_ [)] _||_ _[P]_ [ (] _[i,d]_ [)]
+
+
+
+_n_ ) _,_ (3)
+2
+
+
+
+
+[ (] _m_ _[i,d]_ [)] + _P_ _n_ [(] _[i,d]_ [)]
+
+
+
+
+[ (] _m_ _[i,d]_ [)] + _P_ _n_ [(] _[i,d]_ [)]
+
+
+
+_n_ [(] _[i,d]_ [)] ) = [1]
+
+
+
+_m_
+
+2 [1] _[KL]_ [(] _[P]_ [ (] _m_ _[i,d]_ [)] _||_ _[P]_ [ (] _[i,d]_ [)]
+
+
+
+4
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**216**
+
+**217**
+
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+**222**
+
+**223**
+
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+**228**
+
+**229**
+
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+**234**
+
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+**240**
+
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+**245**
+
+**246**
+
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+**251**
+
+**252**
+
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+**257**
+
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+**263**
+
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+**268**
+
+**269**
+
+
+
+To preserve the knowledge acquired from the training data, we aim to prevent the updated model
+from making drastically different predictions compared to the original model. We achieve this by
+adding the Kullback-Leibler (KL) divergence between the prediction distributions of the two models
+as a regularization term, as shown in Eq. 8.
+
+
+_L_ BNSA = _L_ _c_ + _λ · KL_ ( _p||q_ ) _,_ (8)
+
+
+5
+
+
+
+_|D_ _tr_ _|_
+�
+
+
+_m_ =1
+
+
+
+1
+_α_ [(] _[i,d]_ [)] =
+_|D_ _tr_ _| · |D_ _te_ _|_
+
+
+
+_|D_ _te_ _|_
+�
+
+
+_n_ =1
+
+
+
+_JS_ ( _P_ _m_ [(] _[i,d]_ [)]
+
+
+
+_m_ [(] _[i,d]_ [)] _||P_ _n_ [(] _[i,d]_ [)]
+
+
+
+_n_ ) _._ (4)
+
+
+
+Here, _α_ [(] _[i,d]_ [)] is the weight of dimension _d_ in the _i_ -th BN layer, which is the average JS divergence
+across all pairs of training and test instances.
+
+
+We can more accurately capture the activation distribution by maintaining an additional distribution
+of activations alongside the mean ( _µ_ ) and variance ( _σ_ [2] ) in BN layers during training. This provides
+valuable prior information for determining the weighting factor _α_ during TTA. To minimize the
+computational overhead of maintaining these distributions, we only store the information from the
+last few training epochs. In all our experiments in Section 4, _P_ _m_ [(] _[i,d]_ [)] is computed only at the final
+
+training epoch. Let _A_ be the matrix storing _α_ [(] _[i,d]_ [)], then _A ∈_ R _[L][×][D]_, where _D_ is the width of the BN
+layer (i.e., the number of neurons) and _L_ is the number of BN layers in the model architecture.
+
+
+It is important to note that _α_ is not optimized through a learning process. While the value of _α_ can
+indicate the relative weighting of training and test data statistics in the BN layer, there is no guarantee
+that the value of _α_ will necessarily lead to improved performance. To address this issue, we propose
+two solutions.
+
+
+First, we propose to learn a mask matrix _M_ to adjust specific dimensions within the BN layer
+selectively. The mask matrix _M_ _∈{_ 0 _,_ 1 _}_ _[L][×][D]_, where _M_ ( _i,d_ ) = 1 indicates that the parameters
+(ˆ _µ_ ( _i,d_ ) _,_ ˆ _σ_ ( [2] _i,d_ ) [)] [in] [the] _[i]_ [-th] [BN] [layer] [and] _[d]_ [-th] [dimension] [should] [be] [adjusted,] [and] [vice] [versa.] [We]
+
+model the mask elements as Bernoulli random variables: _M_ ( _i,d_ ) _∼_ Bernoulli( _b_ ( _i,d_ ) ), where _b_ ( _i,d_ )
+are independent Bernoulli variables. To make the sampling process differentiable, we employ the
+Gumbel-Max trick (Jin et al., 2022a), as shown in Eq. 5, where _τ_ is a temperature parameter. As _τ_
+approaches 0, the values in _M_ approach binary values.
+
+
+_M_ = _sigmoid_ ((log _δ −_ log (1 _−_ _δ_ ) + _B_ ) _/τ_ ) _,_ _δ_ _∼_ _U_ (0 _,_ 1) _._ (5)
+
+
+We add the statistic adjustment process into the forward process of BN layers to optimize the Bernoulli
+variable matrix _B_ . In the training process, the modified BN layers are in Eq. 6, where ( _µ_ _b_ _, σ_ _b_ [2] [)] [ is the]
+
+statistics of the test samples in the _b_ -th batch. It is worth noting that the statistics of BN layers are not
+updated during the training process. We integrate the statistic adjustment process into the forward
+pass of the BN layers, enabling us to optimize the Bernoulli variable matrix _B_ . During test-time
+adaptation (TTA), the modified BN layers operate as shown in Eq. 6:
+
+
+
+_µ_ = (1 _−_ ( _A ⊙_ _M_ )) _· µ_ _s_ + ( _A ⊙_ _M_ ) _· µ_ _b_ _,_
+
+
+
+_s_ [2] [+ (] _[A][ ⊙]_ _[M]_ [)] _[ ·][ σ]_ _b_ [2]
+
+
+
+_σ_ [2] = (1 _−_ ( _A ⊙_ _M_ )) _· σ_ _s_ [2]
+
+
+
+(6)
+_b_ [2] _[.]_
+
+
+
+Each variable in this equation is implicitly indexed by ( _i, d_ ), representing the _d_ -th dimension in the
+_i_ -th BN layer. The statistics ( _µ_ _b_ _, σ_ _b_ [2] [)] [ are computed from the current test batch.] [Importantly, during]
+
+TTA, the statistics of the BN layers themselves remain fixed.
+
+
+
+We employ contrastive learning for training at test-time adaptation, using the InfoNCE (van den Oord
+et al., 2019) loss as defined in Eq. 7. In this context, _z_ _i_ represents the embedding of the _i_ -th node,
+while _z_ ˆ _i_ denotes the node embedding after applying DropEdge augmentation (Rong et al., 2020),
+serving as the positive sample. Negative samples are generated by shuffling the features of nodes
+(Velickovic et al., 2019), and � _z_ _i_ represents the corresponding embedding of a negative sample. The
+cosine similarity between two embeddings is given by _s_ ( _z_ _i_ _,_ ˆ _z_ _i_ ) = _||zz_ _i_ _||||_ _i_ _[T]_ _[z]_ [ˆ] _z_ _[i]_ ˆ _i_ _||_ [.] [Then the loss function is]
+
+as follows:
+
+
+
+_L_ _c_ = _N_ [1]
+
+
+
+_N_
+�
+
+
+_i_ =1
+
+
+
+_−_ log ( _ex_ ˆ _p_ ( _s_ ( _z_ _i_ _,_ _z_ ˆ _i_ ) _/τ_ ) (7)
+_exp_ ( _s_ ( _z_ _i_ _,_ _z_ _i_ ) _/τ_ ) + _exp_ ( _s_ ( _z_ _i_ _,_ � _z_ _i_ ) _/τ_ ) [)] _[.]_
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+_∂_ log _p_ _θ_ ( _x_ ) = E _p_ _θ_ ( _x_ _′_ )
+
+_∂θ_
+
+
+
+Here, _L_ _c_ represents the contrastive loss, _λ_ is a weighting factor, and _p_ and _q_ denote the prediction
+distributions of the original and updated models, respectively. By optimizing this loss, we obtain the
+refined Bernoulli variable matrix _B_ _[∗]_ . This allows us to derive the mask matrix _M_ _[∗]_, where _M_ ( _[∗]_ _i,d_ ) [= 1]
+
+if sigmoid( _b_ _[∗]_ [)] _[ >]_ [ 0] _[.]_ [5][, and] _[ M]_ _[ ∗]_ [= 0][ otherwise.]
+
+
+
+
+_[∗]_
+
+( _i,d_ ) [)] _[ >]_ [ 0] _[.]_ [5][, and] _[ M]_ _[ ∗]_ (
+
+
+
+
+_[ ∗]_ ( _i,d_ ) [= 0][ otherwise.]
+
+
+
+Second, similar to moving average, we further decay the _µ_ and _σ_ [2] for _k_ steps as in Eq. 9:
+
+
+
+ˆ ˆ
+_µ_ _k_ = _µ_ _k−_ 1 _·_ (1 _−_ ( _A ⊙_ _M_ _[∗]_ )) + _µ_ _b_ _·_ ( _A ⊙_ _M_ _[∗]_ ) _,_
+
+
+
+_σ_ ˆ [2]
+
+
+
+_k_ [2] [=] _[σ]_ [ˆ] _k_ [2]
+
+
+
+_k_ [2] _−_ 1 _[·]_ [ (1] _[ −]_ [(] _[A][ ⊙]_ _[M]_ _[ ∗]_ [)) +] _[ σ]_ _b_ [2]
+
+
+
+(9)
+_b_ [2] _[·]_ [ (] _[A][ ⊙]_ _[M]_ _[ ∗]_ [)] _[,]_
+
+
+
+0 [2] [=] _[σ]_ _s_ [2] [, and] _[ k]_ [ is a small number.] [Therefore,] _[µ]_ [ˆ] _[k]_ [and] _[σ]_ [ˆ] _k_ [2]
+
+
+
+ˆ ˆ
+where _µ_ 0 = _µ_ _s_, _σ_ 0 [2]
+
+
+
+ˆ ˆ
+where _µ_ 0 = _µ_ _s_, _σ_ 0 [=] _[σ]_ _s_ [, and] _[ k]_ [ is a small number.] [Therefore,] _[µ]_ [ˆ] _[k]_ [and] _[σ]_ [ˆ] _k_ [are the final values of] _[ µ]_
+
+and _σ_ [2] .
+
+
+
+3.2 B ATCH N ORMALIZATION P ARAMETER A DAPTATION
+
+
+Once the optimal mean ( _µ_ ) and variance ( _σ_ [2] ) are obtained through the BNSA step, we proceed to
+optimize the parameter group: scale ( _γ_ ) and shift ( _β_ ). This step further enhances the model’s generalization ability and overall performance. However, TTA methods that rely on entropy minimization
+for parameter optimization can be problematic due to the lack of ground truth labels in the test data.
+These methods can introduce error signals, leading to increased sensitivity to the learning rate and
+potential issues like model collapse (Choi et al., 2022; Press et al., 2024).
+
+
+To alleviate the issue of ground truth forgetting, we propose utilizing the predictions of the pretrained model before TTA as pseudo-labels for optimizing the scale ( _γ_ ) and shift ( _β_ ) rather than
+relying on entropy minimization. However, this approach does not address the challenge well, as the
+pseudo-labels may be inaccurate and lack the guarantee of ground truth.
+
+
+If the pseudo-labels are largely accurate, they can be confidently used for parameter optimization. To
+leverage the model’s confidence across all classes, we propose utilizing soft labels, i.e., the entire
+softmax output, rather than hard labels (the class with the highest probability). To ensure the selection
+of high-quality soft pseudo-labels, we employ two strategies:
+
+
+1. Entropy-based Selection: We select test instances with low entropy in their softmax outputs.
+This focuses on instances where the model exhibits high confidence in its predictions.
+
+
+2. Confidence-based Filtering: We retain only the high and low probabilities within the softmax
+output, discarding intermediate values. This preserves the model’s discriminative ability for
+classes in which it demonstrates confidence while filtering out less certain predictions.
+
+
+However, an implicit assumption underlies these two strategies: the model should be well-calibrated.
+A calibrated model refers to a model whose predicted probabilities align with the observed frequencies
+of the classes. In other words, for a well-calibrated model, if a class is predicted with a probability
+of 0.8, we would expect that class to be the true label approximately 80% of the time. Inspired
+by the concept of energy-based models (EBMs) applied to classifiers (Grathwohl et al., 2020), we
+incorporate an EBM into our TTA framework to optimize the BN layer’s parameter group (scale and
+shift). This integration aims to enhance both the model’s generalization ability and its calibration.
+The joint energy-based model (JEM) is defined in Eq. 10:
+
+
+log _p_ _θ_ ( _x, y_ ) = log _p_ _θ_ ( _x_ ) + log _p_ _θ_ ( _y|x_ ) _,_ (10)
+
+
+where _x_ represents the node representation and _y_ denotes the corresponding label.
+
+We follow the classic formulation of EBMs (LeCun et al., 2006): _p_ _θ_ ( _x_ ) = [ex][p(] _Z_ _[−]_ ( _[E]_ _θ_ _[θ]_ ) [(] _[x]_ [))], where _E_ _θ_ ( _x_ )
+
+is the energy function and _Z_ ( _θ_ ) is the partition function. The energy function is defined as:
+
+
+
+_E_ _θ_ ( _x_ ) = _−_ LogSumExp _y_ ( _f_ _θ_ ( _x_ )[ _y_ ]) = _−_ log
+
+
+
+�
+
+
+_y_
+
+
+
+exp( _f_ _θ_ ( _x_ )[ _y_ ]) _._ (11)
+
+
+
+During optimization, the derivative of log _p_ _θ_ ( _x_ ) in Eq. 10 can be rewritten as:
+
+
+
+_−_ _[∂E]_ _[θ]_ [(] _[x]_ [)] _._ (12)
+� _∂θ_
+
+
+
+_′_
+_∂E_ _θ_ ( _x_ )
+� _∂θ_
+
+
+6
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+The expectation in Eq. 12 requires sampling. We utilize Stochastic Gradient Langevin Dynamics
+(SGLD) (Welling and Teh, 2011) to approximate this sampling process, as shown in Eq. 13:
+
+
+
+where _w_ _c_ [(] _[i]_ [)] is the weight assigned to node _i_ for class _c_, and _q_ represents the updated softmax output
+
+after adaptation. The overall loss function for BNPA is
+
+
+_L_ BNPA = _L_ _gen_ + _L_ _clf_ _._ (18)
+
+
+While our proposed BNPA method offers improved performance, it’s important to acknowledge the
+potential increase in computational time compared to methods that rely on entropy minimization
+for parameter optimization. The primary factor contributing to this increase is the SGLD sampling
+process. However, this additional computational cost is often offset by significant performance gains
+and stable adaptation, especially in scenarios where accuracy is foremost.
+
+
+4 E XPERIMENTAL E VALUATION
+
+
+We conducted experiments on seven datasets: Amazon-Photo (Shchur et al., 2018), Cora (Yang et al.,
+2016), Twitch-E (Rozemberczki et al., 2021), FB-100 (Traud et al., 2012), OGB-Products (Hu et al.,
+2020), Elliptic (Pareja et al., 2020), and OGB-Arxiv (Hu et al., 2020). These datasets encompass
+various types of distribution shifts, both synthetic and natural. To ensure a fair comparison of the
+effectiveness in handling the distribution shift and mitigating performance degradation, we evaluate
+all methods under the same out-of-distribution (OOD) setting, which is also employed in GTRANS
+(Jin et al., 2022b) and EERM (Wu et al., 2022). Detailed dataset and OOD descriptions are provided
+in Appendix A.2.
+
+
+**Baselines.** We compare our proposed method with seven state-of-the-art (SOTA) test-time adaptation
+(TTA) methods, categorized as follows:
+
+
+7
+
+
+
+_∂E_ _θ_ ( _x_ ˆ _i_ )
+
+_[δ]_ ˆ
+
+2 _∂x_
+
+
+
+ˆ ˆ ˆ
+_x_ 0 _∼_ _p_ 0 ( _x_ ) _,_ _x_ _i_ +1 = _x_ _i_ _−_ _[δ]_
+
+
+
+_∂x_ ˆ _i_
+
+
+
++ _ϵ,_ _ϵ ∼N_ (0 _, δ_ ) _,_ (13)
+
+
+
+where _p_ 0 ( _x_ ) is a uniform distribution, _δ_ is the step size, and _ϵ_ is Gaussian noise. To reduce the
+computational cost, we approximate the right-hand side of Eq. 12 using Persistent Contrastive
+Divergence (PCD) (Tieleman, 2008). The approximated generation loss _L_ _gen_ is given by:
+
+
+_L_ _gen_ = log _p_ _θ_ ( _x_ ) = LogSumExp _y_ _′_ ( _f_ _θ_ ( _x_ )[ _y_ _[′]_ ]) _−_ LogSumExp _y_ _′_ ( _f_ _θ_ (ˆ _x_ )[ _y_ _[′]_ ]) _,_ (14)
+
+
+where _y_ _[′]_ denotes the pseudo-labels. Sampling is performed for _T_ steps. The sample adopted is the one
+whose energy is the closest to the real one in the sampling process, i.e., ˆ _x_ = arg min( _E_ _θ_ ( _x_ ) _−E_ _θ_ (ˆ _x_ _i_ )) .
+
+
+The conditional probability log _p_ _θ_ ( _y|x_ ) in Eq. 10 is modeled using cross-entropy. As previously
+mentioned, we employ entropy-based selection and confidence-based filtering to include reliable test
+instances and pseudo-labels. We use the model before adaptation to obtain the softmax predictions _p_,
+which serve as our pseudo-labels. Let _i_ be the node index, then the entropy of node _i_ is calculated as
+follows: _Entropy_ ( _p_ [(] _[i]_ [)] ) = _−_ [�] _[C]_ _c_ =1 _[p]_ _c_ [(] _[i]_ [)] [log] _[ p]_ [(] _c_ _[i]_ [)] [, where] _[ c]_ [ represents a class label.] [The score] _[ s]_ [(] _[i]_ [)] [of]
+
+
+
+
+_[C]_ _c_ =1 _[p]_ _c_ [(] _[i]_ [)]
+
+
+
+_c_ [(] _[i]_ [)] [log] _[ p]_ [(] _c_ _[i]_ [)]
+
+
+
+follows: _Entropy_ ( _p_ [(] _[i]_ [)] ) = _−_ [�] _c_ =1 _[p]_ _c_ [log] _[ p]_ _c_ [, where] _[ c]_ [ represents a class label.] [The score] _[ s]_ [(] _[i]_ [)] [of]
+
+node _i_ is then defined as:
+
+
+
+_s_ [(] _[i]_ [)] = I( _Entropy_ ( _p_ [(] _[i]_ [)] ) _< τ_ _e_ ) _,_ (15)
+
+
+
+where I is the indicator function, and _τ_ _e_ is a hyperparameter that acts as an entropy threshold.
+
+
+Furthermore, we retain only the high and low probabilities within the softmax output, discarding
+intermediate values to enhance the model’s discriminative ability. The weight _w_ _c_ [(] _[i]_ [)] assigned to node _i_
+
+for class _c_ is defined as:
+
+
+
+_c_
+
+2
+
+
+
+
+[ 1] _c_ [+] _[ τ]_ [ 2] _c_
+
+
+
+_w_ _c_ [(] _[i]_ [)] = exp
+
+
+
+_p_ _c_ [(] _[i]_ [)]
+�
+
+
+
+_−_ _[τ]_ [ 1] _c_
+_c_ [(] _[i]_ [)]
+
+
+
+
+_·_ I( _p_ [(] _c_ _[i]_ [)] _≥_ _τ_ _c_ [1]
+�
+
+
+
+_c_ [1] _[|][p]_ [(] _c_ _[i]_ [)]
+
+
+
+
+[(] _c_ _[i]_ [)] _≤_ _τ_ _c_ [2]
+
+
+
+_c_ [)] _[.]_ (16)
+
+
+
+_τ_ [1]
+
+
+
+_c_ [1] [and] _[ τ]_ [ 2] _c_
+
+
+
+
+[ 2] _c_ [are probability thresholds.] [The final classification loss] _[ L]_ _[clf]_ [is then given by:]
+
+
+
+_C_
+�
+
+
+_c_ =1
+
+
+
+1
+_L_ _clf_ = _p_ _θ_ ( _y|x_ ) = _−_ � _s_ ( _i_ )
+
+
+
+_N_
+�
+
+
+_i_ =1
+
+
+
+_s_ [(] _[i]_ [)] _· w_ _c_ [(] _[i]_ [)] _· p_ [(] _c_ _[i]_ [)] _·_ log _q_ _c_ [(] _[i]_ [)] _[,]_ (17)
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 1: Mean test dataset accuracy (%) for node classification. All results are averaged over ten runs
+with random seeds. Bold and underlined indicate the best and second-best results, respectively.
+
+
+|Backbone|Method Amazon-Photo Cora Elliptic FB-100 OGB-Arxiv OGB-Products Twitch-E|Rank|
+|---|---|---|
+|GCN|**a-BN(You et al., 2021)**<br>94.98±0.57<br>95.37±0.61<br>53.41±2.50<br>53.15±0.70<br>51.89±0.36<br>61.26±0.11<br>60.34±0.54<br>**DUA(Mirza et al., 2022)**<br>94.65±0.61<br>94.00±0.71<br>57.24±2.72<br>53.05±0.84<br>52.77±0.33<br>61.27±0.11<br>60.03±0.56<br>**MEMO(Zhang et al., 2022)**<br>91.56±0.66<br>89.67±0.76<br>58.66±3.02<br>53.17±1.09<br>52.12±0.33<br>58.52±0.86<br>60.27±0.50<br>**TENT(Wang et al., 2021)**<br>94.03±1.07<br>91.87±1.36<br>51.71±2.00<br>54.16±1.00<br>45.72±0.67<br>60.69±0.15<br>59.46±0.55<br>**SAR(Niu et al., 2023)**<br>94.59±0.63<br>93.46±0.75<br>50.75±2.10<br>53.22±0.86<br>52.44±0.33<br>61.28±0.11<br>60.09±0.56<br>**DELTA(Zhao et al., 2023)**<br>94.67±0.59<br>94.03±0.71<br>62.77±1.80<br>53.07±0.84<br>52.78±0.33<br>61.23±0.11<br>60.05±0.55<br>**GTRANS(Jin et al., 2022b)**<br>94.13±0.77<br>94.66±0.63<br>55.88±3.10<br>**54.32±0.60**<br>50.18±0.63<br>60.64±0.13<br>60.42±0.86<br>**Ours**<br>**96.17±0.23**<br>**98.21±0.42**<br>**64.16±1.28**<br>53.19±0.84<br>**52.90±0.28**<br>**61.29±0.13**<br>**60.47±0.61**|4.1<br>4.9<br>5.9<br>6.4<br>4.7<br>4.1<br>4.4<br>**1.4**|
+|GraphSAGE|**a-BN(You et al., 2021)**<br>97.44±0.54<br>99.96±0.02<br>60.95±4.08<br>53.70±0.39<br>51.55±0.19<br>63.85±0.13<br>62.17±0.14<br>**DUA(Mirza et al., 2022)**<br>95.57±0.57<br>99.89±0.05<br>63.54±3.13<br>53.73±0.37<br>54.33±0.14<br>63.91±0.11<br>62.38±0.15<br>**MEMO(Zhang et al., 2022)**<br>96.31±0.79<br>99.94±0.04<br>58.05±5.12<br>53.16±0.55<br>53.91±0.22<br>63.86±0.11<br>62.39±0.12<br>**TENT(Wang et al., 2021)**<br>95.72±0.43<br>99.80±0.10<br>55.89±4.87<br>**54.86±0.34**<br>48.07±0.44<br>62.81±0.16<br>62.09±0.09<br>**SAR(Niu et al., 2023)**<br>95.11±0.57<br>99.75±0.12<br>57.91±4.24<br>53.85±0.37<br>54.01±0.17<br>63.90±0.12<br>62.36±0.16<br>**DELTA(Zhao et al., 2023)**<br>95.60±0.57<br>99.90±0.05<br>65.93±2.27<br>53.75±0.36<br>54.34±0.14<br>63.88±0.14<br>62.39±0.15<br>**GTRANS(Jin et al., 2022b)**<br>96.91±0.68<br>99.45±0.13<br>60.81±5.19<br>54.64±0.62<br>52.99±0.28<br>**64.17±0.22**<br>62.15±0.13<br>**Ours**<br>**99.39±0.26**<br>**99.99±0.01**<br>**68.53±1.46**<br>54.01±0.34<br>**54.41±0.17**<br>63.85±0.11<br>**62.41±0.14**|5.0<br>4.3<br>4.7<br>6.3<br>5.4<br>3.7<br>4.6<br>**2.0**|
+|GAT|**a-BN(You et al., 2021)**<br>96.62±0.55<br>98.40±0.44<br>65.93±2.07<br>50.07±1.12<br>53.81±0.47<br>67.43±0.14<br>58.38±1.83<br>**DUA(Mirza et al., 2022)**<br>96.14±0.67<br>97.45±0.82<br>65.75±2.23<br>49.93±1.13<br>53.83±0.49<br>67.30±0.14<br>58.03±1.67<br>**MEMO(Zhang et al., 2022)**<br>95.54±1.06<br>97.83±0.45<br>58.55±5.40<br>49.76±0.71<br>53.96±0.47<br>66.90±0.34<br>57.84±1.94<br>**TENT(Wang et al., 2021)**<br>95.99±0.46<br>95.91±1.14<br>66.07±1.66<br>**51.47±1.70**<br>50.87±0.23<br>66.03±0.47<br>58.33±1.18<br>**SAR(Niu et al., 2023)**<br>95.99±0.72<br>95.72±1.37<br>64.47±2.41<br>50.06±1.28<br>54.09±0.48<br>67.42±0.16<br>58.11±1.67<br>**DELTA(Zhao et al., 2023)**<br>96.14±0.66<br>97.53±0.81<br>66.42±1.87<br>49.93±1.14<br>53.19±0.52<br>67.37±0.17<br>58.11±1.68<br>**GTRANS(Jin et al., 2022b)**<br>96.67±0.74<br>96.37±1.00<br>66.43±2.57<br>51.16±1.72<br>52.59±0.66<br>67.27±0.14<br>**58.59±1.07**<br>**Ours**<br>**97.09±0.52**<br>**99.63±0.10**<br>**68.03±1.60**<br>50.07±1.33<br>**54.14±0.54**<br>**67.44±0.14**<br>58.13±1.63|3.1<br>5.4<br>6.4<br>5.3<br>5.3<br>4.9<br>3.7<br>**1.9**|
+
+
+
+
+    - BN statistic modification. a-BN (You et al., 2021) and DUA (Mirza et al., 2022) maintain
+statistics from both training and test instances, utilizing a weighted summarization for batch
+normalization.
+
+
+    - Model parameter optimization. TENT (Wang et al., 2021) fine-tunes parameters within
+BN layers using entropy minimization. SAR (Niu et al., 2023) selectively fine-tunes
+parameters on a subset of test samples using entropy minimization. DELTA (Zhao et al.,
+2023) incorporates class-specific weights into the loss calculation during fine-tuning. MEMO
+(Zhang et al., 2022) fine-tunes all model parameters by minimizing entropy across augmented
+data.
+
+
+    - Input augmentation. GTRANS (Jin et al., 2022b) learns to augment input graphs to better
+align with the model without fine-tuning model parameters.
+
+
+Implementation details are provided in Appendix A.3. Experimental settings for baseline methods
+were adopted from their respective publications. All reported results represent the average performance over ten independent runs with different random seeds. We evaluate our method across three
+commonly used GNN backbone models: GCN (Kipf and Welling, 2016), GraphSAGE (Hamilton
+et al., 2017), and GAT (Velickovic et al., 2018).
+
+
+4.1 R ESULTS
+
+
+Table 1 presents the classification performance. Our proposed algorithm consistently achieves strong
+out-of-distribution generalization ability across diverse datasets, achieving the best or near-best
+results on most datasets. In particular, our algorithm achieves the highest classification accuracy on
+GCN across six datasets (Amazon-Photo, Cora, Elliptic, OGB-Arxiv, OGB-Products, and Twitch-E),
+with significant improvements over the second-best algorithm on Amazon-Photo, Cora, and Elliptic
+(1.19%, 2.84%, and 1.39%, respectively). On GraphSAGE, our method yields the best results on five
+datasets (Amazon-Photo, Cora, Elliptic, OGB-Arxiv, and Twitch-E), with notable gains on AmazonPhoto and Elliptic (1.95% and 2.60%). While not the top performer on OGB-Products, our algorithm
+remains highly competitive. Using GAT, our algorithm achieves the best performance on five datasets
+(Amazon-Photo, Cora, Elliptic, OGB-Arxiv, and OGB-Products), with solid improvements on Cora
+and Elliptic (1.23% and 1.60%). Performance on the remaining datasets is either excellent or very
+close to the best results.
+
+
+8
+
+
+
+
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Table 2: Ablation Study. Bold and underlined denote the best and second-best results, respectively.
+
+
+|Backbone|Method Amazon-Photo Cora Elliptic FB-100 OGB-Arxiv OGB-Products Twitch-E|
+|---|---|
+|GCN|**BNSA**<br>96.08<br>97.72<br>60.52<br>54.10<br>51.95<br>60.92<br>58.94<br>**BNSA w/o A**<br>95.64<br>94.54<br>52.75<br>54.00<br>51.34<br>60.63<br>58.74<br>**BNSA w/o M**<br>96.06<br>97.69<br>60.07<br>53.53<br>51.18<br>60.84<br>58.83|
+|GCN|**BNPA**<br>95.51<br>91.81<br>49.21<br>54.13<br>52.50<br>61.11<br>58.69<br>**BNPA w/o MinSamp**<br>95.46<br>91.53<br>49.21<br>54.12<br>51.78<br>61.09<br>58.69<br>**BNPA w/o CEselc**<br>95.45<br>91.46<br>48.95<br>54.13<br>51.52<br>60.99<br>58.62|
+|GCN|**Overall**<br>**96.45**<br>**98.09**<br>**61.09**<br>**54.14**<br>**52.68**<br>**61.26**<br>**59.16**|
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+|||||
+|||||
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+|||||
+
+
+
+An ablation study was conducted on GCN (see Table 2) to analyze the impact of individual components
+in our proposed TTA method. Different settings were tested, including using only BN statistic
+adaptation (BNSA) or BN parameter adaptation (BNPA), variations of BNSA without the adjustment
+weight _A_ (BNSA w/o _A_ ) or mask matrix _M_ (BNSA w/o _M_ ), variations of BNPA without the closest
+sample selection (BNPA w/o MinSamp) or the entropy and confidence-based selection (BNPA w/o
+CEselc).
+
+
+Results highlight the importance of both BNSA and BNPA, as well as the effectiveness of our
+proposed weighting and selection strategies. Using a fixed weight instead of our proposed distribution
+shift-based approach negatively impacts performance, validating our weighting strategy. Removing
+the mask matrix _M_, which selectively adjusts BN statistics, also decreases performance. Minor but
+consistent performance decreases are observed when the closest sample in SGLD is not selected, or
+the entropy and confidence-based selection strategy is removed. All highlight the importance of these
+components. While the overall improvement of BNSA over BNSA w/o _M_ might seem marginal in
+some cases, the mask’s effectiveness extends beyond accuracy improvements. It also contributes to
+enhanced model calibration, as Appendix A.4.4 demonstrates. This improved calibration leads to
+more reliable confidence estimates, which are essential for various downstream tasks.
+
+
+To further understand the impact of BNSA, we visualize the activations from the last BN layer when
+using BNPA alone and in conjunction with BNSA (Fig. 2). The results indicate that solely utilizing
+BNPA does not yield the same level of class separation as the combined approach. Incorporating
+both BNSA and BNPA leads to more distinct and inherent representations for each class.
+
+
+4.3 H YPERPARAMETER S ENSITIVITY S TUDIES
+
+
+We highlight the effectiveness of the mask matrix _M_ in our approach. Fig. 3 illustrates the stability
+of _M_ across learning rounds, demonstrating its limited impact on Amazon-Photo but significant
+contribution to preventing model collapse in FB-100. Additional results are presented in the Appendix.
+
+
+Fig. 3 demonstrates that our proposed method achieves strong performance even with a small value
+of _k_, aligning with practical considerations of preserving information from the training data. Fig. 4
+illustrates the difference between the mean and variance calculated in Eq. 9 and those maintained
+from the training data. This difference highlights how our method effectively balances the influence
+of statistics from both the training and test datasets during adaptation.
+
+
+9
+
+
+
+
+
+
+
+96.5
+
+
+96.4
+
+
+96.3
+
+
+96.2
+
+
+96.1
+
+
+96.0
+
+
+
+1 5 10 15 20
+
+
+
+54.5
+
+
+54.0
+
+
+53.5
+
+
+53.0
+
+
+52.5
+
+
+
+1 5 10 15 20
+
+K
+
+
+(b) FB-100
+
+
+
+(a) Cora G5 BNPA (b) Cora G5 Overall
+
+
+Figure 2: t-SNE with and without BNPA
+
+
+4.2 A BLATION S TUDIES
+
+
+
+K
+
+
+(a) Amazon-Photo
+
+
+
+Figure 3: Mask matrix _M_ and hyperparameter _k_
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+We investigate the impact of histogram size in non-parametric density estimation in Fig. 5. Results
+show that: (1) BNSA consistently improves performance when the number of bins is small; (2)
+accuracy eventually stabilizes with increasing bins beyond 30.
+
+
+5 C ONCLUSION
+
+
+This work presented a novel two-step approach for test-time adaptation (TTA) of graph neural
+networks. Our method adapts batch normalization statistics to the test data and refines model
+parameters using an energy-based model. This approach addresses the limitations of existing methods,
+improving model generalization and calibration. Empirical evaluation across seven diverse datasets
+demonstrates its superior performance compared to state-of-the-art TTA techniques.
+
+
+R EFERENCES
+
+
+Dian Chen, Dequan Wang, Trevor Darrell, and Sayna Ebrahimi. Contrastive test-time adaptation.
+
+_Proceedings - IEEE Computer Society Conference on Computer Vision and Pattern Recognition_,
+2022(1):295–305, 2022a.
+
+
+Guanzi Chen, Jiying Zhang, Xi Xiao, and Yang Li. Graphtta: Test time adaptation on graph neural
+
+networks. _arXiv preprint arXiv:2208.09126_, 2022b.
+
+
+Sungha Choi, Seunghan Yang, Seokeon Choi, and Sungrack Yun. Improving test-time adaptation via
+
+shift-agnostic weight regularization and nearest source prototypes. In _European Conference on_
+_Computer Vision_, pages 440–458. Springer, 2022.
+
+
+Jin Gao, Jialing Zhang, Xihui Liu, Trevor Darrell, Evan Shelhamer, and Dequan Wang. Back to
+
+the source: Diffusion-driven adaptation to test-time corruption. In _2023 IEEE/CVF Conference_
+_on Computer Vision and Pattern Recognition (CVPR)_, pages 11786–11796, 2023. doi: 10.1109/
+CVPR52729.2023.01134.
+
+
+Will Grathwohl, Kuan-Chieh Wang, Jörn-Henrik Jacobsen, David Duvenaud, Mohammad Norouzi,
+
+and Kevin Swersky. Your classifier is secretly an energy based model and you should treat it like
+one. In _8th International Conference on Learning Representations_, 2020.
+
+
+Will Hamilton, Zhitao Ying, and Jure Leskovec. Inductive representation learning on large graphs.
+
+_Advances in neural information processing systems_, 30, 2017.
+
+
+Dan Hendrycks and Thomas G. Dietterich. Benchmarking neural network robustness to common
+
+corruptions and perturbations. In _7th International Conference on Learning Representations, ICLR_
+_2019, New Orleans, LA, USA, May 6-9, 2019_ . OpenReview.net, 2019.
+
+
+Weihua Hu, Matthias Fey, Marinka Zitnik, Yuxiao Dong, Hongyu Ren, Bowen Liu, Michele Catasta,
+
+and Jure Leskovec. Open graph benchmark: Datasets for machine learning on graphs. _Advances in_
+_neural information processing systems_, 33:22118–22133, 2020.
+
+
+Sergey Ioffe and Christian Szegedy. Batch normalization: Accelerating deep network training by
+
+reducing internal covariate shift. In _International conference on machine learning_, pages 448–456.
+pmlr, 2015.
+
+
+Yusuke Iwasawa and Yutaka Matsuo. Test-time classifier adjustment module for model-agnostic
+
+domain generalization. In _Neural Information Processing Systems_, 2021.
+
+
+10
+
+
+
+
+
+
+
+
+
+
+
+62
+
+
+60
+
+
+58
+
+
+56
+
+
+54
+
+
+52
+
+
+50
+
+
+48
+
+
+
+10 20 30 40 Number 50 of bins 60 70 80 90 100
+
+
+(b) Elliptic
+
+
+
+0.00
+
+
+−0.05
+
+
+−0.10
+
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(a) OGB-Products mean
+
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(b) OGB-Products var.
+
+
+
+99
+
+
+98
+
+
+97
+
+
+96
+
+
+95
+
+
+94
+
+
+93
+
+
+92
+
+91 10 20 30 40 Number 50 of bins 60 70 80 90 100
+
+
+(a) Cora
+
+
+
+Figure 4: Mean’s and variance’s difference
+
+
+
+Figure 5: # of bins in BNSA vs accuracy
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Wei Jin, Xianfeng Tang, Haoming Jiang, Zheng Li, Danqing Zhang, Jiliang Tang, and Bing Yin.
+
+Condensing graphs via one-step gradient matching. In _Proceedings of the 28th ACM SIGKDD_
+_Conference on Knowledge Discovery and Data Mining_, pages 720–730, 2022a.
+
+
+Wei Jin, Tong Zhao, Jiayuan Ding, Yozen Liu, Jiliang Tang, and Neil Shah. Empowering graph
+
+representation learning with test-time graph transformation. In _International_ _Conference_ _on_
+_Learning Representations_, 2022b.
+
+
+Thomas N. Kipf and Max Welling. Semi-supervised classification with graph convolutional networks.
+
+In _International Conference on Learning Representations_, 2016.
+
+
+Pang Wei Koh, Shiori Sagawa, Henrik Marklund, Sang Michael Xie, Marvin Zhang, Akshay Balsub
+ramani, Weihua Hu, Michihiro Yasunaga, Richard Lanas Phillips, Irena Gao, Tony Lee, Etienne
+David, Ian Stavness, Wei Guo, Berton Earnshaw, Imran Haque, Sara M Beery, Jure Leskovec,
+Anshul Kundaje, Emma Pierson, Sergey Levine, Chelsea Finn, and Percy Liang. Wilds: A benchmark of in-the-wild distribution shifts. In Marina Meila and Tong Zhang, editors, _Proceedings of_
+_the 38th International Conference on Machine Learning_, volume 139 of _Proceedings of Machine_
+_Learning Research_, pages 5637–5664. PMLR, 18–24 Jul 2021.
+
+
+Yann LeCun, Sumit Chopra, Raia Hadsell, M Ranzato, and Fujie Huang. A tutorial on energy-based
+
+learning. _Predicting structured data_, 1(0), 2006.
+
+
+Guohao Li, Matthias Muller, Ali Thabet, and Bernard Ghanem. Deepgcns: Can gcns go as deep
+
+as cnns? In _Proceedings of the IEEE/CVF international conference on computer vision_, pages
+9267–9276, 2019.
+
+
+Yanghao Li, Naiyan Wang, Jianping Shi, Jiaying Liu, and Xiaodi Hou. Revisiting batch normalization
+
+for practical domain adaptation. In _International Conference on Learning Representations_, 2017.
+
+
+Hyesu Lim, Byeonggeun Kim, Jaegul Choo, and Sungha Choi. Ttn: A domain-shift aware batch
+
+normalization in test-time adaptation. In _International Conference on Learning Representations_,
+2023.
+
+
+M. Jehanzeb Mirza, Jakub Micorek, Horst Possegger, and Horst Bischof. The norm must go on:
+
+Dynamic unsupervised domain adaptation by normalization. In _Computer_ _Vision_ _and_ _Pattern_
+_Recognition_, pages 14745–14755, 2022.
+
+
+S. Mounsaveng, F. Chiaroni, M. Boudiaf, M. Pedersoli, and I. Ayed. Bag of tricks for fully test
+time adaptation. In _2024_ _IEEE/CVF_ _Winter_ _Conference_ _on_ _Applications_ _of_ _Computer_ _Vision_
+_(WACV)_, pages 1925–1934, Los Alamitos, CA, USA, jan 2024. IEEE Computer Society. doi:
+10.1109/WACV57701.2024.00194.
+
+
+Chaithanya Kumar Mummadi, Robin Hutmacher, Kilian Rambach, Evgeny Levinkov, Thomas Brox,
+
+and Jan Hendrik Metzen. Test-time adaptation to distribution shift by confidence maximization
+and input transformation. _arXiv preprint arXiv:2106.14999_, 2021.
+
+
+Zachary Nado, Shreyas Padhy, D Sculley, Alexander D’Amour, Balaji Lakshminarayanan, and Jasper
+
+Snoek. Evaluating prediction-time batch normalization for robustness under covariate shift. _arXiv_
+_preprint arXiv:2006.10963_, 2020.
+
+
+Shuaicheng Niu, Jiaxiang Wu, Yifan Zhang, Yaofo Chen, Shijian Zheng, Peilin Zhao, and Mingkui
+
+Tan. Efficient test-time model adaptation without forgetting. In Kamalika Chaudhuri, Stefanie
+Jegelka, Le Song, Csaba Szepesvari, Gang Niu, and Sivan Sabato, editors, _Proceedings of the 39th_
+_International Conference on Machine Learning_, volume 162 of _Proceedings of Machine Learning_
+_Research_, pages 16888–16905. PMLR, 17–23 Jul 2022.
+
+
+Shuaicheng Niu, Jiaxiang Wu, Yifan Zhang, Zhiquan Wen, Yaofo Chen, Peilin Zhao, and Mingkui
+
+Tan. Towards stable test-time adaptation in dynamic wild world. In _International Conference on_
+_Learning Representations_, 2023.
+
+
+Aldo Pareja, Giacomo Domeniconi, Jie Chen, Tengfei Ma, Toyotaro Suzumura, Hiroki Kanezashi,
+
+Tim Kaler, Tao Schardl, and Charles Leiserson. Evolvegcn: Evolving graph convolutional networks
+for dynamic graphs. In _Proceedings of the AAAI conference on artificial intelligence_, volume 34,
+pages 5363–5370, 2020.
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Ori Press, Ravid Shwartz-Ziv, Yann LeCun, and Matthias Bethge. The entropy enigma: Success and
+
+failure of entropy minimization. In _International Conference on Machine Learning_ . PMLR, 2024.
+
+
+Joaquin Quiñonero-Candela, Masashi Sugiyama, Anton Schwaighofer, and Neil D Lawrence. _Dataset_
+
+_shift in machine learning_ . Mit Press, 2022.
+
+
+Yu Rong, Wenbing Huang, Tingyang Xu, and Junzhou Huang. Dropedge: Towards deep graph convo
+lutional networks on node classification. In _International Conference on Learning Representations_,
+2020.
+
+
+Benedek Rozemberczki, Carl Allen, and Rik Sarkar. Multi-scale attributed node embedding. _Journal_
+
+_of Complex Networks_, 9(2):cnab014, 2021.
+
+
+Shibani Santurkar, Dimitris Tsipras, Andrew Ilyas, and Aleksander Madry. How does batch normal
+ization help optimization? In S. Bengio, H. Wallach, H. Larochelle, K. Grauman, N. Cesa-Bianchi,
+and R. Garnett, editors, _Advances in Neural Information Processing Systems_, volume 31. Curran
+Associates, Inc., 2018.
+
+
+Steffen Schneider, Evgenia Rusak, Luisa Eck, Oliver Bringmann, Wieland Brendel, and Matthias
+
+Bethge. Improving robustness against common corruptions by covariate shift adaptation. _Advances_
+_in neural information processing systems_, 33:11539–11551, 2020.
+
+
+Oleksandr Shchur, Maximilian Mumme, Aleksandar Bojchevski, and Stephan Günnemann. Pitfalls
+
+of graph neural network evaluation. _arXiv preprint arXiv:1811.05868_, 2018.
+
+
+Yi Su, Yixin Ji, Juntao Li, Hai Ye, and Min Zhang. Test-time adaptation with perturbation consistency
+
+learning. _arXiv preprint arXiv:2304.12764_, 2023.
+
+
+Tijmen Tieleman. Training restricted boltzmann machines using approximations to the likelihood
+
+gradient. In _Proceedings of the 25th international conference on Machine learning_, pages 1064–
+1071, 2008.
+
+
+Amanda L Traud, Peter J Mucha, and Mason A Porter. Social structure of facebook networks. _Physica_
+
+_A: Statistical Mechanics and its Applications_, 391(16):4165–4180, 2012.
+
+
+Aaron van den Oord, Yazhe Li, and Oriol Vinyals. Representation learning with contrastive predictive
+
+coding, 2019.
+
+
+Petar Velickovic, Guillem Cucurull, Arantxa Casanova, Adriana Romero, Pietro Liò, and Yoshua
+
+Bengio. Graph attention networks. In _International Conference on Learning Representations_,
+2018.
+
+
+Petar Velickovic, William Fedus, William L. Hamilton, Pietro Liò, Yoshua Bengio, and R. Devon
+
+Hjelm. Deep graph infomax. In _International Conference on Learning Representations_, 2019.
+
+
+Dequan Wang, Evan Shelhamer, Shaoteng Liu, Bruno Olshausen, and Trevor Darrell. Fully test-time
+
+adaptation by entropy minimization. In _International Conference on Learning Representations_,
+2021.
+
+
+Qin Wang, Olga Fink, Luc Van Gool, and Dengxin Dai. Continual test-time domain adaptation.
+
+_Proceedings - IEEE Computer Society Conference on Computer Vision and Pattern Recognition_,
+2022(1):7191–7201, 2022.
+
+
+Max Welling and Yee W Teh. Bayesian learning via stochastic gradient langevin dynamics. In
+
+_Proceedings of the 28th international conference on machine learning (ICML-11)_, pages 681–688.
+Citeseer, 2011.
+
+
+Qitian Wu, Hengrui Zhang, Junchi Yan, and David Wipf. Handling distribution shifts on graphs: An
+
+invariance perspective. In _International Conference on Learning Representations_, 2022.
+
+
+Keyulu Xu, Weihua Hu, Jure Leskovec, and Stefanie Jegelka. How powerful are graph neural
+
+networks? In _International Conference on Learning Representations_, 2019.
+
+
+Zhilin Yang, William Cohen, and Ruslan Salakhudinov. Revisiting semi-supervised learning with
+
+graph embeddings. In _International conference on machine learning_, pages 40–48. PMLR, 2016.
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Fuming You, Jingjing Li, and Zhou Zhao. Test-time batch statistics calibration for covariate shift.
+
+_arXiv preprint arXiv:2110.04065_, 2021.
+
+
+Marvin Zhang, Sergey Levine, and Chelsea Finn. Memo: Test time robustness via adaptation and
+
+augmentation. In _Conference on Neural Information Processing Systems_, 2022.
+
+
+Bowen Zhao, Chen Chen, and Shu-Tao Xia. Delta: Degradation-free fully test-time adaptation. In
+
+_International Conference on Learning Representations_, 2023.
+
+
+13
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+A A PPENDIX / SUPPLEMENTAL MATERIAL
+
+
+A.1 R ELATED W ORK
+
+
+Test-time adaptation aims to bridge the gap between a model’s training data and the test data of
+potential data distribution shift, thereby mitigating performance degradation. Usually, in TTA, only
+unlabeled test data and a pre-trained neural model are available. Existing approaches to fully TTA
+can be clarified into two primary categories: batch normalization calibration and model optimization.
+
+
+A.1.1 B ATCH N ORMALIZATION C ALIBRATION
+
+
+BN layers in neural networks typically use statistics of mean and variance calculated from the training
+data to normalize activations during inference. However, this can be problematic when the test data
+distribution differs significantly from the training data.
+
+
+Several methods have been proposed to address this issue: AdaBN (Li et al., 2017) replaces source
+statistics with estimates from the entire target domain, arguing that BN statistics can encode domainspecific information. PredBN (Nado et al., 2020) utilizes current batch statistics for normalization,
+and PredBN+ (Schneider et al., 2020) combines source and current batch statistics based on batch size.
+_α_ -BN (You et al., 2021) uses a manually defined hyperparameter to blend source and target statistics.
+DUA (Mirza et al., 2022) updates BN statistics using a decaying momentum and exponential moving
+average on the target dataset.
+
+
+These methods often rely on heuristic weights for combining statistics, limiting their flexibility and
+stability. In contrast, our proposed method dynamically adjusts BN statistics using weights based on
+the magnitude of the distribution shift and a learned mask matrix, enhancing performance on target
+data with distribution shift.
+
+
+A.1.2 M ODEL O PTIMIZATION
+
+
+The other category of TTA techniques focuses on optimizing the pre-trained model directly on the
+test dataset, using an articulated-designed, unsupervised objective. Methods to optimize the whole
+model are as follows. MEMO (Zhang et al., 2022) minimizes the entropy of average predictions
+across augmented views of test samples. CoTTA (Wang et al., 2022) minimizes entropy based on
+pseudo-labels derived from weighted and augmentation averaging. AdaContrast (Chen et al., 2022a)
+employs self-supervised contrastive learning with pseudo-labeling. GAPGC (Chen et al., 2022b)
+adapts contrastive learning to graph neural networks.
+
+
+Methods to optimize the partial parameters or layers are as follows: TENT (Wang et al., 2021)
+minimizes entropy of predictions on test samples to optimize BN parameters. HLR (Mummadi et al.,
+2021) uses an unsaturated proxy loss and discrepancy regularization to optimize BN parameters. T3A
+(Iwasawa and Matsuo, 2021) adjusts the classifier using pseudo-prototype representations. PCL (Su
+et al., 2023) optimizes inter-layer normalization parameters using perturbations in the feature space.
+
+
+These methods may face challenges when the pre-trained model performs poorly on the target data,
+as unsupervised objectives like entropy minimization or contrastive learning may be less effective
+without access to ground truth labels. To address this, our proposed approach leverages an energybased joint model training approach, exploiting the benefits of generative models to select and enhance
+the initial model’s predictions simultaneously. This leads to more reliable adapted predictions.
+
+
+A.2 S ETUP
+
+
+To ensure a fair comparison of the effectiveness in handling the distribution shift and mitigating
+performance degradation, we evaluate all methods following the same experimental settings in two
+recent works, GTRANS (Jin et al., 2022b) and EERM (Wu et al., 2022). We conducted experiments
+on seven datasets on three GNN backbone models.
+
+
+**datasets** The datasets contain various distribution shift types, synthetic and natural. According to
+different shift types, we categorize the seven datasets as follows:
+
+
+    - Synthetic shift. In Amazon-Photo (Shchur et al., 2018) and Cora (Yang et al., 2016), the
+synthetic shift is involved by adding artificial node features. The added node features are
+
+
+14
+
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+different in each graph, so when the dataset is divided into training, validation, and test
+samples, they contain different synthetic shifts, which are used to evaluate the model’s
+generalization ability. Distribution shifts are introduced into the training and testing data
+to evaluate the model’s ability for out-of-distribution generalization. We use the provided
+node features for each dataset to construct node labels and spurious environment-sensitive
+features.
+
+
+    - Domain shift. In Twitch-E (Rozemberczki et al., 2021), FB-100 (Traud et al., 2012), and
+OGB-Products (Hu et al., 2020), there are domain shifts. The nodes in different graphs are
+from different domains. The implications of such domain shifts are profound, impacting
+the generalizability and performance of models trained on these datasets. The training,
+validation, and test samples are from different domains.
+
+
+    - Temporal shift. Dataset Elliptic (Pareja et al., 2020) and OGB-Arxiv (Hu et al., 2020) contain
+temporal shifts; graph nodes originate from different periods. This temporal variation implies
+that the data used for the training, validation, and testing phases are not homogenous with
+respect to time. So, training, validation, and test samples are from different periods.
+
+
+For Amazon-Photo, Cora, Elliptic, FB-100, and Twitch-E, we use the same partition ratio as the one
+in GTRANS. Specifically, Amazon-Photo and Cora have 1/1/8 graphs for training/validation/test
+sets. Twitch-E has 1/1/5 graphs, FB-100 has 3/2/3 graphs, and Elliptic has 5/5/33 graphs for
+training/validation/test sets.
+
+
+For OGB-Arxiv, more than one-fourth class in the training samples in GTRANS contains only a small
+number of nodes, which we consider unfair because this is dropping information by purpose. So, we
+use the suggested partition ratio in the OGB standard for OGB-Arxiv and OGB-Product, which is
+3/1/1 for OGB-Arxiv and OGB-Products.
+
+
+A.3 I MPLEMENTATION D ETAILS
+
+
+During model training on the training set, the number of layers was set to 5 for Elliptic and OGBProducts and 2 for other datasets. The GAT model had four attention heads per layer, and the
+representation dimension was set to 32 for all datasets. BN layers were included in all model
+architectures. The learning rate was set to 0.001 for Amazon-Photo and Cora and 0.01 for other
+datasets. The number of training epochs was set to 500 for OGB-Arxiv and 200 for other datasets.
+
+
+Our proposed algorithm utilized histogram density estimation for non-parametric density estimation.
+The number of bins was set to 100 for Amazon-Photo, Cora, and Elliptic. For Twitch-E, the number
+of bins was 100 for GCN and 10 for GraphSAGE and GAT. For other datasets, ten bins were used.
+
+
+During the learning of the mask matrix _M_ for adjusting weights, the loss weight _λ_, learning rate, and
+number of training epochs were set to [0.1, 0.01, 300] for Amazon-Photo and Cora, [1.5, 0.2, 300] for
+OGB-Arxiv, [0.8, 0.1, 300] for GCN and GraphSAGE on FB-100, [0.8, 0.1, 10] for GAT on FB-100,
+
+[0.1, 0.1, 300] for GCN on Twitch-E, [0.8, 0.1, 300] for GraphSAGE and GAT on Twitch-E, [0.1,
+0.01, 300] for GCN and GraphSAGE on Elliptic, [0.1, 0.01, 100] for GAT on Elliptic, and [0.8, 0.1,
+300] for OGB-Products.
+
+
+In the BN statistics adaptation process, the number of adaptation rounds was set to 10 for AmazonPhoto, Cora, and Elliptic. For Twitch-E, it was 10 for GCN and 1 for GraphSAGE and GAT. For
+other datasets, one adaptation round was used.
+
+
+During BN parameter optimization, the learning rate and the number of optimization rounds were set
+to [0.0001, 10] for GCN and GAT on Amazon-Photo, [0.001, 80] for GraphSAGE on Amazon-Photo,
+
+[0.0001, 10] for Cora, Twitch-E, Elliptic, and OGB-Products, [0.001, 10] for GCN on OGB-Arxiv,
+
+[0.0001, 10] for GraphSAGE on OGB-Arxiv, [0.001, 20] for GAT on OGB-Arxiv, [0.001, 30] for GCN
+on FB-100, and [0.0001, 10] for GraphSAGE and GAT on FB-100. In the SGLD sampling process,
+step size _δ_ is set to 2.0, and the number of steps _T_ is 30. In the process of entropy-based selection
+and confidence-based filtering, for flexibility and versatility, entropy threshold _τ_ _e_ is determined based
+on the value that lies at the scale boundary after sorting, We keep the nodes whose entropy is in the
+top 60%, for confidence threshold _τ_ _c_ [1] [,] _[ τ]_ [ 2] _c_ [, We set it uniformly as [0.2, 0.8].]
+
+
+
+_c_ [1] [,] _[ τ]_ [ 2] _c_
+
+
+
+
+[ 2] _c_ [, We set it uniformly as [0.2, 0.8].]
+
+
+
+15
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+A.4 A DDITIONAL R ESULTS
+
+
+A.4.1 T -SNE WITH AND WITHOUT BNPA
+
+
+(a) Cora G1 BNPA (b) Cora G1 Overall (c) Cora G5 BNPA (d) Cora G5 Overall
+
+
+(e) Elliptic G7 BNPA (f) Elliptic G7 Overall (g) Elliptic G12 BNPA (h) Elliptic G12 Overall
+
+
+Figure 6: t-SNE with and without BNPA
+
+
+To further understand the impact of BNSA, we visualize the activations from the last BN layer when
+using BNPA alone and in conjunction with BNSA (Fig. 6) on two data sets. The results indicate that
+solely utilizing BNPA does not yield the same level of class separation as the combined approach.
+Incorporating both BNSA and BNPA leads to more distinct and inherent representations for each
+class.
+
+
+A.4.2 M ASK MATRIX M AND HYPERPARAMETER K
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+|||||
+|||||
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+|||||
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+|||||
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+
+
+|with M without M|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||||
+|||||
+|||||
+|||||
+
+
+
+Figure 7: Mask matrix _M_ and hyperparameter _k_
+
+
+16
+
+
+
+1 5 10 15 20
+
+K
+
+
+(b) Cora
+
+
+
+62
+
+
+60
+
+
+58
+
+
+56
+
+
+54
+
+
+52
+
+
+
+1 5 10 15 20
+
+K
+
+
+(c) Elliptic
+
+
+
+54.5
+
+
+54.0
+
+
+53.5
+
+
+53.0
+
+
+52.5
+
+
+
+96.5
+
+
+96.4
+
+
+96.3
+
+
+96.2
+
+
+96.1
+
+
+96.0
+
+
+
+1 5 10 15 20
+
+
+
+99
+
+
+98
+
+
+97
+
+
+96
+
+
+95
+
+
+
+1 5 10 15 20
+
+K
+
+
+(d) FB-100
+
+
+
+K
+
+
+(a) Amazon-Photo
+
+
+
+
+
+
+
+
+
+53
+
+
+51
+
+
+49
+
+
+47
+
+
+
+62.0
+
+
+61.5
+
+
+61.0
+
+
+60.5
+
+
+
+60.0
+
+
+59.5
+
+
+59.0
+
+
+58.5
+
+
+
+58.0 1 5 10 15 20
+
+K
+
+
+(g) Twitch-E
+
+
+
+45 1 5 10 15 20
+
+K
+
+
+(e) OGB-Arxiv
+
+
+
+60.0 1 5 10 15 20
+
+K
+
+
+(f) OGB-Products
+
+
+**864**
+
+**865**
+
+
+**866**
+
+**867**
+
+**868**
+
+**869**
+
+**870**
+
+**871**
+
+
+**872**
+
+**873**
+
+**874**
+
+**875**
+
+**876**
+
+**877**
+
+
+**878**
+
+**879**
+
+**880**
+
+**881**
+
+**882**
+
+
+**883**
+
+**884**
+
+**885**
+
+**886**
+
+**887**
+
+**888**
+
+
+**889**
+
+**890**
+
+**891**
+
+**892**
+
+**893**
+
+**894**
+
+
+**895**
+
+**896**
+
+**897**
+
+**898**
+
+**899**
+
+**900**
+
+
+**901**
+
+**902**
+
+**903**
+
+**904**
+
+**905**
+
+
+**906**
+
+**907**
+
+**908**
+
+**909**
+
+**910**
+
+**911**
+
+
+**912**
+
+**913**
+
+**914**
+
+**915**
+
+**916**
+
+**917**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+We highlight the effectiveness of the mask matrix _M_ in our approach. Fig. 7 illustrates the stability
+of _M_ across learning rounds, demonstrating its limited impact on Amazon-Photo but significant
+contribution to preventing model collapse.
+
+
+A.4.3 M EAN ’ S AND VARIANCE ’ S DIFFERENCE
+
+
+
+Figure 9: The model calibration by BNSA
+
+
+A well-calibrated classifier exhibits predictive confidence that aligns with its misclassification rate. As
+discussed in Section 3.2, incorporating an energy-based model (EBM) can enhance model calibration,
+leading to improved pseudo-label selection. To demonstrate this, we present calibration plots for all
+
+
+17
+
+
+
+
+
+
+
+
+
+
+
+0.05
+
+
+0.00
+
+
+−0.05
+
+
+−0.10
+
+
+
+0.00
+
+
+−0.05
+
+
+−0.10
+
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(c) OGB-Products G0
+
+mean
+
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+−0.1
+
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(d) Twitch-E G0 mean
+
+
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(a) FB-100 G0 mean
+
+
+
+0.10
+
+
+0.05
+
+
+0.00
+
+
+−0.05
+
+
+−0.10
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(b) OGB-Arxiv G0 mean
+
+
+
+
+
+
+
+
+
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(h) Twitch-E G0 var.
+
+
+
+0.010
+
+
+0.005
+
+
+0.000
+
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(g) OGB-Products G0 var.
+
+
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(e) FB-100 G0 var.
+
+
+
+0.10
+
+
+0.05
+
+
+0.00
+
+0 5 10 15 20 25 30
+
+Dimension
+
+
+(f) OGB-Arxiv G0 var.
+
+
+
+Figure 8: Mean’s and variance’s difference
+
+
+Fig. 7 demonstrates that our proposed method achieves strong performance even with a small value
+of _k_, aligning with practical considerations of preserving information from the training data. Fig. 8
+illustrates the difference between the mean and variance calculated in Eq. 9 and those maintained
+from the training data. This difference highlights how our method effectively balances the influence
+of statistics from both the training and test datasets during adaptation.
+
+
+A.4.4 T HE MODEL CALIBRATION BY BNSA
+
+
+
+0.00 0.0 0.25 0.5 0.75 1.0
+
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+0.00
+
+
+
+0.0 0.25 0.5 0.75 1.0
+
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+0.00
+
+
+
+0.0 0.25 0.5 0.75 1.0
+
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+0.00
+
+
+
+0.0 0.25 0.5 0.75 1.0
+
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+
+
+
+Confidence
+
+
+(a) Amazon-Photo G1
+baseline
+
+
+
+Confidence
+
+
+(b) Amazon-Photo G1
+Ours
+
+
+
+Confidence
+
+
+(c) Amazon-Photo G3
+baseline
+
+
+
+Confidence
+
+
+(d) Amazon-Photo G3
+Ours
+
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+0.00
+
+
+
+0.0 0.25 0.5 0.75 1.0
+
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+0.00
+
+
+
+0.0 0.25 0.5 0.75 1.0
+
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+0.00
+
+
+
+0.0 0.25 0.5 0.75 1.0
+
+
+
+Confidence
+
+
+(e) Elliptic G6 baseline
+
+
+
+Confidence
+
+
+(f) Elliptic G6 Ours
+
+
+
+Confidence
+
+
+(g) Elliptic G18 baseline
+
+
+
+0.00 0.0 0.25 0.5 0.75 1.0
+
+Confidence
+
+
+(h) Elliptic G18 Ours
+
+
+**918**
+
+**919**
+
+
+**920**
+
+**921**
+
+**922**
+
+**923**
+
+**924**
+
+**925**
+
+
+**926**
+
+**927**
+
+**928**
+
+**929**
+
+**930**
+
+**931**
+
+
+**932**
+
+**933**
+
+**934**
+
+**935**
+
+**936**
+
+
+**937**
+
+**938**
+
+**939**
+
+**940**
+
+**941**
+
+**942**
+
+
+**943**
+
+**944**
+
+**945**
+
+**946**
+
+**947**
+
+**948**
+
+
+**949**
+
+**950**
+
+**951**
+
+**952**
+
+**953**
+
+**954**
+
+
+**955**
+
+**956**
+
+**957**
+
+**958**
+
+**959**
+
+
+**960**
+
+**961**
+
+**962**
+
+**963**
+
+**964**
+
+**965**
+
+
+**966**
+
+**967**
+
+**968**
+
+**969**
+
+**970**
+
+**971**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+datasets, comparing the baseline (no adaptation) and our proposed approach (BNSA + BNPA). The
+baseline model shows poor calibration, while our method effectively calibrates the GNN model. This
+improvement is evident in the Expected Calibration Error (ECE) values, which quantify the average
+discrepancy between classifier confidence and accuracy.
+
+
+A.5 ALGORITHM
+
+
+The pseudo-code for Algorithms BNSA and BNPA is presented in this section.
+
+
+**Algorithm 1** BNSA
+
+
+
+**Algorithm 2** BNPA
+
+**Input:** A test graph _G_ _n_ _∈_ _D_ _te_, trained model _f_ _θ_ with BN parameter ( _β, γ_ ), learn epochs _K_,
+replay buffer _B_ _f_, reinitialization frequency _p_ _ri_ .
+**Output:** updated BN parameter ( _β_ _[∗]_ _, γ_ _[∗]_ ).
+**for** _k_ = 0 _, ..., K −_ 1 **do**
+2: Model forward with _G_ _n_ ;
+Computeˆ _L_ _clf_ using Eq. 17; ˆ
+4: Obtain the sampleSample _x_ 0 _∼_ _B_ _f_ with probability _x_ ˆ using Eq. 13; 1 _−_ _p_ _ri_, else _x_ 0 _∼_ _U_ ( _−_ 1 _,_ 1);
+6: Add _x_ ˆ to _B_ _f_ ;
+Compute _L_ _gen_ using Eq. 14;
+8: Total loss is _L_ _clf_ + _L_ _gen_ ;
+Backward and optimize ( _β, γ_ );
+10: **end for**
+**return** ( _β_ _[∗]_ _, γ_ _[∗]_ ).
+
+
+18
+
+
+
+**Input:** A test graph _G_ _n_ _∈_ _D_ _te_, trained model _f_ _θ_ include _L_ BN layers with BN statistic ( _µ_ _s_ _, σ_ _s_ [2]
+
+
+
+**Input:** A test graph _G_ _n_ _∈_ _D_ _te_, trained model _f_ _θ_ include _L_ BN layers with BN statistic ( _µ_ _s_ _, σ_ _s_ [2] [)] [,]
+
+learn mask epochs _T_, temperature parameter _τ_ .
+**Output:** updated statistic (ˆ _µ,_ ˆ _σ_ [2] ).
+1: **for** _i_ = 1 _, ..., L_ **do**
+2: Represent the distribution _P_ _n_ [(] _[i]_ [)] using non-parametric density estimation;
+
+
+
+2: Represent the distribution _P_ _n_ using non-parametric density estimation;
+
+3: **end for**
+4: Compute the weight _a_ [(] _[i,d]_ [)] using Eq. 3 and 4;
+5: Prior weights _A_ = [ _a_ [(0)] _, a_ [(1)] _, ..., a_ [(] _[L]_ [)] ];
+6: **for** _t_ = 0 _, ..., T_ _−_ 1 **do**
+7: _M_ = _sigmoid_ ((log _δ −_ log (1 _−_ _δ_ ) + _B_ ) _/τ_ ) _, δ_ _∼_ _U_ (0 _,_ 1);
+8: Update _B_ using loss as shown in Eq. 8 and BN statistic in Eq. 6;
+9: **end for**
+10: **if** _sigmoid_ ( _B_ _[∗]_ ) _>_ 0 _._ 5 **then**
+11: _M_ _[∗]_ = 1;
+12: **else**
+13: _M_ _[∗]_ = 0;
+14: **end if**
+15: Adapt the statistic using Eq. 9;
+**return** (ˆ _µ,_ ˆ _σ_ [2] ).
+
+

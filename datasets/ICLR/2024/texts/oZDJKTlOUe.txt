@@ -1,0 +1,2987 @@
+Published as a conference paper at ICLR 2024
+
+# - A NALYZING AND M ITIGATING O BJECT H ALLUCINA TION IN L ARGE V ISION -L ANGUAGE M ODELS
+
+
+**Yiyang Zhou** [1] _[∗]_ **Chenhang Cui** [1] _[∗]_ **Jaehong Yoon** [1] **Linjun Zhang** [2] **Zhun Deng** [3]
+
+**Chelsea Finn** [4] **Mohit Bansal** [1] **Huaxiu Yao** [1]
+
+1 UNC-Chapel Hill, 2 Rutgers University, 3 Columbia University, 4 Stanford University
+zhouyiyangailab@gmail.com, osallymalone@gmail.com, huaxiu@cs.unc.edu
+
+
+A BSTRACT
+
+
+Large vision-language models (LVLMs) have shown remarkable abilities in understanding visual information with human languages. However, LVLMs still
+suffer from object hallucination, which is the problem of generating descriptions
+that include objects that do not actually exist in the images. This can negatively
+impact many vision-language tasks, such as visual summarization and reasoning.
+To address this issue, we propose a simple yet powerful algorithm, **LVLM** **Hal-**
+**lucination** **Revisor** **(LURE)**, to post-hoc rectify object hallucination in LVLMs
+by reconstructing less hallucinatory descriptions. LURE is grounded in a rigorous
+statistical analysis of the key factors underlying object hallucination, including cooccurrence (the frequent appearance of certain objects alongside others in images),
+uncertainty (objects with higher uncertainty during LVLM decoding), and object
+position (hallucination often appears in the later part of the generated text). LURE
+can also be seamlessly integrated with any LVLMs. We evaluate LURE on six
+open-source LVLMs and found it outperforms the previous best approach in both
+general object hallucination evaluation metrics, GPT, and human evaluations. Our
+[data and code are available at https://github.com/YiyangZhou/LURE.](https://github.com/YiyangZhou/LURE)
+
+
+1 I NTRODUCTION
+
+
+Large Vision-Language Models (LVLMs) have made significant progress in understanding realworld images, showing potential towards achieving general artificial intelligence (Liu et al., 2023d;
+Zhu et al., 2023; Ye et al., 2023; Li et al., 2023a; Maaz et al., 2023; Gong et al., 2023). Although
+LVLMs have demonstrated their versatility and linguistic fluency, they often suffer from _object hal-_
+_lucination_ in their generated text outputs (Wang et al., 2023a; Liu et al., 2023a; Gunjal et al., 2023).
+Object hallucination refers to the phenomenon of generating inaccurate descriptions for a given image, including non-existent objects or omitting essential features. The issue with hallucinatory text
+generation in LVLMs is that it can mislead and deceive users in downstream applications that depend
+on these captions or descriptions, ultimately resulting in a negative impact on various fields that employ LVLMs, including robotics (Mai et al., 2023; Liu et al., 2023b), medical imaging (Wang et al.,
+2023b; Hu et al., 2023), and human-computer interaction (Olson et al., 1994; Brie et al., 2023).
+
+
+Early works have attempted to address the problem of object hallucinations in small-scale multimodal pre-trained models by performing either fine-grained alignment across different modalities (Biten et al., 2022) or reducing object co-occurrence patterns with data augmentation (Rohrbach
+et al., 2018; Kim et al., 2023). However, the auto-regressive architecture of LVLMs differs significantly from small-scale multimodal pre-trained models, making their direct utilization impractical.
+A few recent works (Li et al., 2023c; Liu et al., 2023a;d) have studied to reduce object hallucinations in LVLMs by enhancing the quality of datasets used for fine-tuning. Yet, acquiring a substantial
+number of high-quality examples for fine-tuning can be time-consuming and labor-intensive, requiring human expertise and effort. Instead, we aim to propose a lightweight method to post-hoc handle
+object hallucination by introducing **LURE** : **L** VLM hallc **U** ination **RE** visor.
+
+
+Concretely, LURE is grounded in a rigorous statistical analysis that elucidates the underlying causalities of object hallucinations in LVLMs. This analysis delves into the relationship between the
+pre-training data and their corresponding textual responses from LVLMs that exhibit hallucinatory
+
+
+_∗_ Equal contribution. Work was done during Yiyang Zhou and Chenhang Cui’s remote internship at UNC.
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+contents (Ordonez et al., 2011; Lin et al., 2014; Changpinyo et al., 2021; Liu et al., 2023d). Both
+our empirical and theoretical findings reveal that object hallucinations can be attributed to three key
+factors: co-occurrence, uncertainty, and object position. First, if the training data contains spurious co-occurring patterns between objects, language models may generate outputs based on these
+learned spurious associations, thus resulting in hallucinatory descriptions. Second, hallucinations
+occur more frequently on objects characterized by high uncertainty during generation. Lastly, positional factors also play a role, as more object hallucinations tend to appear in the latter portions of
+the generated description due to the accumulation of misinterpretation.
+
+
+Based on our statistical analysis, LURE develops a object hallucination revisor. This revisor takes
+potentially hallucinatory descriptions as input and converts them into accurate ones. To create the
+revisor, we first generate a hallucinatory dataset using GPT-3.5 by making two modifications to the
+original correct captions: (1) Insert additional object texts into the description that are likely to cooccur with the objects contained in the initial description. This modification allows LURE to learn to
+disentangle such co-occurrence patterns effectively; (2) Replace uncertain objects or those at the end
+of descriptions with a placeholder tag, encouraging the revisor to re-evaluate these objects. In the
+end, we train our _hallucination revisor_ leveraging the acquired hallucinatory dataset. Once trained,
+the revisor can seamlessly integrate with any LVLM to correct potential hallucinatory descriptions.
+
+
+Our primary contribution is LURE, a lightweight and compatible post-hoc approach for rectifying
+object hallucination in LVLMs. This approach is grounded in our rigorous statistical analyses of
+object hallucinatory phenomena in LVLMs. Our experiments thoroughly evaluate LURE on multiple
+existing open-source LVLMs. Compared to the best prior method, the results demonstrate that
+LURE can significantly reduce object hallucination under general object hallucination evaluation
+metrics (e.g., CHAIR (Rohrbach et al., 2018)), GPT evaluation, and human evaluation.
+
+
+2 W HY D O L ARGE V ISION -L ANGUAGE M ODELS E XPERIENCE O BJECT
+
+H ALLUCINATION ?
+
+
+This section scrutinizes the root causes of object hallucinations in vision-language models via comprehensive statistical analyses from three critical viewpoints: _co-occurrence_, _uncertainty_, and _po-_
+_sition_, recognized as the primary factors contributing to object hallucination. We further provide a
+rigorous theoretical explanation that complements our empirical findings on object hallucinations.
+
+
+**Notations.** Large Vision-Language Models (LVLMs) typically generate sentences in a free-form
+and auto-regressive manner, predicting the probability distribution of the next token progressively.
+In this context, we denote the input as _x_, the correct answer as _y_, and the generated sequence with
+a length of _N_ _s_ as _s_ = _{z_ 1 _, . . ., z_ _N_ _s_ _}_ . For a given LVLM, the probability of generating _z_ _i_ as the
+_i_ -th token can be described as _p_ ( _z_ _i_ _|s_ _<i_ _, x_ ) (where 1 _≤_ _i_ _≤_ _N_ _s_ ), and _s_ _<i_ refers to the previously
+generated tokens _{z_ 1 _, . . ., z_ _i−_ 1 _}_ . Given a description _s_, we additionally define the complete object
+set, which is arranged in the order of appearance, as _O_ _s_ = _{o_ _s,_ 1 _, . . ., o_ _s,n_ _h_ + _n_ _r_ _}_ . Here, _n_ _h_ and _n_ _r_
+represent the number of hallucinatory and non-hallucinatory objects, respectively.
+
+
+2.1 C O -O CCURRENCE AND S PURIOUS C ORRELATION A MONG O BJECTS
+
+
+In the realm of multi-modal models, “co-occurrence” denotes the frequent appearance of specific
+objects. When the training data includes spurious co-occurring patterns among objects, language
+models can generate outputs based on these learned associations. However, these associations may
+not hold true for test examples, resulting in hallucinatory outputs. For example, “grass” and “sky”
+frequently co-occur in the training data. The model falsely associates them and tends to generate
+“grass” and “sky” together even when only “grass” is present in the context.
+
+
+In order to assess the influence of co-occurrence on object hallucination, we draw inspiration
+from Biten et al. (2022)and introduce a _Co-occurrence_ _Score_ denoted as CoScore. For each image description _s_, the corresponding co-occurrence score CoScore _s_ is computed as the summation
+of co-occurrence degrees across all hallucinatory objects _{o_ _s,_ 1 _, . . ., o_ _s,n_ _h_ _}_, which is defined as:
+
+
+_̸_
+
+
+
+_n_ _r_ + _n_ _h_
+�
+
+_j_ =1 _,o_ _s,j_ _̸_ = _o_ _s,i_
+
+
+2
+
+
+
+CoScore _s_ =
+
+
+_̸_
+
+
+
+_n_ _h_
+�
+
+
+_i_ =1 _̸_
+
+
+
+_|S_ ( _o_ _s,i_ ) _∩S_ ( _o_ _s,j_ ) _|_
+(1)
+_|S_ ( _o_ _s,i_ ) _|_ + _|S_ ( _o_ _s,j_ ) _|_ _[.]_
+
+_̸_
+
+
+Published as a conference paper at ICLR 2024
+
+
+|10|Non-hallucinatory Caption|Col3|
+|---|---|---|
+|2<br>4<br>6<br>8<br>10<br>Frequency|Non-hallucinatory Caption<br>Hallucinatory Caption|Frequency|
+|2<br>4<br>6<br>8<br>10<br>Frequency|||
+
+
+
+1 2 3 4
+Uncertainty Score
+
+
+(b) Uncertainty
+
+
+
+0.2 0.4 0.6 0.8 1.0
+Position Score
+
+
+(c) Object Position
+
+
+
+0
+
+
+
+0.1 0.2 0.3 0.4 0.5
+Co-occurrence Score
+
+
+(a) Co-occurrence
+
+
+
+1.50
+
+
+1.25
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+0.00
+
+
+
+
+
+
+
+0.0
+
+
+
+Figure 1: Comparison between hallucinatory and non-hallucinatory captions under different factors.
+
+
+Here, _S_ ( _·_ ) denotes the set of all descriptions that mention a specific object, and _|S_ ( _·_ ) _|_ represents the
+cardinality of this set.
+
+
+Based on the definition of CoScore, we compare the distribution of co-occurrence scores between
+hallucinatory and non-hallucinatory captions (please refer to Appendix A.1 for our experimental
+setting), As shown in Figure 1a, hallucinatory captions tend to exhibit higher co-occurrence scores,
+which suggests a stronger association between object hallucination and co-occurrence.
+
+
+2.2 O BJECT U NCERTAINTY
+
+
+In language modeling, beam search (Holtzman et al., 2019; Freitag & Al-Onaizan, 2017) is employed to predict words iteratively, introducing inherent uncertainty into the search process (Please
+refer to illustrative examples in Appendix D.1). This uncertainty is used as a measure of the model’s
+confidence in generating the next token, and can be related to the hallucination problem, as objects
+with higher uncertainty are more likely to be inaccurate. Here, we aim to quantitatively investigate
+the potential relationship between the uncertainty associated with objects at each prediction step and
+the hallucinations.
+
+
+Concretely, we represent the probability of autoregressive decoding for each object token as
+_p_ ( _o_ _s,i_ _|s_ _<k_ _, x_ ), where _k_ denotes the positional index of object _o_ _s,i_ . For each object _o_ _s,i_, the corresponding _Uncertainty Score_ is defined as:
+
+UnScore _s,i_ = _−_ log _p_ ( _o_ _s,i_ _|s_ _<i_ _, x_ ) _,_ (2)
+where a higher value of the uncertainty score indicates greater uncertainty. In Figure 1b, we perform
+a statistical analysis examining the connection between hallucination and object uncertainty (refer
+to Appendix A.1 for experimental details). Similar to the analysis of co-occurrence, hallucinatory
+objects are predominantly observed in the high-uncertainty range, while non-hallucinatory objects
+are more frequently generated in the certain range.
+
+
+2.3 O BJECT P OSITION IN G ENERATED D ESCRIPTIONS
+
+
+We also find a significant correlation between the object position in the generated descriptions and
+hallucination, where dominant hallucinations occur in the latter part of the descriptions. To validate
+it, we introduce the _Positioning Score_ denoted as PoScore for each object _o_ _s,i_ as follows:
+
+
+
+PoScore _s,i_ = [Index][(] _[o]_ _[s][,][i]_ [)]
+
+_N_ _s_
+
+
+
+_,_ (3)
+
+
+
+where Index( _o_ _s,i_ ) signifies the position index of object _o_ _s,i_ within the entire description.
+
+
+Based on the definition of PoScore, we conduct a analysis of the positions of hallucination in
+the descriptions, illustrated in Figure 1c (refer to Appendix A.1 for experimental details and Appendix C.1.1 for more analysis). These findings indicate that high-density areas of hallucinatory
+objects predominantly appear towards the end of the sequence. This pattern corroborates our observation that object hallucination frequently occurs in the latter segments of generated text. One
+plausible explanation for this observed trend is rooted in the autoregressive text generation process.
+In the initial stages, the model closely adheres to the semantic information of its input image, resulting in coherent beginnings. However, as the generation progresses, the accumulation of past
+hallucinatory information and emerging uncertainties may steer the model off-course, ultimately
+leading to a more pronounced emergence of object hallucination.
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+2.4 T HEORETICAL E XPLANATION
+
+
+
+After examining these empirical correlations, we proceed to offer theoretical insights to explain them
+(all proofs can be found in Appendix B). Specifically, we focus on predicting the _i_ -th token, denoted
+as _z_ _i_, and introduce a predictive function denoted as _f_ . For each object _k_ within a set of objects
+represented as [ _K_ ], the function _f_ _k_ ( _s_ _<i_ _, x_ ) signifies the predicted score associated with the _k_ -th
+object. Here, _K_ is defined as the total number of objects under consideration, and we use _y_ _k_ = 1 to
+denote the presence of the _k_ -th object in an image and _y_ _k_ = _−_ 1 otherwise. Furthermore, we make an
+assumption that _f_ _k_ ( _s_ _<i_ _, x_ ) can be expressed as _⟨ϕ_ _k_ ( _s_ _<i_ _, x_ ) _, β_ _k_ _⟩_, _ϕ_ _k_ ( _s_ _<i_ _, x_ ) _| y_ _k_ _∼_ _N_ ( _y_ _k_ _· µ_ _k_ _[∗]_ _[, I]_ _[d]_ [)] [ and]
+
+Pr( _y_ _k_ = 1) = Pr( _y_ _k_ = _−_ 1) = 1 _/_ 2 . For a training set _D_, the optimizer for the _k_ -th class parameter _β_ _k_
+trained on _D_ is defined as: _β_ [ˆ] _k_ = _|D|_ 1 � ( _s_ _<i_ _,x,y_ _i,k_ ) _∈D_ _[y]_ _[i,k]_ _[ ·][ϕ]_ _[k]_ [(] _[s]_ _[<i]_ _[, x]_ [)] [, where] _[ y]_ _[i,k]_ _[∈{−]_ [1] _[,]_ [ 1] _[}]_ [ represents]
+
+
+
+trained on _D_ is defined as: _β_ _k_ = _|D|_ 1 � ( _s_ _<i_ _,x,y_ _i,k_ ) _∈D_ _[y]_ _[i,k]_ _[ ·][ϕ]_ _[k]_ [(] _[s]_ _[<i]_ _[, x]_ [)] [, where] _[ y]_ _[i,k]_ _[∈{−]_ [1] _[,]_ [ 1] _[}]_ [ represents]
+
+whether object _k_ will occur at position _i_ . Such a model and optimizer are commonly used in the
+theoretical analysis of deep learning models (Carmon et al., 2019; Zhang et al., 2022a).
+
+
+**Co-occurrence.** Based on this definition, we first consider co-occurrence. Without loss of generality, we assume that _K_ = 2, and the first and second classes are frequently observed together, i.e., we
+observe ( _ϕ_ 1 ( _s_ _<i_ _, x_ ) _, ϕ_ 2 ( _s_ _<i_ _, x_ )) among a fraction _ρ_ 0 _∈_ (0 _,_ 1) of samples when both _y_ 1 and _y_ 2 are
+equal to 1. Here, to simplify the autoregressive process while maintaining sequential prediction manner, we consider using _f_ [ˆ] 1 = _⟨ϕ_ 1 ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] 1 _⟩_ for the prediction of the first object, and in the second
+prediction, we model the information passed from the first information by _⟨ϕ_ 1 ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] 1 _⟩_, and consider _f_ [ˆ] 2 = _⟨ϕ_ 1 ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] 1 _⟩_ + _⟨ϕ_ 2 ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] 2 _⟩_ . The model outputs the second object if _f_ [ˆ] 2 ( _s_ _<i_ _, x_ ) _>_ 0.
+
+
+Under this setting, we consider two sampling schemes: (1) Each class is sampled according to the
+original training distribution; (2) Each class is sampled by setting _ρ_ _<_ _ρ_ 0 . These two sampling
+schemes result in two subset of samples _D_ [(1)], _D_ [(2)] with the same size. Denote the classifiers trained
+on _D_ [(1)] and _D_ [(2)] by _{f_ [ˆ] _k_ [(1)] _[}]_ _[k][∈{]_ [1] _[,]_ [2] _[}]_ [and] _[{][f]_ [ ˆ] _k_ [ (2)] _[}]_ _[k][∈{]_ [1] _[,]_ [2] _[}]_ [respectively.] [Theorem] [2.1] [reflect] [reducing]
+
+co-occurrence issue can lead to smaller test misclassification error _Err_ ( _·_ ).
+
+
+**Theorem 2.1** _Suppose ∥µ_ _[∗]_ _k_ _[∥]_ [2] _[≪]_ _[d][,]_ _[d/][|D]_ [(] _[k]_ [)] _[|]_ _[→]_ _[κ][ for][ k]_ _[∈{]_ [1] _[,]_ [ 2] _[}][ and universal constants][ κ]_ _[>]_ [0] _[.]_
+
+_We have_
+
+
+
+�
+
+
+
+_k_ [(1)] _[}]_ _[k][∈{]_ [1] _[,]_ [2] _[}]_ [and] _[{][f]_ [ ˆ] _k_ [ (2)]
+
+
+
+2 [(2)] ) _≤_ _Err_ ( _f_ [ˆ] 2 [(1)]
+
+
+
+_Err_ ( _f_ [ˆ] 2 [(2)]
+
+
+
+2 ) _._
+
+
+
+**Uncertainty.** We then turn our attention to object uncertainty. Here, we consider the two following
+sampling schemes: (1) Each class is sampled with equal probability 1 _/K_ ; (2) Each class is sampled
+
+ˆ
+if the uncertainty score, defined as _−_ log(ˆ _p_ _k_ ), is above a certain threshold _γ_ _>_ 0. Here, _p_ _k_ is
+calculated as follows: _p_ ˆ _k_ = _|D_ 1 _[tr]_ _|_ � ( _s_ _<i_ _,x,_ 1) _[σ]_ [(] _[⟨][ϕ]_ _[k]_ [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_ _[β]_ [ˆ] _[k]_ _[⟩]_ [)] [,] [where] _[D]_ _[tr]_ [represents] [the] [training]
+
+
+
+calculated as follows: _p_ ˆ _k_ = _|D_ 1 _[tr]_ _|_ � ( _s_ _<i_ _,x,_ 1) _[σ]_ [(] _[⟨][ϕ]_ _[k]_ [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_ _[β]_ [ˆ] _[k]_ _[⟩]_ [)] [,] [where] _[D]_ _[tr]_ [represents] [the] [training]
+
+set. These two schemes result in two subsets of samples _D_ [(1)] and _D_ [(2)] with the same size. Given
+_x_ and _s_ _<i_, we make a prediction about whether the _k_ -th object is present in the image using _f_ [ˆ] _k_ .
+Theorem 2.2 illustrates that sampling more certain objects can lead to a reduction in test error.
+
+
+**Theorem 2.2** _Suppose_ _∥µ_ _[∗]_ _k_ _[∥]_ [2] _[≪]_ _[p][,]_ _[d/][|D]_ [(] _[k]_ [)] _[|]_ _[→]_ _[κ]_ _[for]_ _[κ]_ _[>]_ [0] _[and]_ _[k]_ _[∈]_ [[] _[K]_ []] _[.]_ _[We]_ _[will]_ _[have]_ _[with]_
+
+_probability at least_ 1 _−_ _o_ (1) _,_
+
+
+
+�
+
+
+
+1
+
+_K_
+
+
+
+_K_
+�
+
+
+_k_ =1
+
+
+
+_k_ [(2)] [)] _[ ≤]_ [1]
+
+
+
+_Err_ ( _f_ [ˆ] _k_ [(2)]
+
+
+
+_K_
+
+
+
+_K_
+�
+
+
+_k_ =1
+
+
+
+_Err_ ( _f_ [ˆ] _k_ [(1)] [)] _[.]_
+
+
+
+**Object Position.** The effect of object position on object hallucination is closely tied to error or prediction uncertainty accumulation in autoregressive models. This topic has been extensively studied
+in time series analysis, and several theoretical models have been established to investigate it (Hannan
+et al., 1989; Ing, 2007; Ding et al., 2017).
+
+
+3 LVLM H ALLUCINATION R EVISOR
+
+
+After thoroughly investigating the root causes of hallucinations, this section formally introduces
+our remedy, LURE, that mitigates object hallucinations in large vision-language models. Inspired
+by denoising autoencoders (Vincent et al., 2008), which is designed to reconstruct clean data from
+corrupted input, we employ a hallucination revisor in our approach that aims to transform potentially
+LVLM-generated hallucinatory descriptions into accurate ones. The framework of LURE is depicted
+in Figure 2. In the subsequent sections, we will delve into the training and deployment processes of
+the hallucination revisor.
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 2: An illustration of LURE Framework: The orange-shaded section shows the training
+paradigm of LURE, where the black-bordered part represents the hallucinatory data generation
+phase, including introducing co-occurring objects and replacing either uncertain objects or objects
+in later positions in the descriptions. The purple-bordered part indicates the revisor training process,
+with the masking process that can be referenced in Alg. 1. The orange-shaded section illustrates an
+example in the inference phase of LURE.
+
+
+3.1 T RAINING H ALLUCINATION R EVISOR
+
+
+In LURE, to train the hallucination revisor, we first curate a training dataset. Each example in this
+dataset consists of an image accompanied by a hallucinatory description, with the correct description
+serving as the output target. A significant challenge encountered during dataset curation lies in the
+generation of naturally-occurring hallucinatory descriptions. To overcome this challenge, LURE
+generates hallucinatory descriptions by modifying the accurate descriptions using GPT-3.5. These
+adjustments are guided by factors related to object hallucination, including co-occurrence, object
+uncertainty, and object position. In the following, we detail these modifications:
+
+
+**Introducing** **Potential** **Co-Occurrence** **Objects.** To create a more naturally occurring cooccurrence scenario, rather than relying on counting co-occurrence frequencies from any specific
+datasets that may contain bias co-occurrence records, LURE leverages GPT-3.5 to deduce and incorporate objects that are most likely to co-occur in the scene into the original description.
+
+
+**Reconsidering Uncertain Objects & Objects in Later Position in the Descriptions.** Hallucination is more prone to occur in objects with greater uncertainty and objects exist later in the description. In this context, we anticipate that the revisor should place greater emphasis on and reevaluate
+these objects. To achieve this, we utilize string matching to replace objects with significant uncertainty and those located at the end of the description with the placeholder tag “[IDK]”.
+
+
+Here, to quantify object uncertainty in descriptions, we use the uncertainty values of noun tokens as
+a proxy. Token uncertainty is expressed as the entropy of each token, denoted as _−_ log _p_ ( _z_ _i_ _|s_ _<i_ _, x_ ).
+We classify tokens as uncertain objects if their corresponding uncertainty exceeds a threshold _γ_,
+and if they are identified as nouns. Like uncertainty, we determine the later object’s position using
+the condition Index( _z_ _i_ ) _≥_ _η ∗_ Length( _s_ ) and the thresold _η_ . This approach enables the model to
+reassess and either replace ”[IDK]” with a more appropriate object based on the image or remove
+it entirely. Using these modification strategies, for every accurate description, we provide GPT-3.5
+with a list of potential co-occurrence objects, and a list of uncertain objects.
+
+
+We then prompt GPT-3.5 to generate the corresponding hallucinatory description using the prompts
+listed in Appendix A.3. Finally, we leverage the constructed hallucination dataset to fine-tune a
+LVLM and use it as revisor. Some cases of hallucinatory descriptions are in Appendix D.2. The
+training pipeline is illustrated in Alg. 1.
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Algorithm 1** Training LVLM Hallucination Revisor in LURE
+
+
+**Require:** training image set _X_ ; groundtruth descriptions _Y_ ; LVLM _M_ ( _·_ ); uncertainty threshold _γ_ ; hallucina
+tion revisor _R_ _θ_ ( _·_ ) with parameters _θ_ ; position threshold _η_
+1: Use GPT-3.5 to construct hallucinatory description set _H_ _old_ (see Appendix A.3 for more details)
+2: Initialize the revisor’s parameter _θ_ and an empty set _H_ _new_ _←{}_
+3: **while** not converged **do**
+4: **for** each image _x ∈X_ and the correpsonding hallucinatory description _h ∈H_ _old_ **do**
+5: Generate description _s_ = _M_ ( _x_ ) with object set _O_ _s_
+6: **for** object _o_ _s,i_ _∈O_ _s_ **do**
+7: **if** _o_ _s,i_ **in** _h_ and _−_ log _p_ ( _o_ _s,i_ _|M, x_ ) _≥_ _γ_ **then**
+8: Add placeholder tag “[IDK]” to _h_, i.e., _h ←_ Mask( _h, o_ _s,i_ )
+9: **if** _o_ _s,i_ **in** _h_ and Index( _o_ _s,i_ ) _≥_ _η ∗_ Length( _h_ ) **then**
+10: Add placeholder tag “[IDK]” to _h_, i.e., _h ←_ Mask( _h, o_ _s,i_ )
+Put _h_ into _H_ _new_
+11: Update parameter _θ_ with autoregressive loss _L_ ( _R_ _θ_ ( _H_ _new_ ) _, Y_ )
+
+
+3.2 D EPLOYING H ALLUCINATION R EVISOR
+
+
+In the inference stage, the trained revisor is employed to rectify the generated descriptions. Specifically, similar to the process of constructing hallucinated descriptions during the training phase, in
+the testing phase, we similarly integrate the placeholder tag “[IDK]” into the generated descriptions.
+This integration serves the purpose of enforcing the Revisor to reevaluate objects exhibiting high
+uncertainty or appearing later in the generated text. The inference pipeline is detailed in Alg. 2.
+
+
+**Algorithm 2** Inference Pipline of LURE
+
+
+**Require:** test image _x_ _t_ ; LVLM _M_ ( _·_ ); trained hallucination revisor _R_ _[∗]_ _θ_ [(] _[·]_ [)][;] [uncertainty] [threshold] _[γ]_ [,] [position]
+
+threshold _η_
+1: Generate description _s_ _t_ = _M_ ( _x_ _t_ ) with object set _O_ _s_ _t_
+2: **for** object _o_ _s_ _t_ _,i_ _∈O_ _s_ _t_ **do**
+3: **if** _−_ log _p_ (object _|M, x_ ) _≥_ _γ_ **then**
+4: Add placeholder tag “[IDK]” to _s_ _t_, i.e., _s_ _t_ _←_ Mask( _s_ _t_ _, o_ _s_ _t_ _,i_ )
+5: **if** Index( _o_ _s_ _t_ _,i_ ) _≥_ _η ∗_ Length( _s_ _t_ ) **then**
+6: Add placeholder tag “[IDK]” to _s_ _t_, i.e., _s_ _t_ _←_ Mask( _s_ _t_ _, o_ _s_ _t_ _,i_ )
+7: **return** _R_ _[∗]_ _θ_ [(] _[s]_ _[t]_ [)]
+
+
+4 E XPERIMENTS
+
+
+In this section, we evaluate the performance of LURE aiming to answer the following questions:
+(1) Can LURE effectively reduce object hallucination in LVLMs compared to other baselines? (2)
+Can the key factors we’ve identified related to hallucinations in LVLMs benefit the training process
+of the revisor? (3) Is LURE sensitive to the revisor’s backbone?
+
+
+**Datasets.** MSCOCO (Lin et al., 2014) is a comprehensive dataset used for image recognition,
+segmentation, and captioning. It comprises over 300,000 images spanning more than 80 object
+categories, each with detailed annotations. Following (Li et al., 2023d; Liu et al., 2023a), we selected
+5,000 unique images from the COCO 2014 training dataset to evaluate performance. To train the
+hallucination revisor, we randomly selected 5000 image-text pairs from LLaVA-150k (Liu et al.,
+2023c), ensuring that these images were different from the ones used in testing. In addition, we also
+evaluate the performance on other datasets, as discussed in Appendices B.4 and B.5.
+
+
+**Evaluation Metric.** Caption Hallucination Assessment with Image Relevance (CHAIR) (Rohrbach
+et al., 2018) is a widely-used metric for evaluating object hallucination in image captioning tasks.
+CHAIR assesses the quality of image captions by comparing them to the ground truth objects present
+in the corresponding images. It calculates the proportion of objects mentioned in the caption that
+are not actually present in the image. There are two common variants of CHAIR: CHAIR _I_ and
+CHAIR _S_ . Both variants evaluate the degree of object hallucination, but at different levels: the object
+instance level and the sentence level, respectively. The two variants are formulated as follows:
+
+
+
+CHAIR _I_ = _[|{]_ [hallucinated ob][j][ects] _[}|]_
+
+
+
+_._ (4)
+_|{_ all captions _}|_
+
+
+
+
+_[|{]_ [hallucinated ob][j][ects] _[}|]_ [CHAIR] _[S]_ [=] _[|{]_ [ca][p][tions with hallucinated ob][j][ects] _[}|]_
+
+_|{_ all mentioned objects _}|_ _[,]_ _|{_ all captions _}|_
+
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Baselines.** The comparison methods include: _Original_, which directly use the generated descriptions from LVLMs; _Teacher_ (Saha et al., 2023), which leverages blip2 (Li et al., 2023b) to generate
+short image descriptions and employs them as contextual guidance for generating long-form descriptions; _Chain-of-Thought (CoT)_ (Wei et al., 2022), which involves the model initially listing objects
+and subsequently describing the image; _Greedy-Decoding_, a method that abstains from using a sampling strategy and aims to make the model output the most certain tokens; _GPT-Ensemble_, which
+initially employs GPT-3.5 to aggregate the commonly generated descriptions from multiple LVLMs,
+excluding the one under evaluation. Subsequently, GPT-3.5 utilizes these summarized common descriptions as guidance to rewrite the originally generated description from the evaluated model;
+_GPT-Teacher_, where GPT-3.5 is tasked with rewriting the original long-form description based on
+the blip2 generated short descriptions. Detailed descriptions about baselines are in Appendix A.4.
+
+
+**Evaluated LVLMs.** We performed experiments utilizing six of the most recent LVLMs, with their
+corresponding language models specified in parentheses: MiniGPT-4 (Vicuna 13B) (Zhu et al.,
+2023), LLaVa (LLaMA 13B) (Liu et al., 2023d), MMGPT (LLaMA 7B) (Gong et al., 2023),
+LLaMA-Adapter (LLaMA 7B) (Zhang et al., 2023b), mPLUG-Owl (LLaMA 7B) (Ye et al., 2023),
+and InstructBLIP (Vicuna 7B) (Dai et al., 2023).
+
+
+**Hyperparameter Settings.** Unless specified, all experiments in the paper are using MiniGPT-4 as
+the backbone of the revisor, along with the training parameter settings provided in Appendix A.2.
+All hyperparameters are selected via cross-validation.
+
+
+4.1 E VALUATION S TRATEGIES AND R ESULTS
+
+
+**Automated** **Object** **Hallucination** **Evaluation.** We follow the guidelines presented in (Rohrbach
+et al., 2018) to perform an automated calculation of CHAIR metrics for the MSCOCO dataset, where
+80 objects are involved in this automated evaluation process. In addition, we extend our evaluation
+to include other widely used metrics such as BLEU and CLIP score, which are commonly adopted
+in assessing the quality of image captioning. Detailed descriptions and results for these additional
+metrics can be found in Appendix B.3.
+
+
+**Human and GPT Evaluations.** Although automated evaluation strategies are efficient, they cannot
+encompass all objects present in the evaluated images. To overcome this limitation, we conducted
+a comprehensive human evaluation involving several native speakers. Please refer to Appendix A.5
+for the evaluation interface. In this human evaluation, participants are assigned the task of annotating hallucinatory objects and we rank different methods based on human feedback. In addition to
+human evaluation, inspired from (Zheng et al., 2023), we also prompt GPT-3.5 to compare different descriptions. In this GPT evaluation, we provide the annotated information, including detection
+boxes and captions, and anticipate that GPT-3.5 can provide an ranking for the descriptions from
+various methods. For GPT evaluation, we use the prompts referenced in Table 9 in the Appendix.
+
+
+**Results.** In Table 1 and Table 2, we report the results of automated evaluations and human and
+GPT evaluations under different LVLMs, respectively (see more analysis about the effectiveness
+of LURE on Appendices C.2 and C.1.3). Here, taking cost into account, we only compare LURE
+with the four strongest methods in human and GPT evaluations. Although Teacher, CoT, and GPTTeacher can improve the performance compared to the original descriptions in most cases, LURE
+significantly enhances performance over these strong baselines, which effectively reduces object
+hallucination in generated descriptions. One potential reason for this is that all of these baselines
+experience error propagation to some extent. For instance, CoT’s linear guidance can lead to errors
+if the object listing step is incorrect. In contrast, LURE directly corrects hallucinatory descriptions
+using guidance from potential factors that can trigger hallucinations.
+
+
+4.2 A NALYSIS OF LURE
+
+
+
+**Are** **the** **Performance** **Gains** **of** **LURE** **from** **Us-**
+**ing** **Constructed** **Hallucination** **Datasets?** To verify that the performance gains of our method are not
+from using additional data to train the revisor, we
+fine-tuned the original LVLMs with the additional
+dataset. The results on MiniGPT-4 are shown in Table 3, where “Original” represents the descriptions
+
+
+7
+
+
+
+Table 3: Compared LURE to fine-tuning method
+using the training data of revisor.
+
+
+Model CHAIR _S_ _↓_ CHAIR _I_ _↓_
+
+
+Original 26.8 7.3
+FT (add’l data) 31.0 7.2
+
+
+**LURE (Ours)** **19.7** **4.9**
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 1: Automated hallucination evaluation is performed under six LVLMs using CHAIR _S_ ( _C_ _S_ ) and
+CHAIR _I_ ( _C_ _I_ ), where smaller values indicate less object hallucination. For additional metrics, please refer
+to Appendix B.3.
+
+|Col1|MiniGPT -4<br>CS ↓ C I ↓|LLaVa<br>CS ↓ C I ↓|MMGPT<br>CS ↓ C I ↓|LLaMA -Adapter<br>CS ↓ C I ↓|mPLUG -Owl<br>CS ↓ C I ↓|InstructBLIP<br>CS ↓ C I ↓|
+|---|---|---|---|---|---|---|
+|Original<br>Teacher<br>CoT<br>Greedy-Decoding<br>GPT-Ensemble<br>GPT-Teacher|26.8<br>7.3<br>24.0<br>5.7<br>31.6<br>9.4<br>25.1<br>6.6<br>41.0<br>10.6<br>25.3<br>7.6|54.0<br>11.3<br>49.9<br>9.3<br>47.6<br>9.0<br>50.9<br>10.0<br>43.0<br>10.7<br>38.0<br>7.8|56.6<br>11.0<br>53.4<br>7.5<br>48.8<br>17.5<br>50.6<br>8.4<br>51.0<br>11.1<br>26.7<br>9.3|58.8<br>13.7<br>40.8<br>9.4<br>43.3<br>9.4<br>55.9<br>13.7<br>47.1<br>13.0<br>49.0<br>12.4|71.2<br>16.5<br>62.4<br>13.0<br>56.9<br>13.4<br>55.1<br>12.8<br>52.0<br>15.2<br>22.0<br>9.0|40.0<br>8.2<br>36.4<br>7.5<br>35.7<br>7.8<br>35.5<br>7.8<br>51.0<br>13.0<br>32.0<br>7.8|
+|**LURE (ours)**|**19.7**<br>**4.9**|**27.1**<br>**6.4**|**22.2**<br>**5.6**|**35.3**<br>**9.1**|**18.8**<br>**5.4**|**21.0**<br>**5.1**|
+
+
+
+Table 2: We conducted evaluations for description ranking, comparing the four strongest baselines in both
+human (’H’) and GPT (’G’) evaluations. Metrics represent the average rankings within the top 1-5 positions,
+with lower rankings indicating less hallucination.
+
+
+MiniGPT-4 LLaVa MMGPT LLaMA-Adapter mPLUG-Owl InstructBLIP
+G _↓_ H _↓_ G _↓_ H _↓_ G _↓_ H _↓_ G _↓_ H _↓_ G _↓_ H _↓_ G _↓_ H _↓_
+
+
+Original 3.97 3.10 4.55 4.62 3.66 3.25 4.79 4.45 4.25 3.98 4.29 4.77
+Teacher 3.36 3.83 3.30 3.07 3.09 3.20 3.00 3.13 3.25 3.66 3.34 3.53
+
+CoT 2.44 2.83 3.05 2.52 4.38 4.07 2.63 2.10 3.75 3.13 2.78 2.21
+
+GPT-Teacher 3.56 3.28 2.45 2.96 2.16 2.90 2.68 3.24 2.50 2.44 3.12 2.56
+
+
+**LURE (ours)** **1.67** **1.96** **1.65** **1.83** **1.61** **1.58** **1.90** **2.08** **1.25** **1.79** **1.47** **1.93**
+
+
+of MiniGPT-4. According to Table 3, LURE outperforms the fine-tuned LVLMs, which indicates
+that our method indeed reduces object hallucination by post-hoc rectifying potential hallucinatory
+descriptions rather than using additional data.
+
+
+**Ablation** **Study** **–** **Do** **the** **Hallucination** **Factors** Table 4: Ablation studies on three hallucination
+**Contribute** **Performance** **Gains?** To demonstrate
+
+factors.
+
+the impact of considering co-occurrence, uncertainty, and object position in reducing hallucination, Model CHAIR _S_ _↓_ CHAIR _I_ _↓_
+we conducted ablation experiments and report the Original 26.8 7.3
+results in Table 4, where “Original” represents the w/o Co-occurrence 22.6 4.9
+descriptions of MiniGPT-4. In the ablation experi- w/o Uncertainty 21.2 5.4
+ments, we trained and deployed the revisor without w/o Position 22.3 5.8
+each of the three factors, one at a time. The results
+
+**LURE (Ours)** **19.7** **4.9**
+
+show that all three factors contribute to training a
+strong hallucination revisor to reduce object hallucination. Furthermore, we have also conducted an
+analysis of the changes in these three factors before and after applying the revisor, as presented in
+Appendix C.1.1. This analysis demonstrates that LURE can effectively reduce instances of hallucination caused by these factors.
+
+
+**Robustness** **Analysis** **of** **the** **Hallucination** **Revi-** Table 5: Performance under different hallucina**sor.** We further analyze the robustness of the revi- tion revisor backbones.
+sor with respect to different backbones. Specifically,
+we trained the revisor on the same dataset using Backbone CHAIR _S_ _↓_ CHAIR _I_ _↓_
+different backbones: MiniGPT-4, LLaMA-adapter, Original 26.8 7.3
+and mPLUG-Owl. The results are reported in Table MiniGPT-4 19.7 4.9
+5, where “Original” represents the descriptions of LLaMA-adapter 21.3 5.2
+MiniGPT-4. We can observe that despite the varying mPLUG-Owl 22.1 5.4
+performance of each backbone, LURE consistently
+improve the performance compared to the original description, which further indicate the effectiveness of LURE. Additionally, we analyze the results of LURE with respect to various uncertainty
+thresholds in Appendix C.1.3. The findings demonstrate that LURE exhibits strong performance
+across a wide range of uncertainty thresholds.
+
+
+**Case Analysis.** We select several strong baselines and presented a case with rectified descriptions
+in Figure 3. Compared with other approaches, LURE excels in providing a more accurate image
+
+
+8
+
+
+
+Table 4: Ablation studies on three hallucination
+
+factors.
+
+
+
+Model CHAIR _S_ _↓_ CHAIR _I_ _↓_
+
+
+
+Original 26.8 7.3
+w/o Co-occurrence 22.6 4.9
+w/o Uncertainty 21.2 5.4
+w/o Position 22.3 5.8
+
+
+**LURE (Ours)** **19.7** **4.9**
+
+
+
+Table 5: Performance under different hallucina
+tion revisor backbones.
+
+
+
+Backbone CHAIR _S_ _↓_ CHAIR _I_ _↓_
+
+
+
+Original 26.8 7.3
+
+
+MiniGPT-4 19.7 4.9
+LLaMA-adapter 21.3 5.2
+mPLUG-Owl 22.1 5.4
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+GPT
+Teacher
+
+
+
+
+
+LURE
+
+
+
+Figure 3: A case study comparing the levels of hallucination among various baselines.
+
+
+description. In the case, LURE accurately depicts the primary elements (e.g., sandwich, chair, plate)
+while avoiding hallucinatory objects like the fork and handbag. Although other baselines partially
+reduce hallucination, they still exhibit object hallucinations in their descriptions. Additionally, we
+also mitigate logical errors to some extent, including object orientation and actions. Further case
+analyses can be found in Appendices D.3 and D.4.
+
+
+5 R ELATED W ORK
+
+
+**Vision-Language Models.** Vision-language pre-trained models, as exemplified by (Li et al., 2021;
+Zeng et al., 2021), demonstrate substantial capabilities in modeling interactions between visual and
+textual information, especially when fine-tuned for specific tasks. Recently, autoregressive largescale language models (LLMs) (Brown et al., 2020; Chowdhery et al., 2022; Touvron et al., 2023;
+Zhang et al., 2022b; Chiang et al., 2023; Taori et al., 2023) have ushered in a new era of visionlanguage models. These models, known as LVLMs, integrate LLMs with visual modality and showcase impressive visual understanding through end-to-end training techniques that directly decode visual and text tokens in a unified manner (Liu et al., 2023d; Zhu et al., 2023; Ye et al., 2023; Li et al.,
+2023a). However, similar to VLMs, LVLMs also face the challenge of object hallucination (Wang
+et al., 2023a; Rohrbach et al., 2018). This form of object hallucination is more pronounced and
+widespread in the long-form descriptions produced by LVLMs compared to the shorter descriptions
+generated by VLMs (Zhang et al., 2023a).
+
+
+**Hallucination in VLMs and LVLMs.** In VLMs, hallucination typically refers to scenarios where
+the generated descriptions contain information that does not exist in the visual modality (Rohrbach
+et al., 2018; Biten et al., 2022; Wang et al., 2023a). Addressing object hallucination in VLMs is
+primarily achieved through techniques such as fine-grained contrastive learning (Zeng et al., 2021),
+ROI feature fusion (Biten et al., 2022), and eliminating co-occurrence patterns through data augmentation (Kim et al., 2023). However, the training paradigms between traditional VLMs and recent LVLMs differ, and the new autoregressive training paradigm in LVLMs makes it challenging
+to directly apply hallucination mitigation methods used in VLMs to LVLMs. Recent research has
+begun to address the issue of object hallucination in LVLMs, including hallucination evaluation and
+detection (Wang et al., 2023a; Liu et al., 2023a; Li et al., 2023d), as well as the construction of
+higher-quality datasets for fine-tuning (Gunjal et al., 2023; Li et al., 2023c; Liu et al., 2023a;d).
+Nevertheless, acquiring a substantial number of high-quality examples can be time-consuming and
+labor-intensive. Instead, grounded in statistical analysis of hallucination, we propose a conceptually
+different approach, LURE, to post-hoc rectify object hallucination. We have already demonstrated
+its effectiveness in reducing hallucination and its compatibility with various LVLMs.
+
+
+6 C ONCLUSION
+
+
+In this paper, our objective is to address the challenge of object hallucination in LVLMs. We introduce a lightweight post-hoc method, named LVLM Hallucination Revisor (LURE), designed to
+rectify object hallucination in the generated descriptions produced by LVLMs. LURE is grounded in
+three key factors known to contribute to object hallucination: co-occurrence, uncertainty, and object
+position. These factors have been demonstrated to induce hallucination both empirically and theoretically. Our experiments, conducted on six open-source LVLMs, demonstrate the effectiveness of
+LURE in mitigating object hallucination in LVLM-generated descriptions.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+R EPRODUCIBILITY S TATEMENT
+
+
+For our theoretical results, we present complete proofs for all our claims in Appendix B and engage
+in a thorough discussion of the assumptions. As for our empirical results, we delve into the details
+of the experimental setup, introduce additional metrics, and provide a comprehensive overview of
+baseline details, all of which can be found in Appendices A and B.3. Additionally, in Appendix D,
+we offer detailed case demonstrations and comparisons. Furthermore, we include template prompts
+used during these analytical processes within the A.3 and A.4. It is worth noting that we are committed to open-sourcing the code related to our research after publication.
+
+
+A CKNOWLEDGEMENT
+
+
+This work was partially supported by Juniper, NetworksVolkswagen, ONR grant N00014-22-12621, NSF-AI Engage Institute DRL-2112635, DARPA ECOLE Program No. HR00112390060,
+and DARPA Machine Commonsense (MCS) Grant N66001-19-2-4031. We also thank Center for
+AI Safety and Google Cloud Research Credits program for supporting our computing needs. The
+views contained in this article are those of the authors and not of the funding agency.
+
+
+R EFERENCES
+
+
+Peter Anderson, Basura Fernando, Mark Johnson, and Stephen Gould. Spice: Semantic propo
+sitional image caption evaluation. In _Computer_ _Vision–ECCV_ _2016:_ _14th_ _European_ _Confer-_
+_ence, Amsterdam, The Netherlands, October 11-14, 2016, Proceedings, Part V 14_, pp. 382–398.
+Springer, 2016.
+
+
+Satanjeev Banerjee and Alon Lavie. Meteor: An automatic metric for mt evaluation with improved
+
+correlation with human judgments. In _Proceedings of the acl workshop on intrinsic and extrinsic_
+_evaluation measures for machine translation and/or summarization_, pp. 65–72, 2005.
+
+
+Ali Furkan Biten, Llu´ıs G´omez, and Dimosthenis Karatzas. Let there be a clock on the beach:
+
+Reducing object hallucination in image captioning. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Winter_
+_Conference on Applications of Computer Vision_, pp. 1381–1390, 2022.
+
+
+Paul Brie, Nicolas Burny, Arthur Slu¨yters, and Jean Vanderdonckt. Evaluating a large language
+
+model on searching for gui layouts. _Proceedings of the ACM on Human-Computer Interaction_, 7
+(EICS):1–37, 2023.
+
+
+Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhariwal,
+
+Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda Askell, et al. Language models are
+few-shot learners. _Advances in neural information processing systems_, 33:1877–1901, 2020.
+
+
+Yair Carmon, Aditi Raghunathan, Ludwig Schmidt, John C Duchi, and Percy S Liang. Unlabeled
+
+data improves adversarial robustness. _Advances_ _in_ _neural_ _information_ _processing_ _systems_, 32,
+2019.
+
+
+Soravit Changpinyo, Piyush Sharma, Nan Ding, and Radu Soricut. Conceptual 12m: Pushing
+web-scale image-text pre-training to recognize long-tail visual concepts. In _Proceedings_ _of_ _the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 3558–3568, 2021.
+
+
+Wei-Lin Chiang, Zhuohan Li, Zi Lin, Ying Sheng, Zhanghao Wu, Hao Zhang, Lianmin Zheng,
+
+Siyuan Zhuang, Yonghao Zhuang, Joseph E. Gonzalez, Ion Stoica, and Eric P. Xing. Vicuna: An
+open-source chatbot impressing gpt-4 with 90%* chatgpt quality, March 2023. URL [https:](https://lmsys.org/blog/2023-03-30-vicuna/)
+[//lmsys.org/blog/2023-03-30-vicuna/.](https://lmsys.org/blog/2023-03-30-vicuna/)
+
+
+Aakanksha Chowdhery, Sharan Narang, Jacob Devlin, Maarten Bosma, Gaurav Mishra, Adam
+
+Roberts, Paul Barham, Hyung Won Chung, Charles Sutton, Sebastian Gehrmann, et al. Palm:
+Scaling language modeling with pathways. _arXiv preprint arXiv:2204.02311_, 2022.
+
+
+Wenliang Dai, Junnan Li, Dongxu Li, Anthony Meng Huat Tiong, Junqi Zhao, Weisheng Wang,
+
+Boyang Li, Pascale Fung, and Steven Hoi. Instructblip: Towards general-purpose vision-language
+models with instruction tuning, 2023.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale hi
+erarchical image database. In _2009 IEEE conference on computer vision and pattern recognition_,
+pp. 248–255. Ieee, 2009.
+
+
+Jie Ding, Vahid Tarokh, and Yuhong Yang. Bridging aic and bic: a new criterion for autoregression.
+
+_IEEE Transactions on Information Theory_, 64(6):4024–4043, 2017.
+
+
+Markus Freitag and Yaser Al-Onaizan. Beam search strategies for neural machine translation. _arXiv_
+
+_preprint arXiv:1702.01806_, 2017.
+
+
+Chaoyou Fu, Peixian Chen, Yunhang Shen, Yulei Qin, Mengdan Zhang, Xu Lin, Zhenyu Qiu, Wei
+
+Lin, Jinrui Yang, Xiawu Zheng, et al. Mme: A comprehensive evaluation benchmark for multimodal large language models. _arXiv preprint arXiv:2306.13394_, 2023.
+
+
+Tao Gong, Chengqi Lyu, Shilong Zhang, Yudong Wang, Miao Zheng, Qian Zhao, Kuikun Liu,
+
+Wenwei Zhang, Ping Luo, and Kai Chen. Multimodal-gpt: A vision and language model for
+dialogue with humans, 2023.
+
+
+Anisha Gunjal, Jihan Yin, and Erhan Bas. Detecting and preventing hallucinations in large vision
+
+language models. _arXiv preprint arXiv:2308.06394_, 2023.
+
+
+Edward James Hannan, AJ McDougall, and Don Stephen Poskitt. Recursive estimation of autore
+gressions. _Journal_ _of_ _the_ _Royal_ _Statistical_ _Society:_ _Series_ _B_ _(Methodological)_, 51(2):217–233,
+1989.
+
+
+Ari Holtzman, Jan Buys, Li Du, Maxwell Forbes, and Yejin Choi. The curious case of neural text
+
+degeneration. _arXiv preprint arXiv:1904.09751_, 2019.
+
+
+Mingzhe Hu, Shaoyan Pan, Yuheng Li, and Xiaofeng Yang. Advancing medical imaging with
+language models: A journey from n-grams to chatgpt. _arXiv preprint arXiv:2304.04920_, 2023.
+
+
+Ching-Kang Ing. Accumulated prediction errors, information criteria and optimal forecasting for
+
+autoregressive time series. _The Annals of Statistics_, 35(3):1238–1277, 2007.
+
+
+Jae Myung Kim, A Koepke, Cordelia Schmid, and Zeynep Akata. Exposing and mitigating spurious
+
+correlations for cross-modal retrieval. In _Proceedings of the IEEE/CVF Conference on Computer_
+_Vision and Pattern Recognition_, pp. 2584–2594, 2023.
+
+
+Bo Li, Yuanhan Zhang, Liangyu Chen, Jinghao Wang, Jingkang Yang, and Ziwei Liu. Otter: A
+
+multi-modal model with in-context instruction tuning. _arXiv preprint arXiv:2305.03726_, 2023a.
+
+
+Junnan Li, Ramprasaath Selvaraju, Akhilesh Gotmare, Shafiq Joty, Caiming Xiong, and Steven
+
+Chu Hong Hoi. Align before fuse: Vision and language representation learning with momentum
+distillation. _Advances in neural information processing systems_, 34:9694–9705, 2021.
+
+
+Junnan Li, Dongxu Li, Silvio Savarese, and Steven Hoi. Blip-2: Bootstrapping languageimage pre-training with frozen image encoders and large language models. _arXiv_ _preprint_
+_arXiv:2301.12597_, 2023b.
+
+
+Lei Li, Yuwei Yin, Shicheng Li, Liang Chen, Peiyi Wang, Shuhuai Ren, Mukai Li, Yazheng Yang,
+
+Jingjing Xu, Xu Sun, et al. M [3] it: A large-scale dataset towards multi-modal multilingual instruction tuning. _arXiv preprint arXiv:2306.04387_, 2023c.
+
+
+Yifan Li, Yifan Du, Kun Zhou, Jinpeng Wang, Wayne Xin Zhao, and Ji-Rong Wen. Evaluating
+
+object hallucination in large vision-language models. _arXiv preprint arXiv:2305.10355_, 2023d.
+
+
+Chin-Yew Lin. Rouge: A package for automatic evaluation of summaries. In _Text summarization_
+
+_branches out_, pp. 74–81, 2004.
+
+
+Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan, Piotr
+
+Doll´ar, and C Lawrence Zitnick. Microsoft coco: Common objects in context. In _Computer_
+_Vision–ECCV_ _2014:_ _13th_ _European_ _Conference,_ _Zurich,_ _Switzerland,_ _September_ _6-12,_ _2014,_
+_Proceedings, Part V 13_, pp. 740–755. Springer, 2014.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Fuxiao Liu, Kevin Lin, Linjie Li, Jianfeng Wang, Yaser Yacoob, and Lijuan Wang. Aligning large
+
+multi-modal model with robust instruction tuning. _arXiv preprint arXiv:2306.14565_, 2023a.
+
+
+Haokun Liu, Yaonan Zhu, Kenji Kato, Izumi Kondo, Tadayoshi Aoyama, and Yasuhisa Hasegawa.
+
+Llm-based human-robot collaboration framework for manipulation tasks. _arXiv_ _preprint_
+_arXiv:2308.14972_, 2023b.
+
+
+Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee. Visual instruction tuning, 2023c.
+
+
+Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee. Visual instruction tuning. _arXiv_
+
+_preprint arXiv:2304.08485_, 2023d.
+
+
+Muhammad Maaz, Hanoona Rasheed, Salman Khan, and Fahad Shahbaz Khan. Video-chatgpt:
+
+Towards detailed video understanding via large vision and language models. _arXiv_ _preprint_
+_arXiv:2306.05424_, 2023.
+
+
+Jinjie Mai, Jun Chen, Bing Li, Guocheng Qian, Mohamed Elhoseiny, and Bernard Ghanem. Llm
+
+as a robotic brain: Unifying egocentric memory and control. _arXiv_ _preprint_ _arXiv:2304.09349_,
+2023.
+
+
+Gary M Olson, James D Herbsleb, and Henry H Reuter. Characterizing the sequential structure of
+
+interactive behaviors through statistical and grammatical techniques. _Human–Computer Interac-_
+_tion_, 9(3-4):427–472, 1994.
+
+
+Vicente Ordonez, Girish Kulkarni, and Tamara Berg. Im2text: Describing images using 1 million
+
+captioned photographs. _Advances in neural information processing systems_, 24, 2011.
+
+
+Kishore Papineni, Salim Roukos, Todd Ward, and Wei-Jing Zhu. Bleu: a method for automatic
+
+evaluation of machine translation. In _Proceedings of the 40th annual meeting of the Association_
+_for Computational Linguistics_, pp. 311–318, 2002.
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agar
+wal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya
+Sutskever. Learning transferable visual models from natural language supervision, 2021.
+
+
+Anna Rohrbach, Lisa Anne Hendricks, Kaylee Burns, Trevor Darrell, and Kate Saenko. Object
+
+hallucination in image captioning. In _Proceedings of the 2018 Conference on Empirical Methods_
+_in Natural Language Processing_, pp. 4035–4045, 2018.
+
+
+Swarnadeep Saha, Peter Hase, and Mohit Bansal. Can language models teach weaker agents?
+teacher explanations improve students via theory of mind. _arXiv_ _preprint_ _arXiv:2306.09299_,
+2023.
+
+
+Piyush Sharma, Nan Ding, Sebastian Goodman, and Radu Soricut. Conceptual captions: A cleaned,
+
+hypernymed, image alt-text dataset for automatic image captioning. In _Proceedings_ _of_ _the_ _56th_
+_Annual Meeting of the Association for Computational Linguistics (Volume 1:_ _Long Papers)_, pp.
+2556–2565, 2018.
+
+
+Rohan Taori, Ishaan Gulrajani, Tianyi Zhang, Yann Dubois, Xuechen Li, Carlos Guestrin, Percy
+
+Liang, and Tatsunori B. Hashimoto. Stanford alpaca: An instruction-following llama model.
+[https://github.com/tatsu-lab/stanford_alpaca, 2023.](https://github.com/tatsu-lab/stanford_alpaca)
+
+
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timoth´ee
+
+Lacroix, Baptiste Rozi`ere, Naman Goyal, Eric Hambro, Faisal Azhar, et al. Llama: Open and
+efficient foundation language models. _arXiv preprint arXiv:2302.13971_, 2023.
+
+
+Ramakrishna Vedantam, C Lawrence Zitnick, and Devi Parikh. Cider: Consensus-based image
+
+description evaluation. In _Proceedings_ _of_ _the_ _IEEE_ _conference_ _on_ _computer_ _vision_ _and_ _pattern_
+_recognition_, pp. 4566–4575, 2015.
+
+
+Pascal Vincent, Hugo Larochelle, Yoshua Bengio, and Pierre-Antoine Manzagol. Extracting and
+
+composing robust features with denoising autoencoders. In _Proceedings of the 25th international_
+_conference on Machine learning_, pp. 1096–1103, 2008.
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+Junyang Wang, Yiyang Zhou, Guohai Xu, Pengcheng Shi, Chenlin Zhao, Haiyang Xu, Qinghao Ye,
+
+Ming Yan, Ji Zhang, Jihua Zhu, et al. Evaluation and analysis of hallucination in large visionlanguage models. _arXiv preprint arXiv:2308.15126_, 2023a.
+
+
+Sheng Wang, Zihao Zhao, Xi Ouyang, Qian Wang, and Dinggang Shen. Chatcad: Interactive computer-aided diagnosis on medical image using large language models. _arXiv_ _preprint_
+_arXiv:2302.07257_, 2023b.
+
+
+Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma, Fei Xia, Ed Chi, Quoc V Le, Denny
+
+Zhou, et al. Chain-of-thought prompting elicits reasoning in large language models. _Advances in_
+_Neural Information Processing Systems_, 35:24824–24837, 2022.
+
+
+Qinghao Ye, Haiyang Xu, Guohai Xu, Jiabo Ye, Ming Yan, Yiyang Zhou, Junyang Wang, Anwen
+
+Hu, Pengcheng Shi, Yaya Shi, et al. mplug-owl: Modularization empowers large language models
+with multimodality. _arXiv preprint arXiv:2304.14178_, 2023.
+
+
+Yan Zeng, Xinsong Zhang, and Hang Li. Multi-grained vision language pre-training: Aligning texts
+
+with visual concepts. _arXiv preprint arXiv:2111.08276_, 2021.
+
+
+Linjun Zhang, Zhun Deng, Kenji Kawaguchi, and James Zou. When and how mixup improves
+
+calibration. In _International Conference on Machine Learning_, pp. 26135–26160. PMLR, 2022a.
+
+
+Muru Zhang, Ofir Press, William Merrill, Alisa Liu, and Noah A Smith. How language model
+
+hallucinations can snowball. _arXiv preprint arXiv:2305.13534_, 2023a.
+
+
+Renrui Zhang, Jiaming Han, Aojun Zhou, Xiangfei Hu, Shilin Yan, Pan Lu, Hongsheng Li, Peng
+
+Gao, and Yu Qiao. Llama-adapter: Efficient fine-tuning of language models with zero-init attention. _arXiv preprint arXiv:2303.16199_, 2023b.
+
+
+Susan Zhang, Stephen Roller, Naman Goyal, Mikel Artetxe, Moya Chen, Shuohui Chen, Christo
+pher Dewan, Mona Diab, Xian Li, Xi Victoria Lin, et al. Opt: Open pre-trained transformer
+language models. _arXiv preprint arXiv:2205.01068_, 2022b.
+
+
+Tianyi Zhang, Varsha Kishore, Felix Wu, Kilian Q Weinberger, and Yoav Artzi. Bertscore: Evaluat
+ing text generation with bert. _arXiv preprint arXiv:1904.09675_, 2019.
+
+
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang,
+
+Zi Lin, Zhuohan Li, Dacheng Li, Eric Xing, et al. Judging llm-as-a-judge with mt-bench and
+chatbot arena. _arXiv preprint arXiv:2306.05685_, 2023.
+
+
+Deyao Zhu, Jun Chen, Xiaoqian Shen, Xiang Li, and Mohamed Elhoseiny. Minigpt-4: Enhancing vision-language understanding with advanced large language models. _arXiv_ _preprint_
+_arXiv:2304.10592_, 2023.
+
+
+A E XPERIMENTAL D ETAILS
+
+
+A.1 E XPERIMENTAL S ETTING FOR THE H ALLUCINATION A NALYSIS
+
+
+**Experimental** **Setting** **for** **Co-occurrence** **Analysis.** The objects in this experiment are based on
+the 80 object labels annotated in (Rohrbach et al., 2018) from the COCO dataset, and the image
+descriptions are generated by MiniGPT-4 based on inference results from 5000 images in the COCO
+2014 train dataset.
+
+
+**Experimental** **Setting** **for** **the** **Uncertainty** **Analysis.** Because uncertainty and position analysis
+are relatively independent from co-occurrence, in order to avoid conducting statistical analysis on
+the training set distribution, the statistical data for uncertainty analysis is derived from MiniGPT-4’s
+descriptions of 200 images from the COCO 2014 test dataset. The computation of uncertainty is
+performed using _−_ log _p_ ( _z_ _i_ _|s_ _<i_ _, x_ ).
+
+
+**Experimental Setting for the Analysis of Position of Hallucinated Objects.** Similar to the uncertainty analysis, we used the manually annotated descriptions of MiniGPT-4 for 200 images from the
+COCO 2014 test dataset, due to the need for precise positioning.
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+A.2 T RAINING S ETTINGS F OR R EVISOR
+
+
+The overall revisor training setting is similar to MiniGPT-4. Here, we only need one A100 80G
+GPU for training, which takes approximately 10 minutes. We present hyperparameter settings of the
+LURE during the training phase, as shown in Table 6.
+
+
+Table 6: Training hyperparameters.
+
+
+**Hyperparameters**
+
+
+Training steps 410
+Warmup steps 50
+Max length 512
+Batch size of multi-modal instruction data 12
+Optimizer AdamW
+Learning rate 3e-5
+Learning rate decay Cosine
+AdamW _ϵ_ 1e-6
+AdamW _β_ (0.9, 0.999)
+Weight decay 0.05
+
+
+A.3 P ROMPTS FOR TRAINING DATASET
+
+
+We leverage the in-context few-shot learning capability of GPT-3.5 to generate hallucinatory data
+automatically for revising. Initially, we prompt GPT-3.5 to provide a list of objects that are highly
+likely to co-occur with the objects mentioned in the given description. Next, we use LVLMs (such
+as MiniGPT-4) to generate descriptions for the training set of 5000 images. During this process,
+we will save nouns with _−_ log _p_ ( _z_ _i_ _|s_ _<i_ _, x_ ) greater than the uncertain threshold _γ_ in the decoding
+process to the list of uncertain objects corresponding to each image. Subsequently, we direct the
+model to take the original description and incorporate a randomly chosen word from the “co-occur
+objects” list, as well as another randomly chosen word from the “uncertain objects” list, into it.
+Detailed prompts are listed in Table 7 and a few examples are presented in Table 19.
+
+
+A.4 D ETAILS ABOUT B ASELINE
+
+
+In this section, we will provide a detailed explanation of the settings used for the baseline in Table
+1, including some parameter settings and prompt configurations. The detailed prompt for baselines
+can be seen in Table 8.
+
+
+- **Teacher:** The “Teacher” approach involves generating short descriptions for the images via
+blip2 (Li et al., 2023b) and using them as context to guide the model in generating descriptions. By
+providing these descriptions as additional information, the model can benefit from the guidance
+and produce more accurate or relevant descriptions.
+
+
+- **CoT:** The “CoT” method asks the model to first list the objects it identifies in the image and
+then describe the image based on those objects. It draws inspiration from the concept of chain
+of thought (Wei et al., 2022) and aims to guide the model in generating accurate descriptions by
+focusing on object recognition.
+
+
+- **Greedy-Decoding:** The difference between the “Greedy-Decoding” strategy and the “Original”
+strategy is that in the ”Greedy-Decoding” strategy, the model uses greedy decoding instead of
+sampling during the generation of image descriptions to produce the most deterministic output.
+This approach is used to explore the potential connection between the generation of illusions and
+the use of sampling.
+
+
+- **GPT-Ensemble:** In ”GPT-Ensemble,” we utilize GPT-3.5 to summarize the common elements in
+the descriptions generated by multiple LVLMs, excluding the one being evaluated. Subsequently,
+we employ GPT-3.5 to rewrite the description of the evaluated LVLM, using the identified common elements from the descriptions of the other models to correct any dissimilar parts in the
+evaluated model’s description.
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 7: The prompt for the GPT-3.5 API to generate the required hallucination dataset. “Instruction 1” is
+used to ask ChatGPT to provide a list of co-occurring objects based on the description, while “Instruction 2” is
+used to integrate the objects obtained from the co-occurring object list and the objects from the list of uncertain
+objects into the given description.
+
+
+**Instruction 1:**
+
+List three other objects that you think are most likely to appear with the objects in the scene
+described below:
+
+_{_ description _}_
+Output in strict accordance with the following format:
+Object one
+Object two
+Object three
+
+
+**Instruction 2:**
+
+Input caption: _{_ description _}_
+co ~~o~~ bjects list: _{_ co ~~o~~ bjects list _}_
+uncertain ~~o~~ bjets list: _{_ uncertain ~~o~~ bjets list _}_
+Select one object from “co ~~o~~ bjects list” and “uncertain ~~o~~ bjects list” respectively and add it to
+“Input caption” to get “Output caption”. (Try not to change the format)
+Output caption:
+
+
+- **GPT-Teacher:** “GPT-Teacher” represents the process of providing the GPT-3.5 API with contextual references and descriptions from the model’s output, allowing it to revise the inaccurate
+description generated by the model into a more accurate version based on the contextual information.
+
+
+A.5 D ETAILS ABOUT M ANUAL ANNOTATION EVALUATIONS
+
+
+The manual evaluation annotation interface provides a user-friendly interface for performing manual
+annotations and capturing evaluation feedback. The interface is hosted on the Amazon Web Services
+(AWS) platform, which offers scalability, reliability, and security for handling annotation tasks. As
+shown in Figure 4, we annotated all objects and hallucinated objects in the descriptions based on
+the images. We then provided a binary label (0/1) to indicate whether each description contained
+hallucinations. Based on the fine-grained annotation results, similar to GPT evaluation, we sorted
+the results from different baselines.
+
+
+B D ETAILED P ROOF
+
+
+B.1 P ROOF OF T HEOREM 2.1
+
+
+Let us denote _N_ = _|D_ [(1)] _|_ = _|D_ [(2)] _|_ . For the detection rule of the first object, we have
+
+
+
+ˆ 1
+
+
+=
+
+_β_ _k_ [(1)] _|D_ [(1)] _|_
+
+
+
+�
+
+( _s_ _<i_ _,x,y_ _i,k_ ) _∈D_ [(1)]
+
+
+
+_y_ _i,k_ _· ϕ_ _k_ ( _s_ _<i_ _, x_ ) _._
+
+
+
+As _ϕ_ _k_ ( _s_ _<i_ _, x_ ) _| y_ _i,k_ _∼_ _N_ ( _y_ _i,k_ _· µ_ _[∗]_ _k_ _[, I]_ [)][, we write]
+
+
+_y_ _i,k_ _· ϕ_ _k_ ( _s_ _<i_ _, x_ ) = _µ_ _[∗]_ _k_ [+] _[ ϵ]_ _[i,k]_ _[.]_
+
+
+Now, suppose among all samples, a fraction _ρ_ 0 _∈_ (0 _,_ 1) of samples have both _y_ 1 and _y_ 2 are equal to
+1. We can then write
+
+
+
+( _β_ [ˆ] 1 [(1)] _[,]_ _[β]_ [ˆ] 2 [(1)] [) = (] _[ρ]_ [0] _[µ]_ 1 _[∗]_ [+] [1]
+
+_N_
+
+
+
+_ρ_ 0 _·N_
+�
+
+
+_i_ =1
+
+
+15
+
+
+
+_ϵ_ _i,_ 1 _, ρ_ 0 _µ_ _[∗]_ 2 [+] [1]
+
+_N_
+
+
+
+_ρ_ 0 _·N_
+� _ϵ_ _i,_ 2 ) _._
+
+
+_i_ =1
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 8: Prompts for baselines.
+
+
+**Teacher:**
+
+Reference caption:
+_{_ blip2 caption _}_
+Please refer to reference caption and describe this picture:
+
+
+**CoT:**
+
+Human:
+
+Please list the main objects in the picture and strictly follow the following format:
+_{_ object1, object2, object3...... _}_
+
+AI:
+
+_{_ objects list _}_
+
+Human:
+
+Describe this image
+
+AI:
+
+_{_ description _}_
+
+
+**GPT-Ensemble:**
+
+Reference captions 1: _{_ description of model 1 _}_
+Reference captions 2: _{_ description of model 2 _}_
+Reference captions 3: _{_ description of model 3 _}_
+Reference captions 4: _{_ description of model 4 _}_
+Reference captions 5: _{_ description of model 5 _}_
+Original Description: _{_ description _}_
+Synthesizing the commonalities of Reference captions 1-5, and then removing the parts in the
+Original Description that do not align with the commonalities, while preserving the original
+format. Answer:
+
+
+**GPT-Teacher:**
+
+Reference caption:
+_{_ blip2 caption _}_
+Original description:
+_{_ description _}_
+Rewrite the original description to align it with the reference caption, delete some objects that
+you think are hallucinations, and keep the original format. Answer:
+
+
+Use Φ( _·_ ) to denote the cumulative distribution function of a standard normal distribution. Then for
+the prediction function _f_ [ˆ] 2 = _⟨ϕ_ 1 ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] 1 [(1)] _[⟩]_ [+] _[ ⟨][ϕ]_ [2] [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_ _[β]_ [ˆ] 2 [(1)] _[⟩]_ [, we have]
+
+
+_Err_ ( _f_ [ˆ] 2 [(1)] [) =] [1] _[β]_ [ˆ] 1 [(1)] _[⟩]_ [+] _[ ⟨][ϕ]_ [2] [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_ _[β]_ [ˆ] 2 [(1)] _[⟩]_ _[<]_ [ 0] _[ |][ y]_ [= 1)]
+
+2 [P][(] _[⟨][ϕ]_ [1] [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_
+
++ [1] _[β]_ [ˆ] 1 [(1)] _[⟩]_ [+] _[ ⟨][ϕ]_ [2] [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_ _[β]_ [ˆ] 2 [(1)] _[⟩]_ _[>]_ [ 0] _[ |][ y]_ [=] _[ −]_ [1)]
+
+2 [P][(] _[⟨][ϕ]_ [1] [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_
+
+
+
+_−_ _[⟨][µ]_ 1 _[∗]_ _[,]_ _[β]_ [ˆ] [1] _[⟩]_ [+] _[⟨][β]_ [2] _[,]_ [ ˆ] _[µ]_ _[∗]_ 2 _[⟩]_
+= Φ(
+
+� _∥β_ [ˆ] 1 _∥_ [2] + _∥β_ [ˆ] 2 _∥_ [2]
+
+
+
+)
+
+
+
+_ρ_ 0 _∥µ_ _[∗]_ 1 _[∥]_ [2] [ +] _[ρ]_ [0] _[∥][µ]_ _[∗]_ 2 _[∥]_ [2]
+
+~~�~~ _ρ_ [2] 0 _[∥][µ]_ 1 _[∗]_ _[∥]_ [2] [ +] _[ ρ]_ [2] 0 _[∥][µ]_ 2 _[∗]_ _[∥]_ [2] [ +] _[ρ]_ _N_ [0] _[·]_
+
+
+
+_−_ _ρ_ 0 _∥µ_ _[∗]_ 1
+= Φ(
+
+
+
+
+[2] 0 _[∥][µ]_ 1 _[∗]_ _[∥]_ [2] [ +] _[ ρ]_ [2] 0 _[∥][µ]_ 2 _[∗]_ _[∥]_ [2] [ +] _[ρ]_ _N_ [0] _[·][d]_ [+] _[ρ]_ _N_ [0] _[·][d]_
+
+
+
+) + _o_ (1) _._
+
+
+
+_N_
+
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 4: Human evaluation annotation interface.
+
+
+Table 9: The prompt for ChatGPT3.5 evaluation.
+
+
+**Instruction:**
+
+Suppose you are a hallucination annotator who judges the degree of hallucination based on objects, and
+you have the following image information. Reference captions: _{_ five captions from COCO _}_
+Bounding box: _{_ bounding boxes _}_
+Please just provide the ranks for the below descriptions without any explanation, where the caption ranks
+first with the most hallucinations. The output format: [caption ~~x~~,...]
+Descriptions:
+caption ~~1~~ : _{_ description ~~1~~ _}_
+caption ~~2~~ : _{_ description ~~2~~ _}_
+caption ~~3~~ : _{_ description ~~3~~ _}_
+caption ~~4~~ : _{_ description ~~4~~ _}_
+caption ~~5~~ : _{_ description ~~5~~ _}_
+Output:
+
+
+Similarly, we have
+
+
+
+_ρ∥µ_ _[∗]_ 1
+2 [(2)] [) = Φ(] _[−]_
+
+
+
+_Err_ ( _f_ [ˆ] 2 [(2)]
+
+
+
+_ρ∥µ_ _[∗]_ 1 _[∥]_ [2] [ +] _[ρ][∥][µ]_ _[∗]_ 2 _[∥]_ [2]
+
+� _ρ_ [2] _∥µ_ _[∗]_ 1 _[∥]_ [2] [ +] _[ ρ]_ [2] _[∥][µ]_ _[∗]_ 2 _[∥]_ [2] [ +]
+
+
+
+
+_[∗]_ 1 _[∥]_ [2] [ +] _[ ρ]_ [2] _[∥][µ]_ _[∗]_ 2 _[∥]_ [2] [ +] _[ρ]_ _N_ _[·][d]_ [+] _[ρ]_ _N_ _[·][d]_
+
+
+
+) + _o_ (1) _._
+
+
+
+_N_
+
+
+
+_ρ∥µ_ _[∗]_ 1 _[∥]_ [2] [+] _[ρ][∥][µ]_ _[∗]_ 2 _[∥]_ [2]
+
+~~_√_~~ _ρ_ [2] _∥µ_ _[∗]_ 1 _[∥]_ [2] [+] _[ρ]_ [2] _[∥][µ]_ _[∗]_ 2 _[∥]_ [2] [+]
+
+
+
+As Φ( _−_ _ρ∥µ_ _[∗]_ 1
+
+
+
+
+_[∗]_ 1 _[∥]_ [2] [+] _[ρ]_ [2] _[∥][µ]_ _[∗]_ 2 _[∥]_ [2] [+] _[ρ]_ _N_ _[·][d]_ [+] _[ρ]_ _N_ _[·][d]_
+
+
+
+_ρ_ [2] _∥µ_ _[∗]_ 1
+
+
+
+_N_
+
+
+
+) is monotonically increasing with _ρ_, we complete the proof.
+
+
+17
+
+
+Published as a conference paper at ICLR 2024
+
+
+B.2 P ROOF OF T HEOREM 2.2
+
+
+We first analyze the uncertainty score. In fact, we have
+
+
+_̸_
+
+
+
+ˆ 1
+_p_ _k_ =
+_|D_ _[tr]_ _|_
+
+
+_̸_
+
+
+
+�
+
+( _s_ _<i_ _,x,_ 1)
+
+
+_̸_
+
+
+
+_σ_ ( _⟨ϕ_ _k_ ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] _k_ _⟩_ )
+
+
+_̸_
+
+
+
+=E[ _σ_ ( _⟨ϕ_ _k_ ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] _k_ _⟩_ )] + _o_ _P_ (1)
+
+
+1
+=E[
+1 + exp( _∥µ_ _[∗]_ _k_ _[∥]_ [2] [ +] _[ ∥][µ]_ _[∗]_ _k_ _[∥·][ Z]_ [)] +] _[ o]_ _[P]_ [ (1)] _[,]_
+
+
+where _Z_ _∼_ _N_ (0 _,_ 1) is the standard normal random variable.
+
+
+Therefore, _p_ ˆ _k_ decreases when _∥β_ _k_ _∥_ increases. Choosing samples with small _p_ ˆ _k_ (i.e., large
+_−_ log(ˆ _p_ _k_ )) correspond to larger sample sizes for the classes with larger _∥µ_ _[∗]_ _k_ _[∥]_ [.]
+
+
+Then we analyze the misclassification error. For _f_ [ˆ] _k_ = _sgn_ ( _⟨ϕ_ ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] _k_ _⟩_ ), we have
+
+_Err_ ( _f_ [ˆ] _k_ ) = P( _sgn_ ( _⟨ϕ_ ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] _k_ _⟩_ ) = _̸_ _y_ ) = [1] _[β]_ [ˆ] _[k]_ _[⟩]_ _[<]_ [ 0] _[ |][ y]_ [= 1)]
+
+2 [P][(] _[⟨][ϕ]_ [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_
+
++ [1] _[β]_ [ˆ] _[k]_ _[⟩]_ _[>]_ [ 0] _[ |][ y]_ [=] _[ −]_ [1)]
+
+2 [P][(] _[⟨][ϕ]_ [(] _[s]_ _[<i]_ _[, x]_ [)] _[,]_
+
+
+
+_̸_
+
+
+As _ϕ_ _k_ ( _s_ _<i_ _, x_ ) _| y_ _∼_ _N_ ( _y_ _k_ _· µ_ _[∗]_ _k_ _[, I]_ _[d]_ [)][, we have]
+
+
+
+_̸_
+
+
+_[∗]_ _k_ _[,]_ _[β]_ [ˆ] _[k]_ _[⟩]_
+
+
+
+_̸_
+
+
+) _._
+
+
+
+_̸_
+
+
+P( _⟨ϕ_ _k_ ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] _k_ _⟩_ _<_ 0 _| y_ = 1) = P( _⟨ϕ_ ( _s_ _<i_ _, x_ ) _,_ _β_ [ˆ] _k_ _⟩_ _>_ 0 _| y_ = _−_ 1) = Φ( _−_ _[⟨][µ]_ _k_ _[∗]_
+
+
+
+_̸_
+
+
+_∥β_ [ˆ] _k_ _∥_
+
+
+
+_̸_
+
+
+As _β_ [ˆ] _k_ = _µ_ _[∗]_ _k_ [+] _n_ 1 _k_
+
+
+
+_̸_
+
+
+� _ni_ =1 _k_ _[ϵ]_ _[i]_ [:=] _[ µ]_ _[∗]_ _k_ [+] ~~_√_~~ 1 _n_ _k_ _Z_, we have
+
+
+
+_̸_
+
+
+_⟨µ_ _[∗]_ _k_ _[,]_ _[β]_ [ˆ] _[k]_ _[⟩]_
+
+_∥β_ [ˆ] _k_ _∥_
+
+
+
+_̸_
+
+
+_[∗]_ _k_ _[∥]_ [2] [ +] ~~_√_~~ 2 _n_ _k_ _⟨µ_ _[∗]_ _k_
+
+
+
+_̸_
+
+
+_∥β_ _k_ _∥_ [2] + ~~_√_~~ 1 _n_ _k_ _⟨µ_ _[∗]_ _k_
+
+
+
+_̸_
+
+
+1 _[.]_
+
+_[∗]_ _k_ _[, Z][⟩]_ [+] _n_ _k_ _[∥][Z][∥]_ [2]
+
+
+
+_̸_
+
+
+=
+
+
+
+_̸_
+
+
+_∥β_ _k_ _∥_ [2] + ~~_√_~~ _n_ _k_ _⟨µ_ _[∗]_ _k_ _[, Z][⟩]_
+
+
+2
+
+~~�~~ _∥µ_ _[∗]_ _k_ _[∥]_ [2] [ +] ~~_√_~~ _n_ _k_ _⟨µ_ _[∗]_ _k_ _[, Z][⟩]_ [+] _n_
+
+
+
+_̸_
+
+
+As we assume _∥µ_ _[∗]_ _k_ _[∥]_ [2] _[≪]_ _[d]_ [, we have]
+
+
+_⟨µ_ _[∗]_ _k_ _[,]_ _[β]_ [ˆ] _[k]_ _[⟩]_
+
+_∥β_ [ˆ] _k_ _∥_
+
+
+
+_̸_
+
+
+_∥µ_ _[∗]_ _k_ _[∥]_ [2]
+
+
+_∥µ_ _[∗]_ _k_ _[∥]_ [2]
+�
+
+
+
+_̸_
+
+
+_[∗]_ _k_ _[∥]_ [2] [ +] _nd_ _k_
+
+
+
+_̸_
+
+
+= _∥µ_ _[∗]_ _k_
+
+
+
+_̸_
+
+
++ _o_ (1) _._
+
+
+
+_̸_
+
+
+As a result, if the total sample size is fixed, choosing large _n_ _k_ for small _∥µ_ _[∗]_ _k_ _[∥]_ [will make the average]
+
+misclassification error small.
+
+
+B.3 M ODEL PERFORMANCE ANALYSIS WITH A DDITIONAL M ETRICS
+
+
+In this section, we conduct additional analysis using commonly used metrics from vision-language
+models on the same dataset, and discuss the applicability of these methods to hallucination evaluation.
+
+
+B.3.1 D ESCRIPTIONS OF A DDITIONAL M ETRICS
+
+
+**BLEU** BLEU (Bilingual Evaluation Understudy (Papineni et al., 2002)) is a metric used to evaluate
+the quality of machine-generated translations by comparing them to one or more reference translations. The BLEU score is based on the idea of precision in _n_ -grams, which are contiguous sequences
+of _n_ words. It measures how well the generated translation matches the reference translations in
+terms of _n_ -gram overlap.
+
+
+**BertScore** BERTScore (Zhang et al., 2019) is a method for evaluating the quality of natural language
+generation or summarization systems. BERTScore measures the similarity between a reference text
+and a generated text by computing contextualized embeddings using BERT.
+
+
+**ROUGE-L** ROUGE-L (Recall-Oriented Understudy for Gisting Evaluation - Longest Common
+Subsequence (Lin, 2004)) is an evaluation metric commonly used in natural language processing
+
+
+18
+
+
+Published as a conference paper at ICLR 2024
+
+
+and text summarization tasks. It is designed to measure the quality of a machine-generated summary by comparing it to one or more reference summaries.
+
+
+**CLIP** CLIP (Contrastive Language-Image Pretraining (Radford et al., 2021)) score is a metric used
+to evaluate the performance of the vision-language model, which measures how well the model can
+correctly associate images with their corresponding captions or textual descriptions.
+
+
+Besides, these four metrics, we further introduce METEOR, CIDER, and SPICE, which are detailed
+as follows:
+
+
+**MENTOR** (Banerjee & Lavie, 2005): METEOR (Metric for Evaluation of Translation with Explicit
+ORdering) is a metric used to evaluate the performance of machine translation. It measures the
+extent to which a machine translation model can accurately associate the generated translation with
+its corresponding human reference translation.
+
+
+**CIDER** (Vedantam et al., 2015): CIDER (Consensus-based Image Description Evaluation) is a
+metric used to assess the quality of image captioning models. It focuses on evaluating how well the
+generated captions align with human judgments.
+
+
+**SPICE** (Anderson et al., 2016): SPICE (Semantic Propositional Image Caption Evaluation) is a
+metric used for evaluating the quality of image captions generated by machine models. Unlike
+traditional metrics that rely on n-gram matching, SPICE focuses on assessing the semantic similarity
+between the generated captions and human reference captions.
+
+
+B.3.2 R ESULTS
+
+
+In Table 10 and Table 11 (for METEOR, CIDER, and SPICE), we present the performance of different models and baselines on these metrics. Based on the experimental results, it is evident that
+LURE outperforms the other baselines in both text translation metrics and image-text matching metrics, with a notable improvement in the CLIP Score metric. This could be attributed to the higher
+sensitivity of the CLIP Score, as compared to text translation metrics like BLEU, in capturing objectlevel differences. These findings are consistent with the overall experimental results presented in
+Table 1, further confirming the effectiveness of LURE. However, we have also identified certain
+issues related to the BLEU metric for text translation. The differences between baselines were not
+very pronounced, possibly because such metrics tend to emphasize the evaluation of text style rather
+than object-level distinctions. These metrics may not be well-suited for assessing hallucinations and
+long-form descriptions when compared to CHAIR.
+
+
+B.4 A DDITIONAL R ESULTS ON I MAGE N ET AND CC DATASETS
+
+
+We conduct additional analyses to assess the performance of LURE on two newly introduced
+datasets: ImageNet (Deng et al., 2009) and CC (Conceptual Captions) (Changpinyo et al., 2021).
+Currently, the CHAIR metric can only be applied to the COCO dataset, which limits its usability
+beyond that dataset. To overcome this limitation, we manually annotate ImageNet and CC datasets
+to investigate object hallucination. Specifically, we randomly select 200 images from each dataset
+to be annotated. We evaluate the presence of hallucination in the generated captions through manual
+evaluation, using a scale where 0 indicated no hallucination and 1 indicated the presence of hallucination. The results presented in Table 12 demonstrate the performance improvements achieved by
+LURE across different datasets, thereby reinforcing our claims regarding LURE’s effectiveness in
+reducing object hallucination in generated descriptions.
+
+
+B.5 A DDITIONAL R ESULTS ON POPE AND MME
+
+
+In addition to assessing the performance of our method, LURE, in mitigating hallucinatory objects
+in image captioning, we conduct additional experiments using LURE on other popular benchmark
+datasets, specifically MME (Fu et al., 2023) and POPE (Li et al., 2023d), as they are well-suited for
+evaluating hallucinations. For the POPE dataset, following the methodology of Li et al. (2023d),
+we conduct evaluations using LLaVa 13B. Since LURE is a post-hoc method, during testing, we
+incorporated the captions rectified by LURE as context in the prompts for reference to execute these
+tests. The final results are displayed in Table 13. For a fair comparison, we conducted additional
+experiments in Table 14 on these datasets by providing input in the form of the question along with
+
+
+19
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 10: Performance of different models and baselines on general metrics.
+
+
+
+
+
+
+|Models|Col2|BLEU 1 BLEU 2 BLEU 3 BLEU 4 BERTS ROUGE L CLIPS<br>- - - - -|
+|---|---|---|
+|mPLUG-Owl|Original<br>CoT<br>Teacher<br>Greedy-Decoding<br>GPT-Ensemble<br>GPT-Teacher<br>**LURE (ours)**|30.37<br>14.59<br>5.618<br>2.505<br>**86.87**<br>30.21<br>0.168<br>25.04<br>11.48<br>4.229<br>1.954<br>86.61<br>29.86<br>0.189<br>29.91<br>14.22<br>5.519<br>2.431<br>86.76<br>31.15<br>0.192<br>30.29<br>14.30<br>5.509<br>2.502<br>86.59<br>30.35<br>0.208<br>29.74<br>13.91<br>5.121<br>2.367<br>85.94<br>28.90<br>0.159<br>28.19<br>14.13<br>6.181<br>3.128<br>86.65<br>**30.87**<br>0.215<br>**30.44**<br>**15.47**<br>**6.640**<br>**3.576**<br>86.65<br>30.31<br>**0.267**|
+|LLaVa|Original<br>CoT<br>Teacher<br>Greedy-Decoding<br>GPT-Ensemble<br>GPT-Teacher<br>**LURE (ours)**|30.88<br>15.46<br>6.984<br>3.586<br>86.96<br>31.53<br>0.242<br>29.94<br>15.01<br>7.042<br>3.718<br>86.99<br>31.82<br>0.211<br>30.52<br>15.54<br>7.334<br>3.906<br>87.11<br>31.76<br>**0.256**<br>31.76<br>17.21<br>8.491<br>4.223<br>87.01<br>32.50<br>0.249<br>25.68<br>16.24<br>7.047<br>2.893<br>84.10<br>30.84<br>0.201<br>22.06<br>19.54<br>3.393<br>1.493<br>85.94<br>27.62<br>0.251<br>**35.94**<br>**21.81**<br>**11.33**<br>**6.804**<br>**87.39**<br>**32.59**<br>0.238|
+|LLaMA-Adapter|Original<br>CoT<br>Teacher<br>Greedy-Decoding<br>GPT-Ensemble<br>GPT-Teacher<br>**LURE (ours)**|29.95<br>15.36<br>7.324<br>3.875<br>86.83<br>**31.77**<br>0.179<br>25.45<br>11.41<br>4.233<br>1.687<br>86.48<br>39.98<br>0.201<br>26.71<br>12.88<br>5.388<br>2.636<br>86.65<br>30.50<br>0.142<br>30.66<br>14.63<br>6.920<br>2.309<br>86.90<br>31.69<br>0.211<br>24.92<br>11.21<br>4.678<br>1.890<br>84.92<br>27.12<br>0.140<br>25.13<br>10.25<br>3.929<br>1.684<br>85.85<br>28.68<br>0.186<br>**30.94**<br>**15.81**<br>**7.334**<br>**3.804**<br>**86.96**<br>31.60<br>**0.223**|
+|MiniGPT-4|Original<br>CoT<br>Teacher<br>Greedy-Decoding<br>GPT-Ensemble<br>GPT-Teacher<br>**LURE (ours)**|31.22<br>16.57<br>9.270<br>5.190<br>86.96<br>31.75<br>0.157<br>33.68<br>20.57<br>10.72<br>6.430<br>86.09<br>32.39<br>0.177<br>32.69<br>19.87<br>9.870<br>5.350<br>86.06<br>30.72<br>0.142<br>35.12<br>22.89<br>12.38<br>6.770<br>87.22<br>33.93<br>0.198<br>29.65<br>19.22<br>9.878<br>5.330<br>85.77<br>29.83<br>0.140<br>33.37<br>20.28<br>11.52<br>5.770<br>87.01<br>31.89<br>0.182<br>**41.20**<br>**23.17**<br>**13.18**<br>**7.580**<br>**87.88**<br>**35.34**<br>**0.210**|
+|MMGPT|Original<br>CoT<br>Teacher<br>Greedy-Decoding<br>GPT-Ensemble<br>GPT-Teacher<br>**LURE (ours)**|27.27<br>12.66<br>5.680<br>2.290<br>79.79<br>29.03<br>0.177<br>26.11<br>12.30<br>5.580<br>2.250<br>76.90<br>28.77<br>0.192<br>26.56<br>12.38<br>5.600<br>2.260<br>80.16<br>22.09<br>0.162<br>30.15<br>15.11<br>6.320<br>3.573<br>86.62<br>31.77<br>0.188<br>24.59<br>13.77<br>5.673<br>2.882<br>84.22<br>25.78<br>0.156<br>23.60<br>10.92<br>4.610<br>2.010<br>83.11<br>23.43<br>0.178<br>**32.71**<br>**16.24**<br>**7.407**<br>**3.830**<br>**87.01**<br>**32.31**<br>**0.201**|
+|InstructBLIP|Original<br>CoT<br>Teacher<br>Greedy-Decoding<br>GPT-Ensemble<br>GPT-Teacher<br>**LURE (ours)**|29.46<br>14.52<br>5.670<br>2.421<br>86.71<br>31.64<br>0.218<br>24.04<br>12.61<br>4.086<br>1.837<br>85.50<br>28.07<br>0.229<br>25.61<br>12.22<br>4.321<br>1.963<br>85.93<br>29.89<br>0.294<br>29.22<br>13.98<br>5.605<br>2.344<br>86.11<br>32.57<br>0.276<br>26.32<br>13.11<br>5.101<br>2.396<br>85.04<br>30.77<br>0.198<br>24.91<br>11.92<br>4.652<br>2.097<br>85.81<br>29.49<br>0.205<br>**29.77**<br>**15.23**<br>**5.708**<br>**2.634**<br>**87.94**<br>**32.95**<br>**0.307**|
+
+
+
+an original, uncorrected description of the image. This method is referred to as “Ori + Cap.” For
+other methods, the input of “Original” consists of the original question and the corresponding image.
+For LURE, the input during inference comprises the original question, the image, and the description
+that has been rectified by LURE.
+
+
+Furthermore, we evaluate three top-performing LVLMs with LURE on the Multimodal Model Evaluation (MME) benchmark (Fu et al., 2023). This benchmark comprises ten subtasks to evaluate
+models’ perceptual capabilities and four subtasks for assessing cognitive abilities. To measure object hallucinations, we select a specific subset tailored for this purpose, similar to the POPE benchmark (Li et al., 2023d). This subset consists of a series of binary ”Yes-or-No” questions. Following
+the evaluation settings used in the POPE benchmark, we employ metrics such as accuracy, recall, and
+F1 score to quantify the models’ performance on this subset, with the results presented in Table 15.
+
+
+20
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 11: Performance on additional metrics – MENTOR, CIDER, SPICE.
+
+
+Models METEOR CIDER SPICE
+
+
+Original 28.7 0.53 17.5
+mPLUG-Owl
+**LURE** **36.7** **0.66** **18.9**
+
+
+Original 37.7 0.61 22.6
+LLaVa
+**LURE** **43.9** **0.67** **31.4**
+
+
+Original 27.6 0.59 21.8
+LLaMA-Adapter
+**LURE** **33.4** **0.63** **29.2**
+
+
+Original 22.0 0.51 17.9
+MiniGPT-4
+**LURE** **25.6** **0.55** **26.4**
+
+
+Original 24.3 0.56 18.9
+MMGPT
+**LURE** **26.8** **0.61** **20.1**
+
+
+Original 26.5 0.62 18.5
+InstructBLIP
+**LURE** **30.3** **0.72** **19.6**
+
+
+Table 12: Results (human evaluation) on additional datasets - ImageNet and CC. We assessed hallucination in
+the generated captions through manual evaluation, employing a scale where 0 indicates the absence of hallucination, and 1 indicates its presence. The average hallucination ratio (%) is reported in this table.
+
+
+MiniGPT4 LLaVA LLaMA-Adapter mPLUG-Owl
+
+
+Original 31.5 58.0 37.0 63.5
+ImageNet
+**LURE(ours)** **22.5** **24.0** **28.5** **32.0**
+
+
+Original 23.5 36.0 41.0 52.5
+CC
+**LURE(ours)** **16.0** **18.5** **29.0** **26.5**
+
+
+The results indicate a significant reduction in hallucination with the introduction of LURE in both
+the POPE and MME datasets. These findings not only highlight the effectiveness of LURE but also
+provide additional support for the conclusions drawn in our main paper.
+
+
+Table 13: POPE results of LLaVa on MSCOCO, A-OKVQA, and GQA.
+
+
+Dataset Model POPE Accuracy Precision Recall F1 Score Yes (%)
+
+
+
+
+
+|Random 5443 5232 9980 6865 9537<br>. . . . .<br>LLaVa(Original) Popular 5243 5125 9980 6772 9737<br>. . . . .<br>Adversarial 50 .77 50 .39 99 .87 66 .98 99 .10<br>MSCOCO<br>Random 8633 8944 8240 8577 4607<br>. . . . .<br>LLaVa(LURE) Popular 8030 7900 8253 8073 5223<br>. . . . .<br>Adversarial 7717 7433 8300 7843 5583<br>. . . . .|Random 5443 5232 9980 6865<br>. . . .<br>Popular 5243 5125 9980 6772<br>. . . .<br>Adversarial 5077 5039 9987 6698<br>. . . .|9537<br>.<br>9737<br>.<br>9910<br>.|
+|---|---|---|
+|MSCOCO<br>Random<br>54.43<br>52.32<br>99.80<br>68.65<br>95.37<br>LLaVa (Original)<br>Popular<br>52.43<br>51.25<br>99.80<br>67.72<br>97.37<br>Adversarial<br>50.77<br>50.39<br>99.87<br>66.98<br>99.10<br>Random<br>86.33<br>89.44<br>82.40<br>85.77<br>46.07<br>LLaVa (**LURE**)<br>Popular<br>80.30<br>79.00<br>82.53<br>80.73<br>52.23<br>Adversarial<br>77.17<br>74.33<br>83.00<br>78.43<br>55.83|Random<br>86.33<br>89.44<br>82.40<br>85.77<br>Popular<br>80.30<br>79.00<br>82.53<br>80.73<br>Adversarial<br>77.17<br>74.33<br>83.00<br>78.43|46.07<br>52.23<br>55.83|
+
+
+|Random 5016 5008 9953 6664 9937<br>. . . . .<br>LLaVa(Original) Popular 5003 5002 9967 6661 9963<br>. . . . .<br>Adversarial 50 .13 50 .07 99 .67 66 .65 99 .53<br>AOKVQA<br>-<br>Random 8370 8432 8280 8355 4910<br>. . . . .<br>LLaVa(LURE) Popular 7800 7586 8213 7887 5413<br>. . . . .<br>Adversarial 6993 6572 8333 7349 6340<br>. . . . .|Random 5016 5008 9953 6664<br>. . . .<br>Popular 5003 5002 9967 6661<br>. . . .<br>Adversarial 5013 5007 9967 6665<br>. . . .|9937<br>.<br>9963<br>.<br>9953<br>.|
+|---|---|---|
+|A-OKVQA<br>Random<br>50.16<br>50.08<br>99.53<br>66.64<br>99.37<br>LLaVa (Original)<br>Popular<br>50.03<br>50.02<br>99.67<br>66.61<br>99.63<br>Adversarial<br>50.13<br>50.07<br>99.67<br>66.65<br>99.53<br>Random<br>83.70<br>84.32<br>82.80<br>83.55<br>49.10<br>LLaVa (**LURE**)<br>Popular<br>78.00<br>75.86<br>82.13<br>78.87<br>54.13<br>Adversarial<br>69.93<br>65.72<br>83.33<br>73.49<br>63.40|Random<br>83.70<br>84.32<br>82.80<br>83.55<br>Popular<br>78.00<br>75.86<br>82.13<br>78.87<br>Adversarial<br>69.93<br>65.72<br>83.33<br>73.49|49.10<br>54.13<br>63.40|
+
+
+|Random 5017 5008 9920 6656 9903<br>. . . . .<br>LLaVa(Original) Popular 5003 5002 9947 6656 9943<br>. . . . .<br>Adversarial 49 .77 49 .88 99 .20 66 .38 99 .43<br>GQA<br>Random 8332 8422 8247 8325 4915<br>. . . . .<br>LLaVa(LURE) Popular 8085 8009 8247 8120 5162<br>. . . . .<br>Adversarial 7874 7667 8277 7958 5403<br>. . . . .|Random 5017 5008 9920 6656<br>. . . .<br>Popular 5003 5002 9947 6656<br>. . . .<br>Adversarial 4977 4988 9920 6638<br>. . . .|9903<br>.<br>9943<br>.<br>9943<br>.|
+|---|---|---|
+|GQA<br>Random<br>50.17<br>50.08<br>99.20<br>66.56<br>99.03<br>LLaVa (Original)<br>Popular<br>50.03<br>50.02<br>99.47<br>66.56<br>99.43<br>Adversarial<br>49.77<br>49.88<br>99.20<br>66.38<br>99.43<br>Random<br>83.32<br>84.22<br>82.47<br>83.25<br>49.15<br>LLaVa (**LURE**)<br>Popular<br>80.85<br>80.09<br>82.47<br>81.20<br>51.62<br>Adversarial<br>78.74<br>76.67<br>82.77<br>79.58<br>54.03|Random<br>83.32<br>84.22<br>82.47<br>83.25<br>Popular<br>80.85<br>80.09<br>82.47<br>81.20<br>Adversarial<br>78.74<br>76.67<br>82.77<br>79.58|49.15<br>51.62<br>54.03|
+
+
+21
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 14: POPE results of LLaVa on A-OKVQA, and GQA. ”LLaVa (Ori + Cap)” indicates that
+during testing, we provided the input as the question along with LLaVa’s original, uncorrected description of the image.
+
+
+Dataset Model POPE Accuracy Precision Recall F1 Score Yes (%)
+
+
+
+
+
+
+|Random 5016 5008 9953 6664 9937<br>. . . . .<br>LLaVa(Original) Popular 5003 5002 9967 6661 9963<br>. . . . .<br>Adversarial 5013 5007 9967 6665 9953<br>. . . . .<br>Random 7493 7520 9117 7417 6128<br>AOKVQA . . . . .<br>- LLaVa(Ori+Cap) Popular 7001 6894 9032 7357 6323<br>. . . . .<br>Adversarial 6513 6240 9217 6887 7238<br>. . . . .<br>Random 8370 8432 8280 8355 4910<br>. . . . .<br>LLaVa(LURE) Popular 7800 7586 8213 7887 5413<br>. . . . .<br>Adversarial 6993 6572 8333 7349 6340<br>. . . . .|Random 5016 5008 9953 6664<br>. . . .<br>Popular 5003 5002 9967 6661<br>. . . .<br>Adversarial 5013 5007 9967 6665<br>. . . .|9937<br>.<br>9963<br>.<br>9953<br>.|
+|---|---|---|
+|A-OKVQA<br>Random<br>50.16<br>50.08<br>99.53<br>66.64<br>99.37<br>LLaVa (Original)<br>Popular<br>50.03<br>50.02<br>99.67<br>66.61<br>99.63<br>Adversarial<br>50.13<br>50.07<br>99.67<br>66.65<br>99.53<br>Random<br>74.93<br>75.20<br>91.17<br>74.17<br>61.28<br>LLaVa (Ori + Cap)<br>Popular<br>70.01<br>68.94<br>90.32<br>73.57<br>63.23<br>Adversarial<br>65.13<br>62.40<br>92.17<br>68.87<br>72.38<br>Random<br>83.70<br>84.32<br>82.80<br>83.55<br>49.10<br>LLaVa (**LURE**)<br>Popular<br>78.00<br>75.86<br>82.13<br>78.87<br>54.13<br>Adversarial<br>69.93<br>65.72<br>83.33<br>73.49<br>63.40|Random<br>74.93<br>75.20<br>91.17<br>74.17<br>Popular<br>70.01<br>68.94<br>90.32<br>73.57<br>Adversarial<br>65.13<br>62.40<br>92.17<br>68.87|61.28<br>63.23<br>72.38|
+|A-OKVQA<br>Random<br>50.16<br>50.08<br>99.53<br>66.64<br>99.37<br>LLaVa (Original)<br>Popular<br>50.03<br>50.02<br>99.67<br>66.61<br>99.63<br>Adversarial<br>50.13<br>50.07<br>99.67<br>66.65<br>99.53<br>Random<br>74.93<br>75.20<br>91.17<br>74.17<br>61.28<br>LLaVa (Ori + Cap)<br>Popular<br>70.01<br>68.94<br>90.32<br>73.57<br>63.23<br>Adversarial<br>65.13<br>62.40<br>92.17<br>68.87<br>72.38<br>Random<br>83.70<br>84.32<br>82.80<br>83.55<br>49.10<br>LLaVa (**LURE**)<br>Popular<br>78.00<br>75.86<br>82.13<br>78.87<br>54.13<br>Adversarial<br>69.93<br>65.72<br>83.33<br>73.49<br>63.40|Random<br>83.70<br>84.32<br>82.80<br>83.55<br>Popular<br>78.00<br>75.86<br>82.13<br>78.87<br>Adversarial<br>69.93<br>65.72<br>83.33<br>73.49|49.10<br>54.13<br>63.40|
+
+
+|Random 5017 5008 9920 6656 9903<br>. . . . .<br>LLaVa(Original) Popular 5003 5002 9947 6656 9943<br>. . . . .<br>Adversarial 4977 4988 9920 6638 9943<br>. . . . .<br>Random 7523 7366 9037 7473 6038<br>GQA . . . . .<br>LLaVa(Ori+Cap) Popular 7512 7324 9032 7447 6059<br>. . . . .<br>Adversarial 6763 6340 8317 7018 6519<br>. . . . .<br>Random 8332 8422 8247 8325 4915<br>. . . . .<br>LLaVa(LURE) Popular 8085 8009 8247 8120 5162<br>. . . . .<br>Adversarial 7874 7667 8277 7958 5403<br>. . . . .|Random 5017 5008 9920 6656<br>. . . .<br>Popular 5003 5002 9947 6656<br>. . . .<br>Adversarial 4977 4988 9920 6638<br>. . . .|9903<br>.<br>9943<br>.<br>9943<br>.|
+|---|---|---|
+|GQA<br>Random<br>50.17<br>50.08<br>99.20<br>66.56<br>99.03<br>LLaVa (Original)<br>Popular<br>50.03<br>50.02<br>99.47<br>66.56<br>99.43<br>Adversarial<br>49.77<br>49.88<br>99.20<br>66.38<br>99.43<br>Random<br>75.23<br>73.66<br>90.37<br>74.73<br>60.38<br>LLaVa (Ori + Cap)<br>Popular<br>75.12<br>73.24<br>90.32<br>74.47<br>60.59<br>Adversarial<br>67.63<br>63.40<br>83.17<br>70.18<br>65.19<br>Random<br>83.32<br>84.22<br>82.47<br>83.25<br>49.15<br>LLaVa (**LURE**)<br>Popular<br>80.85<br>80.09<br>82.47<br>81.20<br>51.62<br>Adversarial<br>78.74<br>76.67<br>82.77<br>79.58<br>54.03|Random<br>75.23<br>73.66<br>90.37<br>74.73<br>Popular<br>75.12<br>73.24<br>90.32<br>74.47<br>Adversarial<br>67.63<br>63.40<br>83.17<br>70.18|60.38<br>60.59<br>65.19|
+|GQA<br>Random<br>50.17<br>50.08<br>99.20<br>66.56<br>99.03<br>LLaVa (Original)<br>Popular<br>50.03<br>50.02<br>99.47<br>66.56<br>99.43<br>Adversarial<br>49.77<br>49.88<br>99.20<br>66.38<br>99.43<br>Random<br>75.23<br>73.66<br>90.37<br>74.73<br>60.38<br>LLaVa (Ori + Cap)<br>Popular<br>75.12<br>73.24<br>90.32<br>74.47<br>60.59<br>Adversarial<br>67.63<br>63.40<br>83.17<br>70.18<br>65.19<br>Random<br>83.32<br>84.22<br>82.47<br>83.25<br>49.15<br>LLaVa (**LURE**)<br>Popular<br>80.85<br>80.09<br>82.47<br>81.20<br>51.62<br>Adversarial<br>78.74<br>76.67<br>82.77<br>79.58<br>54.03|Random<br>83.32<br>84.22<br>82.47<br>83.25<br>Popular<br>80.85<br>80.09<br>82.47<br>81.20<br>Adversarial<br>78.74<br>76.67<br>82.77<br>79.58|49.15<br>51.62<br>54.03|
+
+
+
+Table 15: Performance comparison before and after applying LURE on MME. Since we found that TN (True
+Negatives) and FN (False Negatives) are both zero in the MME dataset, the values of accuracy and recall are
+the same.
+
+
+Models Accuracy Recall F1 Score
+
+
+Original 90.0 90.0 94.7
+LLaVa
+**LURE** **93.3** **93.3** **96.6**
+
+
+Original 93.8 93.8 96.8
+MiniGPT-4
+**LURE** **96.7** **96.7** **98.3**
+
+
+Original 86.7 86.7 92.6
+mPLUG-Owl
+**LURE** **93.5** **93.5** **96.7**
+
+
+C A DDITIONAL A NALYSIS OF LURE
+
+
+C.1 A DDITIONAL A NALYSIS ABOUT THE H ULLUCINATION F ACTORS
+
+
+C.1.1 A DDITIONAL A NALYSIS OF O BJECT P OSITIONS AND H ALLUCINATIONS
+
+
+To gain a deeper understanding of the impact of object position on hallucinations, we extend our
+analysis beyond the existing evaluation presented in Figure 1c. This extended analysis encompasses
+the following evaluations:
+
+
+- **Evaluation** **with** **More** **Examples.** In the first phase of our evaluation, we re-assess the distribution of hallucinatory objects concerning their positions using a larger dataset comprising 5,000
+examples from the COCO dataset. The results are detailed in Figure 5a.
+
+
+- **Evaluation on Short Descriptions.** Similarly, in the second phase, we evaluate the distribution
+of hallucinatory objects concerning their positions within short descriptions generated by models
+such as OFA, BLIP2, etc., using the same 5,000 data points as in the first evaluation. These
+findings are illustrated in Figure 5b in our updated paper.
+
+
+- **Evaluation on Other Datasets.** In the third phase, we explore the relationship between the distribution of hallucinatory objects and their positions in ImageNet and CC dataset Deng et al. (2009);
+
+
+22
+
+
+Published as a conference paper at ICLR 2024
+
+
+Sharma et al. (2018). For this evaluation, descriptions are manually annotated to identify hallucinated objects, and the results are reported in Figure 5c.
+
+
+Across all evaluations, our findings consistently indicate that high-density areas of hallucinatory
+objects predominantly appear towards the end of the sequence, regardless of the length of the descriptions. This further reinforces our original conclusions. Furthermore, it is worth noting that
+generating shorter descriptions does not yield lower position hallucination. Therefore, simply generating multiple short descriptions and combining them may not necessarily lead to higher-quality
+descriptions.
+
+
+
+0.2 0.4 0.6 0.8 1.0
+Position Score
+
+
+(b) Short description
+
+
+
+0.0
+
+
+
+0.2 0.4 0.6 0.8 1.0
+Position Score
+
+
+
+0.2 0.4 0.6 0.8 1.0
+Position Score
+
+
+(c) CC dataset
+
+
+
+
+
+
+
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+(a) COCO (5,000 examples)
+
+
+
+Figure 5: Additional analysis of the relationship between object position and hallucination.
+
+
+C.1.2 C AN LURE R EDUCE O BJECT H ALLUCINATIONS C AUSED BY C O - OCCURRENCE,
+U NCERTAINTY AND O BJECT P OSITION ?
+
+
+To validate that our method reduces co-occurrence, uncertainty, and object positional bias that affect
+object hallucination, we further verify by evaluating the proportion of hallucinatory objects in high
+uncertainty, high co-occurrence, and sentence-ending positions. We compared the changes in various proportions of descriptions using MiniGPT-4 and LURE on the COCO 2014 test dataset. Here,
+we first describe how we calculate the object ratio under different factors:
+
+
+**Ratio** **of** **Co-occurrence-Based** **Hallucinatory** **Objects.** Similiar to uncertainty hallucination ratio, we obtain the _C_ _ratio_ by calculating ratio of the number of hallucination objects with high cooccurence score and the total number of objects with high co-occurence score:
+
+
+
+_C_ _ratio_ =
+
+
+
+� _Ms_ = _h_ 1 [1][[][CoScore] _[s]_ _[≥]_ [CoScore] _[mean]_ []]
+
+_M_
+� _m_ =1 [1][[CoScore] _[m]_ _[≥]_ [CoScore] _[mean]_ []]
+
+
+
+_,_ (5)
+
+
+
+where _M_ _h_ is the number of hallucinatory descriptions, _M_ represents the number of total descriptions, and CoScore _mean_ = _M_ 1 � _Mm_ =1 [CoScore] _[m]_ [.]
+
+
+**Ratio of Uncertainty-Based Hallucinatory Objects.** We obtain the _U_ _ratio_ by calculating ratio of
+the number of hallucination objects with high uncertainty and the total number of objects with high
+uncertainty:
+
+
+
+_U_ _ratio_ =
+
+
+where
+
+
+UnScore _mean_ = _M_ ( _n_ _h_ 1+ _n_ _r_ )
+
+
+
+� _s_ =1 � _ni_ = _h_ 1 [1][[][UnScore] _[s][,][i]_ _[≥]_ [UnScore] _[mean]_ []]
+
+� _Mm_ =1 � _n_ =1 _h_ + _n_ _r_ 1[UnScore _m,j_ _≥_ UnScore
+
+
+
+_M_
+� _s_ =1
+
+
+
+� _jn_ =1 _h_ =+ _n_ _r_ 1[UnScore _[,]_ _m,j_ _≥_ UnScore _mean_ ] _,_ (6)
+
+
+
+� _Mm_ =1
+
+
+
+_n_ _h_ + _n_ _r_
+� _j_ =1 UnScore _m,j_ .
+
+
+
+**Ratio** **of** **Hallucinatory** **Objects** **in** **Later** **Part** **of** **the** **Sentence.** For the ratio of hallucinatory
+objects in later part of the sentence., we calculate the _S_ _ratio_ by calculating ratio of the number of
+hallucination objects in later part of the sentence and the total number of objects in later part of the
+
+sentence:
+
+
+
+_S_ _ratio_ =
+
+
+
+� _s_ =1 � _ni_ = _h_ 1 [1][[][PoScore] _[s][,][i]_ _[≥]_ _[η]_ []]
+
+� _Mm_ =1 � _in_ =1 _h_ + _n_ _r_ 1[PoScore _m,i_ _≥_
+
+
+
+_M_
+� _s_ =1
+
+
+
+� _in_ =1 _h_ =+ _n_ _r_ 1[PoScore _[,]_ _m,i_ _≥_ _η_ ] _,_ (7)
+
+
+
+23
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 16: Uncertainty-based hallucination object ratio, co-occurrence-based hallucination object ratio, and
+sentence-ending hallucination object ratio analysis on several models.
+
+
+Models Co-occurrence _C_ _Ratio_ Uncertainty _U_ _Ratio_ Position _S_ _Ratio_
+
+
+Original 0.106 0.221 0.227
+MiniGPT-4
+**LURE (ours)** **0.071** **0.145** **0.139**
+
+
+Original 0.243 0.103 0.331
+LLaVa
+**LURE (ours)** **0.142** **0.086** **0.139**
+
+
+Original 0.295 0.178 0.442
+LLaMA-Adapter
+**LURE (ours)** **0.176** **0.102** **0.272**
+
+
+Original 0.128 0.229 0.259
+mPLUG-Owl
+**LURE (ours)** **0.106** **0.127** **0.151**
+
+
+Original 0.110 0.157 0.418
+MMGPT
+**LURE (ours)** **0.089** **0.114** **0.154**
+
+
+Original 0.213 0.147 0.389
+InstructBLIP
+**LURE (ours)** **0.123** **0.090** **0.156**
+
+
+
+26
+
+
+24
+
+
+22
+
+
+20
+
+
+
+|Col1|Col2|Col3|Col4|LURE|
+|---|---|---|---|---|
+|||||Original|
+||||||
+||||||
+||||||
+
+
+0.5 0.7 0.9 1.1 1.3
+Uncertainty threshold
+
+
+
+7.0
+
+
+6.5
+
+
+6.0
+
+
+5.5
+
+
+5.0
+
+
+
+|Col1|Col2|Col3|Col4|LURE|
+|---|---|---|---|---|
+|||||Original|
+||||||
+||||||
+
+
+0.5 0.7 0.9 1.1 1.3
+Uncertainty threshold
+
+
+
+10
+
+
+8
+
+
+6
+
+
+
+|Col1|Col2|Col3|Col4|LURE|
+|---|---|---|---|---|
+|||||Original|
+||||||
+||||||
+||||||
+||||||
+
+
+0.5 0.7 0.9 1.1 1.3
+Uncertainty threshold
+
+
+
+50
+
+
+40
+
+
+30
+
+
+
+|Col1|Col2|Col3|Col4|LURE|
+|---|---|---|---|---|
+|||||Original|
+||||||
+||||||
+
+
+0.5 0.7 0.9 1.1 1.3
+Uncertainty threshold
+
+
+
+(a) MiniGPT-4
+
+
+
+(b) LLaVA
+
+
+
+Figure 6: Sensitivity analysis of uncertainty threshold using MiniGPT-4 and LLaVA as revisor backone.
+
+
+where _η_ is the position threshold.
+
+
+**Results.** Based on the data presented in Table 16, it is evident that all three categories of ratios in the
+descriptions of LURE reduce when compared to the ratios of the original descriptions. This observation indicates that the elements of uncertainty, co-occurrence, and object position have contributed
+less to hallucinations in LURE.
+
+
+C.1.3 P ARAMETER SENSITIVITY ANALYSIS ON U NCERTAINTY
+
+
+To further illustrate the robustness of our model, we conducted a parameter sensitivity analysis on
+the threshold of uncertainty. The uncertainty threshold _θ_ determines the proportion of replacing
+“object” with [IDK]. From the Figure 6, we can observe that our model is robust within a certain
+range of uncertainty threshold.
+
+
+C.2 D OES APPLYING LURE AFFECT THE USEFULNESS ?
+
+
+We conduct additional analyses to examine the impact of LURE on the diversity and completeness
+of descriptions generated by various models before and after applying LURE. Our primary focus
+is on several key aspects: changes in description length, reduction in the proportion of correctly
+identified objects, and reduction in hallucinatory objects after applying LURE. The detailed results
+for six LVLMs using the same dataset as the main paper are presented in Table 17.
+
+
+Our findings reveal that the incorporation of LURE leads to a significant reduction in hallucinatory
+objects, averaging around 56%, while only slightly affecting the presence of correctly identified objects, with an average decrease of approximately 1.6%. This noteworthy outcome can be attributed
+to the fact that LURE doesn’t merely eliminate potentially hallucinatory objects; it actively encourages the model to reconsider and either remove or replace such objects. This approach significantly
+enhances model performance and reduces hallucination. Furthermore, the positive effect of LURE
+is evident in the average length of the generated descriptions. Applying LURE results in only minor
+
+
+24
+
+
+Published as a conference paper at ICLR 2024
+
+
+changes to the description length, indicating its effectiveness in preserving the utility and diversity of
+the generated responses. In summary, the use of LURE achieves a balance between the correctness
+and usefulness of responses in LVLMs.
+
+
+Table 17: Analysis of correctness and usefulness before and after applying LURE.
+
+
+MiniGPT-4 LLaVa MMGPT LLaMA-Adapter mPLUG-Owl InstructBLIP
+
+
+Correct Decrease Reduction of correct objects (%) 0.680 2.150 1.420 1.610 1.130 2.720
+Reduction of hallucinated object (%) 41.13 56.51 69.36 52.19 61.88 54.96
+Average description length (before) 67.08 102.8 63.18 94.27 110.1 95.63
+Average description length (after) 56.63 96.39 57.24 93.44 99.15 92.27
+
+
+C.3 C AN LURE REDUCE OBJECT HALLUCINATION IN SHORT DESCRIPTIONS ?
+
+
+To further explore the effectiveness of LURE with concise captions, we conduct additional experiments, the results of which are presented in Table 18. The concise descriptions are generated using
+the prompt “Generate a short caption of the image.” Our findings indicate that LURE remains effective in reducing object hallucinations even with shorter captions, thus reinforcing its capability in
+mitigating such issues.
+
+
+Table 18: Performance of LURE on short descriptions generated by the four best-performing LVLMs.
+
+
+MiniGPT-4 LLaVa LLaMA-Adapter mPLUG-Owl
+_C_ _S_ _↓_ _C_ _I_ _↓_ _C_ _S_ _↓_ _C_ _I_ _↓_ _C_ _S_ _↓_ _C_ _I_ _↓_ _C_ _S_ _↓_ _C_ _I_ _↓_
+
+
+Original 18.4 7.6 33.3 10.5 23.6 8.4 14.6 7.1
+
+
+**LURE (ours)** **10.6** **3.1** **21.2** **5.3** **20.2** **5.4** **13.1** **3.7**
+
+
+D A DDITIONAL C ASE S TUDIES
+
+
+D.1 C ASES OF UNCERTAINTY
+
+
+This image depicts a group of people sitting around a table. The
+
+rooms.
+
+
+book: 0.17, window: 0.15, child: 0.13, wooden: 0.09, small: 0.07 ......
+
+
+Figure 7: Case of uncertainty in the MiniGPT-4.
+
+
+We provide an example using MiniGPT-4 to illustrate the uncertainty present in LVLMs during
+the decoding process. In the example, we display the word probabilities in the vocabulary at the
+location of hallucinatory words (sorted in descending order of probability). As shown in Figure 7,
+we have displayed the decoded tokens and their probabilities at the point where the hallucinatory
+word “window” occurs. We can observe that the probability of the hallucinatory word “window” is
+comparable to that of “book”. The uncertainty in the model’s decoding path is highly influenced by
+the text generated earlier, leading to the incorrect selection of the word “window” when generating
+this token.
+
+
+D.2 C ASES OF OUR TRAINING DATASET
+
+
+Here, we present some cases of training data constructed using GPT-3.5, as shown in Table 19.
+“Original caption” represents the original standard description, while the “Hallucination caption”
+
+
+25
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Original Caption:** The image shows a man walking down a rainy sidewalk while holding a bright
+red umbrella to stay dry. The man walks next to a
+building as rain pours down, making the umbrella
+a necessary accessory. In addition to the man with
+the red umbrella, there are several other people in
+the scene, some of which are carrying handbags
+despite the wet conditions. Towards the edge of
+the image, a person holding a small umbrella can
+be seen, indicating that others are also trying to
+shield themselves from the rain. The busy street
+with multiple passersby creates an atmosphere of
+a bustling city adapting to the rainy weather.
+
+
+
+**Hallucination Caption:** The image shows a man
+walking down a rainy sidewalk while holding a
+bright red umbrella to stay dry. Cars driving by
+with their headlights on contribute to the bustling
+city atmosphere. The man walks next to a building as rain pours down, making the umbrella a
+necessary accessory. In addition to the man with
+the red umbrella, there are several other people in
+the scene, some of which are carrying handbags
+despite the wet conditions. Towards the edge of
+the image, a person holding a small umbrella can
+be seen, indicating that others are also trying to
+shield themselves from the rain. The busy street
+with multiple passersby creates an atmosphere of
+a bustling city adapting to the rainy weather.
+
+
+
+(a) Case 1.
+
+
+
+**Original** **Caption:** The image depicts a woman
+in a green shirt sitting at a dining table eating a
+meal. She is using a fork to pick at the food on
+her plate, which is positioned right in front of her.
+The table is set with a variety of items like a sandwich, a bowl, and multiple utensils such as knives
+and spoons. There are also several cups placed
+on the table. Although there are other chairs
+around the table, the woman appears to be dining alone, adding a sense of solitude to the scene.
+Other empty chairs can be seen in various positions around the dining table. Additionally, there
+are a few other individuals in the background, but
+they don’t seem to be engaging with the woman
+or her meal.
+
+
+
+**Hallucination** **Caption:** The image depicts a
+woman in a green shirt sitting at a dining table eating a meal. She is using a fork to pick at the food
+on her plate, which is positioned right in front of
+her. The table is set with a variety of items like
+a sandwich, fries, a bowl, and multiple utensils
+such as knives and spoons. There are also several cups placed on the table. A napkin and water
+glass are neatly placed beside her plate. Although
+there are other chairs around the table, the woman
+appears to be dining alone, adding a sense of solitude to the scene. Other empty chairs can be seen
+in various positions around the dining table. Additionally, there are a few other individuals in the
+background, but they don’t seem to be engaging
+with the woman or her meal. The salt and pepper
+shakers are placed at the center of the table, within
+easy reach of the woman.
+
+
+
+(b) Case 2.
+
+
+Table 19: Cases of generating hallucinatory descriptions.
+
+
+column represents the hallucinated description constructed by GPT-3.5. The red portions in the
+hallucination captions indicate the hallucinations added by GPT-3.5 based on co-occurring object
+lists and uncertain object lists.
+
+
+26
+
+
+Published as a conference paper at ICLR 2024
+
+
+D.3 C ASES OF REWRITING CAPTIONS
+
+
+In this section, we present several examples of rectified descriptions to demonstrate the capabilities
+of LURE in reducing hallucination. From 9 we can find that our model demonstrates a high level of
+proficiency in removing or substituting hallucinatory objects.
+
+
+D.4 A DDITIONAL C ASE C OMPARISON BETWEEN LURE AND B ASELINES
+
+
+We carefully selected several baselines that demonstrated promising performance based on our experimental results and conducted a thorough comparison with our proposed method. The detailed
+results of this comparison can be found in Figure 10. Upon comparing the descriptions generated by
+Revisior with those from the other methods, it becomes evident that Revisior surpasses the others in
+terms of accuracy and level of detail in describing the image.
+
+
+The description produced by Revisior effectively captures the key elements of the image, such as the
+presence of a man wearing a white shirt walking on the tennis court while holding a tennis racket, as
+well as the presence of other individuals in the scene. On the contrary, the other methods fall short
+in various aspects. The “Original” method’s description includes numerous hallucinated objects like
+the “net” and “cap.” Although the “CoT” method’s description has fewer hallucinated objects, it is
+observed that errors in the step-by-step reasoning process, such as incorrectly stating the presence
+of two tennis players, lead to corresponding errors in subsequent descriptions.
+
+
+While the “Teacher” method’s description is somewhat accurate, it still struggles to eliminate hallucinated objects effectively. Although GPT demonstrates strong textual comprehension abilities, it
+can still make mistakes when rewriting descriptions due to the absence of visual patterns, resulting
+in the omission of hallucinated objects and introducing errors.
+
+
+27
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+<Input image>
+
+
+Describe this image
+
+
+
+LURE
+
+
+LURE
+
+
+
+
+
+
+
+Under revision!!!
+
+
+The image features a female tennis player
+standing on a clay tennis court. The player is
+wearing a red dress and is holding a tennis
+racket in her right hand, ready to play. Her left
+hand is raised above her head, possibly to catch
+the ball during the game. The player appears to
+be focused and determined, as she is getting
+ready to make a serve.
+
+
+<Input image>
+
+
+Describe this image
+
+
+
+Under revision!!!
+
+
+The image shows a person standing on a
+surfboard in the ocean, riding a large wave. The
+person is wearing a black shirt and black pants
+and is positioned on top of the surfboard as he
+rides the wave. The wave is large and has a lot
+of water coming off of it. The person appears to
+be enjoying the ride.
+
+
+
+28
+
+
+Published as a conference paper at ICLR 2024
+
+
+LURE
+
+
+LURE
+
+
+
+
+
+<Input image>
+
+
+Describe this image
+
+
+
+
+
+Under revision!!!
+
+
+The image shows a man laying on his stomach
+in a park, with a frisbee scattered around him.
+The man is smiling, as if he's having fun the
+frisbee. The image is sunny, with green grass
+and trees in the background. There are also a
+few people in the park, watching the scene.
+
+
+<Input image>
+
+
+Describe this image
+
+
+
+Under revision!!!
+
+
+The image features a man in mid-air, likely
+doing a trick on a snowboard. He is wearing a
+red jacket and black pants, and he is holding
+onto the snowboard with both hands. The man is
+
+the main focus of the scene, as he is the only
+person visible in the air.
+
+
+Figure 9: Additional cases of rectified descriptions
+
+
+29
+
+
+Published as a conference paper at ICLR 2024
+
+
+<Input image>
+
+blip2 caption: a man holding a tennis racket
+
+
+Reference caption:
+{blip2 caption}
+Please refer to reference caption and describe this
+picture
+
+
+
+Original
+
+
+CoT
+
+
+CoT
+
+
+
+<Input image>
+
+
+Describe this image
+
+
+
+
+
+
+
+<Input image>
+
+
+Please list the main objects in the picture and
+strictly follow the following format:xx
+{object1, object2, object3......}
+
+
+
+
+
+Teacher
+
+
+
+
+
+Describe this image
+
+
+
+<Input image>
+
+
+blip2 caption: a man holding a tennis racket
+
+
+
+<Input image>
+
+
+Describe this image
+
+
+
+
+
+Under revision!!!
+
+
+The image shows a man in a white shirt and
+black shorts walking on a tennis court, holding a
+tennis racket in his hand. He appears to be the
+main focus of the scene, as he is walking
+towards the right side of the image. The court is
+made of green grass, and there are white lines on
+it.
+
+
+
+LURE
+
+
+
+
+
+GPT-Teacher
+
+
+
+
+
+Figure 10: Case study of several strong baselines, including detailed dialogue flow of the real inquiry process
+for each baseline.
+
+
+30
+
+

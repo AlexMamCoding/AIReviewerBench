@@ -1,0 +1,1491 @@
+Published as a conference paper at ICLR 2024
+
+# N EURAL F INE -T UNING S EARCH FOR F EW -S HOT L EARNING
+
+
+**Panagiotis Eustratiadis** **[†]** **, Łukasz Dudziak** **[‡]** **, Da Li** **[‡]** **, Timothy Hospedales** **[†‡]**
+
+ - University of Edinburgh
+
+ - Samsung AI Center, Cambridge
+
+
+A BSTRACT
+
+
+In few-shot recognition, a classifier that has been trained on one set of classes is
+required to rapidly adapt and generalize to a disjoint, novel set of classes. To that
+end, recent studies have shown the efficacy of fine-tuning with carefully-crafted
+adaptation architectures. However this raises the question of: How can one design
+the optimal adaptation strategy? In this paper, we study this question through the
+lens of neural architecture search (NAS). Given a pre-trained neural network, our
+algorithm discovers the optimal arrangement of adapters, which layers to keep
+frozen, and which to fine-tune. We demonstrate the generality of our NAS method
+by applying it to both residual networks and vision transformers and report stateof-the-art performance on Meta-Dataset and Meta-Album.
+
+
+1 I NTRODUCTION
+
+
+Few-shot recognition (Lake et al., 2011; Miller et al., 2000; Wang et al., 2020b) aims to learn novel
+concepts from few examples, often by rapid adaptation of a model trained on a disjoint set of labels. Many solutions adopt a meta-learning perspective (Finn et al., 2017; Lee et al., 2019; Ravi &
+Larochelle, 2017; Snell et al., 2017), or train a powerful feature extractor on the source classes (Tian
+et al., 2020; Wang et al., 2019) – both of which assume that the training and testing classes are drawn
+from the same underlying distribution e.g., written characters (Lake et al., 2015), or ImageNet categories (Vinyals et al., 2016). Later work considers a more realistic and challenging setting of
+few-shot adaptation not only across visual categories, but also across diverse visual domains (Triantafillou et al., 2020; Ullah et al., 2022). In this cross-domain problem variant, customising the
+feature extractor for novel domains is important, and several studies address this through dynamic
+feature extractors (Bateni et al., 2020; Requeima et al., 2019) or ensembles of features (Dvornik
+et al., 2020a; Li et al., 2021; Liu et al., 2021a). Another group of studies employ heuristicallymotivated fine-tuning strategies for adaptation (Dhillon et al., 2020; Hu et al., 2022; Li et al., 2022;
+Xu et al., 2022). Thus, an important question that arises from previous work is: How can one design
+the _optimal_ adaptation strategy? In this paper, we take a step towards answering this question.
+
+
+Fine-tuning approaches to few-shot adaptation must manage a trade-off between adapting a large
+or small number of parameters. The former allows for better adaptation, but risks overfitting on
+a few-shot training set. The latter reduces the risk of overfitting, but limits the capacity for adaptation to novel categories and domains. The recent PMF (Hu et al., 2022) manages this trade-off
+through careful tuning of learning rates while fine-tuning the entire feature extractor. TSA (Li et al.,
+2022) and ETT (Xu et al., 2022) manage it by freezing the feature extractor weights, and inserting some parameter-efficient adaptation modules, lightweight enough to be trained in a few-shot
+manner. FLUTE (Triantafillou et al., 2021) manages it through selective fine-tuning of a tiny set
+of FILM (Perez et al., 2018) parameters, while keeping most of them fixed. Despite this progress,
+the best way to manage the adaptation/generalisation trade-off in fine-tuning approaches to few-shot
+learning (FSL) is still an open question. For example, which layers should be fine-tuned? What
+kind of adapters should be inserted, and where? While PMF, TSA, ETT, FLUTE, and others provide
+some intuitive recommendations, we propose a more systematic approach to answer these questions.
+
+
+In this paper, we advance the adaptation-based paradigm for FSL by developing a neural architecture
+search (NAS) algorithm to find the optimal adaptation architecture. Given an initial pre-trained
+feature extractor, our NAS determines the subset of the architecture that should be fine-tuned, as
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+well as the subset of layers where adaptation modules should be inserted. We draw inspiration from
+recent work in NAS (Cai et al., 2020; Chen et al., 2021; Chu et al., 2021; Guo et al., 2020; Zhang
+et al., 2022) that proposes revised versions of the stochastic Single-Path One-Shot (SPOS) (Guo
+et al., 2020) weight-sharing strategy. Specifically, given a pre-trained ResNet (He et al., 2016) or
+Vision Transformer (ViT) (Dosovitskiy et al., 2021), we consider a search space defined by the
+inclusion or non-inclusion of task-specific adapters per layer, and the freezing or fine-tuning of
+learnable parameters per layer. Based on this search space, we construct a supernet (Brock et al.,
+2018) that we train by sampling a random path in each forward pass (Guo et al., 2020). Our supernet
+architecture is illustrated schematically in Figure 1b, where the aforementioned decisions are drawn
+as decision nodes ( _⋄_ ), and possible paths are marked in dotted lines.
+
+
+While supernet training remains somewhat similar to standard NAS, the subsequent search poses
+new challenges in the FSL setting. Specifically, as cross-domain FSL considers novel domains/datasets at test time, the mainstream NAS paradigm of searching for a single neural architecture (Cai et al., 2019; Li et al., 2020b; Liu et al., 2019; Wang et al., 2021) is sub-optimal, as
+diverse downstream datasets likely prefer different architectures. On the other hand, conducting
+full-blown NAS per few-shot episode is too slow and would likely overfit to the small support set.
+Motivated by these challenges, we propose a novel NAS algorithm that shortlists a small number of
+architecturally diverse configurations at training time, but defers the final selection until the dataset
+and episode are known at test time. We empirically show that this is not only computationally efficient, but also improves results noticeably, especially when only one domain is available at training
+time. We term our method Neural Fine-Tuning Search (NFTS). NFTS defines a search space that
+is relevant to both convolutional and transformers architectures, and the choice of which specific
+adapter modules to consider is a hyperparameter, rather than a hard constraint.
+
+
+Our contributions are summarised as follows: (i) We provide the first systematic Auto-ML approach
+to finding the optimal adaptation strategy to trade off adaptation flexibility and overfitting in multidomain FSL. (ii) Our novel NFTS algorithm automatically determines which layers should be frozen
+or adapted, and where new adaptation parameters should be inserted for best few-shot adaptation.
+(iii) We advance the state-of-the-art in the well-established and challenging Meta-Dataset (Triantafillou et al., 2020), and the more recent and diverse Meta-Album (Ullah et al., 2022) benchmarks.
+
+
+2 N EURAL F INE -T UNING S EARCH
+
+
+2.1 F EW -S HOT L EARNING B ACKGROUND
+
+
+
+Let _D_ = _{D_ _i_ _}_ _[D]_ _i_ =1 [be the set of] _[ D]_ [classification domains, and] _[D]_ [¯] [=] _[{][X, Y][ }]_ _[∈D]_ [a task containing]
+
+_n_ samples along with their designated true labels _{X, Y }_ = _{x_ _j_ _, y_ _j_ _}_ _[n]_ _j_ =1 [.] [Few-shot classification is]
+
+
+
+Let _D_ = _{D_ _i_ _}_ _[D]_ _i_
+
+
+
+_n_ samples along with their designated true labels _{X, Y }_ = _{x_ _j_ _, y_ _j_ _}_ _[n]_ _j_ =1 [.] [Few-shot classification is]
+
+defined as the problem of learning to correctly classify a query set _Q_ = _{X_ _Q_ _, Y_ _Q_ _} ∼_ _D_ [¯] by training
+on a support set _S_ = _{X_ _S_ _, Y_ _S_ _}_ _∼_ _D_ [¯] that contains very few examples. This can be achieved by
+finding the parameters _θ_ of a classifier _f_ _θ_ with the objective
+
+
+
+arg max
+
+_θ_
+
+
+
+�
+
+
+_D_
+
+
+
+_p_ ( _Y_ _Q_ _|f_ _θ_ ( _S, X_ _Q_ )) _._ (1)
+
+
+
+In practice, if _θ_ is randomly initialised and trained using stochastic gradient descent on a small support set _S_, it will overfit and fail to generalise to _Q_ . To address this issue, one can exploit knowledge
+transfer from some seen classes to the novel classes. Formally, each domain _D_ [¯] is partitioned into
+two disjoint sets _D_ [¯] train and _D_ [¯] test, which are commonly referred to as “meta-train” and “meta-test”,
+respectively. The labels in these sets are also disjoint, i.e., _Y_ train _∩_ _Y_ test = _∅_ . In that case, _θ_ is trained
+by maximising the objective in Eq. 1 using the meta-train set, but the overall objective is to perform
+adequately when transferring knowledge to meta-test.
+
+
+The knowledge transferred from meta-train to meta-test can take various forms (Hospedales et al.,
+2022). As discussed earlier, we aim to generalise a family of few-shot methods (Hu et al., 2022; Li
+et al., 2022; Xu et al., 2022) where parameters _θ_ are transferred before a subset of them _ϕ_ _⊂_ _θ_ are
+fine-tuned; and possibly extended by attaching additional “adapter” parameters _α_ that are trained for
+the target task. For meta-test, Eq. 1 can therefore be rewritten as
+
+
+
+_p_ ( _Y_ _Q_ _|f_ _α,ϕ_ ( _S, X_ _Q_ )) _,_ (2)
+
+
+2
+
+
+
+arg max
+
+_α,ϕ_
+
+
+
+�
+
+_D_ test
+
+
+Published as a conference paper at ICLR 2024
+
+
+Our focus is on finding the optimal adaptation strategy in terms of (i) the optimal subset of parameters _ϕ ⊂_ _θ_ that need to be fine-tuned, and (ii) the optimal task-specific parameters _α_ to add.
+
+
+2.2 D EFINING THE SEARCH SPACE
+
+
+Let _g_ _ϕ_ _k_ be the minimal unit for adaptation in an architecture. We consider these to be the repeated
+units in contemporary deep architectures, e.g., a convolutional layer in a ResNet, or a self-attention
+block in a ViT. If the feature extractor _f_ _θ_ comprises of _K_ such units with learnable parameters _ϕ_ _k_,
+then we denote _θ_ = [�] _[K]_ _k_ =1 _[ϕ]_ _[k]_ [, assuming all other parameters are kept fixed.] [For brevity in notation]
+
+we will now omit the indices and refer to every such layer as _g_ _ϕ_ . Following the state-of-the-art (Hu
+et al., 2022; Li et al., 2022; Triantafillou et al., 2021; Xu et al., 2022), let us also assume that taskspecific adaptation can be performed either by inserting additional adapter parameters _α_ into _g_ _ϕ_, or
+by fine-tuning the layer parameters _ϕ_ .
+
+
+This allows us to define the search space as two independent binary decisions per layer: (i) The
+inclusion or exclusion of an adapter module attached to _g_ _ϕ_, and (ii) the decision of whether to use
+the pre-trained parameters _ϕ_, or replace them with their fine-tuned counterparts _ϕ_ _[′]_ . The size of the
+search space is, therefore, (2 [2] ) _[K]_ = 4 _[K]_ . For ResNets, we use the proposed adaptation architecture
+of TSA (Li et al., 2022), where a residual adapter _h_ _α_, parameterised by _α_, is connected to _g_ _ϕ_
+
+
+_g_ _ϕ,ϕ_ _′_ _,α_ ( _x_ ) = _g_ _ϕ,ϕ_ _′_ ( _x_ ) + _h_ _α_ ( _x_ ) _,_ (3)
+
+
+where _x ∈_ R _[W,H,C]_ . For ViTs, we use the proposed adaptation architecture of ETT (Xu et al., 2022),
+where a tuneable prefix is prepended to the multi-head self-attention module _A_ _qkv_, and a residual
+adapter is appended to both _A_ _qkv_ and the feed-forward module _z_ in each decoder block
+
+
+_g_ _ϕ,ϕ_ _′_ _,α_ ( _x_ ) = _z_ ( _A_ _qkv_ [ _q_ ; _g_ _ϕ,ϕ_ _′_ ( _x_ )] + _h_ _α_ 1 ) + _h_ _α_ 2 _,_ (4)
+
+
+where _x_ _∈_ R _[D]_ and [ _·_ ; _·_ ] denotes the concatenation operation. Note that in the case of ViTs the
+adapter is not a function of the input features, but simply an added offset.
+
+
+Irrespective of the architecture, every layer _g_ _ϕ,ϕ_ _′_ _,α_ is parameterised by three sets of parameters, _ϕ_,
+_ϕ_ _[′]_, and _α_, denoting the initial parameters, fine-tuned parameters and adapter parameters respectively.
+Consequently, when sampling a configuration (i.e., path) from that search space, every such layer
+can be sampled as one of the variants listed in Table 1.
+
+
+2.3 T RAINING THE SUPERNET
+
+
+Following SPOS (Guo et al., 2020), our search space is actualised in the form of a supernet _f_ _θ,α,ϕ_ _′_ ;
+a “super” architecture that contains all possible architectures derived from the decisions detailed in
+Section 2.2. It is parameterised by: (i) _θ_, the frozen parameters from the backbone architecture _f_ _θ_,
+(ii) _α_, from the adapters _h_ _α_, and (iii) _ϕ_ _[′]_, from the fine-tuned parameters per layer _g_ _ϕ,ϕ_ _′_ _,α_ .
+
+
+We use a prototypical loss _L_ ( _f, S, Q_ ) as the core objective during supernet training and the subsequent search and fine-tuning.
+
+
+
+_e_ _[−][d]_ _[cos]_ [(] _[C]_ _[Q][i]_ _[,f]_ [(] _[Q]_ _[i]_ [))]
+log � _|jC_ =1 _|_ _[e]_ _[−][d]_ _[cos]_ [(] _[C]_ _[j]_ _[,f]_ [(] _[Q][c]_ _[i]_ [))] _[,]_ (5)
+
+
+
+1
+_L_ ( _f, S, Q_ ) =
+_|Q|_
+
+
+
+_|Q|_
+�
+
+
+_i_ =1
+
+
+
+where _C_ _Q_ _i_ denotes the embedding of the class centroid that corresponds to the true class of _Q_ _i_,
+and _d_ _cos_ denotes the cosine distance. The class centroids _C_ are the mean embeddings of support
+examples that belong to the same class: _C_ _l_ = _|S_ _[y]_ 1 [=] _[l]_ _|_ � _|S|i_ =1 _[f]_ [(] _[S]_ _i_ _[y]_ [=] _[l]_ ).
+
+
+
+� _|S|i_ =1 _[f]_ [(] _[S]_ _i_ _[y]_ [=] _[l]_
+
+
+
+_i_ _[y]_ [=] ).
+
+
+
+|Col1|ϕ, − ϕ, α ϕ′, − ϕ′, α|
+|---|---|
+|ResNet<br>ViT|_gϕ_(_x_)<br>_gϕ_(_x_) +_ hα_(_x_)<br>_gϕ′_(_x_)<br>_gϕ′_(_x_) +_ hα_(_x_)<br>_z_(_Aqkv_[_q_ ; _gϕ_(_x_)])<br>_z_(_Aqkv_[_q_ ; _gϕ_(_x_)] +_ hα_1) +_ hα_2<br>_z_(_Aqkv_[_q_ ; _gϕ′_(_x_)])<br>_z_(_Aqkv_[_q_ ; _gϕ′_(_x_)] +_ hα_1) +_ hα_2|
+
+
+Table 1: The search space, as described in Section 2.2. A layer _g_ _ϕ,ϕ_ _′_ _,α_ can be sampled in one of
+the following variants: (i) _ϕ_ : fixed pre-trained parameters, no adaptation, (ii) _α_ : fixed pre-trained
+parameters, with adaptation, (iii) _ϕ_ _[′]_ : fine-tuned parameters, no adaptation, (iv) _ϕ_ _[′]_ _, α_ fine-tunedparameters, with adaptation.
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+Meta-training Meta-testing
+
+
+ImageNet pre-trained
+backbone architecture
+
+
+Trained supernet
+
+
+
+
+
+Top N diverse
+architectures ...
+
+
+
+
+
+
+
+(a) After a supernet is trained, evolutionary search finds
+the top-performing candidates (validation set). During
+a new test episode, the shortlisted candidates are evaluated on the support set (Eq. 11), and the best architecture for that test episode is selected.
+
+
+
+(b) The dotted lines represent possible paths that
+can be sampled during SPOS training. Every
+adaptable layer in the architecture ( _g_ _i_ ) has its own
+pre-trained ( _ϕ_ _i_ _⊂_ _θ_ ), fine-tuned ( _ϕ_ _i_ _[′]_ [), and adapter]
+
+( _α_ _i_ ) parameters.
+
+
+
+Figure 1: Our proposed NAS paradigm for few-shot adaptation. (a) Overall meta-train/meta-test
+workflow. (b) The supernet architecture. _f_ denotes the feature extractor, which is composed of
+many layers, _g_, which are the minimal unit for adaptation in our search space.
+
+
+For supernet training, let _P_ be a set of size 4 _[K]_, enumerating all possible sequences of _K_ layers that
+can be sampled from the search space. Denoting a path sampled from the supernet as _f_ _θ,α,ϕ_ _[p]_ _[′]_ [,] [we]
+
+minimise the loss in Eq. 5 over multiple episodes and paths, so the final objective becomes:
+
+
+
+E _p∼P_ E _S,Q_ _L_ ( _f_ _[p]_
+_α,ϕ_ _[′]_
+
+
+
+arg min
+
+
+
+_θ,α,ϕ_ _[p]_ _[′]_ _[,][ S][,][ Q]_ [)] _[.]_ (6)
+
+
+
+In Appendix C, we summarise the supernet training algorithm in pseudocode (Algorithm 1).
+
+
+2.4 T WO - STAGE SEARCH FOR AN OPTIMAL PATH
+
+
+A supernet _f_ _θ,α,ϕ_ _′_ trained with the method described in Section 2.3 contains 4 _[K]_ models, intertwined
+via weight sharing. As explained in Section 1, our goal is to search for the best-performing one,
+but the main challenge is related to the fact that we do not know what data is going to be used for
+adaptation at test time. One extreme approach would be to search for a single solution during training
+and simply use it throughout the entire test, regardless of the potential domain shift. Another, would
+be to defer the search and perform it from scratch each time a new support set is given to us at test
+time. However, both have their shortcomings. As such, we propose a hybrid, where searching is
+split into two phases – one during training, and a subsequent one during testing.
+
+
+**Meta-training time** The search is responsible for pre-selecting a set of _N_ models from the entire
+search space. Its main purpose is to mitigate potential overfitting that can happen at test time, when
+only a small amount of data is available, while providing enough diversity to successfully adjust
+the architecture to the diverse set of test domains. Formally, we search for a sequence of paths
+( _p_ 1 _, p_ 2 _, ..., p_ _N_ ) where:
+
+
+
+_p_ _k_ = arg max
+
+_p∈P_
+
+
+
+E _S,Q_ _A_ ( _f_ _θ,α_ _[p]_ _[∗]_ _,ϕ_ _[′∗]_ _[,][ S][,][ Q]_ [)] _[,]_ s.t. (7)
+
+
+
+_α_ _[∗]_ _, ϕ_ _[′∗]_ = arg min
+
+
+
+_θ,α,ϕ_ _[p]_ _[′]_ _[,][ S][,][ S]_ [)] (8)
+
+
+
+_L_ ( _f_ _[p]_
+_α,ϕ_ _[′]_
+
+
+
+_∀_ _j_ =1 _,...,k−_ 1 _d_ _cos_ ( _p_ _k_ _, p_ _j_ ) _≥_ _T,_ (9)
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+where _T_ denotes a scalar threshold for the cosine distance between paths _p_ _k_ and _p_ _j_, and _A_ is the
+classification accuracy of a nearest centroid classifier (NCC) (Snell et al., 2017),
+
+
+
+1
+_A_ ( _f, S, Q_ ) =
+_|Q|_
+
+
+
+_|Q|_
+�
+
+
+_i_ =1
+
+
+
+_j_
+
+
+
+
+[arg min
+
+
+
+_d_ _cos_ ( _C_ _Q_ _j_ _, f_ ( _Q_ _i_ )) = _Y_ _Q_ _i_ ] _._ (10)
+
+
+
+We measure accuracy of a solution using a query set, after fine-tuning on a separate support set
+(Eq. 8), then average across multiple episodes to avoid overfitting to a particular support set (Eq. 7).
+We also employ a diversity constraint, in the form of cosine distance between binary encodings of
+selected paths (Eq. 9), to allow for sufficient flexibility in the following test time search.
+
+
+To efficiently obtain sequence _{p_ 1 _, ..., p_ _N_ _}_, we use evolutionary search to find points that maximise
+Eq. 7, and afterwards select the _N_ best performers from the evolutionary search history that satisfy the constraint in Eq. 9. In Appendix C, we summarise the training-time search algorithm in
+pseudocode (Algorithm 2).
+
+
+**Meta-testing** **time** For a given meta-test episode, we decide which one of the pre-selected _N_
+models is best-suited for adaptation on the given support set data. It acts as a failsafe to counteract the
+bias of the initial selection made at training time in cases when the support set might be particularly
+out-of-domain. Formally, the final path _p_ _[∗]_ to be used in a particular episode is defined as:
+
+
+
+_p_ _[∗]_ = arg min
+_p∈{p_ 1 _,...,p_ _N_ _}_
+
+
+
+_L_ ( _f_ _θ,α_ _[p]_ _[∗]_ _,ϕ_ _[′∗]_ _[,][ S][,][ S]_ [)] _[,]_ s.t. (11)
+
+
+
+_α_ _[∗]_ _, ϕ_ _[′∗]_ = arg min
+
+
+
+_θ,α,ϕ_ _[p]_ _[′]_ _[,][ S][,][ S]_ [)] _[.]_ (12)
+
+
+
+_L_ ( _f_ _[p]_
+_α,ϕ_ _[′]_
+
+
+
+We test each of the _N_ models by fine-tuning it on the support set (Eq. 12) and scoring its loss on the
+same support set (Eq. 11). This is because the support set is the only source of data we have at test
+time and we cannot extract a disjoint validation set from it without risking the fine-tuning quality.
+It is important to note that, while this step risks overfitting, the pre-selection of models at training
+time, as described previously, should already limit the subsequent search to only models that are
+unlikely to overfit. Since _N_ is kept small in our experiments, we use a naive grid search to find _p_ _[∗]_ .
+
+
+This approach is a generalization of the existing NAS approaches, as it recovers both when _N_ = 1
+or _N_ = 4 _[K]_ . Our claim is that intermediate values of _N_ are more likely to give us better results
+than any of the extremes, due to the reasons mentioned earlier. In particular, we would expect
+pre-selecting 1 _<_ _N_ _≪_ 4 _[K]_ models to introduce reasonable overhead at test time while improving
+results, especially in cases when exposure to different domains might be limited at training time. In
+our evaluation we compare _N_ = 3 and _N_ = 1 to test this hypothesis. We do not include comparison
+to _N_ = 4 _[K]_ as it is computationally infeasible in our setting (performing equivalent of training time
+search for each test episode would require us to fine-tune _≈_ 14 _×_ 10 [6] models in total).
+
+
+3 E XPERIMENTS
+
+
+3.1 E XPERIMENTAL SETUP
+
+
+**Evaluation** **on** **Meta-Dataset** We evaluate NFTS on the extended version of Meta-Dataset (Requeima et al., 2019; Triantafillou et al., 2020), currently the most commonly used benchmark for
+few-shot classification, consisting of 13 publicly available datasets: FGVC Aircraft, CU Birds, Describable Textures (DTD), FGVCx Fungi, ImageNet, Omniglot, QuickDraw, VGG Flowers, CIFAR10/100, MNIST, MSCOCO, and Traffic Signs. There are 2 evaluation protocols: single domain (SD)
+learning and multi-domain (MD) learning. In the single domain setting, only ImageNet is seen during training and meta-training, while in the multi-domain setting the first eight datasets are seen
+(FGVC Aircraft to VGG Flower). For meta-testing, 600 episodes are sampled for each domain,
+following the evaluation protocol proposed by Triantafillou et al. (2020).
+
+
+**Evaluation** **on** **Meta-Album** Further, we evaluate NFTS on the more recent Meta-Album (Ullah et al., 2022), which is more diverse than Meta-Dataset. We use the currently available Sets
+0-2, which contain over 1000 unique labels across 30 datasets spanning 10 domains including microscopy, remote sensing, manufacturing, plant disease, character recognition, human action recognition tasks, etc. Unlike Meta-Dataset, in which the default evaluation protocol is variable-way
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+|Method|Aircrafts Birds DTD Fungi ImageNet Omniglot QuickDraw Flowers CIFAR10 CIFAR100 MNIST MSCOCO Tr. Sign|Average|
+|---|---|---|
+|ResNet-18<br>FLUTE (Liu et al., 2021a)<br>ProtoNet (Snell et al., 2017)<br>BOHB (Saikia et al., 2020)<br>FO-MAML (Triantafllou et al., 2020)<br>TSA (Li et al., 2022)<br>NFTS|48.5<br>47.9<br>63.8<br>31.8<br>46.9<br>61.6<br>57.5<br>80.1<br>65.4<br>52.7<br>80.8<br>41.4<br>46.5<br>53.1<br>68.8<br>66.6<br>39.7<br>50.5<br>60.0<br>49.0<br>85.3<br>-<br>-<br>-<br>41.0<br>47.1<br>54.1<br>70.7<br>68.3<br>41.4<br>51.9<br>67.6<br>50.3<br>87.3<br>-<br>-<br>-<br>48.0<br>51.8<br>63.4<br>69.8<br>70.8<br>41.5<br>52.8<br>61.9<br>59.2<br>86.0<br>-<br>-<br>-<br>48.1<br>60.8<br>72.2<br>74.9<br>77.3<br>44.7<br>59.5<br>78.2<br>**67.6**<br>90.9<br>82.1<br>70.7<br>93.9<br>59.0<br>**82.5**<br>**74.9**<br>**76.5**<br>**81.6**<br>**50.5**<br>**62.7**<br>**80.2**<br>67.2<br>**94.5**<br>**83.0**<br>**71.5**<br>**94.0**<br>**59.7**<br>81.9|52.6<br>56.1<br>59.2<br>61.4<br>73.3<br>**75.2**|
+|ViT-S<br>_∗_PMF (Hu et al., 2022)<br>ETT (Xu et al., 2022)<br>NFTS|76.8<br>85.0<br>86.6<br>54.8<br>**74.7**<br>80.7<br>71.3<br>94.6<br>-<br>-<br>-<br>**62.6**<br>**88.3**<br>79.9<br>**85.9**<br>**87.6**<br>61.8<br>67.4<br>78.1<br>71.3<br>**96.6**<br>-<br>-<br>-<br>62.3<br>85.1<br>**83.0**<br>85.5<br>**87.6**<br>**62.2**<br>71.0<br>**81.9**<br>**74.5**<br>96.0<br>79.4<br>72.6<br>95.2<br>**62.6**<br>87.9|77.5<br>77.6<br>**79.2**|
+
+
+
+Table 2: State-of-the art methods on Meta-Dataset. Single domain setting: only ImageNet is seen in
+meta-train. Mean acc. over 600 episodes. _[∗]_ Additional data used for training.
+
+|Method|Aircrafts Birds DTD Fungi ImageNet Omniglot QuickDraw Flowers CIFAR10 CIFAR100 MNIST MSCOCO Tr. Sign|Average|
+|---|---|---|
+|ResNet-18<br>CNAPS (Requeima et al., 2019)<br>Smpl. CNAPS (Bateni et al., 2020)<br>Smpl. CNAPS [Ext.] (Bateni et al., 2022)<br>SUR (Dvornik et al., 2020b)<br>tri-M (Liu et al., 2021b)<br>URT (Liu et al., 2021a)<br>FLUTE (Triantafllou et al., 2021)<br>URL (Li et al., 2021)<br>TSA (Li et al., 2022)<br>2LM+TSA (Qin et al., 2023)<br>SSA+TSA (Sreenivas & Biswas, 2023)<br>NFTS|83.7<br>73.6<br>59.5<br>50.2<br>50.8<br>91.7<br>74.7<br>88.9<br>-<br>-<br>-<br>39.4<br>56.5<br>82.0<br>74.8<br>68.8<br>46.6<br>58.4<br>91.6<br>76.5<br>90.5<br>74.9<br>61.3<br>94.6<br>48.9<br>57.2<br>84.1<br>76.8<br>69.0<br>48.8<br>58.8<br>93.9<br>78.6<br>91.6<br>75.7<br>62.9<br>95.7<br>48.7<br>76.1<br>85.5<br>71.0<br>71.0<br>64.3<br>56.2<br>94.1<br>81.8<br>82.9<br>66.5<br>56.9<br>94.3<br>52.0<br>51.0<br>82.8<br>75.3<br>71.2<br>48.5<br>58.6<br>92.0<br>77.3<br>90.5<br>75.4<br>62.0<br>96.2<br>52.8<br>78.0<br>85.8<br>76.2<br>71.6<br>64.0<br>56.8<br>94.2<br>82.4<br>87.9<br>67.0<br>57.3<br>90.6<br>51.5<br>48.2<br>82.8<br>75.3<br>71.2<br>48.5<br>58.6<br>92.0<br>77.3<br>90.5<br>75.4<br>62.0<br>96.2<br>52.8<br>63.0<br>89.4<br>80.7<br>77.2<br>68.1<br>58.8<br>94.5<br>82.5<br>92.0<br>74.2<br>63.5<br>94.7<br>57.3<br>63.3<br>89.9<br>81.1<br>77.5<br>66.3<br>59.5<br>94.9<br>81.7<br>92.2<br>82.9<br>70.4<br>96.7<br>57.6<br>82.8<br>89.3<br>82.1<br>78.2<br>**69.5**<br>58.4<br>95.4<br>**82.8**<br>92.4<br>76.5<br>67.7<br>97.3<br>57.3<br>**88.4**<br>90.0<br>82.2<br>77.6<br>66.6<br>58.9<br>**95.6**<br>82.7<br>**93.0**<br>82.9<br>70.8<br>**98.5**<br>58.1<br>84.9<br>**90.1**<br>**83.8**<br>**82.3**<br>68.4<br>**61.4**<br>94.3<br>82.6<br>92.2<br>**83.0**<br>**75.1**<br>95.4<br>**58.8**<br>81.9|66.9<br>69.5<br>73.9<br>71.4<br>73.9<br>71.8<br>72.7<br>76.6<br>78.4<br>79.5<br>80.1<br>**80.7**|
+|ViT-S<br>_†_CTX (Doersch et al., 2020)<br>_∗_PMF (Hu et al., 2022)<br>NFTS|79.4<br>80.6<br>75.5<br>51.5<br>62.7<br>82.2<br>72.7<br>95.3<br>-<br>-<br>-<br>59.9<br>82.6<br>88.3<br>91.0<br>**86.6**<br>74.2<br>**74.6**<br>91.8<br>79.2<br>**94.1**<br>-<br>-<br>-<br>62.6<br>**88.9**<br>**89.1**<br>**92.5**<br>86.3<br>**75.1**<br>**74.6**<br>**92.0**<br>**80.6**<br>93.5<br>75.9<br>70.8<br>91.3<br>**62.8**<br>87.2|74.2<br>83.1<br>**83.4**|
+
+
+
+Table 3: State-of-the art methods on Meta-Dataset. Multi-domain setting: the first 8 datasets are
+seen in meta-train. Mean acc. over 600 episodes. _[†]_ Different backbone. _[∗]_ Additional training data.
+
+
+variable-shot, Meta-Album evaluation follows a 5-way variable-shot setting, where the number of
+shots is typically 1, 5, 10 and 20. For meta-testing, results are averaged over 1800 episodes.
+
+
+**Architectures** We employ two different backbone architectures, a ResNet-18 (He et al., 2016) and
+a ViT-small (Dosovitskiy et al., 2021). Following TSA (Li et al., 2022), the ResNet-18 backbone
+is pre-trained on the seen domains with the knowledge-distillation method URL (Li et al., 2021)
+and, following ETT (Xu et al., 2022), the ViT-small backbone is pre-trained on the seen portion of
+ImageNet with the self-supervised method DINO (Caron et al., 2021). We consider TSA residual
+adapters (Li et al., 2022; Rebuffi et al., 2017) for ResNet and Prefix Tuning (Li & Liang, 2021;
+Xu et al., 2022) adapters for ViT. This is mainly to enable direct comparison with prior work on
+the same base architectures that use exactly these same adapter families, without introducing new
+confounders in terms of mixing adapter types (Li et al., 2022; Xu et al., 2022). However, our
+framework is flexible, meaning it can accept any adapter type, or even multiple types in its search
+
+space.
+
+
+3.2 C OMPARISON TO THE STATE - OF - THE - ART
+
+
+**Meta-Dataset** The results on Meta-Dataset are shown in Table 2 and Table 3 for the single domain
+and multi-domain training settings respectively. We can see that NFTS obtains the best average
+performance across all the competitor methods for both ResNet and ViT architectures. The margins
+over prior state-of-the-art are often substantial for this benchmark with +1.9% over TSA in ResNet18 single domain, +2.3% in multi-domain and +1.6% over ETT in VIT-small single domain. The
+increased margin in the multi-domain case is intuitive, as our framework has more data with which
+to learn the optimal path(s).
+
+
+We re-iterate that PMF, ETT, and TSA are special cases of our search space corresponding respectively to: (i) Fine-tune all and include no adapters, (ii) Include ETT adapters at every layer while
+freezing all backbone weights, and (iii) Include TSA adapters at every layer while freezing all backbone weights. We also share initial pre-trained backbones with ETT and TSA (but not PMF, as
+they use a stronger pre-trained model with additional data). Thus, the margins achieved over these
+competitors are attributable to our systematic approach to finding suitable architectures, in terms of
+where to fine-tune and where to insert new adapter parameters.
+
+
+**Meta-Album** The results on Meta-Album are shown in Table 4 as a function of number of shots
+within the 5-way setting, following Ullah et al. (2022). We can see that across the whole range of
+support set sizes, our NFTS dominates all of the well-tuned baselines from Ullah et al. (2022). The
+margins are substantial, greater than 5% at 5-way/5-shot operating point, for example. This result
+confirms that our framework scales to even more diverse datasets and domains than those considered
+previously in Meta-Dataset.
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+From Scratch Fine Tuning Matching Net ProtoNet FO-MAML NFTS
+
+
+1-shot 30.42 40.43 34.49 38.07 33.94 **43.76**
+
+5-shot 38.31 50.87 44.32 51.17 44.50 **57.59**
+
+10-shot 39.58 53.42 49.23 55.18 48.62 **60.10**
+
+20-shot 39.83 55.12 52.99 59.67 51.35 **60.97**
+
+
+Table 4: Comparison of our method against Meta-Album baselines, as reported in Fig. 2b of their
+paper (Ullah et al., 2022). The setting is cross-domain 5-way [1, 5, 10, 20]-shot, and accuracy scores
+are averaged over 1800 tasks drawn from Set0, Set1 and Set2.
+
+
+
+
+
+N=1 N=3 N=10 N=100
+
+
+Test acc. (Support) 96.5 97.1 99.9 99.8
+Test acc. (Query) 72.8 **72.9** 71.5 71.4
+S/Q Pearson _r_ 0.31 **0.35** 0.28 0.18
+
+
+|ResNet-18 ViT-S Method SD MD SD MD|Col2|Col3|
+|---|---|---|
+|_ϕ, −_<br>67.8<br>67.8<br>71.8<br>71.8<br>_ϕ, α_<br>70.4<br>76.5<br>73.8<br>77.3<br>_ϕ′, −_<br>70.2<br>76.3<br>74.0<br>77.5<br>_ϕ′, α_<br>**70.8**<br>**76.9**<br>**74.4**<br>**78.9**|_ϕ, −_<br>67.8<br>67.8<br>71.8<br>71.8<br>_ϕ, α_<br>70.4<br>76.5<br>73.8<br>77.3<br>_ϕ′, −_<br>70.2<br>76.3<br>74.0<br>77.5<br>_ϕ′, α_<br>**70.8**<br>**76.9**<br>**74.4**<br>**78.9**|_ϕ, −_<br>67.8<br>67.8<br>71.8<br>71.8<br>_ϕ, α_<br>70.4<br>76.5<br>73.8<br>77.3<br>_ϕ′, −_<br>70.2<br>76.3<br>74.0<br>77.5<br>_ϕ′, α_<br>**70.8**<br>**76.9**<br>**74.4**<br>**78.9**|
+|NFTS-1<br>NFTS-N|73.6<br>80.1<br>**75.2**<br>**80.7**|78.7<br>83.1<br>**79.2**<br>**83.4**|
+
+
+
+Table 5: Ablation study on Meta-Dataset. **Left:** Comparing four special cases of the search space in
+terms of average accuracy: (i) _ϕ, −_ : No adaptation, no fine-tuning, (ii) _ϕ, α_ : Adapt all, (iii) _ϕ_ _[′]_ _, −_ :
+Fine-tune all, (iv) _ϕ_ _[′]_ _, α_ : Adapt and fine-tune all. NFTS- _{_ 1,N _}_ refer to conventional and deferred
+episode-wise NAS respectively. Mean accuracy over 600 test episodes. **Right:** Impact of the number
+of candidates _N_ in the deferred NAS shortlist. Mean accuracy over 30 test episodes.
+
+
+3.3 F URTHER A NALYSIS
+
+
+**Ablation** **Study** To analyse the role that our architecture search plays in few-shot performance
+more precisely, we also conduct an ablation study of our final model against four corners of our
+search space: (i) Initial model only, using a pre-trained feature extractor and simple NCC classifier, which loosely corresponds to SimpleShot (Wang et al., 2019), (ii) Full adaptation only, using a fixed feature extractor, which loosely corresponds to TSA (Li et al., 2022), ETT (Xu et al.,
+2022), FLUTE (Triantafillou et al., 2021), and others – depending on base architecture and choice
+of adapter, (iii) Fully fine-tuned model, which loosely corresponds to PMF (Hu et al., 2022), and
+(iv) Combination of full fine-tuning and adaptation. Table 5 (left) shows that full adaptation, full
+fine-tuning, and their combination, give improvement on the linear readout baseline. Our work is
+the first to note the better performance of combining fine-tuning and adapters ( _ϕ_ _[′]_ _, α_ ).
+
+
+Most importantly, both variants of our NFTS substantially outperform the baselines, demonstrating
+the value of our overall framework compared to mainstream fixed fine-tuning patterns. Next, we
+can compare our top-1 adaptation architecture selection strategy against our progressive approach
+that defers the final architecture selection to an episode-wise decision (i.e., NFTS-1 vs. NFTS-N).
+Our deferred architecture selection improves upon fixing the top-1 architecture from meta-train,
+especially for the single source domain case. This is intuitive, because NAS on a single source
+domain (cf., multi-domain) condition is most at risk of over-tuning to that domain, and should
+benefit the most from learning and transferring a diverse pool of architectures to the target domains.
+
+
+**Discovered** **Architectures** We next analyse: _What_ _kind_ _of_ _adaptation_ _architecture_ _is_ _discovered_
+_by our NAS strategy?_ We first summarise results of the entire search space in terms of which layers
+are preferential to fine-tune or not, and which layers are preferential to insert adapters or not in
+Figure 2a. The blocks indicate layers (columns) and adapters/fine-tuning (rows), with the color
+indicating whether that architectural decision was positively (green) or negatively (red) correlated
+with validation performance. We can see that the result is complex, without a simple pattern, as
+assumed by existing work (Hu et al., 2022; Li et al., 2022; Xu et al., 2022). That said, our NAS
+does discover some interpretable trends. For example, adapters should be included at early/late
+ResNet-18 layers and not at layers 5-9.
+
+
+We next show the top three performing paths subject to diversity constraint in Figure 2b. We see that
+these follow the strong trends in the search space from Figure 2a. For example, they always adapt ( _α_ )
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+(a) Correlation between inclusion/non-inclusion of
+learnable parameters _α_ and _ϕ_ _[′]_, and validation perfor
+mance.
+
+
+
+(b) Top 3 performing paths subject to diversity constraint. We expect the green areas in Fig. 2a to be
+roughly followed.
+
+
+
+Figure 2: Qualitative analysis of our architecture search. Fig. 2a summarises the whole search
+space by answering the question: _How important is to adapt (α) or fine-tune (ϕ_ _[′]_ _) each block?_ The
+color of each square indicates the point-biserial correlation (over all searched architectures) between
+adapting/fine-tuning layer _g_ _i_ and validation performance. Fig. 2b shows the top 3 performing candidates subject to a diversity constraint, after 15 generations of evolutionary search. Dark blue
+indicates that the layer is adapted/fine-tuned and light blue that it is not.
+
+|Col1|Col2|Col3|
+|---|---|---|
+|CIFAR10<br>CIFAR100<br>MNIST<br>MSCOCO<br>Tr. Signs|82.0<br>81.2<br>**83.3**<br>**75.9**<br>75.0<br>75.1<br>**95.5**<br>94.4<br>95.1<br>**58.1**<br>57.8<br>56.4<br>81.7<br>**82.2**<br>81.8|82.0<br>81.2<br>**83.3**<br>**75.9**<br>75.0<br>75.1<br>**95.5**<br>94.4<br>95.1<br>**58.1**<br>57.8<br>56.4<br>81.7<br>**82.2**<br>81.8|
+
+
+
+Table 6: How the diverse selection of architectures from Fig. 2b perform per unseen downstream
+domain in Meta-Dataset. Shading indicates episode-wise architecture selection frequency, numbers
+indicate accuracy using the corresponding architecture. The best dataset-wise architecture (bold) is
+most often selected (shading).
+
+
+block 14 and never adapt block 9. However, due to our diversity constraint, they do include diverse
+decisions (e.g., whether to fine-tune ( _ϕ_ _[′]_ ) block 15) that were not strongly indicated in Figure 2a.
+
+
+Finally, we analyse how our small set of _N_ = 3 candidate architectures in Figure 2b is used during
+meta-test. Recall that this small set allows us to perform an efficient minimal episode-wise NAS,
+including for novel datasets unseen during training. The results in Table 6 show how often each
+architecture is selected by held-out datasets during meta-test (shading), and what is the per-dataset
+performance using only that architecture. It shows how our approach successfully learns to select
+the most suitable architecture on a per-dataset basis, even for unseen datasets. This unique capability
+goes beyond prior work (Hu et al., 2022; Li et al., 2022; Xu et al., 2022) where all domains must
+rely on the same adaptation strategy despite their diverse adaptation needs.
+
+
+**Why** **N=3?** **Impact** **of** **Candidate** **Architecture** **Set** **Size** Our framework admits various design
+options from _N_ = 1, to large _N_ (full-blown NAS per few-shot episode). As discussed earlier, _N_ = 1
+uses the same architecture for all episodes without dataset-specific selection. Meanwhile, we expect
+large _N_ to suffer overfitting due to ultimately selecting a large number of parameters ( _N_ networks,
+times the number of learnable parameters each) based on a small support set, defeating the purpose
+of our whole selective fine-tuning paradigm. To illustrate this we conduct a small experiment on
+a subset of 30 episodes [1] in Table 9 (right), comparing the support/train and query/test accuracy as
+a function of _N_ . For large _N_, besides being expensive, we see overfitting with support accuracy
+approaching perfect, but query accuracy decreasing. This is also reflected in the decreasing Pearson
+correlation between episode-wise support and query accuracies as _N_ becomes large.
+
+
+**Discussion** Overall, our deferred NAS approach where a large-scale search is conducted up-front
+during meta-train and a small candidate set search is conducted per meta-test episode, provides a
+reasonable trade-off between per-episode cost and efficacy. While our cost at recommended _N_ = 3
+is slightly higher than competitors with a single fine-tuning, it is similar or less than competitors
+who repeat adaptation with different learning rates during testing (Hu et al., 2022) (4 _×_ cost), or
+exploit a backbone ensemble (8 _×_ cost) (Dvornik et al., 2020b; Liu et al., 2021a). Where this cost is
+not acceptable, our single architecture NFTS-1 already provides state-of-the-art results.
+
+
+1 Selecting a high number of episodes is expensive, due to substantial per-episode architecture selection cost.
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+4 R ELATED W ORK
+
+
+**Gradient-Based** **Few-Shot** **Adaptation** Parameter-efficient adaptation modules have been applied for multi-domain learning, and transfer learning. A seminal example is the Residual
+Adapter (Rebuffi et al., 2017), a lightweight 1x1 convolutional filter added to ResNet blocks. They
+were initially proposed for multi-domain learning, but were successfully used to achieve state of the
+art results for CNNs on the meta-dataset benchmark (Triantafillou et al., 2020) by enabling finetuning of a URL (Li et al., 2021) pre-trained backbone without severe overfitting in the few-shot
+regime Li et al. (2022). Meanwhile, prompt (Jia et al., 2022) and prefix (Li & Liang, 2021) tuning
+are established examples of parameter-efficient adaptation for transformer architectures for similar
+reasons. In FSL, Efficient Transformer Tuning (ETT) (Xu et al., 2022) apply a similar strategy to
+few-shot ViT adaptation using a DINO (Caron et al., 2021) pre-trained backbone.
+
+
+PMF (Hu et al., 2022), FLUTE (Triantafillou et al., 2021) and FT (Dhillon et al., 2020) focus on
+adapting existing parameters without inserting new ones. To manage the adaptation/overfitting tradeoff in the few-shot regime, PMF fine-tunes the whole ResNet or ViT backbone, but with carefullymanaged learning rates. Meanwhile, FLUTE hand-picks a set of FILM parameters with a modified
+ResNet backbone for few-shot fine-tuning, while keeping the majority of the feature extractor frozen.
+
+
+All of the methods above make heuristic choices about where to place adapters within the backbone,
+or for which parameters to allow/disallow fine-tuning. However, as different input layers represent
+different features (Chen et al., 2021; Zeiler & Fergus, 2014), there is scope for making better decisions about which features to update. Furthermore, in the multi-domain setting different target
+datasets may benefit from different choices about which modules to update. This paper takes an
+Auto-ML NAS-based approach to systematically address this issue.
+
+
+**Neural** **Architecture** **search** Neural Architecture Search (NAS) is a large topic (Elsken et al.,
+2019) which we do not attempt to review in detail here. Mainstream NAS aims to discover new
+architectures that achieve high performance when training on a single dataset from scratch in a manyshot regime. To this end, research aims to develop faster search algorithms (Abdelfattah et al., 2021;
+Guo et al., 2020; Liu et al., 2019; Xiang et al., 2023), and better search spaces (Ci et al., 2021; Fang
+et al., 2020; Radosavovic et al., 2019; Zhou et al., 2021). We build upon the popular SPOS (Guo
+et al., 2020) family of search strategies that encapsulate the entire search space inside a supernet that
+is trained by sampling paths randomly, and a search algorithm then determines the optimal path. We
+develop an instantiation of the SPOS strategy for multi-domain FSL. We construct a search space
+suited for parameter-efficient adaptation of a prior architecture to a new set of categories, and extend
+SPOS to learn on a suite of datasets, and efficiently generalise to novel datasets. This is different
+than the traditional SPOS paradigm of training and evaluating on the same dataset and label-space.
+
+
+While there exist some recent NAS works that try to address a similar “train once, search many
+times” problem efficiently (Cai et al., 2020; Li et al., 2020a; Molchanov et al., 2022; Moons et al.,
+2021), naively using these approaches has two serious shortcomings: i) They assume that after
+the initial supernet training, subsequent searches do not involve any training (e.g., a search is only
+performed to consider a different FLOPs constraint while accuracy of different configurations is
+assumed to stay the same) and thus can be done efficiently – this is not true in the FSL setting as
+explained earlier. ii) Even if naively searching for each dataset at test time were computationally
+feasible, the few-shot nature of our setting poses a significant risk of overfitting the architecture to
+the small support set considered in each episode.
+
+
+5 C ONCLUSIONS
+
+
+In this paper we present NFTS, a novel framework for discovering the optimal adaptation architecture for gradient-based few-shot learning. NFTS contains several recent strong heuristic adaptation
+architectures as special cases within its search space, and we show that by systematic architecture
+search they are all outperformed, leading to a new state-of-the-art on Meta-Dataset and Meta-Album.
+While in this paper we use a simple and coarse search space for easy and direct comparison to prior
+work’s hand-designed adaptation strategies, in future work we will extend this framework to include
+a richer range of adaptation strategies, and a finer-granularity of search.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Mohamed S Abdelfattah, Abhinav Mehrotra, Łukasz Dudziak, and Nicholas Donald Lane. Zero-cost
+
+proxies for lightweight NAS. In _ICLR_, 2021.
+
+
+Peyman Bateni, Raghav Goyal, Vaden Masrani, Frank Wood, and Leonid Sigal. Improved few-shot
+
+visual classification. In _CVPR_, 2020.
+
+
+Peyman Bateni, Jarred Barber, Jan-Willem van de Meent, and Frank Wood. Enhancing few-shot
+
+image classification with unlabelled examples. In _WACV_, 2022.
+
+
+Andrew Brock, Theo Lim, James M. Ritchie, and Nick Weston. SMASH: One-shot model architec
+ture search through hypernetworks. In _ICLR_, 2018.
+
+
+Han Cai, Ligeng Zhu, and Song Han. ProxylessNAS: Direct neural architecture search on target
+
+task and hardware. In _ICLR_, 2019.
+
+
+Han Cai, Chuang Gan, Tianzhe Wang, Zhekai Zhang, and Song Han. Once-for-all: Train one
+network and specialize it for efficient deployment. In _ICLR_, 2020.
+
+
+Mathilde Caron, Hugo Touvron, Ishan Misra, Herv´e J´egou, Julien Mairal, Piotr Bojanowski, and
+
+Armand Joulin. Emerging properties in self-supervised vision transformers. In _ICCV_, 2021.
+
+
+Minghao Chen, Houwen Peng, Jianlong Fu, and Haibin Ling. Autoformer: Searching transformers
+
+for visual recognition. In _ICCV_, 2021.
+
+
+Xiangxiang Chu, Bo Zhang, and Ruijun Xu. Fairnas: Rethinking evaluation fairness of weight
+
+sharing neural architecture search. In _ICCV_, 2021.
+
+
+Yuanzheng Ci, Chen Lin, Ming Sun, Boyu Chen, Hongwen Zhang, and Wanli Ouyang. Evolving
+
+search space for neural architecture search. In _ICCV_, 2021.
+
+
+Guneet Singh Dhillon, Pratik Chaudhari, Avinash Ravichandran, and Stefano Soatto. A baseline for
+
+few-shot image classification. In _ICLR_, 2020.
+
+
+Carl Doersch, Ankush Gupta, and Andrew Zisserman. Crosstransformers: spatially-aware few-shot
+
+transfer. In _NeurIPS_, 2020.
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is worth 16x16 words: Transformers for image recognition at
+scale. In _ICLR_, 2021.
+
+
+Nikita Dvornik, Cordelia Schmid, and Julien Mairal. Selecting relevant features from a multidomain representation for few-shot classification. In _ECCV_, 2020a.
+
+
+Nikita Dvornik, Cordelia Schmid, and Julien Mairal. Selecting relevant features from a universal
+
+representation for few-shot classification. In _ECCV_, 2020b.
+
+
+Thomas Elsken, Jan Hendrik Metzen, and Frank Hutter. Neural architecture search: A survey.
+_Journal of Machine Learning Research_, 20(55):1–21, 2019.
+
+
+Thomas Elsken, Benedikt Staffler, Jan Hendrik Metzen, and Frank Hutter. Meta-learning of neural
+
+architectures for few-shot learning. In _CVPR_, 2020.
+
+
+Jiemin Fang, Yuzhu Sun, Qian Zhang, Yuan Li, Wenyu Liu, and Xinggang Wang. Densely connected
+
+search space for more flexible neural architecture search. In _CVPR_, 2020.
+
+
+Chelsea Finn and Sergey Levine. Meta-learning and universality: Deep representations and gradient
+
+descent can approximate any learning algorithm. In _ICLR_, 2018.
+
+
+Chelsea Finn, Pieter Abbeel, and Sergey Levine. Model-agnostic meta-learning for fast adaptation
+
+of deep networks. In _ICML_, 2017.
+
+
+Demi Guo, Alexander M Rush, and Yoon Kim. Parameter-efficient transfer learning with diff prun
+ing. In _ACL_, 2021.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Yunhui Guo, Honghui Shi, Abhishek Kumar, Kristen Grauman, Tajana Rosing, and Rogerio Feris.
+
+Spottune: transfer learning through adaptive fine-tuning. In _CVPR_, 2019.
+
+
+Zichao Guo, Xiangyu Zhang, Haoyuan Mu, Wen Heng, Zechun Liu, Yichen Wei, and Jian Sun.
+
+Single path one-shot neural architecture search with uniform sampling. In _ECCV_, 2020.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recog
+nition. In _CVPR_, 2016.
+
+
+Timothy M. Hospedales, Antreas Antoniou, Paul Micaelli, and Amos J. Storkey. Meta-learning in
+
+neural networks: A survey. _IEEE Trans. Pattern Anal. Mach. Intell._, 2022.
+
+
+Shell Xu Hu, Da Li, Jan St¨uhmer, Minyoung Kim, and Timothy M. Hospedales. Pushing the limits
+
+of simple pipelines for few-shot learning: External data and fine-tuning make a difference. In
+_CVPR_, 2022.
+
+
+Menglin Jia, Luming Tang, Bor-Chun Chen, Claire Cardie, Serge Belongie, Bharath Hariharan, and
+
+Ser-Nam Lim. Visual prompt tuning. In _ECCV_, 2022.
+
+
+Brenden M. Lake, Ruslan Salakhutdinov, Jason Gross, and Joshua B. Tenenbaum. One shot learning
+
+of simple visual concepts. In _CogSci_, 2011.
+
+
+Brenden M. Lake, Ruslan Salakhutdinov, and Joshua B. Tenenbaum. Human-level concept learning
+
+through probabilistic program induction. _Science_, 2015.
+
+
+Kwonjoon Lee, Subhransu Maji, Avinash Ravichandran, and Stefano Soatto. Meta-learning with
+
+differentiable convex optimization. In _CVPR_, 2019.
+
+
+Changlin Li, Jiefeng Peng, Liuchun Yuan, Guangrun Wang, Xiaodan Liang, Liang Lin, and Xiaojun
+
+Chang. Blockwisely supervised neural architecture search with knowledge distillation. In _CVPR_,
+2020a.
+
+
+Guohao Li, Guocheng Qian, Itzel C Delgadillo, Matthias Muller, Ali Thabet, and Bernard Ghanem.
+
+Sgas: Sequential greedy architecture search. In _CVPR_, 2020b.
+
+
+Wei-Hong Li, Xialei Liu, and Hakan Bilen. Universal representation learning from multiple domains
+
+for few-shot classification. In _ICCV_, 2021.
+
+
+Wei-Hong Li, Xialei Liu, and Hakan Bilen. Cross-domain few-shot learning with task-specific
+adapters. In _CVPR_, 2022.
+
+
+Xiang Lisa Li and Percy Liang. Prefix-tuning: Optimizing continuous prompts for generation. In
+
+_ACL_, 2021.
+
+
+Hanxiao Liu, Karen Simonyan, and Yiming Yang. DARTS: Differentiable architecture search. In
+
+_ICLR_, 2019.
+
+
+Lu Liu, William L. Hamilton, Guodong Long, Jing Jiang, and Hugo Larochelle. A universal repre
+sentation transformer layer for few-shot image classification. In _ICLR_, 2021a.
+
+
+Yanbin Liu, Juho Lee, Linchao Zhu, Ling Chen, Humphrey Shi, and Yi Yang. A multi-mode mod
+ulator for multi-domain few-shot classification. In _ICCV_, 2021b.
+
+
+Erik G. Miller, Nicholas E. Matsakis, and Paul A. Viola. Learning from one example through shared
+
+densities on transforms. In _CVPR_, 2000.
+
+
+Pavlo Molchanov, Jimmy Hall, Hongxu Yin, Jan Kautz, Nicol`o Fusi, and Arash Vahdat. LANA:
+
+latency aware network acceleration. In _ECCV_, 2022.
+
+
+Bert Moons, Parham Noorzad, Andrii Skliar, Giovanni Mariani, Dushyant Mehta, Chris Lott, and
+
+Tijmen Blankevoort. Distilling optimal neural networks: Rapid search in diverse spaces. In _ICCV_,
+2021.
+
+
+Ethan Perez, Florian Strub, Harm de Vries, Vincent Dumoulin, and Aaron C. Courville. Film: Visual
+
+reasoning with a general conditioning layer. In _AAAI_, 2018.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Xiaorong Qin, Xinhang Song, and Shuqiang Jiang. Bi-level meta-learning for few-shot domain
+
+generalization. In _CVPR_, 2023.
+
+
+Ilija Radosavovic, Justin Johnson, Saining Xie, Wan-Yen Lo, and Piotr Doll´ar. On network design
+
+spaces for visual recognition. In _ICCV_, 2019.
+
+
+Sachin Ravi and Hugo Larochelle. Optimization as a model for few-shot learning. In _ICLR_, 2017.
+
+
+Sylvestre-Alvise Rebuffi, Hakan Bilen, and Andrea Vedaldi. Learning multiple visual domains with
+
+residual adapters. In _NeurIPS_, 2017.
+
+
+James Requeima, Jonathan Gordon, John Bronskill, Sebastian Nowozin, and Richard E. Turner. Fast
+
+and flexible multi-task classification using conditional neural adaptive processes. In _NeurIPS_,
+2019.
+
+
+Tonmoy Saikia, Thomas Brox, and Cordelia Schmid. Optimized generic feature learning for few
+shot classification across domains. _CoRR_, abs/2001.07926, 2020.
+
+
+Jake Snell, Kevin Swersky, and Richard S. Zemel. Prototypical networks for few-shot learning. In
+
+_NeurIPS_, 2017.
+
+
+Manogna Sreenivas and Soma Biswas. Similar class style augmentation for efficient cross-domain
+
+few-shot learning. In _CVPR Workshops_, 2023.
+
+
+Yonglong Tian, Yue Wang, Dilip Krishnan, Joshua B Tenenbaum, and Phillip Isola. Rethinking
+
+few-shot image classification: a good embedding is all you need? In _ECCV_, 2020.
+
+
+Eleni Triantafillou, Tyler Zhu, Vincent Dumoulin, Pascal Lamblin, Utku Evci, Kelvin Xu, Ross
+
+Goroshin, Carles Gelada, Kevin Swersky, Pierre-Antoine Manzagol, and Hugo Larochelle. Metadataset: A dataset of datasets for learning to learn from few examples. In _ICLR_, 2020.
+
+
+Eleni Triantafillou, Hugo Larochelle, Richard S. Zemel, and Vincent Dumoulin. Learning a universal
+
+template for few-shot dataset generalization. In _ICML_, 2021.
+
+
+Ihsan Ullah, Dustin Carrion, Sergio Escalera, Isabelle M Guyon, Mike Huisman, Felix Mohr, Jan N
+
+van Rijn, Haozhe Sun, Joaquin Vanschoren, and Phan Anh Vu. Meta-album: Multi-domain metadataset for few-shot image classification. In _NeurIPS Datasets and Benchmarks Track_, 2022.
+
+
+Oriol Vinyals, Charles Blundell, Tim Lillicrap, Koray Kavukcuoglu, and Daan Wierstra. Matching
+
+networks for one shot learning. In _NeurIPS_, 2016.
+
+
+Jiaxing Wang, Jiaxiang Wu, Haoli Bai, and Jian Cheng. M-nas: Meta neural architecture search. In
+
+_AAAI_, 2020a.
+
+
+Ruochen Wang, Minhao Cheng, Xiangning Chen, Xiaocheng Tang, and Cho-Jui Hsieh. Rethinking
+
+architecture selection in differentiable NAS. In _ICLR_, 2021.
+
+
+Yan Wang, Wei-Lun Chao, Kilian Q. Weinberger, and Laurens van der Maaten. Simpleshot: Revis
+iting nearest-neighbor classification for few-shot learning. _CoRR_, abs/1911.04623, 2019.
+
+
+Yaqing Wang, Quanming Yao, James T. Kwok, and Lionel M. Ni. Generalizing from a few exam
+ples: A survey on few-shot learning. _ACM Comput. Surv._, 2020b.
+
+
+Lichuan Xiang, Łukasz Dudziak, Mohamed S. Abdelfattah, Thomas Chau, Nicholas D. Lane, and
+
+Hongkai Wen. Zero-cost operation scoring in differentiable architecture search. In _AAAI_, 2023.
+
+
+Chengming Xu, Siqian Yang, Yabiao Wang, Zhanxiong Wang, Yanwei Fu, and Xiangyang Xue.
+
+Exploring efficient few-shot adaptation for vision transformers. _TMLR_, 2022.
+
+
+M. D. Zeiler and R. Fergus. Visualizing and understanding convolutional networks. In _ECCV_, 2014.
+
+
+Yuanhan Zhang, Kaiyang Zhou, and Ziwei Liu. Neural prompt search. _CoRR_, abs/2206.04673,
+
+2022.
+
+
+Daquan Zhou, Xiaojie Jin, Xiaochen Lian, Linjie Yang, Yujing Xue, Qibin Hou, and Jiashi Feng.
+
+Autospace: Neural architecture search with less human interference. In _ICCV_, 2021.
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+A A DDITIONAL R ELATED W ORK
+
+
+**Feed-Forward** **Few-Shot** **Adaptation** Besides the gradient-based few-shot adaptation methods
+mentioned in Section 4, an alternative line of work (Requeima et al., 2019; Bateni et al., 2020) uses
+feed-forward networks to modulate the feature extraction process. However, these dynamic feature
+extractors are less able to generalise to completely novel domains than gradient-based methods (Finn
+& Levine, 2018), as the adaptation module itself suffers from an out of distribution problem.
+
+
+**Sparse Fine-Tuning** In the many-shot regime there exists a line of work on sparse-fine tuning that
+attempts to identify a subset of parameters to update for fine-tuning, such as SpotTune (Guo et al.,
+2019) and DiffPrune (Guo et al., 2021). This is related to our goal in terms of working with sparse
+masks, but otherwise are completely different. They optimise for a sparse mask that optimises a
+single-task training loss on a large dataset, while we optimise for a small set of architectures that, in
+expectation, enables the learner to generalise to the test/query set of some novel after learning on a
+small train/support set in a few-shot episode.
+
+
+**NAS** **and** **Few-Shot** **Learning** There have been a few prior attempts at NAS-related few-shot
+learning methods such as MetaNAS (Elsken et al., 2020) and mNAS (Wang et al., 2020a). These approaches differ from ours in that they attempt to learn architectures that are suited for learning from
+scratch, rather than how to fine-tune a powerful pre-trained feature; and have only been demonstrated
+on small architectures using a (flawed (Wang et al., 2021)) DARTS-like search, while lacking the
+ability to scale to the large architectures we consider. EG: Elsken et al. (2020) reports 7 GPU-days
+to search a _<_ 30k parameter model, while we take 2 GPU-days for 11M (ResNet-18) model.
+
+
+B A DDITIONAL R ESULTS
+
+
+B.1 M ETA -T RAINING C ONVERGENCE
+
+
+**Meta-Training** Fig. 3 shows convergence in terms of training and validation accuracy during supernet training (accuracy is averaged across episodes and paths, following the training objective in
+Eq. 8). This convergence curve corresponds to training a supernet with a ResNet-18 backbone in the
+multi-domain setting, for 40 thousand episodes. Similar behaviour occurs during the meta-training
+time search. The total cost for ResNet-18 is approximately 10 GPUh for supernet training, 30 GPUh
+searching, 0.05 GPUh per test episode.
+
+
+**Path** **Search** **Process** In addition, we illustrate the path search process in Figure 4. This figure
+shows a 2D t-SNE projection of our 2 _K_ -dimensional architecture search space, where the dots are
+candidate architectures of the evolutionary search process at different iterations. The dots are colored
+according to their validation accuracy. From the results we can see that: The initial set of candidates
+is broadly dispersed and generally low performing (left), and gradually converge toward a tighter
+cluster of high performing candidates (right). The top 3 performing paths subject to a diversity
+constraint (also illustrated in Fig. 2b) are annotated in purple outline.
+
+
+B.2 A DDITIONAL A BLATIONS
+
+
+**Why not ensemble?** Our framework involves performing an episode-wise selection from our shortlist candidate set of _N_ architectures, where the scoring of each architecture involves fine-tuning
+that architecture. One might therefore reasonably ask how our strategy compares to ensembling
+the same set of _N_ fine-tuned models? Our guiding hypothesis is that different test-time episodes
+likely need different architectures/adaptation schemes. For example, in single-domain meta-dataset,
+
+
+100%
+
+
+
+
+
+0%
+1000 40000
+
+
+Figure 3: Meta-training convergence (40,000 train episodes).
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+Figure 4: Population of paths(candidate architectures) in the search space after 1, 5, and 15 generations of evolutionary search. Each dot is a 2-d TSNE projection of the binary vector representing
+an architecture, and its color shows the validation performance for that architecture. The supernet
+contains a wide variety of models in terms of validation performance, and the search algorithm converges to a well-performing population. The top 3 performing paths that are given in Fig. 2b are
+highlighted in the far right figure (Generation 15) in purple outline.
+
+
+ResNet ViT
+
+
+Base Parameter Count 11M 22M
+
+Number of Blocks 16 12
+Parameter Count per Adapter +36K-2M +200K
+Min-Max Possible Parameters Added in Search Space 0 - 11M 0 - 4M
+Min Max Possible Parameters Updated in Search Space 0 - 22M 0 - 26M
+Number of Actual Parameters after NAS (avg. over N=3 architectures) 16M (+46%) 25M (+14%)
+Number of Updatable Parameters After NAS (avg. over N=3 architectures) 15M 24M
+Actual Parameters Updated (TSA/ETT) 11M 4M
+Actual Parameters Updated (PMF)  - 22M
+
+
+Table 7: Architectural properties in the adaptation scheme of NFTS, for ResNet and ViT backbone
+architectures.
+
+
+a downstream task more similar to ImageNet might prefer fewer updateable parameters compared
+to a downstream task more different to ImageNet. An architecture ensemble would take away this
+flexibility as the prediction architecture would always be a mixture of the _N_ architectures (even if
+they are episode-wise fine-tuned), rather than selecting the best suited architecture for each episode.
+
+
+We validate our strategy with an ablation in Tab. 9 (ResNet-18, SD setting), showing that our second
+stage of architecture selection from the candidate short list outperforms simply predicting based on
+the ensemble of fine-tuned architectures.
+
+
+**Detailed** **Results** **of** **Search** **Space** **Ablation** Tables 10 and 11 provide the exact scores per MetaDataset domain that are summarised in Table 5 of the main paper, for single domain and multidomain FSL respectively.
+
+
+**Structure** **and** **number** **of** **trainable** **parameters** We start with ResNet-18 and ViT, which are
+well-known architectures with well-documented number of parameters (11M and 22M respectively).
+These are fine-tuned and/or extended with additive modules: Between 0-16 TSA modules are added
+in the case of ResNet, and between 0-12 ETT modules are added in the case of VIT. The specific
+architecture of TSA and ETT modules given by Li et al. (2022) and Xu et al. (2022) respectively,
+and already summarised for completeness in Table 1 of our paper. Each TSA module has 100K-2M
+parameters (depending where in the architecture it is attached), and each ETT module has 200K
+parameters. The number of parameters increased by adapting is not a fixed quantity, it depends on
+the result of the architecture search (e.g.,: Fig 2b defines the result of the architecture search by
+showing which option in Table 1 is used at each layer). With respect to parameter counts of our
+search space, and of the final models discovered within that search space, we summarise them in
+Table 7 - together with a few related methods PMF, TSA, and ETT. Finally, we remark that although
+NFTS adds some parameters to the base network, our total number of parameters is still much less
+than the ensemble based methods like SUR (Dvornik et al., 2020b) and URT (Liu et al., 2021a),
+which are roughly 8x the base architecture size. Furthermore, in Table 8 we present a concise
+summary presenting parameter counts and computational costs between SUR, URL, and NFTS.
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+Method Backbone # Parameters Performance
+
+
+SUR (Dvornik et al., 2020b) ResNet-18 82M 71.4
+URL (Li et al., 2021) ResNet-18 82M 76.6
+CTX (Doersch et al., 2020) ResNet-34 21.4M 74.2
+NFTS ResNet-18 16M 80.7
+
+
+Table 8: Ablation study for comparison of number of parameters and performances between SUR,
+URL, and NFTS. Performance is mean accuracy scores Meta-Dataset, multi-domain setting.
+
+
+NFTS-N (select best) NFTS-N (ensemble)
+
+
+Test acc. 75.2 74.4
+
+
+Table 9: Ablation: Selection vs ensemble (N=3, 600 test eps.).
+
+
+C S UPERNET T RAINING AND P ATH S EARCH A LGORITHMS
+
+
+We present the detailed implementation (in pseudocode) for the supernet training and evolutionary
+search, in Algorithms 1 and 2, respectively.
+
+
+D H YPERPARAMETER S ETTING
+
+
+Table 12 reports the hyperparameters used for all of our experiments. Note the following clarifications:
+
+
+    - “Number of epochs” refers to multiple forward passes of the same episode, while “Number
+of episodes” refers to the number of episodes sampled in total.
+
+
+    - The batch size is not mentioned, because we only conduct episodic learning, where we do
+not split the episode into batches, i.e., we feed the entire support and query set into our
+neural network architectures.
+
+
+    - Learning rate warmup, where applicable, occurs for the first 10% of the episodes.
+
+
+We further specify something important: While our strongest competitors (Li et al., 2022; Xu et al.,
+2022) tune their learning rates for meta-testing (e.g., TSA uses LR=0.1 for seen domains and LR=1.0
+for unseen, and ETT uses a different learning rate per downstream Meta-Dataset domain), we treat
+meta-testing episodes as completely unknown, and use the same hyperparameters we used on the
+validation set during search.
+
+
+E S OURCE CODE
+
+
+The source code is available at: [https://github.com/peustr/nfts-public.](https://github.com/peustr/nfts-public)
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+|Method|Aircrafts Birds DTD Fungi ImageNet Omniglot QuickDraw Flowers CIFAR-10 CIFAR-100 MNIST MSCOCO Tr. Signs|Average|
+|---|---|---|
+|ResNet-18<br>_ϕ, −_<br>_ϕ, α_<br>_ϕ′, −_<br>_ϕ′, α_<br>NFTS-1<br>NFTS-N|64.5<br>69.6<br>71.1<br>41.2<br>56.4<br>74.8<br>64.2<br>84.6<br>75.0<br>63.9<br>82.1<br>55.9<br>77.7<br>69.6<br>67.7<br>75.0<br>42.5<br>59.5<br>71.3<br>64.9<br>88.8<br>77.4<br>70.0<br>90.2<br>58.4<br>80.1<br>69.9<br>74.7<br>73.3<br>39.5<br>57.3<br>71.9<br>65.4<br>89.0<br>76.5<br>66.3<br>93.6<br>54.4<br>81.4<br>67.6<br>69.1<br>77.0<br>39.3<br>59.7<br>77.8<br>66.1<br>87.4<br>81.7<br>69.5<br>91.9<br>55.1<br>78.7<br>73.2<br>76.5<br>81.6<br>42.1<br>61.3<br>80.2<br>66.9<br>90.0<br>82.9<br>68.8<br>94.0<br>58.4<br>80.6<br>74.9<br>76.5<br>81.6<br>50.5<br>62.7<br>80.2<br>67.2<br>94.5<br>83.0<br>71.5<br>94.0<br>59.7<br>81.9|67.8<br>70.4<br>70.2<br>70.8<br>73.6<br>75.2|
+|ViT-S<br>_ϕ, −_<br>_ϕ, α_<br>_ϕ′, −_<br>_ϕ′, α_<br>NFTS-1<br>NFTS-N|73.4<br>73.6<br>81.6<br>56.3<br>60.3<br>69.4<br>70.8<br>90.4<br>70.4<br>61.5<br>83.8<br>60.5<br>81.7<br>76.9<br>83.2<br>86.7<br>59.3<br>63.7<br>75.8<br>65.1<br>89.5<br>70.7<br>67.4<br>81.1<br>54.8<br>82.9<br>76.8<br>80.9<br>85.8<br>61.4<br>65.9<br>73.2<br>68.5<br>91.0<br>69.9<br>66.1<br>82.5<br>57.6<br>78.8<br>77.0<br>83.4<br>82.4<br>58.6<br>66.7<br>73.1<br>65.0<br>95.9<br>76.7<br>66.1<br>87.7<br>58.7<br>82.9<br>83.0<br>85.5<br>87.3<br>62.2<br>68.8<br>81.9<br>72.9<br>95.3<br>79.4<br>72.6<br>95.2<br>62.6<br>87.5<br>83.0<br>85.5<br>87.6<br>62.2<br>71.0<br>81.9<br>74.5<br>96.0<br>79.4<br>72.6<br>95.2<br>62.6<br>87.9|71.8<br>73.8<br>74.0<br>74.4<br>78.7<br>79.2|
+
+
+
+Table 10: Ablation study on Meta-Dataset comparing four special cases of the search space: (i)
+_ϕ, −_ : No adaptation, no fine-tuning, (ii) _ϕ, α_ : Adapt all, (iii) _ϕ_ _[′]_ _, −_ : Fine-tune all, (iv) _ϕ_ _[′]_ _, α_ : Adapt
+and fine-tune all. NFTS- _{_ 1,N _}_ refer to conventional and deferred episode-wise NAS respectively.
+Single domain setting: Only ImageNet is seen during training and search. Reporting mean accuracy
+over 600 episodes.
+
+|Method|Aircrafts Birds DTD Fungi ImageNet Omniglot QuickDraw Flowers CIFAR-10 CIFAR-100 MNIST MSCOCO Tr. Signs|Average|
+|---|---|---|
+|ResNet-18<br>_ϕ, −_<br>_ϕ, α_<br>_ϕ′, −_<br>_ϕ′, α_<br>NFTS-1<br>NFTS-N|64.5<br>69.6<br>71.1<br>41.2<br>56.4<br>74.8<br>64.2<br>84.6<br>75.0<br>63.9<br>82.1<br>55.9<br>77.7<br>89.3<br>78.3<br>76.1<br>62.7<br>57.2<br>93.8<br>76.0<br>90.8<br>77.8<br>66.1<br>90.5<br>56.9<br>79.5<br>90.2<br>76.7<br>70.6<br>63.1<br>57.8<br>88.2<br>79.3<br>88.9<br>78.2<br>68.2<br>96.1<br>51.7<br>82.9<br>86.1<br>78.9<br>77.2<br>60.5<br>57.6<br>94.1<br>79.5<br>86.5<br>81.0<br>67.2<br>96.1<br>52.6<br>81.8<br>90.1<br>82.1<br>79.9<br>67.9<br>61.4<br>94.3<br>82.6<br>92.2<br>82.4<br>73.8<br>95.4<br>58.1<br>81.0<br>90.1<br>83.8<br>82.3<br>68.4<br>61.4<br>94.3<br>82.6<br>92.2<br>83.0<br>75.1<br>95.4<br>58.8<br>81.9|67.8<br>76.5<br>76.3<br>76.9<br>80.1<br>80.7|
+|ViT-S<br>_ϕ, −_<br>_ϕ, α_<br>_ϕ′, −_<br>_ϕ′, α_<br>NFTS-1<br>NFTS-N|73.4<br>73.6<br>81.6<br>56.3<br>60.3<br>69.4<br>70.8<br>90.4<br>70.4<br>61.5<br>83.8<br>60.5<br>81.7<br>85.7<br>84.3<br>81.8<br>68.7<br>70.4<br>89.1<br>77.0<br>90.2<br>73.5<br>61.4<br>82.6<br>53.7<br>72.4<br>83.0<br>84.5<br>81.1<br>70.9<br>72.4<br>88.6<br>74.6<br>90.4<br>75.1<br>63.5<br>87.0<br>54.0<br>75.5<br>82.5<br>85.9<br>82.7<br>68.9<br>73.7<br>90.4<br>77.1<br>94.0<br>73.4<br>66.2<br>85.9<br>55.9<br>77.4<br>89.1<br>90.3<br>86.3<br>75.1<br>74.6<br>92.0<br>80.6<br>93.5<br>75.9<br>70.8<br>91.3<br>62.7<br>87.2<br>89.1<br>92.5<br>86.3<br>75.1<br>74.6<br>92.0<br>80.6<br>93.5<br>75.9<br>70.8<br>91.3<br>62.8<br>87.2|71.8<br>77.3<br>77.5<br>78.9<br>83.1<br>83.4|
+
+
+
+Table 11: Ablation study on Meta-Dataset comparing four special cases of the search space: (i)
+_ϕ, −_ : No adaptation, no fine-tuning, (ii) _ϕ, α_ : Adapt all, (iii) _ϕ_ _[′]_ _, −_ : Fine-tune all, (iv) _ϕ_ _[′]_ _, α_ : Adapt
+and fine-tune all. NFTS- _{_ 1,N _}_ refer to conventional and deferred episode-wise NAS respectively.
+Multi-domain setting: The first 8 datasets are seen during training and search. Reporting mean
+accuracy over 600 episodes.
+
+
+**Algorithm 1:** Supernet training.
+**Input:** Supernet _f_ _θ,α,ϕ_ _′_ . Datasets _D_ . Step sizes _η_ 1, _η_ 2 . Path pool _P_ . Prototypical loss _L_
+
+(Eq. 5).
+**Output:** Trained supernet _f_ _θ,α,ϕ_ _[′]_ .
+**repeat**
+
+
+
+Sample dataset _D_ [¯] _∼D_
+Sample episode _S_, _Q ∼_ _D_ [¯]
+Sample path _p ∼_ _P_ with learnable parameters _α_ _p_, _ϕ_ _[′]_
+
+
+
+Sample path _p ∼_ _P_ with learnable parameters _α_ _p_, _ϕ_ _[′]_ _p_ [and frozen parameters] _[ ϕ]_ _[p]_ _[⊂]_ _[θ]_
+
+_α_ _p_ _←−_ _α_ _p_ _−_ _η_ 1 _∇_ _α_ _p_ _L_ ( _f_ _θ,α,ϕ_ _[p]_ _[′]_ _[,][ S][,][ Q]_ [)]
+
+
+
+_α_ _p_ _←−_ _α_ _p_ _−_ _η_ 1 _∇_ _α_ _p_ _L_ ( _f_ _θ,α,ϕ_ _[p]_ _[′]_ _[,][ S][,][ Q]_ [)]
+
+_ϕ_ _[′]_ _[←−]_ _[ϕ]_ _[′]_ _[−]_ _[η]_ [2] _[∇]_ _[ϕ]_ _[′]_ _[L]_ [(] _[f]_ _[ p]_ _[′]_ _[,][ S][,][ Q]_ [)]
+
+
+
+
+_[′]_ _p_ _[−]_ _[η]_ [2] _[∇]_ _[ϕ]_ _[′]_ _p_ _[L]_ [(] _[f]_ _[ p]_
+
+
+
+
+_[′]_ _p_ _[←−]_ _[ϕ]_ _[′]_
+
+
+
+_ϕ_ _[′]_ _p_ _[←−]_ _[ϕ]_ _[′]_ _p_ _[−]_ _[η]_ [2] _[∇]_ _[ϕ]_ _[′]_ _p_ _[L]_ [(] _[f]_ _θ,α,ϕ_ _[ p]_ _[′]_ _[,][ S][,][ Q]_ [)]
+
+**until** prototypical loss converges
+
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Algorithm 2:** Training time evolutionary search.
+**Input:** Supernet _f_ _θ,α,ϕ_ _′_ . Datasets _D_ . Step sizes _η_ 1, _η_ 2 . Prototypical loss _L_ (Eq. 5). NCC
+
+accuracy _A_ (Eq. 10).
+**Output:** Optimal path _p_ _[∗]_ .
+Initialise population _P_ randomly
+Initialise fitness of _P_ as Ψ _P_ _←−_ 0
+**repeat**
+
+Sample episodes from all datasets _S_, _Q ∼D_
+**for** each candidate _p ∈_ _P_ **do**
+
+**for** a small number of epochs **do**
+
+
+
+_α_ _p_ _←−_ _α_ _p_ _−_ _η_ 1 _∇_ _α_ _p_ _L_ ( _f_ _[p]_
+
+
+
+_α_ _p_ _←−_ _α_ _p_ _−_ _η_ 1 _∇_ _α_ _p_ _L_ ( _f_ _θ,α,ϕ_ _[p]_ _[′]_ _[,][ S][,][ S]_ [)]
+
+_ϕ_ _[′]_ _[←−]_ _[ϕ]_ _[′]_ _[−]_ _[η]_ [2] _[∇]_ _[ϕ]_ _[′]_ _[L]_ [(] _[f]_ _[ p]_ _[′]_ _[,][ S][,][ S]_ [)]
+
+
+
+
+_[′]_ _p_ _[←−]_ _[ϕ]_ _[′]_
+
+
+
+
+_[′]_ _p_ _[L]_ [(] _[f]_ _[ p]_
+
+
+
+_ϕ_ _[′]_ _p_ _[←−]_ _[ϕ]_ _[′]_ _p_ _[−]_ _[η]_ [2] _[∇]_ _[ϕ]_ _[′]_ _p_ _[L]_ [(] _[f]_ _θ,α,ϕ_ _[ p]_ _[′]_ _[,][ S][,][ S]_ [)]
+
+**end**
+Ψ _p_ _←−_ _A_ ( _f_ _[p]_ _[′]_ _[,][ S][,][ Q]_ [)]
+
+
+
+
+_[′]_ _p_ _[−]_ _[η]_ [2] _[∇]_ _[ϕ]_ _[′]_
+
+
+
+Ψ _p_ _←−_ _A_ ( _f_ _θ,α,ϕ_ _[p]_ _[′]_ _[,][ S][,][ Q]_ [)]
+
+**end**
+offspring _←−_ recombine the _M_ best candidates of _P_ w.r.t. Ψ _P_
+_P_ _←−_ _P_ + offspring
+eliminate the _M_ worst candidates of _P_ wrt Ψ _P_
+**until** convergence or max. iterations
+
+
+
+|Hyperparameter|ResNet-18<br>SDL(MD) MDL(MD) MDL(MA)|ViTS<br>-<br>SDL(MD) MDL(MD)|
+|---|---|---|
+|Backbone architecture<br>Adapter architecture|URL<br>URL<br>Supervised<br>TSA<br>TSA<br>TSA|DINO<br>DINO<br>ETT<br>ETT|
+|TRAIN<br>Number of episodes<br>Number of epochs<br>Optimizer<br>Learning rate<br>Learning rate schedule<br>Learning rate warmup<br>Weight decay<br>Weight decay schedule|50000<br>80000<br>20000<br>1<br>1<br>1<br>adadelta<br>adadelta<br>adadelta<br>0.05<br>0.05<br>0.05<br>-<br>-<br>-<br>-<br>-<br>-<br>0.0001<br>0.0001<br>0.0001<br>-<br>-<br>-|80000<br>160000<br>1<br>1<br>adamw<br>adamw<br>0.00007<br>0.00007<br>cosine<br>cosine<br>linear<br>linear<br>0.01<br>0.01<br>cosine<br>cosine|
+|SEARCH<br>Number of episodes<br>Number of epochs<br>Optimizer<br>Learning rate<br>Weight decay<br>Initial population size<br>Top-K crossover<br>Mutation chance<br>Top-N paths<br>Diversity threshold|100<br>100<br>100<br>20<br>20<br>20<br>adadelta<br>adadelta<br>adadelta<br>0.1<br>0.1<br>0.1<br>0.0001<br>0.0001<br>0.0001<br>64<br>64<br>64<br>8<br>8<br>8<br>5%<br>5%<br>5%<br>3<br>3<br>3<br>0.4<br>0.4<br>0.4|100<br>100<br>40<br>40<br>adamw<br>adamw<br>0.000003<br>0.000003<br>0.1<br>0.1<br>64<br>64<br>8<br>8<br>5%<br>5%<br>3<br>3<br>0.2<br>0.2|
+|TEST<br>Number of episodes<br>Number of epochs<br>Optimizer<br>Learning rate<br>Weight decay<br>Regulariser strength|600<br>600<br>1800<br>40<br>40<br>40<br>adadelta<br>adadelta<br>adadelta<br>0.1<br>0.1<br>0.1<br>0.0001<br>0.0001<br>0.0001<br>0.04<br>0.04<br>0.04|600<br>600<br>40<br>40<br>adamw<br>adamw<br>0.000003<br>0.000003<br>0.1<br>0.1<br>-<br>-|
+
+
+Table 12: Hyperparameter setting for all experiments presented in Section 3 of the main paper. The notation is as follows: SDL=Single domain learning, MDL=Multi-domain learning,
+MD=Meta-Dataset, MA=Meta-Album, TRAIN=Supernet training phase, SEARCH=Evolutionary
+search phase, TEST=Meta-test phase.
+
+
+17
+
+

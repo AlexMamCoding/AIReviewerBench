@@ -1,0 +1,1869 @@
+Under review as a conference paper at ICLR 2024
+
+# V ALUE F ACTORIZATION FOR A SYNCHRONOUS M ULTI -A GENT R EINFORCEMENT L EARNING
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Value factorization has become widely used to design high-quality and scalable
+multi-agent reinforcement learning algorithms. However, existing methods assume agents execute synchronously, which does not align with the asynchronous
+nature of real-world multi-agent systems. In these systems, agents often make decisions at different times, executing asynchronous ( _macro-_ )actions characterized
+by varying and unknown duration. Our work introduces value factorization to the
+asynchronous framework. To this end, we formalize the consistency requirement
+between joint and individual macro-action selection, proving it generalizes the
+synchronous case. We then propose approaches that use asynchronous centralized
+information to enable factorization architectures to support macro-actions. We
+evaluate the resultant asynchronous value factorization algorithms across increasingly complex domains that are standard benchmarks in the macro-action literature. Crucially, the proposed methods scale well in these challenging coordination
+tasks where their synchronous counterparts fail.
+
+
+1 I NTRODUCTION
+
+
+Multi-agent reinforcement learning (MARL) has achieved impressive results in several cooperative
+domains (Samvelyan et al., 2019; Mordatch & Abbeel, 2017). Due to partial observability and
+communication constraints, MARL algorithms often aim to learn policies that condition on local
+information, while leveraging centralized data at training time to foster collaborative behaviors (i.e.,
+_Centralised_ _Training_ _with_ _Decentralised_ _Execution_ (CTDE) (Tuyls & Weiss, 2012)). Value-based
+algorithms have been particularly successful at CTDE by factoring a joint action value into peragent utilities conditioned on local information (Rashid et al., 2018; Wang et al., 2021). To achieve
+a sound factorization, these methods ensure consistency between the local greedy actions and the
+joint greedy action selection; a principle known as the _Individual_ _Global_ _Max_ (IGM) (Son et al.,
+2019). Agents can thus execute in a decentralized manner by selecting actions according to the local
+utilities while learning in a centralized fashion using a factored, joint action-value.
+
+
+Despite the merits of factorization, current algorithms assume agents execute in a _synchronous_ way
+(Yu et al., 2022; Rashid et al., 2018; Wang et al., 2021)—selecting a _primitive action_ that starts and
+ends simultaneously for each agent at each execution step. This assumption does not hold in many
+real-world scenarios where agents use _asynchronous decision-making_, selecting and completing actions with varying duration at different times. These temporally extended behaviors are known as
+_macro-actions_ and generalize the primitive action case, allowing agents to be asynchronous (Amato
+et al., 2019). Macro-actions have several advantages over primitive ones as they (i) foster explainability by representing complex real-world behavior that may require multiple steps (e.g., navigating
+to a waypoint, waiting for a human); (ii) benefit value-backup, improving the efficiency of value
+functions learning (Mcgovern et al., 1999; Sutton et al., 1999b); (iii) enable the decision-making to
+take place at a higher level, (possibly) using existing controllers to execute behaviors (e.g., a navigation stack) without learning end-to-end decisions (e.g., control motor velocities). Nonetheless,
+limited attention has been devoted to this area of research (Xiao et al., 2020a;b), motivating the
+need for principled and scalable approaches. Value factorization is a natural candidate for achieving
+scalable asynchronous MARL, but such solutions have yet to be investigated.
+
+
+This paper introduces value factorization for the macro-action framework. We formulate the _Individ-_
+_ual Global Max (IGM)_ principle for action and advantage value functions based on macro-actions.
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+We show both principles generalize the primitive case, representing a broader class of functions.
+This formalization is not trivial since it requires considering the agents’ terminated and ongoing
+macro-actions at the joint and individual levels. We also bridge the gap between asynchronous
+MARL and existing primitive value factorization, introducing _Asynchronous_ _Value_ _Factorization_
+(AVF) algorithms. Core to AVF is an asynchronous ( _macro-_ )state collection process, which stores
+extra information conditioned on agents’ macro-action selection. Our ablation studies show the pivotal importance of this mechanism, as algorithms trained without the macro-state fail to learn even
+simple cooperative behaviors. AVF enables factorization architectures to employ macro-actions,
+creating scalable asynchronous MARL approaches.
+
+
+We evaluate the proposed methods in various problems of increasing complexity, _using_ _standard_
+_benchmark tasks in the macro-action literature_ (Xiao et al., 2020b). These problems have an increasing number of agents with multiple cooperative behaviors to learn, sub-tasks to complete, and severe partial observability. Crucially, primitive factorization and existing macro-action baselines fail
+to cope with the complexity of these scenarios. In contrast, AVF methods successfully learn asynchronous decentralized policies in most tasks, allowing us to achieve significantly higher payoffs and
+learn good decentralized behaviors where the original factorization methods fail. To our knowledge,
+this is the first formalization of IGM for macro-actions and value factorization macro-action-based
+algorithms. Our theory and approaches show impressive performance and lay the groundwork for
+future macro-action-based value factorization methods.
+
+
+2 P RELIMINARIES
+
+
+This section introduces two common formalizations for fully cooperative multi-agent tasks with
+primitive and macro-actions, which share most of the notation. [1]
+
+
+Tasks with _primitive_ _actions_ are modeled as _Decentralized_ _Partially_ _Observable_ _Markov_
+_Decision_ _Processes_ (Dec-POMDPs) (Oliehoek & Amato, 2016), represented as tuple
+_⟨N_ _, S, U, T_ _s_ _, r, O, T_ _O_ _, γ⟩_ : _N_ is a finite set of agents; _S_ is a finite set of states; _U_ _≡⟨U_ _[i]_ _⟩_ _i∈N_
+and _O_ _≡⟨O_ _[i]_ _⟩_ _i∈N_ are the finite sets of primitive joint actions and observations, while _U_ _[i]_ _, O_ _[i]_
+are the individual ones. At each step, every agent _i_ chooses an action, forming the joint action _**u**_ _≡⟨u_ _[i]_ _∈_ _U_ _[i]_ _⟩_ _i∈N_ . After performing _**u**_, the environment transitions from a state _s_ to
+a new _s_ _[′]_, following a transition probability function _T_ _s_ : _S_ _×_ _U_ _×_ _S_ _→_ [0 _,_ 1] (defined as
+_T_ _s_ ( _s,_ _**u**_ _, s_ _[′]_ ) = _Pr_ ( _s_ _[′]_ _|s,_ _**u**_ )), and returning a joint reward _r_ : _S_ _×_ _U_ _→_ R for being in state
+_s_ _∈S_ and taking actions _**u**_ _∈U_ . In a partially-observable setting, agents receive an observation _**o**_ _≡⟨o_ _[i]_ _⟩_ _i∈N_ _∈O_ according to an observation probability function _T_ _O_ : _O × U_ _× S_ _→_ [0 _,_ 1]
+(defined as _T_ _O_ ( _**o**_ _,_ _**u**_ _, s_ _[′]_ ) = _P_ ( _**o**_ _|s_ _[′]_ _,_ _**u**_ )), and each agent maintains a policy _π_ _i_ ( _u_ _i_ _|h_ _i_ )—a mapping
+from local action-observation histories _h_ _i_ = ( _o_ _[i]_ 0 _[, u]_ _[i]_ 0 _[, o]_ 1 _[i]_ _[,, . . ., u]_ _[i]_ _t_ [)] _[∈]_ _[H]_ _[i]_ [to actions.] [A local history]
+
+
+
+from local action-observation histories _h_ _i_ = ( _o_ _[i]_ 0 _[, u]_ _[i]_ 0 _[, o]_ 1 _[i]_ _[,, . . ., u]_ _[i]_ _t_ [)] _[∈]_ _[H]_ _[i]_ [to actions.] [A local history]
+
+represents the actions taken and observations received at each step (up to step _t_ ). In finite-horizon
+Dec-POMDPs, the objective is to find a joint policy _π_ ( _**u**_ _|_ _**h**_ ) that maximizes the expected discounted
+return from a state _s_ 0 : _V_ _[π]_ ( _s_ 0 ) = E _π_ �Σ _[z]_ _t_ =0 _[−]_ [1] _[γ]_ _[t]_ _[r]_ _[t]_ [+1] �, where _γ_ _∈_ [0 _,_ 1) is a discount factor, _z_ is the
+
+
+
+�Σ _[z]_ _t_ =0 _[−]_ [1]
+
+
+
+return from a state _s_ 0 : _V_ _[π]_ ( _s_ 0 ) = E _π_ �Σ _[z]_ _t_ =0 _[−]_ [1] _[γ]_ _[t]_ _[r]_ _[t]_ [+1] �, where _γ_ _∈_ [0 _,_ 1) is a discount factor, _z_ is the
+
+problem horizon, and _**h**_ = _⟨_ _**o**_ 0 _,_ _**u**_ 0 _, . . .,_ _**u**_ _t_ _⟩∈_ _**H**_ is the joint action-observation history.
+
+
+
+
+_[z]_ _t_ =0 _[−]_ [1] _[γ]_ _[t]_ _[r]_ _[t]_ [+1]
+
+
+
+2.1 V ALUE F ACTORIZATION
+
+
+Value factorization methods learn a centralized action-value function that is factored over agent
+utilities and depend only on local histories for action selection. Formally, a general centralized
+action-value function for a policy _π_ can be defined as _Q_ _[π]_ ( _**h**_ _,_ _**u**_ ) = E _π_ [Σ _[∞]_ _t_ =0 _[γ]_ _[t]_ _[r]_ _[t]_ [+1] _[|]_ _**[h]**_ _[,]_ _**[ u]**_ []][.]
+
+
+**Additive (VDN)** factors the joint action-value as a sum of per-agent utilities (Sunehag et al., 2018):
+_Q_ ( _**h**_ _,_ _**u**_ ) = [�] _[|N|]_ _i_ =1 _[Q]_ _[i]_ [(] _[h]_ _[i]_ _[, u]_ _[i]_ [)][, which has good performance in many cases but can only represent a]
+
+limited set of joint _Q_ -functions.
+
+
+**Monotonic (QMIX)** uses a non-linear monotonic mixer to combine utilities (Rashid et al., 2018):
+
+_∂Q_ ( _**h**_ _,_ _**u**_ )
+_∂Q_ _i_ ( _h_ _[i]_ _, u_ _[i]_ ) _[≥]_ [0] _[,][ ∀][i][ ∈N]_ (1)
+
+
+1 For clarity, we refer to joint sets with calligraphic letters; individual ones are italic uppercase with superscript agents’ indexes; joint actions, observations, and histories are lowercase bold; individual ones are
+
+ˆ
+lowercase. The macro-action equivalents are marked with a .
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+The mixer network takes extra state information as input to better factor _Q_ ( _**h**_ _,_ _**u**_ ) and uses positive
+weights to enforce the monotonicity constraint. QMIX can represent a wider range of _Q_ -functions
+than VDN but is still limited to functions that can be factored into a non-linear monotonic combination of the agents’ individual utilities.
+
+
+These factorization algorithms are effective CTDE methods, maintaining consistent decentralized
+and joint decision-making to satisfy the IGM principle (Son et al., 2019) (Eq. 2). This is particularly
+important for scalability as it enables tractable joint action selection by deriving the joint greedy
+action from each agent’s local utility. Specifically, the argmax over the joint value function is the
+same as argmaxing over each local utility:
+
+
+
+
+[ arg max] _u_ _[n]_ _∈U_ _[n]_ _[Q]_ _[n]_ [(] _[h]_ _[n]_ _[, u]_ _[n]_ [)]
+
+
+
+_, ∀_ _**h**_ _∈_ _**H**_ (2)
+�
+
+
+
+arg max
+� [1] [1]
+
+
+
+arg max _u_ [1] _∈U_ [1] _[Q]_ [1] [(] _[h]_ [1] _[, u]_ [1] [)] _[,]_ _[. . .,]_ [ arg max] _u_ _[n]_ _∈U_ _[n]_
+
+
+
+arg max
+
+_**u**_ _∈U_
+
+
+
+_Q_ ( _**h**_ _,_ _**u**_ ) =
+
+
+
+**Advantage-based (QPLEX)** uses a decomposition of _Q_ -functions to form an equivalent advantagebased IGM ( _Adv-IGM_ ) that requires advantage values to be non-positive. _Q_ -functions can be decomposed as the sum of history value and advantage functions as follows: (Wang et al., 2016):
+
+
+_Q_ ( _**h**_ _,_ _**u**_ ) = _V_ ( _**h**_ ) + _A_ ( _**h**_ _,_ _**u**_ ) (3)
+
+
+and QPLEX decomposed learned local _Q_ _i_ ( _h_ _[i]_ _, u_ _[i]_ ) into history and advantage utilities as follows: [2]
+
+_V_ ( _h_ _[i]_ ) = max _u_ _[i]_ _[Q]_ [(] _[h]_ _[i]_ _[, u]_ _[i]_ [)] _A_ ( _h_ _[i]_ _, u_ _[i]_ ) = _Q_ ( _h_ _[i]_ _, u_ _[i]_ ) _−_ _V_ ( _h_ _[i]_ ) _∀i ∈N_ (4)
+
+
+Such utilities are fed into a transformation module to condition the values on extra state information. After the transformation, QPLEX factorizes the joint action-value function as Eq. 3, using
+an attention module to enhance credit assignment and fully represents the functions satisfying IGM
+(Yang et al., 2020). Crucially, QPLEX’s authors show the Adv-IGM can be satisfied by decomposing utilities as Eq. 4 (which limits the range of advantage utilities to be _≤_ 0), which allows for
+avoiding structural constraints in the mixer (Rashid et al., 2018; Sunehag et al., 2018). While the
+non-negativity of the advantage is an intrinsic property of the optimal function, Wang et al. (2016)
+showed how learning an arbitrary advantage function separately (i.e., without a fixed, non-negative
+decomposition as in Eq. 4), lead to significantly higher practical performance.
+
+
+2.2 L EARNING M ACRO -A CTION - BASED P OLICIES
+
+
+_Macro-Action_ _Dec-POMDPs_ (MacDec-POMDPs) (Amato et al., 2019) extend Dec-POMDPs to
+include durative actions, augmenting the Dec-POMDP tuple with _⟨M,_ _O_ [ˆ] _, T_ _o_ ˆ _i∈N_ _⟩_ : where _M_ _≡_
+_⟨M_ _[i]_ _⟩_ _i∈N_ and _O_ [ˆ] _≡⟨O_ [ˆ] _[i]_ _⟩_ _i∈N_ are the set of joint macro-actions and macro-observations. Similar
+to the primitive case, we define joint macro-action-macro-observation histories (or _**h**_ ˆ _t_ _∈_ _**H**_ ˆ and local ones _h_ [ˆ] _[i]_ _t_ _[∈]_ _[H]_ [ˆ] _[i]_ [.] [Macro-actions] [are] [based] [on] [the] _[options]_ [framework] _macro-histories_ [(Sutton] )
+
+et al., 1999a); an agent’s _i_ macro-action _m_ _[i]_ is defined as a tuple _⟨I_ _m_ _i_ _, π_ _m_ _i_ _, β_ _m_ _i_ _⟩_ : _I_ _m_ _i_ _⊂_ _H_ [ˆ] _[i]_ is
+the initiation set; _π_ _m_ _i_ ( _·|h_ _[i]_ ) is the macro-action low-level policy; _β_ _m_ _i_ : _H_ _[i]_ _→_ [0 _,_ 1] is the termination condition. [3] The different histories allow the agents to maintain the necessary information
+locally to know how to execute and terminate _m_ _[i]_ . During decentralized execution, agents independently select a macro-action that forms the joint one _**m**_ = _⟨m_ _[i]_ _⟩_ _i∈N_, and maintain a high-level
+policy _π_ _M_ _i_ ( _m_ _[i]_ _|h_ [ˆ] _[i]_ ). At each step of _m_ _[i]_ ’s low-level policy, the agent independently accumulates the
+joint reward. Upon terminating its macro-action, an agent _i_ receives a macro-observation _o_ ˆ _[i]_ _∈_ _O_ [ˆ] _[i]_
+according to a macro-observation probability function _T_ _o_ ˆ _i_ : _O_ _[i]_ _×_ _M_ _[i]_ _×_ _S_ _→_ [0 _,_ 1], defined as
+_T_ _o_ ˆ _i_ (ˆ _o_ _[i]_ _, m_ _[i]_ _, s_ _[′]_ ) = _Pr_ (ˆ _o_ _[i]_ _|m_ _[i]_ _, s_ _[′]_ ), and resets the reward accumulation for the next macro-action. The
+aim is to find a joint high-level policy _π_ _M_ ( _**m**_ _|_ _**h**_ [ˆ] ) that maximizes the expected discounted return.
+
+
+**Macro-action baselines.** Fully centralized and decentralized macro-action methods have been recently proposed (Xiao et al., 2020a;b). In Cen-MADDRQN, a centralized agent maintains a joint
+macro-history _**h**_ **[ˆ]** and accumulates a joint reward _r_ ( _s,_ _**m**_ _,_ _**τ**_ ) = Σ _t_ _[t]_ = _**[m]**_ _t_ [+] _**m**_ _**[τ]**_ _[−]_ [1] _γ_ _[t][−][t]_ _**[m]**_ _r_ _t_ where _t_ _**m**_ is the
+
+starting time-step of _**m**_, and _t_ _**m**_ + _**τ**_ _−_ 1 marks its termination step when _any_ agent finishes its
+macro-action. Hence, _**τ**_ is the number of time steps between any two macro-action terminations.
+
+
+2 Hence, QPLEX does not learn _V_ _i_ ( _h_ _i_ ) _, A_ _i_ ( _h_ _i_ _, u_ _i_ ) in the agents’ networks as in the original dueling architecture (Wang et al., 2016), which could improve performance and sample efficiency.
+
+3 While we consider a deterministic termination, our results can be trivially extended to a probabilistic one.
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A memory buffer _**D**_ is used to store joint transition tuples _⟨_ _**o**_ ˆ _,_ _**m**_ _,_ _**m**_ _[−]_ _,_ ˆ _**o**_ _[′]_ _, r⟩_ . At each training iteration, the centralized agent samples a mini-batch of sequential experiences from _**D**_ and filters out
+the tuples where all the macro-actions are still executing. Hence, it updates the centralized macroaction-value function by minimizing the following loss:
+
+
+
+_−_ _Q_ ( _**h**_ [ˆ] _,_ _**m**_ )
+�
+
+
+
+2 [�]
+(5)
+�
+
+
+
+E _⟨_ _**o**_ **ˆ** _,_ _**m**_ _,_ _**m**_ _−_ _,_ _**o**_ **ˆ** _**′**_ _,r⟩∼_ _**D**_
+
+
+
+_r_ + _γ_ _**[τ]**_ _Q_ _[′]_ [�]
+��
+
+
+
+_**h**_ ˆ _[′]_ _,_ arg max
+
+
+
+_Q_ ( _**h**_ [ˆ] _[′]_ _,_ _**m**_ _[′]_ _|_ _**m**_ _[−]_ )
+_**m**_ _[′]_
+
+
+
+where _**m**_ _[−]_ = _{m_ _[i]_ _∈_ _M_ _[i]_ _|_ _β_ _m_ _i_ _∼π_ _Mi_ ( _·|h_ ˆ _i_ ) = 0 _,_ _∀i_ _∈N}_ is the joint macro-action for agents
+whose actions will continue at the next step, and _Q_ _[′]_ is a target action-value estimator (van Hasselt
+et al., 2016). The _conditional_ _prediction_ is crucial for a correct estimation as only a few agents
+typically switch to a new macro-action at the next step (Xiao et al., 2020a). Dec-MADDRQN
+works similarly to Cen-MADDRQN but learns each agent’s Q-function in a decentralized manner.
+Recently, Policy Gradient (PG) (actor-critic) macro-action algorithms have been proposed (Xiao
+et al., 2022). However, PG methods can be less sample efficient than value-based ones (Sutton
+& Barto, 2018). For this reason, we focus on value-based factorization as in recent literature (Yang
+et al., 2020; Son et al., 2019), noting our AVF can be potentially applied to the PG’s critic component.
+
+
+3 M ETHODS
+
+
+We first introduce the IGM principles for the asynchronous framework, proving they generalize the
+primitive cases. Then, we extend previous factorization methods to use macro-actions by proposing
+their AVF versions and investigating the use of extra asynchronous information in the mixers.
+
+
+3.1 M ACRO -A CTION - BASED IGM
+
+
+To achieve principled asynchronous factorization, we must ensure the consistency of greedy macroaction selection in joint and local macro-action-value functions. This is more challenging than the
+primitive case as macro-actions typically last for several steps. For this reason, we must define the
+spaces of macro-actions that have yet to terminate under the current history as well as the ones that
+have terminated. For the joint case, we will leverage the conditional prediction of Eq. 5 that only
+applies the arg max operator on agents that have to sample a new durative action, while maintaining
+the same set of ongoing macro-actions. On the other hand, in the decentralized case, only the agents
+with a terminated macro-action select a new one based on local information. Broadly speaking, in
+most cases we have to enforce the macro-action selection consistency on only a subset of the agents.
+
+**Definition 3.1** (Mac-IGM) **.** _Given a joint macro-history_ _**h**_ [ˆ] _∈_ _**H**_ [ˆ] _, we define the set of macro-action_
+_spaces M_ _[i]_ _where agent’s i macro-action m_ _[i]_ _has terminated under local macro-history_ _h_ [ˆ] _[i]_ _∈_ _**h**_ [ˆ] _as:_
+
+_**(Terminated macro-action spaces)**_ _M_ [+] = _{M_ _[i]_ _∈M | β_ _m_ _i_ _∼π_ _Mi_ ( _·|h_ ˆ _i_ ) = 1 _, ∀i ∈N}_ (6)
+
+_Then, for a joint macro-action-value function Q_ : _**H**_ [ˆ] _×M �→_ R _[|M|]_ _, if per-agent macro-action-value_
+_functions ⟨Q_ _i_ : _H_ [ˆ] _[i]_ _× M_ _[i]_ _�→_ R _[|][M]_ _[ i]_ _[|]_ _⟩_ _i∈N_ _exist such that:_
+
+
+
+arg max _m_ _i_ _∈M_ _i_ _Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _if M_ _[i]_ _∈M_ [+] _,_ _∀i ∈N_ (7)
+
+_m_ _[i]_ _∈_ _**m**_ _[−]_ _otherwise_
+
+�
+
+
+
+arg max
+
+_**m**_ _∈M_
+
+
+
+_Q_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ) =
+
+
+
+_then, we say ⟨Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _⟩_ _i∈N_ _satisfies Mac-IGM for Q_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ) _._
+
+
+Definition 3.1 ensures the greedy action selection is the same for both the centralized and decentralized action selection processes only for terminated macro-actions. We can consider a Dec-POMDP
+to be a degenerate form of a MacDec-POMDP where the macro-actions are primitive actions that
+terminate after one step. We can also include the primitive actions in the macro-action set of each
+agent: _U_ _[i]_ _⊂_ _M_ _[i]_ _,_ _∀i ∈N_ (Amato et al., 2014). It follows that Mac-IGM represents a broader class
+of functions over the primitive IGM. We provide formal proof of such a claim in Appendix A.
+**Proposition 3.2.** _Denoting with_
+
+
+
+(8)
+�
+
+
+
+_i∈N_
+
+
+
+_F_ _[IGM]_ =
+
+
+
+_Q_ _[IGM]_ : _**H**_ _× U_ _→_ R _[|U|]_ _,_
+��
+
+
+
+� _Q_ _i_ _[IGM]_ : _H_ _[i]_ _× U_ _[i]_ _→_ R _[|][U]_ _[i]_ _[|]_ [�]
+
+
+
+_| Eq._ _2 holds_
+�
+
+
+
+_i∈N_
+
+
+
+_F_ _[Mac-IGM]_ =
+
+
+
+_Q_ _[Mac-IGM]_ : _**H**_ [ˆ] _× M →_ R _[|M|]_ _,_
+��
+
+
+
+� _Q_ _i_ _[Mac-IGM]_ : _H_ [ˆ] _[i]_ _× M_ _[i]_ _→_ R _[|][M]_ _[i]_ _[|]_ [�]
+
+
+
+� _Q_ _i_ _[Mac-IGM]_
+
+
+
+_| Eq._ _7 holds_ (9)
+� �
+
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_the class of functions satisfying IGM and Mac-IGM respectively, then:_
+
+
+_F_ _[IGM]_ _⊂_ _F_ _[Mac-IGM]_ (10)
+
+
+Moreover, to design the asynchronous QPLEX algorithm (i.e., AVF-QPLEX), we define the
+MacAdv-IGM principle that transfers the IGM onto macro-action-based advantage functions.
+
+**Definition 3.3** (MacAdv-IGM) **.** _Given a joint macro-history_ _**h**_ [ˆ] _∈_ _**H**_ [ˆ] _and M_ [+] _(Eq._ _6),_ _for a joint_
+_macro-action-value function Q_ : _**H**_ [ˆ] _× M_ _�→_ R _[|M|]_ _defined as (3), if per-agent macro-action-value_
+_functions ⟨Q_ _i_ : _H_ [ˆ] _[i]_ _× M_ _[i]_ _→_ R _[|][M]_ _[ i]_ _[|]_ _⟩_ _i∈N_ _defined as Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) = _V_ _i_ ( _h_ [ˆ] _[i]_ ) + _A_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _exist such_
+_that:_
+
+
+
+arg max _m_ _i_ _∈M_ _i_ _A_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _if M_ _[i]_ _∈M_ [+] _,_ _∀i ∈N_ (11)
+
+_m_ _[i]_ _∈_ _**m**_ _[−]_ _otherwise_
+
+�
+
+
+
+arg max
+
+_**m**_ _∈M_
+
+
+
+_A_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ) =
+
+
+
+_then, we say ⟨Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _⟩_ _i∈N_ _satisfies MacAdv-IGM for Q_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ) _._
+
+
+Defining MacAdv-IGM is also not trivial due to the agents’ terminated and ongoing macro-actions
+at the joint and individual levels. In addition, our definition is more general than the primitive
+advantage-based IGM (Section 2), since it does require advantage values to be non-positive nor the
+decomposition of Eq. 4. Nonetheless, it remains an equivalent transformation over the Mac-IGM as
+shown below. We provide formal proof of such a claim in Appendix A.
+
+**Proposition 3.4.** _The consistency requirement of MacAdv-IGM in Eq._ _11 is equivalent to the Mac-_
+_IGM one in Eq._ _7._ _Hence, denoting with_
+
+
+
+_| Eq 11 holds_
+�
+
+
+
+�
+
+
+
+_F_ _[MacAdv-IGM]_ =
+
+
+
+_Q_ _[MacAdv-IGM]_ : _**H**_ [ˆ] _×M →_ R _[|M|]_ _, ⟨Q_ _i_ _[MacAdv-IGM]_ : _H_ [ˆ] _[i]_ _×M_ _[i]_ _→_ R _[|][M]_ _[i]_ _[|]_ _⟩_ _i∈N_
+��
+
+
+
+(12)
+_the class of functions satisfying MacAdv-IGM, we can conclude that F_ _[Mac-IGM]_ _≡_ _F_ _[MacAdv-IGM]_ _._
+
+
+Similarly to Proposition 3.2, we can also conclude that MacAdv-IGM represents a broader class of
+functions over the primitive Adv-IGM, and summarize the relationship between the primitive and
+macro-action classes of functions.
+
+**Proposition** **3.5.** _Denoting_ _with_ _F_ _[{][Adv-IGM][,][MacAdv-IGM][}]_ _the_ _classes_ _of_ _functions_ _satisfying_ _Adv-IGM_
+_and MacAdv-IGM, respectively, then:_
+
+
+_F_ _[IGM]_ _≡_ _F_ _[Adv-IGM]_ _⊆_ _F_ _[Mac-IGM]_ _≡_ _F_ _[MacAdv-IGM]_ _._ (13)
+
+
+Appendix A includes all the missing proofs and further discussions.
+
+
+3.2 A SYNCHRONOUS V ALUE F ACTORIZATION
+
+
+The overall architecture of AVF-based algorithms is depicted in Fig. 1. On the left, we provide
+a high-level overview of all the primitive value factorization mixers we employ in our framework,
+namely VDN, QMIX, and QPLEX (Sunehag et al., 2018; Rashid et al., 2018; Wang et al., 2021). We
+refer to the resultant algorithms as AVF- _{_ VDN, QMIX, QPLEX _}_ . In more detail, the centralized
+network _Q_ Θ used at training time is composed of agents’ decentralized networks _⟨Q_ _θ_ _i_ _⟩_ _i∈N_ (depicted
+in yellow), and a chosen mixer module _Q_ _ϕ_ (shown in blue), where _θ_ _i_ _, ϕ_ parameterize individuals
+and _h_ ˆ _[i]_ to sample its macro-actionmixing networks. During _m_ execution, _[i]_ . The low-level policy associated witheach agent _i_ maintains an individual _m_ _[i]_ thus starts its executionlocal macro-history
+
+
+
+
+
+
+
+
+
+
+
+Figure 1: Overview of AVF-based architectures. We summarize the factorization methods we investigate for AVF with purple (QPLEX), green (QMIX), and orange (VDN) boxes.
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+at step _t_ _m_ _i_ . The policy then continues until _β_ _m_ _i_ ( _h_ _t_ _mi_ + _τ_ _−_ 1 ) = 1 which marks its termination at step
+_t_ _m_ _i_ + _τ −_ 1 (where _τ_ is the length of the macro-action). Meanwhile, we accumulate the joint reward
+signal _r_ = Σ _[t]_ _t_ _**[m]**_ = _t_ [+] _[τ]_ _[−]_ [1] _γ_ _[t][−][t]_ _**[m]**_ _r_ _t_ that will be used to guide the centralized training procedure. Hence,
+
+
+
+signal _r_ = Σ _[t]_ _t_ _**[m]**_ = _t_ [+] _**m**_ _[τ]_ _[−]_ _γ_ _[t][−][t]_ _**[m]**_ _r_ _t_ that will be used to guide the centralized training procedure. Hence,
+
+upon terminating its macro-action, agent _i_ receives a new macro-observation ˆ _o_ _′_ _i_ and macro-state ˆ _s_ _′_ _i_
+
+
+
+_′_ _i_ and macro-state ˆ _s_
+
+
+
+_′_ _i_
+
+
+
+and updates its macro-history _h_ [ˆ]
+
+
+
+_′_ _i_ = _⟨h_ ˆ _i_ _, m_ _i_ _,_ ˆ _o_
+
+
+
+and updates its macro-history _h_ [ˆ] _′_ _i_ = _⟨h_ ˆ _i_ _, m_ _i_ _,_ ˆ _o_ _′_ _i_ _⟩_ . Conversely, agents that are still executing their
+
+macro-action do not update their macro-state and observation, as described in the previous section.
+We discuss what a macro-state is and its importance in the next section.
+
+
+The agents use a centralized memory buffer _D_ to store the joint transition tuple
+_⟨_ _**o**_ ˆ _,_ ˆ _**s**_ _,_ _**m**_ _,_ _**m**_ _[−]_ _,_ ˆ _**o**_ _[′]_ _,_ ˆ _**s**_ _[′]_ _, r⟩_ . At each training iteration, we sample a mini-batch of experiences from
+this buffer. As described by previous work (Xiao et al., 2020a), we filter out the experiences where
+none of the macro-actions have terminated yet (i.e., the intermediate execution steps of the low-level
+policies, where _o_ ˆ _′_ _i_ = _o_ ˆ _i_ _,_ ˆ _s_ _′_ _i_ = _s_ ˆ _i_ _, ∀i_ _∈N_ ). We then compute the individual utilities that are fed
+
+
+
+policies, where _o_ ˆ _′_ _i_ = _o_ ˆ _i_ _,_ ˆ _s_ _′_ _i_ = _s_ ˆ _i_ _, ∀i_ _∈N_ ). We then compute the individual utilities that are fed
+
+into the (chosen) mixer, along with the joint macro-state. The mixing network employs the same
+architecture as the primitive case and outputs the factored joint value that drives the learning process.
+In summary, AVF-based algorithms are trained end-to-end to minimize Eq. 14, which resembles the
+fully centralized case of Eq. 5. After each training step, we update the target weights in a Polyak
+average fashion (Polyak & Juditsky, 1992).
+
+
+
+_′_ _i_ = _o_ ˆ _i_ _,_ ˆ _s_
+
+
+
+_**h**_ ˆ _[′]_ _,_ ˆ _**s**_ _[′]_ _,_ _**m**_ _[′]_ _|_ _**m**_ _[−]_ [��]
+�
+
+
+
+_**h**_ ˆ _,_ ˆ _**s**_ _,_ _**m**_
+� � [�] [2] [�]
+
+
+
+E _⟨_ _**o**_ ˆ _,_ _**s**_ ˆ _,_ _**m**_ _,_ _**m**_ _−_ _,_ _**o**_ ˆ _′_ _,_ _**s**_ ˆ _′_ _,_ _**r**_ _⟩∼D_
+
+
+
+_r_ + _γ_ _[τ]_ _Q_ Θ _′_
+��
+
+
+
+_**h**_ ˆ _[′]_ _,_ arg max _Q_ Θ
+� _**m**_ _[′]_
+
+
+
+_−_ _Q_ Θ
+
+
+
+(14)
+
+
+
+Appendix B provides the pseudocode of AVF-based algorithms, and discusses the limitations and
+broader impact of our framework.
+
+
+**Macro-state.** _Mixing methods_ that characterize recent factorization approaches, use extra information to condition the local utilities and/or the joint factored value and improve the estimation of the
+latter. [4] In primitive, synchronous action setups it is trivial to collect a single vector of information
+at each time step and use it for centralized training. However, performing asynchronous centralized
+training makes the process significantly harder as the utilities are computed over local histories dating back to previous steps. These should be then combined with information collected at that same
+step to avoid introducing noise in the factored value—we have to maintain _temporal_ _consistency_ .
+
+
+
+Crucially, the macro-action literature does
+not consider factorization (Amato et al.,
+2019; Xiao et al., 2020b), nor the asynchronous nature that extra information has
+in these settings.
+
+
+
+
+
+
+
+
+
+
+
+Consider the explanatory centralized asyn-,,,,,,
+chronous buffer in Fig. 2 as a practical ex-,,,,,,
+ample. For simplicity, we only discuss the
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|
+|---|---|---|---|---|---|---|---|---|
+||||||||||
+||,<br>,<br>,<br>,<br>,<br>,|,<br>,<br>,<br>,<br>,<br>,|,<br>,<br>,<br>,<br>,<br>,|,<br>,<br>,<br>,<br>,<br>,|,<br>,<br>,<br>,|,<br>,|||
+||,<br>,<br>,<br>,|,<br>,<br>,<br>,|,<br>,|,<br>,|,<br>,<br>,<br>,|,<br>,|||
+
+
+case with two agents, but our discussion ap- Figure 2: AVF buffer; green macro-actions continue
+plies to an arbitrary number of agents. In at the next step; red ones end. We consider different
+
+ways to employ extra information (blue columns).
+
+addition, we highlight the memory components that are affected by (any) macro-action termination with a dashed line at step _t_ 3 . Following the
+discussion in Section 2, we limit our example to the only samples collected when any agent terminates its macro-action (highlighted in red) since these are the only ones used to train asynchronous
+algorithms (Xiao et al., 2020a). In more detail, consider step _t_ 3 in Fig. 2, where agent 1 terminates
+its macro-action _m_ [1] _t_ 0 [that was running since step] _[ t]_ [0] [.] [Upon termination, agent 1 receives a local next]
+
+observation _o_ [1] _t_ 4 [according] [to] [the] [real] [state] [of] [the] [environment] [at] [that] [moment,] _[s]_ _[t]_ 4 [(last] [column] [in]
+
+Fig. 2), and terminate the joint reward accumulation. The agent thus updates its history and samples
+a new macro-action _m_ [1] _t_ 4 [.] [5] [Both] [the] [new] [macro-action] [and] [the] [reward] [accumulation] [thus] [start] [in]
+
+the _next_ step _t_ 4 . Conversely, agent _n_ will not receive a new observation since its macro-action _m_ _[n]_ _t_ 1
+
+started at step _t_ 1 and has not terminated yet.
+
+
+Regarding the temporal consistency of extra state information, we investigate three different mechanisms by considering the additional blue columns depicted in Fig. 2.
+
+
+4 We consider the state as in factorization literature Rashid et al. (2018); Wang et al. (2021).
+5 The subscript indicates the step at which the macro-action starts; the superscript denotes the agent.
+
+
+6
+
+
+
+
+
+Figure 2: AVF buffer; green macro-actions continue
+at the next step; red ones end. We consider different
+ways to employ extra information (blue columns).
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Using** **the** **real** **state.** The actual state of the environment gets updated at every step, regardless
+of macro-action terminations. However, using this information in the centralized mixer introduces
+noise. In particular, the environment’s state at the current step, and the state used to draw agents’
+observations, sample their macro-actions, and estimate utilities, typically occur at different steps as
+shown in the previous example. We refer to such a situation as _temporal inconsistency_ . As a practical
+example, consider a generic mixing architecture (e.g., the ones described in Section 2) that takes as
+input individuals’ utilities _⟨Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _⟩_ _i∈N_ and the current environment’s state _s_ to estimate a joint
+action value _Q_ ( _**h**_ [ˆ] _, s,_ _**m**_ _|_ _**m**_ _[−]_ ) satisfying Eq. 7. By applying the implicit function theorem (Krantz
+& Parks, 2002), such joint value can be viewed as a function of individuals’ utilities. Let us discuss
+the temporal inconsistency problem by using the joint sample at step _t_ 3 :
+
+
+
+_Q_ � _**h**_ ˆ _t_ 3 _, s_ _t_ 3 _,_ _**m**_ _t_ 3 _|_ _**m**_ _−t_ 3
+
+
+
+_s_ _t_ 3 _, Q_ [1] ( _h_ [ˆ] [1] _t_
+�
+
+
+
+� = _Q_
+
+
+
+
+[1] _t_ 0 _[, m]_ _t_ [1]
+
+
+
+_t_ [1] 0 [)] _[, Q]_ _[n]_ [(ˆ] _[h]_ _t_ _[n]_
+
+
+
+�
+
+
+
+
+_[n]_ _t_ 1 _[, m]_ _t_ _[n]_
+
+
+
+= _Q_
+�
+
+
+
+_t_ _[n]_ 1 [)]
+
+
+
+� _Q_ [1] ( _h_ [ˆ] [1] _t_
+
+
+
+
+[1] _t_ 0 _[, s]_ _t_ 3 _[, m]_ _t_ [1]
+
+
+
+_t_ [1] 0 [)] _[, Q]_ _[n]_ [(ˆ] _[h]_ _t_ _[n]_
+
+
+
+
+_[n]_ _t_ 1 _[, s]_ _t_ 3 _[, m]_ _t_ _[n]_ 1
+
+
+
+_t_ _[n]_ 1 [)]
+
+
+
+where _**h**_ [ˆ] _t_ 3 = _⟨h_ [ˆ] [1] _t_
+
+
+
+
+[1] _t_ 0 _[,]_ [ ˆ] _[h]_ _t_ _[n]_
+
+
+
+
+_[n]_ _t_ 1 _[⟩][,]_ _**[m]**_ _t_ 3 [=] _[ ⟨][m]_ _t_ [1]
+
+
+
+_t_ 0 _[, m]_ _t_ _[n]_
+
+
+
+_t_ _[n]_ 1 _[⟩][,]_ _**[m]**_ _[−]_ _t_
+
+
+
+
+_[−]_ _t_ 3 [=] _[ ⟨][m]_ _t_ _[n]_ 1
+
+
+
+
+_[n]_ _t_ 1 _[⟩]_
+
+
+
+Here, individual utilities are implicitly transformed using _s_ _t_ 3 . However, local histories and macroactions come from the state at time _t_ 0 _, t_ 1, respectively. Hence, while using future information in
+the mixer does not hinder Mac-IGM or MacAdv-IGM, such information does not provide useful
+information and only acts as noise during the joint estimation.
+
+
+**Using** **the** **macro-state** **of** **each** **agent.** We could instead store a _macro-state_ for each agent, following the same update rule of the asynchronous MARL’s buffer (i.e., yellow columns in Fig. 2).
+Broadly speaking, each agent _i_ collects the state _s_ ˆ _[i]_ _t_ [of] [the] [environment] [at] [the] [time] _[t]_ [of] [selecting]
+
+its macro-action _m_ _[i]_ _t_ [.] [The] [agent] [thus] [stores] [a] [transition] [to] [the] [next] [environment’s] [state] [only] [when]
+
+terminating _m_ _[i]_ _t_ [, similarly to how macro-observations are collected.] [We identified two ways to feed]
+
+the macro-state in the mixer: (i) we can use the macro-state of the agent whose macro-action has
+terminated, or (ii) use a joint macro-state that comprises the macro-state of all the agents at that
+step. The former solution would reduce the noise in the joint estimation since at least one individual
+utility will be transformed using the correct macro-state. Following the previous example, we have:
+
+
+
+� _**h**_ ˆ _t_ 3 _,_ ˆ _s_ 1 _t_ 0 _[,]_ _**[ m]**_ _t_ 3 _[|]_ _**[m]**_ _t_ _[−]_ 3
+
+
+
+_t_ [1] 0 [)] _[, Q]_ _[n]_ [(ˆ] _[h]_ _t_ _[n]_
+
+
+
+_t_ 0 _[, m]_ _t_ _[n]_ 1
+
+
+
+_t_ [1] 0 [)] _[, Q]_ _[n]_ [(ˆ] _[h]_ _t_ _[n]_
+
+
+
+
+_[n]_ _t_ 1 _[,]_ [ ˆ] _[s]_ _t_ [1]
+
+
+
+_t_ _[n]_ 1 [)]
+
+
+
+
+[1] _t_ 0 _[, Q]_ [1] [(ˆ] _[h]_ _t_ [1]
+
+
+
+
+[1] _t_ 0 _[, m]_ _t_ [1]
+
+
+
+= _Q_
+�
+
+
+
+�
+
+
+
+� _Q_ [1] ( _h_ [ˆ] [1] _t_
+
+
+
+
+[1] _t_ 0 _[,]_ [ ˆ] _[s]_ _t_ [1]
+
+
+
+
+[1] _t_ 0 _[, m]_ _t_ [1]
+
+
+
+_Q_
+
+
+
+_t_ 3
+
+
+
+� = _Q_
+
+
+
+_s_ ˆ [1] _t_
+�
+
+
+
+
+_[n]_ _t_ 1 _[, m]_ _t_ _[n]_
+
+
+
+_t_ _[n]_ 1 [)]
+
+
+
+However, agent _n_, who has not terminated its macro-action, still transforms its local utility based
+on past (or future) information, introducing noise. In contrast, agent 1 employs the same state used
+for sampling its local history and macro-action and, similarly to the primitive case, this typically
+improves the joint estimation (Rashid et al., 2018; Wang et al., 2021; Yang et al., 2020). In contrast,
+the latter solution feeds the joint macro-state of all the agents (i.e., _⟨s_ ˆ [1] _t_ 0 _[,]_ [ ˆ] _[s]_ _t_ _[n]_ 1 [)] _[,][ ⟩]_ [into the mixer. Despite]
+
+the dimensionality of such an input, we expect the mixer to learn how to exploit the only information
+relevant to each individual, in order to improve the joint estimation.
+
+
+Experiments in Section 4 confirm our hypothesis. Using the joint macro-state allows to learn good
+cooperative behaviors. In contrast, our ablation study shows that the noise introduced by using
+temporally inconsistent information leads to policies that fail even in our simplest tasks.
+
+
+4 E XPERIMENTS
+
+
+We investigate the scalability of AVF algorithms based on VDN (Sunehag et al., 2018), QMIX
+(Rashid et al., 2018), and QPLEX (Wang et al., 2021). Our experiments aim to answer the following
+questions: (i) _Can asynchronous factorization learn decentralized policies for complex cooperative_
+_tasks?_ (ii) _Does_ _AVF_ _improve_ _performance_ _over_ _Dec-MADDRQN_ _(Xiao_ _et_ _al.,_ _2020a)?_ [6] (iii) _Are_
+_our claims regarding the noise induced by using the real state of the environments correct?_ We also
+perform additional comparisons with primitive action factorization methods to show that primitive
+baselines fail at solving our complex tasks. All the data are collected on Xeon E5-2650 CPU nodes
+with 64GB of RAM, using the hyper-parameters in Appendix F. Considering the importance of
+having statistically significant results (Colas et al., 2019), we report the average return smoothed
+over the last ten episodes of 20 runs per method, with shaded regions representing the standard
+error. Finally, Appendix C also discusses the environmental impact and the solution we adopted to
+offset the estimated CO2 emissions of our experiments.
+
+
+6 We compare against Dec-MADDRQN as it also considers decentralized execution.
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+We use standard benchmark environments in macro-action literature (Xiao
+et al., 2020a;b), depicted in Fig. 3: (i)
+_BoxPushing_ (BP). The goal is to move
+the big box to the goal. An agent
+can push the small box, but the big
+one requires both agents to push it simultaneously. Agents only observe the
+state of the cell in front of them, mak
+Figure 3: Overview of BP (a), WTD (b), and CT (c) tasks.
+
+ing high-dimensional grids significantly We consider multiple settings that differ by complexity
+hard. We consider three variations BP
+(e.g., size, task prioritization) and number of agents.
+
+_{_ 10, 20, 30 _}_, where the number indicates the size of the grid. (ii) _Warehouse Tool Delivery_ (WTD). A continuous space scenario with
+multiple workshops, each with a human worker assembling an item. Four work phases are required
+to complete the item, and each phase requires a tool. The manipulator has to search for the right
+tool and hand it to the mobile robots, which then have to deliver it to the human worker. Agents
+must learn the correct tools for each phase while observing the system’s state only when close to a
+workstation. We consider three variants. WTD-S: one working human that works at a fixed speed
+and two mobile robots. WTD-D: two working humans with a faster first work phase and two mobile
+robots. WTD-T: three working humans with slower work phases and two mobile robots. WTD-T1:
+three working humans with different speeds and three mobile robots. (iii) _Capture Target_ (CT). A
+group of agents has to capture a randomly moving target simultaneously. When successful, agents
+get a reward of 1. Agents observe their position and the target’s location with a flickering probability
+of 0.3. We significantly increased the complexity of the original CT by considering 10 agents and 1
+target (CT-10). Appendix D contains an exhaustive description of the tasks.
+
+
+**AVF** **performance.** Fig. 4 shows the results of our evaluation. As discussed in Section 1, DecMADDRQN performs well in the small BP-10 task but fails at learning the optimal joint policy
+in larger grids. In the challenging WTD tasks, it obtains the lowest return across all the problem variations. Regarding AVF algorithms, AVF-VDN has comparable results to Dec-MADDRQN
+in BP domains but learns behaviors with higher payoffs in WTD- _{_ D, T, T1 _}_ . Despite improving
+over the fully decentralized case, the limited class of functions that VDN can represent (Sunehag
+et al., 2018) leads AVF-VDN to obtain the lowest performance over the proposed asynchronous
+factorization methods. Similarly, the monotonicity constraint prevents AVF-QMIX from correctly
+factorizing value functions for which an agent’s best action depends on a simultaneous action of
+another agent (Rashid et al., 2018). Such behavior is pivotal in tightly cooperative settings, as the
+optimal policy consists of agents performing a specific action simultaneously. Nonetheless, AVFQMIX’s mixer relies on our joint macro-state information and learns behaviors with higher payoffs
+than Dec-MADDRQN and AVF-VDN in most environments. Finally, AVF-QPLEX addresses the
+limited expressiveness of previous approaches, achieving better performance in all the domains.
+
+
+To further confirm the superior performance of AVF-QPLEX, we performed additional experiments
+in CT-10. For an exhaustive comparison, we include two more baselines, the fully centralized
+value-based Cen-MADDRQN Xiao et al. (2020a), and the CTDE policy gradient Mac-IAICC Xiao
+
+
+Figure 4: Comparison of Asynchronous Value Factorization algorithms and Dec-MADDRQN (Xiao
+et al., 2020a) in BoxPushing (top) and Warehouse Tool Delivery (bottom) tasks.
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 1: Average return of AVF algorithms and the baselines in CT-10.
+
+
+_Dec-MADDRQN_ _Cen-MADDRQN_ _AVF-VDN_ _AVF-QMIX_ _AVF-QPLEX_ _Mac-IAICC_
+
+
+0.05 _±_ 0.02 0.35 _±_ 0.09 0.13 _±_ 0.05 0.26 _±_ 0.08 0.61 _±_ 0.09 0.29 _±_ 0.06
+
+
+et al. (2022). [7] Results in Table 1 further confirm our intuitions as Dec-MADDRQN fails at solving the task, while Mac-IAICC and Cen-MADDRQN achieve higher performance than most AVF
+baselines. Nonetheless, only our AVF-QPLEX is able to solve the problem in most of the runs.
+
+
+**Ablation** **study.** Fig. 5
+shows the key role of the joint
+macro-state, using BP-10 and
+WTD-S as representative examples. We consider AVF- _{_ QMIX,
+QPLEX _}_, feeding into the mixer:
+(i) the real state of the environment (i.e., blue rightmost column
+of Fig. 2), or (ii) the macro-state
+of the only agents which terminated their macro-action. Hence, Figure 5: Results using the real state or a single macro-state for
+the mixer introduces noise in the the mixers in BP-10 and WTD-S.
+joint estimation. Both methods achieve negative payoffs, in contrast to the return of AVF methods
+that use the joint macro-state (Fig. 4). These results confirm our intuition of Section 3.2 and the
+importance of temporal consistency, as noisy joint action-value estimations caused by temporally
+uncorrelated states hinder the learning of a good performing, joint asynchronous policy.
+
+
+**Primitive factorization and PG results.** Given the assumptions of MacDec-POMDPs, comparing
+over synchronous, primitive action methods does not provide a fair comparison. Nonetheless, we
+performed experiments with the primitive VDN, QMIX, and QPLEX in the primitive action versions
+of BP-10, WTD-S, CT-10, to show the complexity of the employed benchmarks. Appendix D.1
+presents the primitive tasks and reports the average return obtained by primitive methods. Overall,
+VDN and QMIX fail at learning a policy that solves the tasks, while QPLEX is only capable of
+learning sub-optimal behaviors in all the domains.
+
+
+For an exhaustive comparison, Appendix E shows the performance of the authors’ implementations
+of Mac-IAICC (Xiao et al., 2022), and Cen-MADDRQN Xiao et al. (2020a) in the other two most
+complex setups, BP-30 and WTD-T1. Overall, Mac-IAICC may eventually converge to the same
+value as our AVF approaches but remains much less sample-efficient and more computationally
+demanding due to using a centralized critic for each agent. In contrast, Dec-MADDRQN has higher
+performance in BP-30 due to the limited size of the joint observation, but performs worse than
+AVF-QPLEX in WTD-T1 due to the higher complexity and dimensionality of the task.
+
+
+5 C ONCLUSION
+
+
+This paper introduces Value Factorization for Asynchronous Multi-Agent Reinforcement Learning
+to design scalable macro-action algorithms. To this end, we proposed the IGM principle for macroactions, ensuring consistency between centralized and decentralized greedy action selection. In
+addition, we showed the proposed Mac-IGM and MacAdv-IGM generalize the primitive case and
+represent a wider class of functions. We also introduced AVF algorithms that leverage asynchronous
+decision-making and value factorization. Our approach relies on a joint macro-state to maintain
+temporal consistency in local agents’ state information, allowing the use of existing factorization architectures. Crucially, the proposed AVF framework can be applied with arbitrary mixing strategies.
+Extensive evaluations of complex coordination tasks showed that AVF approaches outperformed
+primitive factorization methods and existing macro-action baselines. Overall, our methods successfully learn asynchronous decentralized policies for challenging tasks where primitive factorization
+methods perform poorly. These methods show how more general action representations can be used
+in MARL to scale to large domains while learning high-quality solutions.
+
+
+7
+Comparing over a PG method is unfair, due to the well-known sample inefficiency compared to valuebased approaches. However, Mac-IAICC is the state-of-the-art CTDE method for macro-actions.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+6 E THICS AND R EPRODUCIBILITY S TATEMENTS
+
+
+In this section, we briefly discuss two paragraphs regarding the ethics and reproducibility statements
+as detailed in the ICLR author guide.
+
+
+**Ethics** **Statement.** We acknowledge our work does not contain any source of ethics concern as
+described in the ICLR Code of Ethics. In particular, we do not perform studies involving human
+subjects, nor release data sets or potentially harmful insights, methodologies, and applications. We
+also don’t have conflicts of interest and sponsorship, discrimination/bias/fairness concerns, privacy
+and security issues, legal compliance, and research integrity issues.
+
+
+**Reproducibility** **Statement.** We put significant effort into ensuring reproducibility. While we intend to release source code upon publication of our work, we included exhaustive details in multiple
+parts of the paper to help with reproducibility. In particular, we clearly discuss the underlying theoretical framework of Asynchronous MARL in Section 2.2. Given the strong link with the primitive
+case, we unified all the notation, where possible, to improve clarity. Section 2 also discusses in detail
+all the methodologies on which we build AVF. Similarly, Section 3 first introduces all our theoretical
+results, along with the related assumptions. Complete proofs for these are provided in Appendix A,
+and Section 4 further confirm our claims with extensive experiments in standard benchmark environments for Asynchronous MARL. Moreover, Section 4 clearly details our data collection process
+and how results are visualized. Finally, we included a detailed discussion about the limitations and
+broader impact of our work in Appendix C.
+
+
+R EFERENCES
+
+
+Christopher Amato, George D. Konidaris, and Leslie P. Kaelbling. Planning with macro-actions in
+
+decentralized pomdps. In _AAMAS_, 2014.
+
+
+Christopher Amato, George D. Konidaris, Leslie P. Kaelbling, and Jonathan P. How. Modeling and
+
+planning with macro-actions in decentralized pomdps. _Journal of Artificial Intelligence Research_
+_(JAIR)_, 64:817–859, 2019.
+
+
+C´edric Colas, Olivier Sigaud, and Pierre-Yves Oudeyer. A hitchhiker’s guide to statistical compar
+isons of reinforcement learning algorithms. _arXiv_, 2019.
+
+
+Benjamin Eysenbach, Abhishek Gupta, Julian Ibarz, and Sergey Levine. Diversity is all you need:
+
+Learning skills without a reward function. In _International Conference on Learning Representa-_
+_tions_, 2019.
+
+
+Matthew J. Hausknecht and Peter Stone. Deep recurrent q-learning for partially observable mdps.
+
+In _AAAI_, 2015.
+
+
+S.G. Krantz and H.R. Parks. _The_ _Implicit_ _Function_ _Theorem:_ _History,_ _Theory,_ _and_ _Applications_ .
+
+Modern Birkh¨auser classics. Birkh¨auser, 2002. ISBN 9780817642853.
+
+
+Amy Mcgovern, Richard Sutton, and Andrew Fagg. Roles of macro-actions in accelerating rein
+forcement learning. In _Proceedings_ _of_ _the_ _Grace_ _Hopper_ _Celebration_ _of_ _Women_ _in_ _Computing_,
+02 1999.
+
+
+V. Mnih, K. Kavukcuoglu, D. Silver, A. Graves, I. Antonoglou, D. Wierstra, and M. Riedmiller.
+
+Playing atari with deep reinforcement learning. In _NeurIPS_, 2013.
+
+
+Igor Mordatch and Pieter Abbeel. Emergence of grounded compositional language in multi-agent
+
+populations. In _arXiv_, 2017.
+
+
+Frans A Oliehoek and Christopher Amato. _A_ _concise_ _introduction_ _to_ _decentralized_ _POMDPs_ .
+Springer, 2016.
+
+
+Boris T. Polyak and Anatoli B. Juditsky. Acceleration of stochastic approximation by averaging.
+
+_Siam Journal on Control and Optimization_, 30:838–855, 1992.
+
+
+Tabish Rashid, Mikayel Samvelyan, Christian Schroder de Witt, Gregory Farquhar, Jakob N. Foer
+ster, and Shimon Whiteson. QMIX: monotonic value function factorisation for deep multi-agent
+reinforcement learning. In _ICML_, 2018.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Tabish Rashid, Gregory Farquhar, Bei Peng, and Shimon Whiteson. Weighted QMIX: expanding
+
+monotonic value function factorisation. In _NeuriPS_, 2020.
+
+
+Mikayel Samvelyan, Tabish Rashid, Christian Schr¨oder de Witt, Gregory Farquhar, Nantas Nardelli,
+
+Tim G. J. Rudner, Chia-Man Hung, Philip H. S. Torr, Jakob N. Foerster, and Shimon Whiteson.
+The starcraft multi-agent challenge. In _AAMAS_, 2019.
+
+
+Kyunghwan Son, Daewoo Kim, Wan Ju Kang, David Hostallero, and Yung Yi. QTRAN: learning to
+
+factorize with transformation for cooperative multi-agent reinforcement learning. In _ICML_, 2019.
+
+
+Peter Sunehag, Guy Lever, Audrunas Gruslys, Wojciech Marian Czarnecki, Vinicius Flores Zam
+baldi, Max Jaderberg, Marc Lanctot, Nicolas Sonnerat, Joel Z. Leibo, Karl Tuyls, and Thore
+Graepel. Value-decomposition networks for cooperative multi-agent learning. In _AAMAS_, 2018.
+
+
+Richard Sutton, Doina Precup, and Satinder Singh. Between mdps and semi-mdps: A framework
+
+for temporal abstraction in reinforcement learning. _Artificial Intelligence_, 112:181–211, 1999a.
+
+
+Richard S. Sutton and Andrew G. Barto. _Reinforcement Learning: An Introduction_ . The MIT Press,
+
+2018.
+
+
+Richard S. Sutton, Doina Precup, and Satinder Singh. Between mdps and semi-mdps: A frame
+work for temporal abstraction in reinforcement learning. _Artificial Intelligence_, 112(1):181–211,
+1999b. ISSN 0004-3702.
+
+
+Karl Tuyls and Gerhard Weiss. Multiagent learning: Basics, challenges, and prospects. _AI Magazine_,
+
+33:41–52, 2012.
+
+
+Hado van Hasselt, Arthur Guez, and David Silver. Deep reinforcement learning with double q
+learning. In _AAAI_, 2016.
+
+
+Jianhao Wang, Zhizhou Ren, Terry Liu, Yang Yu, and Chongjie Zhang. QPLEX: duplex dueling
+
+multi-agent q-learning. In _ICLR_, 2021.
+
+
+Ziyu Wang, Matteo Hessel Tom Schaul, Marc Lanctot Hado van Hasselt, and Nando de Freitas.
+
+Dueling network architectures for deep reinforcement learning. In _ICML_, 2016.
+
+
+Yuchen Xiao, Joshua Hoffman, and Christopher Amato. Macro-action-based deep multi-agent rein
+forcement learning. In _CoRL_, 2020a.
+
+
+Yuchen Xiao, Joshua Hoffman, Tian Xia, and Christopher Amato. Learning multi-robot decentral
+ized macro-action-based policies via a centralized q-net. In _ICRA_, 2020b.
+
+
+Yuchen Xiao, Weihao Tan, and Christopher Amato. Asynchronous actor-critic for multi-agent re
+inforcement learning. In _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 35, pp.
+4385–4400, 2022.
+
+
+Yaodong Yang, Jianye Hao, Ben Liao, Kun Shao, Guangyong Chen, Wulong Liu, and Hongyao
+
+Tang. Qatten: A general framework for cooperative multiagent reinforcement learning. In _arXiv_,
+2020.
+
+
+Chao Yu, Akash Velu, Eugene Vinitsky, Yu Wang, Alexandre M. Bayen, and Yi Wu. The surprising
+
+effectiveness of MAPPO in cooperative, multi-agent games. In _NeurIPS_, 2022.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A PPENDICES
+
+
+A R EPRESENTATIONAL C OMPLEXITY OF M AC -IGM AND M AC A DV -IGM
+
+
+As discussed by VDN and QMIX (Sunehag et al., 2018; Rashid et al., 2018), common value factorization approaches cannot guarantee representing their respective classes of true value functions in
+a Dec-POMDP. The same limitation holds in MacDec-POMDPs; agents’ observations do not represent the full state in partially observable settings. Similarly, per-agent value function ordering can
+(potentially) be wrong in a macro-action context. Formally, given an agent _i_ at a time step _t_ it could
+happen that:
+
+
+
+_Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _> Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[′][i]_ ) when _Q_ ( _s,_ ( _**m**_ _[−][i]_ _, m_ _[i]_ )) _< Q_
+
+
+
+� _s,_ ( _**m**_ _[−][i]_ _, m_ _[′][i]_ )�
+
+
+
+where _**m**_ _[−][a]_ is the joint action of all the agents excluding _i_ . However, there are several ways to
+alleviate such an issue. First, it is possible to condition per-agent action values (or state and advantage values) with state information during offline training as in QMIX (Rashid et al., 2018),
+QPLEX (Wang et al., 2021). Moreover, if can not assume that ( _**h**_ [ˆ] _,_ _**m**_ ) (i.e., the joint macro-history
+and action) is sufficient to fully model _Q_ ( _s,_ _**m**_ ) (which is a common assumption in prior factorization approaches), we can potentially store additional history-related information in recurrent layers
+(Sunehag et al., 2018).
+
+
+A.1 R EPRESENTATIONAL E XPRESSIVENESS OF AVF A LGORITHMS
+
+
+The proposed AVF framework does not change the architectural design of the chosen factorization
+method. Hence, the algorithms investigated in Section 4, namely AVF- _{_ VDN, QMIX, QPLEX _}_,
+maintain the same considerations of the original factorization methods in terms of representational
+expressiveness.
+
+
+In particular, AVF-VDN can factorize arbitrary joint macro-action value functions that can be additively decomposed into individual utilities. AVF-QMIX extends the family of factorizable functions
+to non-linear monotonic combinations. Finally, AVF-QPLEX does not involve architectural constraints and is capable of achieving the entire class of functions satisfying the underlying IGM.
+
+
+A.1.1 O MITTED P ROOFS IN S ECTION 3
+
+
+**Proposition 3.2.** _Denoting with_
+
+
+
+_i∈N_
+
+
+
+_F_ _[IGM]_ =
+
+
+
+_Q_ _[IGM]_ : _**H**_ _× U_ _→_ R _[|U|]_ _,_
+��
+
+
+
+� _Q_ _i_ _[IGM]_ : _H_ _[i]_ _× U_ _[i]_ _→_ R _[|][U]_ _[i]_ _[|]_ [�]
+
+
+
+_| Eq._ _2 holds_ (15)
+� �
+
+
+
+_i∈N_
+
+
+
+_F_ _[Mac-IGM]_ =
+
+
+
+_Q_ _[Mac-IGM]_ : _**H**_ [ˆ] _× M →_ R _[|M|]_ _,_
+��
+
+
+
+� _Q_ _i_ _[Mac-IGM]_ : _H_ [ˆ] _[i]_ _× M_ _[i]_ _→_ R _[|][M]_ _[i]_ _[|]_ [�]
+
+
+
+_| Eq._ _7 holds_ (16)
+� �
+
+
+
+_the class of functions satisfying IGM and Mac-IGM respectively, then:_
+
+_F_ _[IGM]_ _⊂_ _F_ _[Mac-IGM]_ (17)
+
+
+_Proof._ MacDec-POMDPs extends Dec-POMDPs by replacing the primitive actions available to
+each agent with option-based macro-actions. However, as shown in (Amato et al., 2019), the macroaction set contains primitive actions to guarantee the same globally optimal policy:
+
+_U_ _[i]_ _⊂_ _M_ _[i]_ _,_ _∀i ∈N_ (18)
+
+Meaning that _∀i_ _∈N_ _,_ _|M_ _i_ _|_ _>_ _|U_ _i_ _|_, which implies _|M|_ _>_ _|U|_ . It also follows that _O_ _⊆_ _O_ [ˆ] as
+a MacDec-POMDP is, in the limit where only primitive actions are selected, equivalent to a DecPOMDP. For these reasons, we can conclude that _|_ _**H**_ [ˆ] _× M| > |_ **H** _× U|_ (i.e., the domain over which
+primitive action-value functions are defined is smaller than the domain over which macro-actionvalue functions are defined). Hence, _F_ [IGM] _⊂_ _F_ [Mac-IGM] .
+
+
+**Proposition 3.4.** _The consistency requirement of MacAdv-IGM in Eq._ _11 is equivalent to the Mac-_
+_IGM one in Eq._ _7._ _Hence, denoting with_
+
+
+
+�
+
+
+
+_| Eq 11 holds_
+�
+
+
+
+_F_ _[MacAdv-IGM]_ =
+
+
+
+_Q_ _[MacAdv-IGM]_ : _**H**_ [ˆ] _×M →_ R _[|M|]_ _, ⟨Q_ _i_ _[MacAdv-IGM]_ : _H_ [ˆ] _[i]_ _×M_ _[i]_ _→_ R _[|][M]_ _[i]_ _[|]_ _⟩_ _i∈N_
+��
+
+
+
+_Q_ _[MacAdv-IGM]_ : _**H**_ [ˆ] _×M →_ R _[|M|]_ _, ⟨Q_ _i_ _[MacAdv-IGM]_
+��
+
+
+
+(19)
+_the class of functions satisfying MacAdv-IGM, we can conclude that F_ _[Mac-IGM]_ _≡_ _F_ _[MacAdv-IGM]_ _._
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_Proof._ Given a joint macro-history _**h**_ [ˆ] _∈_ _**H**_ ˆ on which _⟨Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _⟩_ _i∈N_ satisfies Mac-IGM for
+_Q_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ), we show Eq. 11 represents the same consistency constraint as Eq. 7. By applying the dueling decomposition from (Wang et al., 2016), we know _Q_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ) = _V_ ( _**h**_ [ˆ] ) +
+_A_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ), and _Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) = _V_ ( _h_ [ˆ] _[i]_ ) + _A_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _,_ _∀i_ _∈N_ . Hence, the state-value functions
+defined over macro-histories do not influence the action selection process. For the joint value, we
+can thus conclude that:
+
+
+
+_V_ ( _**h**_ [ˆ] ) + _A_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ) = arg max
+
+_**m**_ _∈M_
+
+
+
+_A_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ) (20)
+
+
+
+arg max
+
+_**m**_ _∈M_
+
+
+
+_Q_ ( _**h**_ [ˆ] _,_ _**m**_ _|_ _**m**_ _[−]_ ) = arg max
+
+_**m**_ _∈M_
+
+
+
+Similarly, for the individual values:
+
+
+
+_∀i ∈N_ _,_
+
+
+=
+
+
+=
+
+
+
+arg max _m_ _i_ _∈M_ _i_ _Q_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _if M_ _[i]_ _∈M_ [+]
+
+_m_ _[i]_ _∈_ _**m**_ _[−]_ _otherwise_
+
+�
+
+arg max _m_ _i_ _∈M_ _i_ _V_ ( _h_ [ˆ] _[i]_ ) + _A_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _if M_ _[i]_ _∈M_ [+]
+
+_m_ _[i]_ _∈_ _**m**_ _[−]_ _otherwise_
+
+�
+
+arg max _m_ _i_ _∈M_ _i_ _A_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ ) _if M_ _[i]_ _∈M_ [+]
+
+_m_ _[i]_ _∈_ _**m**_ _[−]_ _otherwise_
+
+�
+
+
+
+(21)
+
+
+
+Broadly speaking, we know the history values act as a constant for both the joint and local estimation
+and do not influence the arg max operator. By combining Eq. 20, 21, we conclude the equivalence
+between Eq. 7, 11.
+
+
+**Proposition** **3.5.** _Denoting_ _with_ _F_ _[{][Adv-IGM][,][MacAdv-IGM][}]_ _the_ _classes_ _of_ _functions_ _satisfying_ _Adv-IGM_
+_and MacAdv-IGM, respectively, then:_
+
+_F_ _[IGM]_ _≡_ _F_ _[Adv-IGM]_ _⊂_ _F_ _[Mac-IGM]_ _≡_ _F_ _[MacAdv-IGM]_ _._ (22)
+
+
+_Proof._ The result naturally follows from Proposition 3.2, 3.5, and the result of (Wang et al., 2021)
+that showed the equivalence between the class of functions represented by the primitive IGM and
+Adv-IGM. In more detail, from the latter we know _F_ [IGM] _≡_ _F_ [Adv-IGM] . Moreover, Proposition 3.2
+showed us that _F_ [IGM] _⊂_ _F_ [Mac-IGM], from which follows that _F_ [Adv-IGM] _⊂_ _F_ [Mac-IGM] . In addition,
+Proposition 3.5 showed us that _F_ [Mac-IGM] _≡_ _F_ [MacAdv-IGM] . Combining these results, we conclude the
+relationship in Eq. 22.
+
+
+B P SEUDOCODE, L IMITATIONS AND B ROADER I MPACT
+
+
+The general flow of our asynchronous approaches is presented in Algorithm 1.
+
+
+In more detail, the centralized network _Q_ Θ used during the training phase is composed of agents’
+decentralized networks _⟨Q_ _θ_ _i_ _⟩_ _i∈N_, and the chosen mixer module _Q_ _ϕ_ . The same holds for the target
+centralized network typically used in value-based approaches van Hasselt et al. (2016) (line 2). At
+each time step, if the temporally extended action of an agent _i_ ended at the previous time-step, _i_
+observes the next macro observation _o_ ˆ _[′][i]_ that is then used to sample a new macro action _m_ _[i]_ within
+a standard _ϵ_ -greedy policy Mnih et al. (2013). It also collects its new macro-state _s_ ˆ _[i]_ that some of
+the factorization architectures will employ. The cumulate reward signal also resets to 0 (lines 6-11).
+After executing a step of their low-level policies _π_ _m_ _i_, we accumulate the joint reward and receive a
+new macro observation ˆ _o_ _[′][i]_ if _m_ _[i]_ ends (lines 12-14). A joint sample is stored in the centralized buffer
+_D_ (line 15). At training time, we sample and squeeze a batch of trajectories from _D_ as described
+in the next section. We then compute the per-agent action-values as in DDRQN Hausknecht &
+Stone (2015) (lines 16-18). Such action-values are fed into the mixer with (possibly) extra state
+information to compute the factored values required by the loss in Eq. 14 to perform a gradient
+descent step (lines 19-20). Finally, we update the target weights in a Polyak average fashion Polyak
+& Juditsky (1992) (line 21).
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Algorithm 1** Asynchronous Value Factorization
+
+
+1: **Given:**
+
+       - Agents decentralized and target networks _⟨Q_ _θ_ _i_ _,θ_ _i_ _[′]_ _[⟩]_ _[i][∈N]_
+
+       - Mixer and target mixer networks _Q_ _ϕ_ _, Q_ _ϕ_ _′_
+
+       - Centralized memory buffer _**D**_
+
+       - Initial macro observations and macro-states _⟨o_ ˆ _[i]_ _,_ ˆ _s_ _[i]_ _⟩_ _i∈N_
+
+       - N° of episodes _e_, time-out _t_ _[′]_, update frequency _f_, target network update coefficient _ω_
+2: Centralized _Q_ **Θ** and target _Q_ **Θ** _**[′]**_ networks for training are composed by ( _⟨Q_ _θ_ _i_ _⟩_ _i∈N_ _, Q_ _ϕ_ ),
+( _⟨Q_ _θ_ _i_ _[′]_ _[⟩]_ _[i][∈N]_ _[, Q]_ _[ϕ]_ _[′]_ [)]
+
+3: **for** _episode_ = 1 to _e_ **do**
+4: **for** _t_ = 0 to _t_ _[′]_ **do**
+5: **for** each agent _i_ **do**
+6: **if** _m_ _[i]_ is terminated **then**
+
+7: Reset cumulative reward _r_
+8: _o_ ˆ _[i]_ _←_ _o_ ˆ _[′][i]_
+
+9: Get the macro-state ˆ _s_ _[i]_ from the environment
+10: _m_ _[i]_ _∼_ _ϵ_ -greedy policy using _Q_ _θ_ _i_ ( _h_ [ˆ] _[i]_ _, m_ _[i]_ )
+11: **end if**
+
+12: **end for**
+13: Execute _**m**_ = _{m_ _[i]_ _}_ _i∈N_ in the environment
+14: Accumulate joint reward _r_
+
+**ˆ** ˆ ˆ
+15: _o_ _[′]_ _←⟨o_ _[′][i]_ _⟩_ _i∈N_ ; _∀i,_ if _m_ _[i]_ does not end, ˆ _o_ _[′][i]_ = _o_ _[i]_
+
+16: Store _⟨_ _**o**_ **ˆ** _,_ _**m**_ _,_ **ˆ** _**o**_ _[′]_ _, r,_ **ˆ** _**s**_ _⟩_ into _**D**_
+17: **if** _t_ % _f_ = 0 **then**
+18: Sample and filter trajectories as in Section 3.2
+19: Compute per-agent action-values using _⟨Q_ _θ_ _i_ _,θ_ _i_ _[′]_ _[,]_ _[h]_ [ˆ] _[i]_ _[, m]_ _[i]_ _[,]_ _h_ [ˆ] _[′][i]_ _⟩_ _i∈N_
+
+20: Factorize action-values using _Q_ _ϕ_ _, Q_ _ϕ_ _′_ _,_ **ˆ** _**s**_
+21: Perform a gradient descent step on _L_ ( **Θ** ) following Eq. 5 on the mixed values
+22: Update target weights **Θ** _**[′]**_ _←_ _ω_ **Θ** _**[′]**_ + (1 _−_ _ω_ ) **Θ**
+23: **end if**
+
+24: **end for**
+
+25: **end for**
+
+
+B.1 L IMITATIONS
+
+
+We mainly identify three limitations in the proposed AVF framework:
+
+
+    - Most previous factorization approaches cannot guarantee to fully represent their respective
+classes of value functions in a Dec-POMDP (Sunehag et al., 2018; Rashid et al., 2018;
+2020); the same limitation holds in AVF-based algorithms that maintain the same representation expressiveness of the original methods. In particular, agents’ observations do
+not represent the true state in partially observable settings, and per-agent value function
+ordering can (potentially) be wrong also in a macro-action context (Rashid et al., 2018).
+
+
+    - AVF- _{_ QMIX, QPLEX _}_ methods employ extra information per agent during factorization,
+which could cause scalability issues when considering many agents. While such a problem
+does not arise in our experiments, it would be possible to train an encoder to feed into
+AVF’s mixers a compact representation of per-agent data.
+
+
+    - MacDec-POMDPs assume that low-level policies for executing macro-actions are known
+and fixed. However, asynchronous decision-making settings are common in the real world
+but have been rarely studied in the previous MARL literature. For this reason, principled
+methods are needed for the fixed (MacDec-POMDP) case before extending them to learn
+macro-actions (e.g., by employing skill discovery approaches to learn macro-actions (Eysenbach et al., 2019)).
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+B.2 B ROADER I MPACT
+
+
+Regarding the broader impact of our work, we do believe macro-actions have the potential to scale
+MARL into the real world. Temporally extended actions enable decision-making at a higher level
+and naturally represent complex real-world behavior (e.g., lifting an object). that can exploit existing
+robust controllers or be defined by a (human) expert, making them more explainable than other
+sequences of primitive actions. By extending MARL algorithms to the macro-action case, realistic
+multi-agent coordination problems can be solved that are orders of magnitude larger than problems
+solved by previous primitive MARL algorithms.
+
+
+C E NVIRONMENTAL I MPACT
+
+
+Despite being significantly less computationally demanding than conventional Deep Learning approaches, training agents with MARL algorithms leads to environmental impacts due to intensive
+computations that (possibly) run on computer clusters for an extended time. Nonetheless, it is crucial
+to foster sample efficiency (i.e., reducing the training time for the agents, hence the computational
+resources used to train them) to reduce the environmental footprint of such learning systems. In this
+direction, our work considers designing macro-action methods that significantly improve the sample
+efficiency of the learning algorithms (i.e., the number of simulation steps required to learn a policy),
+as shown by previous research on the topic (Xiao et al., 2020a;b). Our experiments were conducted
+using a private infrastructure with a carbon efficiency of _≈_ 0 _._ 275 _[k][g]_ _kW h_ _[CO]_ [2] _[e][q]_, requiring a cumulative
+
+_≈_ 72 hours of computation. Total emissions are estimated to be _≈_ 4 _._ 26 _kgCO_ 2 _eq_ [using the Machine](https://mlco2.github.io/impact#compute)
+[Learning Impact calculator of which 100% were offset through Treedom.](https://mlco2.github.io/impact#compute)
+
+
+D D OMAIN D ESCRIPTION
+
+
+D.1 B OX P USHING (BP)
+
+
+In this collaborative task, two agents have to work together to push a big box to a goal area at the
+top of a grid world to obtain a higher credit than pushing the small box on each own. The small box
+is movable with a single agent, while the big one requires two agents to push it simultaneously.
+
+
+The state space consists of each agent’s position and orientation, as well as the location of each box.
+Agents have a set of primitive actions, including _moving forward_, _turning left_ or _right_, and _staying_
+in place. The available macro-actions are _**Go-to-Small-Box(i)**_ and _**Go-to-Big-Box**_ that navigates the
+agent to a predefined waypoint (red) under the corresponding box and terminates with a pose facing
+it; and a _**Push**_ macro-action that makes the agent move forward and terminate when the robot hits
+the world boundary or the big box. Each agent observation is very limited in both the primitive and
+macro level, which is the state of the front cell: empty, teammate, boundary, small box, or big box.
+
+
+The team receives a terminal reward of +100 for pushing the big box to the goal area or +10 for
+pushing one small box to the goal area. If any agent hits the world’s boundary or pushes the big box
+on its own, a penalty of _−_ 10 is issued. An episode terminates when any box is moved to the goal
+area or reaches the maximum horizon, 100 time steps. In our work, we consider the variant of this
+task in terms of the grid world size as shown in Fig. 6.
+
+
+The original work of Xiao et al. (2020a) also released a primitive action version of the BP task. In
+the primitive action version, each agent has four actions: move forward, turn left, turn right, and
+stay. The small box moves forward one grid cell when any robot faces it and executes the move
+_move forward_ action.
+
+
+D.2 W AREHOUSE T OOL D ELIVERY (WTD)
+
+
+Warehouse Tool Delivery scenarios vary in the number of agents, humans, and the speed at which
+they work. In each scenario, the humans assemble an item with four work phases. Each phase
+requires several primitive time steps and a specific tool. We assume that the human already holds
+the tool for the first phase, and the rest must be found and delivered in a particular order by a team of
+robots to finish the subsequent work phases. The objective of the robot team is to assist the humans
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 6: Overview of the considered Box Pushing task variations.
+
+
+in completing their tasks as quickly as possible by finding and delivering the correct tools in the
+proper order and timely fashion without making the humans wait.
+
+
+The environmental space is continuous, and the global state includes 1) each mobile robot’s 2D
+position; 2) the execution status of the manipulator robot’s macro-action in terms of the rest of
+primitive time steps to terminate; 3) the work phase of each human with its completed percentage;
+and 4) each tool’s position.
+
+
+Mobile robots have three navigation macro-actions: 1) _**Go-W(i)**_ moves the robot to the corresponding workshop and locates at the red spot in the end; 2) _**Go-TR**_ leads the robot to the red waypoint in
+the middle of the tool room; 3) _**Get-Tool**_ navigates the robot the pre-allocated waypoint beside the
+manipulator and wait there, which will not terminate until either receiving a tool or waiting there for
+10 time steps. Mobile robots move at a fixed velocity and are only allowed to receive tools from the
+manipulator rather than the human. There are three applicable macro-actions for the manipulator
+robot: 1) _**Search-Tool(i)**_ takes 6 time steps to find a particular tool and place it in a staging area
+when there are less than two tools there; otherwise, it freezes the robot for the same amount of time.;
+2) _**Pass-to-M(i)**_ takes 4 time steps to pick up the first found tool from the staging area and pass it to
+a mobile robot; 3) _**Wait-M**_ consumes 1 time step to wait for a mobile robot.
+
+
+Each mobile robot is always aware of its location and the type of tool carried by itself. Meanwhile,
+it is also allowed to observe the number of tools in the staging area or a human’s current work phase
+when it is at the tool room or the corresponding workshop, respectively. The macro-observation of
+the manipulator robot is limited to the type of tools present in the staging area and the identity of the
+mobile robot waiting at the adjacent waypoints.
+
+
+Rewards for this domain are structured such that the team earns a reward of +100 when they deliver
+a correct tool to a human on time. However, if the delivery is delayed, an additional penalty of _−_ 20
+is imposed. Moreover, the team incurs a penalty of _−_ 10 if the manipulator robot attempts to pass a
+tool to a mobile robot that is not adjacent, and a penalty of _−_ 1 happens every time step.
+
+
+We consider four variations of WTD shown in Fig. 7: a) WTD-S, involves one human and two
+mobile robots; b) WTD-D, involves two humans and two mobile robots; c) WTD-T, involves three
+humans and two mobile robots. d) WTD-T1, involves three humans and three mobile robots. The
+human working speeds under different scenarios are listed in Table 2
+
+
+Table 2: The number of time steps each human takes on each working phase in scenarios.
+
+
+Scenarios WTD-S WTD-D WTD-T WTD-T1
+
+
+Human-0 [20 _,_ 20 _,_ 20 _,_ 20] [27 _,_ 20 _,_ 20 _,_ 20] [40 _,_ 40 _,_ 40 _,_ 40] [38 _,_ 38 _,_ 38 _,_ 38]
+Human-1 N/A [27 _,_ 20 _,_ 20 _,_ 20] [40 _,_ 40 _,_ 40 _,_ 40] [38 _,_ 38 _,_ 38 _,_ 38]
+Human-2 N/A N/A [40 _,_ 40 _,_ 40 _,_ 40] [27 _,_ 27 _,_ 27 _,_ 27]
+
+
+Each episode stops when all humans have obtained the correct tools for all work phases or when the
+maximum time steps are reached (150 for WTD-S, 150 for WTD-D, and 150 for WTD-T).
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 7: Overview of the considered Warehouse Tool Delivery task variations.
+
+
+D.3 C APTURE T ARGET (CT)
+
+
+In this domain, there are 10 agents represented by blue circles, assigned with the task of capturing a randomly moving target indicated by a red cross (as shown in Fig. 3). Each agent’s macroobservation captures the same information as its primitive one, including the agent’s position (being
+always observable) and the target’s position (being partially observable with a flickering probability
+of 0.3). The applicable primitive-actions include moving _up_, _down_, _left_, _right_, and _stay_ . The macroaction set consists of _**Move-to-T**_, directs the agent to move towards the target with an updated target
+position according to the latest primitive observation, and _Stay_ lasts a single time step. The horizon
+of this task is 60 time steps, and a terminal reward of +1 is given only when all agents capture the
+target simultaneously by being in the same cell.
+
+
+D.4 R ESULTS FOR THE P RIMITIVE F ACTORIZATION B ASELINES
+
+
+Table 3 reports the performance of the primitive action baselines VDN, QMIX, QPLEX in the primitive BP-10, WTD-S, CT-10. The primitive version of these environments were obtained by constraining macro-actions to one-step action. Crucially, as discussed in Section 4, primitive baselines
+struggle to cope with the complexity of the tasks that are typically used in the macro-action literature, since they require a high degree of cooperation, and are characterized by significant partial
+observability.
+
+
+Table 3: Experiments with primitive factorization VDN, QMIX, QPLEX in the primitive version of
+BP-10, WTD-S, CT-10.
+
+
+VDN QMIX QPLEX
+
+
+BP-10 -4.1 _±_ 10.5 -2.0 _±_ 9.3 13.4 _±_ 2.6
+
+WTD-S 32 _±_ 4.5 44 _±_ 6.2 61 _±_ 5.3
+
+CT-10 0.04 _±_ 0.01 0.09 _±_ 0.03 0.20 _±_ 0.04
+
+
+E C OMPARISON WITH C EN -MADDRQN AND M AC -IAICC
+
+
+Fig. 8 shows the performance of the authors’ implementations of Mac-IAICC (Xiao et al., 2022),
+and Cen-MADDRQN Xiao et al. (2020a) in the two remaining most complex setups, BP-30 and
+WTD-T1. As discussed in the main paper, Mac-IAICC may eventually converge to the same value
+as AVF-QPLEX, but remains much less sample-efficient and more computationally demanding due
+to using a centralized critic for each agent. In contrast, Dec-MADDRQN has higher performance
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 8: Comparison of our best performing algorithm, AVF-QPLEX against the fully centralized
+value-based Cen-MADDRQN Xiao et al. (2020a) and the CTDE policy-gradient Mac-IAICC Xiao
+et al. (2022) in the remaining most complex scenarios, BP-30 and WTD-T1
+
+
+than AVF-QPLEX in BP-30, due to the limited size of the joint observation, but performs worse in
+WTD-T1 due to the higher complexity and dimensionality of the task. Overall these results confirm
+the merits of the proposed asynchronous value factorization framework.
+
+
+F H YPER - PARAMETERS
+
+
+Regarding the considered baselines, we employed the original authors’ implementations and parameters (Sunehag et al., 2018; Rashid et al., 2018; Wang et al., 2021; Xiao et al., 2020a; 2022). Table
+4 lists all the hyper-parameters considered in our initial grid search for tuning the algorithms employed in Section 4. We separate algorithm-specific parameters (e.g., for the mixer of AVF-QMIX,
+AVF-QPLEX) with a horizontal line at the end of the table. We tested different joint reward schemes
+for macro-actions (e.g., only considering the max/min values and time horizon among the agents,
+averaging them). Still, the original joint scheme in Section 2.2 resulted in the best performance.
+
+
+Table 4: Hyper-parameters candidate for initial grid search tuning.
+
+
+Learning rate 1e-3, 3e-4, 1e-4, 5e-5
+_γ_ 0.9, 0.95, 0.99
+ASVB (full episodes) size 1000, 2500, 5000
+Batch size 32, 64, 128
+Sampling trajectory size 10, 25, 50
+Polyak averaging _ω_ 0.995, 0.9998
+N° hidden layers 2, 3
+Hidden layers size 64, 128
+
+
+Mix embed. size 32, 64
+Hypernet embed. size 32, 64
+N° hypernet layers 2
+N° Advantage hypernet layers 2
+Advantage hypernet embed. size 32, 64
+
+
+Table 5 lists the hyper-parameters considered in our experiments. When a parameter differs from
+the BP and the WTD domains, we indicate both values with a separator. Shared parameters between
+all the algorithms are indicated once.
+
+
+18
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 5: Hyper-parameters used in our experiments.
+
+
+AVF-VDN AVF-QMIX AVF-QPLEX
+
+
+Learning rate 5e-5 — 1e-4 5e-5 — 1e-4 1e-4 — 1e-4
+_γ_ 0.9 0.99 — 0.9 0.99 — 0.9
+ASCB size 2500
+
+Batch size 64
+Sampling traj. size 25
+_ω_ 0.995
+N° hidden layers 2
+Hidden layers size 64
+Mix embed. size      - 32 32
+Hypernet embed. size      - 32      N° hypernet. layers      - 2      N° Adv. hypernet layers      -      - 2
+Adv. hypernet embed. size      -      - 32
+
+
+19
+
+

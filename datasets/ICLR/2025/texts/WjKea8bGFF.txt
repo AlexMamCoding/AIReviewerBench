@@ -1,0 +1,6044 @@
+Published as a conference paper at ICLR 2025
+
+# - B UILDING M ATH A GENTS WITH M ULTI -T URN I TERA TIVE P REFERENCE L EARNING
+
+
+**Wei Xiong** [1] **,** **Chengshuai Shi** [2] **,** **Jiaming Shen** [3] **,** **Aviv Rosenberg** [4] **,** **Zhen Qin** [3] **,** **Daniele Calandriello** [3]
+
+**Misha Khalman** [3] **,** **Rishabh Joshi** [3] **,** **Bilal Piot** [3] **,** **Mohammad Saleh** [3] **,** **Chi Jin** [5] **,** **Tong Zhang** [1] **,** **Tianqi Liu** [3]
+
+University of Illinois Urbana-Champaign [1]
+
+University of Virginia [2]
+
+Google Deepmind [3]
+
+Google Research [4]
+
+Princeton University [5]
+_{_ wx13, tozhang _}_ @illinois.edu; tianqiliu@google.com
+
+
+A BSTRACT
+
+
+Recent studies have shown that large language models’ (LLMs) mathematical
+problem-solving capabilities can be enhanced by integrating external tools, such
+as code interpreters, and employing multi-turn Chain-of-Thought (CoT) reasoning. While current methods focus on synthetic data generation and Supervised
+Fine-Tuning (SFT), this paper studies the complementary direct preference learning approach to further improve model performance. However, existing direct
+preference learning algorithms are originally designed for the single-turn chat
+task, and do not fully address the complexities of multi-turn reasoning and external tool integration required for tool-integrated mathematical reasoning tasks.
+To fill in this gap, we introduce a multi-turn direct preference learning framework, tailored for this context, that leverages feedback from code interpreters and
+optimizes trajectory-level preferences. This framework includes multi-turn DPO
+and multi-turn KTO as specific implementations. The effectiveness of our framework is validated through training of various language models using an augmented
+prompt set from the GSM8K and MATH datasets. Our results demonstrate substantial improvements: a supervised fine-tuned Gemma-1.1-it-7B model’s performance increased from 77.5% to 83.9% on GSM8K and from 46.1% to 51.2% on
+MATH. Similarly, a Gemma-2-it-9B model improved from 84.1% to 86.3% on
+GSM8K and from 51.0% to 54.5% on MATH.
+
+
+1 I NTRODUCTION
+
+
+Large language models (LLMs) have demonstrated remarkable capacities across a variety of language tasks. Notable models include ChatGPT (OpenAI, 2023), Claude (Anthropic, 2023), and
+Gemini (Gemini et al., 2023). However, despite these advances, even the most advanced closedsource LLMs still struggle with complex reasoning tasks that require multi-turn decision making. In
+particular, for the representative task of mathematical problem solving, LLMs often fail with basic
+arithmetic and symbolic computations (Hendrycks et al., 2021; Zheng et al., 2021). To address this
+issue, recent studies recommend the integration of external tools (e.g., calculators, computational
+Python libraries and symbolic solvers) to augment the LLMs’ mathematical problem-solving capabilities (Shao et al., 2022; Mishra et al., 2022; Zhang et al., 2024a). Specifically, by integrating
+natural language reasoning with the use of these external tools, these enhanced LLMs can receive
+external messages from tool interactions and reason based on both previously generated tokens and
+external messages, which significantly improves their performance in mathematical tasks (Gou et al.,
+2023b; Toshniwal et al., 2024; Shao et al., 2024).
+
+
+These successes of tool-integrated LLMs lead to a natural research question: how can we better train
+LLMs to combine tool usage with intrinsic reasoning to tackle complex reasoning tasks? For mathematical problem solving, existing works primarily focus on synthetic data generation (by strong
+teacher models) and supervised fine-tuning (SFT), as seen in ToRA (Gou et al., 2023b), MetaMathQA (Yu et al., 2023), MAmmoTH (Yue et al., 2023; 2024), and Open-MathInstruct (Toshniwal
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+et al., 2024). These synthetic datasets have yielded significant improvements in test accuracy on
+standard benchmarks like MATH (Hendrycks et al., 2021) and GSM8K (Cobbe et al., 2021a).
+
+
+Built on strong SFT models, _Reinforcement_ _Learning_ _from_ _Human_ _Feedback_ (RLHF) has proven
+to be a key technique to elicit LLMs’ knowledge during the post-training stage and has become
+standard in the LLM training pipeline (Ouyang et al., 2022; Gemini et al., 2023). Broadly speaking,
+the RLHF learning paradigm, which was originally designed for aligning LLMs with human values
+and preferences, is distinct from SFT as it learns from _relative feedback_ . It has notably enhanced the
+capabilities of models like ChatGPT, Claude, and Gemini, enabling them to generate responses that
+are more helpful, harmless, and honest (Bai et al., 2022). Inspired by RLHF’s success in general
+chat applications, in this paper, we explore RLHF for improving LLMs’ mathematical problemsolving abilities when equipped with external tools. In particular, since deep RL methods (e.g., the
+proximal policy optimization, PPO algorithm (Schulman et al., 2017)) are often sample inefficient
+and unstable (Choshen et al., 2019), our goal is to derive direct preference learning algorithms that
+directly learn from the preference dataset (Zhao et al., 2023; Rafailov et al., 2023).
+
+
+**Contribution.** We begin by formulating the learning process as a Markov decision process (MDP),
+distinct from the contextual bandit approach typically used in RLHF for making general chatbots
+without external environment interactions (Xiong et al., 2024; Rafailov et al., 2023). Then, we derive the optimality condition of the planning with such an MDP and our findings indicate that when
+the external randomness is low, we can develop multi-turn direct alignment algorithms (M-DPO and
+M-KTO), where the primary modification is to mask out irrelevant tokens during training. Furthermore, we extend our approach to its online iterative variants, which recent works demonstrated to be
+promising (Xiong et al., 2024; Guo et al., 2024b). Finally, we evaluate our approach through case
+studies using augmented training sets from MATH and GSM8K benchmarks, employing various
+base models such as Gemma (Team et al., 2024), CodeGemma (Team, 2024), and Mistral (Jiang
+et al., 2023). For instance, the performance of a supervised fine-tuned Gemma-1.1-it-7B model
+increased from 77.5% to 83.9% on GSM8K and from 46.1% to 51.2% on MATH. Similarly, a
+Gemma-2-it-9B model improved from 84.1% to 86.3% on GSM8K and from 51.0% to 54.5% on
+MATH. These empirical results indicate a significant improvement in performance over standard
+SFT models, demonstrating the potential of RLHF in complex reasoning task. We also provide a
+comprehensive recipe for the practical implementation of our online iterative multi-turn methods,
+and will make our models, datasets, and code publicly available for further research and develop
+ment.
+
+
+2 A LGORITHMS D EVELOPMENT
+
+
+2.1 P ROBLEM F ORMULATION
+
+
+We first formally formulate the tool-integrated reasoning task. At the first step, a prompt _x_ _∈X_ is
+sampled from some distribution _d_ 0 as the initial state _s_ 1 = _x_ . Then, at each step _h ∈_ [ _H_ ],
+
+
+    - **Action:** the agent observes the current state _s_ _h_, which is the history of the first _h_ _−_ 1
+interactions with the external environment, and takes an action _a_ _h_ according to some policy
+_π_ _h_ ( _·|s_ _h_ ) _∈_ ∆( _A_ ).
+
+
+    - **Observation:** in response to the agent’s action, the environment then returns an observation
+_o_ _h_ _∼_ P _[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)] [1] [based on the history] _[ s]_ _[h]_ [ and current action] _[ a]_ _[h]_ [.]
+
+
+Then, we transit to a new state, which is the history up to the step _h_ + 1: _s_ _h_ +1 = ( _s_ _h_ _, a_ _h_ _, o_ _h_ ) =
+( _x, a_ 1 _, o_ 1 _, · · ·_ _, a_ _h_ _, o_ _h_ ) _,_ and a new step begins. This process repeats for _H_ rounds in total and eventually, we collect a trajectory: _τ_ = ( _x, a_ 1 _, o_ 1 _, · · ·_ _, o_ _H−_ 1 _, a_ _H_ ) _._ We present an example of multi-turn
+tool-integrated reasoning in Figure 4. Typically, the action is in the ReAct manner, which consist
+of a reasoning step _f_ _h_ and an execution step _e_ _h_ (e.g., writing python code) (Yao et al., 2022). We
+mention in passing that such an MDP formulation of preference learning was recently studied in
+Zhong et al. (2024); Rafailov et al. (2024); Xie et al. (2024a) but with a focus on the single-turn chat
+task and without explicitly considering the external messages.
+
+
+1 When there is no ambiguity, the abbreviation _s_ _h_ +1 _∼_ P _∗h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)][ is also adopted.]
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+To connect the problem with RLHF that learns from _relative_ _feedback_, we follow Ouyang et al.
+(2022); Bai et al. (2022) to assume that we can query the Bradley-Terry model for preference signal.
+**Definition 1** (Bradley-Terry model) **.** _We denote τ/x_ = _y, where the prompt is excluded from the tra-_
+_jectory._ _We assume that there exists a utility function of the trajectory u_ _[∗]_ _such that given_ ( _x, y_ [1] _, y_ [2] ) _,_
+_one response y_ [1] _is preferred over another response y_ [2] _, denoted as y_ [1] _≻_ _y_ [2] _, with probability_
+
+
+
+Prob� _y_ [1] _≻_ _y_ [2] _| x, y_ [1] _, y_ [2] [�]
+
+
+
+= _σ_
+
+
+
+� _u_ _[∗]_ ( _x, y_ [1] ) _−_ _u_ _[∗]_ ( _x, y_ [2] )� _,_ (1)
+
+
+
+_where_ _σ_ _is_ _the_ _sigmoid_ _function_ _σ_ ( _z_ ) = 1 _/_ (1 + exp( _−z_ )) _._ _Also,_ _given_ ( _x, y_ [1] _, y_ [2] ) _we_ _denote_ _the_
+_sampled preference signal as z with z_ = 1 _indicating y_ [1] _≻_ _y_ [2] _while z_ = 0 _indicating y_ [2] _≻_ _y_ [1] _._
+
+
+Here we only assume access to the trajectory-level preference, but not an action-level one. However,
+we remark that the utility function itself can be defined in a step-wise manner. Examples of the utility
+function include the binary reward from checking final result, outcome-supervised reward models
+(Cobbe et al., 2021b), and process-supervised reward model (Lightman et al., 2023).
+
+
+2.2 P LANNING WITH A M ODEL : O PTIMALITY C ONDITION AND PRACTICAL A LGORITHM
+
+
+We develop the main algorithms in this section with the general MDP formulation. Following
+Rafailov et al. (2023), we first establish the connection between a model _M_ = ( _S, A, H,_ P _, d_ 0 _, u_ )
+and its associated optimal policy. In particular, we are interested in the following KL-regularized
+planning problem with respect to a reference policy _π_ ref :
+
+
+
+_u_ ( _x, y_ ) _−_ _η_
+�
+
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+
+arg max _J_ ( _π_ ; _M, π_ ref ) = E _x∼d_ 0 _,a_ _h_ _∼π_ _h_ ( _·|s_ _h_ ) _,o_ _h_ _∼_ P _h_ ( _·|s_ _h_ _,a_ _h_ )
+
+
+_π_
+
+
+
+_J_ ( _π_ ; _M, π_ ref ) = E _x∼d_ 0 _,a_ _h_ _∼π_ _h_ ( _·|s_ _h_ ) _,o_ _h_ _∼_ P _h_ ( _·|s_ _h_ _,a_ _h_ )
+
+_π_
+
+
+
+_D_ KL
+
+
+
+� _π_ _h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ )� [�] _._
+
+
+
+(2)
+In the single-turn case with _H_ = 1, the optimal solution with respect to a utility function _u_ is the
+_Gibbs_ _distribution_ (see Lemma 3). Moving toward multi-turn case, we first consider _H_ = 2 to
+illustrate the idea. The idea is to take a backward iteration from _h_ = _H_ = 2 to _h_ = 1. Specifically,
+when we fix _s_ 2 and consider only the step 2, it reduces to the single-turn case:
+
+
+
+� _π_ 2 ( _·|s_ 2 ) _, π_ ref _,_ 2 ( _·|s_ 2 )� [�] _∝_ _π_ ref _,_ 2 ( _·|s_ 2 ) _·_ exp
+
+
+
+� _u_ ( _sη_ 2 _, ·_ )
+
+
+
+_._
+�
+
+
+
+_π_ _M,_ 2 ( _·|s_ 2 ) = arg max E _a_ 2 _∼π_ 2 ( _·|s_ 2 )
+
+_π_ 2
+
+
+
+_u_ ( _s_ 2 _, a_ 2 ) _−_ _η · D_ KL
+�
+
+
+
+Then, we can define the value function associated with _π_ _M,_ 2 as
+
+
+
+� _π_ _M,_ 2 ( _·|s_ 2 ) _, π_ ref _,_ 2 ( _·|s_ 2 )��
+
+
+
+_V_ _M,_ 2 ( _s_ 2 ) := E _a_ 2 _∼π_ _M,_ 2 ( _·|s_ 2 )
+
+
+
+� _u_ ( _s_ 2 _, a_ 2 ) _−_ _ηD_ KL
+
+
+
+_Q_ _M,_ 1 ( _s_ 1 _, a_ 1 ) := E _o_ 1 _∼_ P 1 ( _·|s_ 1 _,a_ 1 ) [ _V_ _M,_ 2 ( _s_ 2 )] _._
+
+
+For step 1, since we have determined _π_ _M,_ 2, with the definition of _Q_ _M,_ 1 ( _s_ 1 _, a_ 1 ), we have
+
+
+
+� [�] _∝_ _π_ ref _,_ 1 ( _·|s_ 1 ) _·_ exp
+
+
+
+� _Q_ _M,_ 1 _η_ ( _s_ 1 _, ·_ )
+
+
+
+_._
+�
+
+
+
+_π_ _M,_ 1 ( _·|s_ 1 ) = arg max E _a_ 1 _∼π_ 1 ( _·|x_ )
+
+_π_ 1
+
+
+
+_Q_ _M,_ 1 ( _s_ 1 _, a_ 1 ) _−_ _ηD_ KL
+�
+
+
+
+� _π_ 1 ( _·|s_ 1 ) _, π_ ref _,_ 1 ( _·|s_ 1 )� [�] _∝_ _π_ ref _,_ 1 ( _·|s_ 1 ) _·_ exp
+
+
+
+By construction, _{π_ _M,h_ _}_ [2] _h_ =1 [is] [optimal] [as] [it] [maximizes] [the] [KL-regularized] [target.] [For] [general]
+
+MDP, we can repeat the process for _H_ times starting with _V_ _M,H_ +1 = 0 where we recursively define
+
+
+
+_Q_ _M,h_ ( _s_ _h_ _, a_ _h_ ) =
+
+
+
+_u_ ( _s_ _H_ _, a_ _H_ ) _,_ if _h_ = _H,_
+� E _o_ _h_ _∼_ P _h_ ( _·|s_ _h_ _,a_ _h_ ) [ _V_ _M,h_ +1 ( _s_ _h_ +1 )] _,_ if _h ≤_ _H_ _−_ 1 _,_ (3)
+
+
+
+Here the optimal policy and the _V_ -values are given by
+
+
+
+1
+_π_ _M,h_ ( _a_ _h_ _|s_ _h_ ) :=
+_Z_ _h_ ( _s_ _h_ ) _[π]_ [ref] _[,h]_ [(] _[a]_ _[h]_ _[|][s]_ _[h]_ [)] _[ ·]_ [ exp]
+
+
+
+_Q_ _M,h_ ( _s_ _h_ _, a_ _h_ )
+
+(Gibbs distribution of _Q_ _M,h_ )
+
+� _η_ �
+
+
+
+� _π_ _M,h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ )�� _,_
+
+
+
+_V_ _M,h_ ( _s_ _h_ ) := E _a_ _h_ _∼π_ _M,h_ ( _·|s_ _h_ )
+
+
+
+� _Q_ _M,h_ ( _s_ _h_ _, a_ _h_ ) _−_ _η · D_ KL
+
+
+
+(4)
+
+
+
+= _η_ log E _π_ ref _,h_ ( _a_ _′h_ _[|][s]_ _[h]_ [)] [ exp]
+
+
+
+_′_
+� _Q_ _M,h_ ( _ηs_ _h_ _, a_ _h_ [)]
+
+
+
+= _η_ log _Z_ _h_ ( _s_ _h_ ) _,_
+�
+
+
+
+where _Z_ _h_ ( _s_ _h_ ) = [�] _a_ _h_ _∈A_ _[π]_ [ref] _[,h]_ [(] _[a]_ _[h]_ _[|][s]_ _[h]_ [)] _[·]_ [exp] � _M,h_ _ηs_ _h_ _,a_ _h_ � is the normalization constant. The
+
+second equality in the definition of the _V_ -value is from Lemma 3. Then, by definition, [ _π_ _M,h_ ] _[H]_ _h_ =1
+
+
+
+where _Z_ _h_ ( _s_ _h_ ) = [�]
+
+
+
+_Q_ _M,h_ ( _s_ _h_ _,a_ _h_ )
+� _η_
+
+
+
+_a_ _h_ _∈A_ _[π]_ [ref] _[,h]_ [(] _[a]_ _[h]_ _[|][s]_ _[h]_ [)] _[·]_ [exp]
+
+
+
+_h_ =1
+is optimal. Essentially, we solve _H_ Gibbs distributions in terms of the _Q_ -values. We summarize the
+results into the following proposition.
+
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Proposition 1.** _We can recursively define the following optimal value functions and optimal policies_
+_for a KL-regularized MDP with horizon H_ _and external observation o_ _h_ _._ _For Q value, we have_
+
+
+
+_Q_ _M,h_ ( _s_ _h_ _, a_ _h_ ) =
+
+
+
+_u_ ( _s_ _H_ _, a_ _H_ ) _,_ _if h_ = _H,_
+� E _o_ _h_ _∼_ P _h_ ( _·|s_ _h_ _,a_ _h_ ) [ _V_ _M,h_ +1 ( _s_ _h_ +1 )] _,_ _if h ≤_ _H_ _−_ 1 _._ (5)
+
+
+
+_Also, for all h ∈_ [ _H_ ] _, we have:_
+
+
+_V_ _M,h_ ( _s_ _h_ ) = _η_ log E _a_ _h_ _∼π_ ref _,h_ ( _·|s_ _h_ ) exp
+
+
+
+� _Q_ _M,h_ ( _ηs_ _h_ _, a_ _h_ )
+
+
+
+_,_
+
+�
+
+
+
+� �� �
+
+=: _Z_ _h_ ( _s_ _h_ )
+
+
+
+_π_ _M,h_ ( _a_ _h_ _| s_ _h_ ) = _[π]_ [ref] _[,][h]_ [(] _[a]_ _[h]_ _[|][ s]_ _[h]_ [)] _·_ exp _Q_ _M,h_ ( _s_ _h_ _, a_ _h_ )
+
+_Z_ _h_ ( _s_ _h_ ) � _η_
+
+
+
+_._ (6)
+�
+
+
+
+We have a few interesting observations that may be of independent interests.
+
+
+1. The optimal value function is characterized by the expectation with respect to the initial
+reference policy due to the additional KL constraint.
+
+2. For a fixed step _h_ and state-action pair ( _s_ _h_ _, a_ _h_ ), we can treat the future as a bandit (with
+only one step), then, we have _Q_ _M,h_ ( _s_ _h_ _, a_ _h_ ) = E _z_ _u_ ( _s_ _h_ _, a_ _h_ _, z_ ), where _z_ is a completion
+staring from ( _s_ _h_ _, a_ _h_ ). One can use the Monte-Carlo estimation to estimate this value by
+multiple roll-outs. We notice that the non-regularized version of this process, is commonly
+referred to as the _process-supervised reward_ (PRM) in the literature (Wang et al., 2023a).
+In other words, the PRM constructed in Wang et al. (2023a) is essentially a Q learning
+
+process.
+
+
+We remark that the results are essentially from the entropy-regularized MDPs (Williams & Peng,
+1991; Ziebart, 2010).
+
+
+**Multi-turn DPO.** According to equation 4, we can solve the _Q_ -values as
+
+_Q_ _M,h_ ( _s_ _h_ _, a_ _h_ ) = _η ·_ log _π_ _[π]_ ref _[M][,]_ _,h_ _[h]_ [(] ( _[a]_ _a_ _[h]_ _h_ _[|]_ _|_ _[s]_ _s_ _[h]_ _h_ [)] ) [+] _[ V]_ _[M][,h]_ [(] _[s]_ _[h]_ [)] _[.]_ (7)
+
+
+Furthermore, combining equation 7 with the definition of _Q_ -values _Q_ _M,h_ in equation 3, we have
+
+
+
+E _o_ _h_ _∼_ P _h_ ( _·|s_ _h_ _,a_ _h_ ) _V_ _M,h_ +1 ( _s_ _h_ +1 ) = _η ·_ log _π_ _[π]_ ref _[M][,]_ _,h_ _[h]_ [(] ( _[a]_ _a_ _[h]_ _h_ _[|]_ _|_ _[s]_ _s_ _[h]_ _h_ [)] ) [+] _[ V]_ _[M][,h]_ [(] _[s]_ _[h]_ [)] _[,]_ if _h ≤_ _H_ _−_ 1
+
+_u_ ( _s_ _H_ _, a_ _H_ ) = _η ·_ log _π_ _[π]_ ref _[M][,]_ _,H_ _[H]_ [(] ( _[a]_ _a_ _[H]_ _H_ _[|]_ _|_ _[s]_ _s_ _[H]_ _H_ [)] ) [+] _[ V]_ _[M][,H]_ [(] _[s]_ _[H]_ [)] _[.]_
+
+
+Summing over _h ∈_ [ _H_ ], we have the following re-parameterization result:
+
+
+
+(8)
+
+
+
++ _V_ _M,_ 1 ( _s_ 1 )
+� �� �
+
+term ( _B_ )
+
+
+
+_u_ ( _s_ _H_ _, a_ _H_ ) = _η_
+
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+
+log _[π]_ _[M][,][h]_ [(] _[a]_ _[h]_ _[|][s]_ _[h]_ [)]
+
+
+
+_H−_ 1
+
+
++
+
+�
+
+
+_h_ =1
+
+
+
+� �� �
+term ( _C_ )
+
+
+
+� _V_ _M,h_ +1 ( _s_ _h_ +1 ) _−_ E _o_ _h_ _∼_ P _h_ ( _·|s_ _h_ _,a_ _h_ ) _V_ _M,h_ +1 ( _s_ _h_ +1 )�
+
+
+
+_h_ =1 _π_ ref _,h_ ( _a_ _h_ _|s_ _h_ )
+
+� �� �
+term ( _A_ )
+
+
+
+_._
+
+
+
+(9)
+Here, term ( _A_ ) is similar to the single-turn case and term ( _B_ ) will be cancelled for the reward
+difference of two samples with the same prompt _s_ 1 . However, in practice, term ( _C_ ) is typically not
+feasible to directly compute as term ( _C_ ) is related to the randomness of the external environment.
+
+
+For the focus of this work, i.e., the tool-integrated mathematical reasoning, luckily the code execution result is determined by the history (the codes written by the LLMs). This leads to term ( _C_ ) = 0.
+Therefore, we can plug equation 9 into the maximum likelihood estimation of the utility function
+with a dataset _D_ consisting of ( _x, τ_ _[w]_ _, τ_ _[l]_ ), to get the following multi-turn DPO (M-DPO) loss:
+
+
+
+
+_[l]_ _h_ [)]
+
+
+
+
+[)] _[π]_ _[θ][,][h]_ [(] _[a]_ _[l]_
+
+_[w]_ _h_ [)] _[−]_ [log] _π_ ref _,h_ ( _a_
+
+
+
+
+_[π]_ _[θ][,][h]_ [(] _[a]_ _h_ _[|][s]_ _h_ [)]
+
+_π_ ref _,h_ ( _a_ _[l]_ _h_ _[|][s]_ _[l]_ _h_ [)]
+
+
+
+
+_[l]_ _h_ _[|][s]_ _[l]_ _h_
+
+_[l]_ _h_ _[|][s]_ _[l]_
+
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+
+log _[π]_ _[θ][,][h]_ [(] _[a]_ _h_ _[w]_
+� _π_ _a_
+
+
+
+
+_[π]_ _[θ][,][h]_ [(] _[a]_ _h_ _[w]_ _[|][s]_ _[w]_ _h_ [)]
+
+_π_ ref _,h_ ( _a_ _[w]_ _h_ _[|][s]_ _[w]_ _h_
+
+
+
+
+_[w]_ _h_ _[|][s]_ _[w]_ _h_ [)]
+
+_[w]_ _h_ _[|][s]_ _[w]_ _h_
+
+
+
+_η_
+�
+
+
+
+_L_ M-DPO ( _θ_ ) = _−_
+
+
+
+� ( _x,τ_ _[w]_ _,τ_ _[l]_ ) _∈D_ [log] _[ σ]_
+
+
+
+_._ (10)
+��
+
+
+
+Similarly, we can implement M-KTO under deterministic transition. We refer interested readers to
+Appendix A for the loss function details.
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+2.3 O NLINE ITERATIVE TRAINING
+
+
+We now combine the planning algorithm M-DPO with the online iterative learning framework, as
+inspired by its great success in the single-turn case (Xiong et al., 2024; Guo et al., 2024b).
+
+
+**Learning objective.** For a more comprehensive understanding of its statistical behavior, we will
+consider two different learning objectives. The first objective is a KL-regularized one:
+
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+
+_π_ E _x∼d_ 0 E _a_ _h_ _∼π_ ( _·|s_ _h_ ) _,o_ _h_ _∼_ P _[∗]_ _h_
+
+
+
+� _π_ ( _·|s_ _h_ ) _, π_ 0 ( _·|s_ _h_ )� [�] _,_ (11)
+
+
+
+max
+
+
+
+
+_[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[,a]_ _[h]_ [)]
+
+
+
+_u_ _[∗]_ ( _x, y_ ) _−_ _η_
+�
+
+
+
+_D_ KL
+
+
+
+i.e., max _π_ _J_ ( _π_ ; _M_ _[∗]_ _, π_ 0 ) where _M_ _[∗]_ = ( _S, A, H,_ P _[∗]_ _, d_ 0 _, u_ _[∗]_ ) is the groundtruth environment and _π_ 0
+is the initial SFT policy. This target is widely adopted in RLHF and requires us to search for the
+optimal policy only at a _fixed_ KL ball centered at the SFT policy _π_ 0 . In contrast, the second one is
+the non-regularized target, i.e., directly optimizing the reward:
+
+
+
+_π_ E _x∼d_ 0 E _a_ _h_ _∼π_ ( _·|s_ _h_ ) _,o_ _h_ _∼_ P _[∗]_ _h_
+
+
+
+max
+
+
+
+
+_[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[,a]_ _[h]_ [)]
+
+
+
+� _u_ _[∗]_ ( _x, y_ )� _._ (12)
+
+
+
+This target is the standard one in canonical RL studies (Sutton & Barto, 2018). One motivation for
+this target is that in the reasoning task, the reward function is more interpretable (e.g. final result
+checking) compared to the chat task.
+
+
+**Algorithmic** **framework.** We present a general online iterative algorithmic framework in Algorithm 1. This framework is termed as _Online_ _Iterative_ _Multi-turn_ _Gibbs_ _Sampling_ _from_ _Human_
+_Feedback (M-GSHF)_ because the optimal policy is a layer-wise Gibbs distribution that generalizes
+the result in Xiong et al. (2024). We now discuss some features of the framework as follows.
+
+
+
+_Reference model choice for controlling regular-_
+_ization level._ We unify the two different learning targets in equation 11 and equation 12 by
+taking the reference model choice as a hyperparameter. First, if we fix the reference model
+as the initial policy, i.e., _π_ _t,_ ref = _π_ 0 _, ∀t_ _∈_ [ _T_ ],
+we always search the optimal policy within
+the KL ball centered at _π_ 0, and thus optimize
+the KL-regularized target. In contrast, inspired
+by the mirror descent (Nemirovskij & Yudin,
+1983), if we update the reference policy every
+iteration to be the policy learned in the last iteration, i.e., _π_ _t,_ ref = _π_ _t_ [1] _−_ 1 _[,][ ∀][t][ ∈]_ [[] _[T]_ []][, the cumula-]
+
+
+
+Figure 1: Illustration of the difference between the
+two learning objectives. Left: the KL-regularized
+target as we do not update the reference model.
+Right: the non-regularized target.
+
+
+
+ation, i.e., _π_ _t,_ ref = _π_ _t_ [1] _−_ 1 _[,][ ∀][t][ ∈]_ [[] _[T]_ []][, the cumula-]
+
+tive update can make the model to move away from the original _π_ 0 (while a constraint is made on
+the per-iteration update magnitude) and we thus optimize the non-regularized target in equation 12.
+See Figure 1 for an illustration.
+
+
+_Non-symmetric policy choice for exploration-exploitation trade-off._ We update our behavior policies
+in a non-symmetric way. The first agent aims to extract the historical information we have gathered
+so far and runs the M-DPO or M-DKO presented in Section 2.2. However, it is widely recognized
+in RL studies (Sutton & Barto, 2018; Auer et al., 2002) that simply exploiting the historical data
+via following the empirically best model is not sufficient to obtain a good final policy, while it
+is also required to explore the environment so that new information can be collected to facilitate
+subsequent learning, i.e., the exploration-exploitation tradeoff. Therefore, the second agent will
+strategically incorporate the uncertainty of the future relative to _π_ _t_ [1] [to choose] _[ π]_ _t_ [2] [, which is referred]
+
+to as the exploration policy.
+
+
+A comprehensive theoretical analysis is derived for Algorithm 1, deferred to Appendix D due to
+space constraint, with a focus on the KL-regularized target. Here we highlight the following informal result (see Theorem 2 for the complete version), emphasizing the efficiency of Algorithm 1
+guaranteed by a sublinear regret. The other target of optimizing the rewards has been theoretically
+studied in Wang et al. (2023b) while the techniques of analyzing mirror-descent-style algorithm have
+been developed in Cai et al. (2020).
+
+
+5
+
+
+
+_t_ [1] [to choose] _[ π]_ _t_ [2]
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Theorem 1** (Informal) **.** _Under the realizability assumption, with the KL-regularized target, the the-_
+_oretical version of Algorithm 1 leads to a regret (defined in equation 15) that is sublinear in horizon_
+_T_ _for a broad class of reward and transition models._
+
+
+The main take-away message from the theorem is that if we choose suitable exploration policy, the
+online iterative learning is provably efficient. We also remark that without explicit mechanism to
+encourage exploration, the randomness of the LLM itself is not sufficient to learn the optimal policy
+(Zhang, 2022) if we do not make additional assumption.
+
+
+Moving toward practical algorithm designs, the exploration is generally interpreted as increasing
+the diversity of the collected data by adopting inference-time methods with the base DPO policy _π_ _t_ [1] [.]
+
+For instance, one may tune the sampling temperature as in Llama project (Touvron et al., 2023) or
+use best-of-n sampling (Xu et al., 2023; Hoang Tran, 2024; Dong et al., 2024), where these methods
+outperform the vanilla on-policy sampling with considerable margin. In this work, we mainly enrich
+the generated data by various intermediate checkpoints, as done in the Claude project (Bai et al.,
+2022). We refer this approach as _mixture sampling_ . It is also natural to adopt reward-guided Monte
+Carlo tree search (MCTS) (Xie et al., 2024b), which we leave for future work.
+
+
+**Algorithm 1** Online Iterative M-GSHF
+
+
+
+1: **Input:** KL coefficient _η_ _>_ 0, horizon _T_ _>_ 0, initial policy _π_ 0, batch size _m >_ 0.
+2: Initialize _D_ _←∅_ and _π_ 1 [1] [=] _[ π]_ 1 [2] [=] _[ π]_ 1 _,_ ref _[←]_ _[π]_ 0 [.]
+3: **for** _t_ = 1 _,_ 2 _, · · ·_ _, T_ **do**
+4: Sample _m_ pairs ( _x, τ_ [1] _, τ_ [2] _, z_ ) as _D_ _t_ by _x_ _∼_ _d_ 0 _, τ_ [1] _∼_ _π_ _t_ [1] _[, τ]_ [ 2] _[∼]_ _[π]_ _t_ [2] [, receive the]
+
+
+
+_t_ [1] _[, τ]_ [ 2] _[∼]_ _[π]_ _t_ [2]
+
+
+
+4: Sample _m_ pairs ( _x, τ_ _, τ_ _, z_ ) as _D_ _t_ by _x_ _∼_ _d_ 0 _, τ_ _∼_ _π_ _t_ _[, τ]_ _[∼]_ _[π]_ _t_ [, receive the] _[ m]_ [ preference signals] _[ z]_
+
+following the Bradley-Terry model from Definition 1 and update the preference dataset _D_ _←D ∪D_ _t_ .
+5: _▷_ **Extract** **the** **empirically** **optimal** **policy** **from** **historical** **data**
+6: **Practical:** Perform the planning algorithms on _D_ to get _π_ _t_ [1] [(e.g., using the M-DPO loss in equation 10]
+
+or the M-KTO loss in equation 13) ˆ
+7: **Theoretical:** Perform MLE on _D_ to obtain model estimation _M_ _t_ = (ˆ _u_ _t_ _,_ P [ˆ] _t_ ) as in equation 16 and
+equation 17; call Oracle 2 with _M_ [ˆ] _t_ _, η, π_ _t,_ ref to get _π_ _t_ [1]
+
+
+
+_t_ _t,_ _t_
+
+8: _▷_ **Select** **the** **exploration** **policy** **to** **facilitate** **learning**
+9: **Practical:** Given _π_ [1] [, select] _[ π]_ [2]
+
+
+
+_t_ [1] [, select] _[ π]_ _t_ [2]
+
+
+
+9: **Practical:** Given _π_ _t_ [, select] _[ π]_ _t_ [as an exploration policy using heuristic methods (such as mixture sam-]
+
+pling, inference parameters tuning and west-of-n sampling.
+10: **Theoretical:** Given _π_ [1] [, choose] _[ π]_ [2]
+
+
+
+_t_ [1] [, choose] _[ π]_ _t_ [2]
+
+
+
+10: **Theoretical:** Given _π_ _t_ [, choose] _[ π]_ _t_ [as an exploration policy following equation 18]
+
+11: _▷_ **Choose** **the** **reference** **model** **to** **control** **regularization** **level**
+12: Update _π_ _t_ +1 _,_ ref _←_ _π_ _t_ [1] [when considering the non-regularized target; keep] _[ π]_ _t_ +1 _,_ ref _[←]_ _[π]_ 0
+
+
+
+12: Update _π_ _t_ +1 _,_ ref _←_ _π_ _t_ [when considering the non-regularized target; keep] _[ π]_ _t_ +1 _,_ ref _[←]_ _[π]_ 0 [when consid-]
+
+ering the KL-regularized target
+13: **end for**
+14: **Output:** the best model in _π_ 1: [1] _T_ [by a validation set.]
+
+
+
+3 E XPERIMENTS
+
+
+3.1 E XPERIMENT S ETUP
+
+
+**Task, datasets, and models.** We use the test sets of MATH (Hendrycks et al., 2021) and GSM8K
+(Cobbe et al., 2021a) to measure the model’s ability to solve the mathematical problems. To construct the training prompt set, we use the prompts from MetaMathQA (Yu et al., 2023) and MMIQC
+(Liu & Yao, 2024), which is an augmented prompt set from the 7.5K training problems of MATH
+and 7.47K training problems of GSM8K. We provide an example of the data sample in Figure 4. We
+train with a range of base models, including Gemma-1.1-it-7B (Team et al., 2024), CodeGemma1.1-it-7B (Team, 2024), Mistral-7B-v0.3 [2] (Jiang et al., 2023), and Gemma2-it-9B. We first fine-tune
+the model using a subset of the Open-MathInstruct dataset. The details of the SFT process are
+provided in Appendix B.
+
+
+**Implementation** **of** **Iterative** **M-DPO** **and** **M-KTO.** We run the iterative training for 3 epochs
+in total. For each iteration, we have a prompt set of 20K questions and generate 20 responses per
+prompt with current DPO model and 10 responses per prompt with the model from last iteration.
+
+
+2
+We use the pre-trained version because the chat template of its instruct model from huggingface is not
+consistent with their own codebase.
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+We check the final answer of these responses to determine their correctness. Then, for each prompt,
+we randomly sample two responses with correct and incorrect final answers and add them into the
+training samples. Then, we train the model on the collected samples using the M-DPO/M-KTO
+loss. We also include an ablation of reference model choice. To implement the M-DPO, we simply
+set the labels of all the user-turn tokens to be -100 and mask the log-probability in the subsequent
+loss computation. We train the model for 1 epoch at most and tune the learning rate in _{_ 2e-7, 4e-7,
+7e-7, 1e-6 _}_ with the first iteration of iterative training. Eventually, the learning rate of 4e-7 is used
+for Gemma-1.1 models and 2e-7 is used for Gemma-2 model and Mistral model. The global batch
+size is 32 with a warm-up step of 40. We evaluate the model every 50 training steps by the split
+prompt set. The hyper-parameters are of M-KTO are mostly the same as the M-DPO. We also set
+the _λ_ + = _λ_ _−_ = 1 following the original KTO paper (Ethayarajh et al., 2024).
+
+
+**Baselines.** The existing literature mainly focuses on the synthetic data generation and SFT to teach
+the models to use the external tool. We use the results from Toshniwal et al. (2024) as baselines
+because we use the same SFT dataset so the results are generally comparable. For the CoT baselines,
+we use the Wizardmath models from Luo et al. (2023). We also include the reward ranked fine-tuning
+(RAFT) as a baseline (Dong et al., 2023), which is also known as rejection sampling fine-tuning
+(Touvron et al., 2023). Another baseline is the single-turn online iterative DPO and KTO (Rafailov
+et al., 2023; Ethayarajh et al., 2024), which ignore the problem structure (i.e., the external messages)
+and treat the trajectory as a whole. In implementation, it means that we do not mask the tokens of
+external messages.
+
+
+Table 1: Main results of different methods on the test sets of GSM8K and MATH. _†_ : the model
+serves as the starting checkpoint of other methods. The results of the CoT methods are borrowed
+from the technical reports (Toshniwal et al., 2024; Gou et al., 2023b). For iterative M-DPO/MKTO, we update the reference model by default if not specified. The gains relative to the SFT
+starting checkpoint are marked by _↑_ .
+
+
+**Base Model** **Method** **with Tool** **GSM8K** **MATH** **AVG**
+
+
+WizardMath-7B SFT for CoT ✗ 54.9 10.7 32.8
+
+WizardMath-13B SFT for CoT ✗ 63.9 14.0 39.0
+
+WizardMath-70B SFT for CoT ✗ 81.6 22.7 52.2
+
+
+CodeLLaMA-2-7B SFT ✓ 75.9 43.6 59.8
+
+CodeLLaMA-2-13B SFT ✓ 78.8 45.5 62.2
+
+CodeLLaMA-2-34B SFT ✓ 80.7 48.3 64.5
+
+CodeLLaMA-2-70B SFT ✓ 84.6 50.7 67.7
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+3.2 M AIN R ESULTS
+
+
+We evaluate the models in the zero-shot setting and report the main results in Table 1. From the
+first two sections in Table 1, we first observe that the tool-integrated LLMs significantly outperform
+their CoT counterparts with only SFT, demonstrating the benefits of leveraging external tools. In the
+subsequent discussions, we focus on the comparison within the scope of tool-integrated LLMs.
+
+
+**Iterative** **M-DPO** **and** **M-KTO** **considerably** **improve** **the** **SFT** **models.** Across all four base
+models, iterative training with M-DPO or M-KTO consistently leads to notable improvements over
+the initial SFT checkpoint on both GSM8K and MATH. In particular, with M-DPO, the aligned
+Gemma-1.1-it-7B model attains accuracies of 83.9% and 51.2% on GSM8K and MATH, respectively, and is comparable to the open-source Open-MathInstruct-finetuned CodeLLaMA-2-70B
+(slightly worse on GSM8K but also slightly better on MATH). Moreover, the aligned Gemma-2it-9B model achieves accuracies of 86.3% and 54.5% on GSM8K and MATH, surpassing all of the
+open-source models trained with Open-MathInstruct in the 7B to 70B range. Overall, our framework
+can robustly further boost the tool-integrated models’ ability after SFT.
+
+
+**Iterative** **M-DPO** **and** **M-KTO** **surpass** **existing** **RLHF** **baselines.** We also observe that the iterative M-DPO and M-KTO surpass other existing RLHF baselines. First, they consistently and
+significantly outperform RAFT across all four base models. This is because RAFT only imitates
+the correct trajectories, while the DPO-based and KTO-based algorithms further use the negative
+signal from incorrect trajectories. We note that the SFT stage in our pipeline can also be viewed
+as an application of RAFT. Consequently, our results should be interpreted to be that after the first
+stage of SFT, algorithms with negative signal are more sample efficient. Moreover, while the online iterative single-turn DPO (KTO) also gives a better performance, it is generally worse than the
+multi-turn version. This suggests that learning to predict the off-policy external messages returned
+by the code interpreter usually has a negative impact on the reasoning ability improvement. We also
+present a representative example we encounter in Figure 5, where LLMs generate poorly constructed
+code resulting in anomalous and lengthy external messages. Forcing LLMs to learn to predict these
+messages can significantly hurt the model’s reasoning abilities.
+
+
+**Iterative** **training** **and** **reference** **update** **lead** **to** **better** **performance.** Using Gemma-1.1-it-7B
+with M-DPO as an example, we observe that online iterative training leads to better results. The
+GSM8K test accuracy increases from 77.5% (SFT) to 81.5% (iter 1) to 82.5% (iter2) to 83.9%
+(iter3), and the test accuracy of MATH improves from 46.1% (SFT) to 49.1% (iter 1) to 49.7%
+(iter2) to 51.2% (iter3). This aligns with our theoretical insight that iterative training helps models
+progressively explore and learn the optimal policy. Additionally, if the reference model remains
+fixed at the SFT policy, the final performance is notably worse compared to updating the reference model at each iteration. This likely occurs because the algorithm, in this case, optimizes the
+non-regularized reward, and the rewards in mathematical reasoning tasks are more accurate than in
+general chat tasks, leading to better in-domain performance. A detailed ablation study on the impact
+of KL regularization is deferred to the next section.
+
+
+
+MATH Test Accuracy
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|
+|---|---|---|---|---|---|---|---|---|
+||||||||||
+||||||||||
+||||||||||
+||||||||||
+|||||~~Gemm~~|~~a-7B SF~~|~~ T~~|||
+|||||<br>Gemm<br>Gemm|<br>a-7B M-<br>a-7B M-|<br> DPO + Fixed<br> DPO + Updat|Reference<br>  e Referenc|e|
+||||||||||
+||||||||||
+
+
+
+1 2 4 8 16 32 64
+n: the number of candidates
+
+
+
+95
+
+
+90
+
+
+85
+
+
+80
+
+
+
+GSM8K Test Accuracy
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|
+|---|---|---|---|---|---|---|---|---|
+||||||||||
+||||||||||
+||||||||||
+|||||Gemm|a-7B SFT||||
+|||||Gemm<br>Gemm|<br>a-7B M-D<br>a-7B M-D|<br> PO + Fixed<br> PO + Updat|Reference<br>  e Referenc|e|
+||||||||||
+||||||||||
+
+
+
+1 2 4 8 16 32 64
+n: the number of candidates
+
+
+
+90
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+
+Figure 2: The pass@n rate with respect to the number of candidates n. We evaluate the models using
+temperature 0.7 following the previous works Shao et al. (2024); Toshniwal et al. (2024). We notice
+that preference learning only improves the metric pass@n when n is relatively small.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Preference** **learning** **improves** **pass@n** **only** **when** **n** **is** **relatively** **small.** We plot the pass@n
+accuracy in terms of the number of candidate trajectories n in Figure 2. A question is solved if at
+least one of the n sampled trajectories is correct. We find that preference learning improves pass@n
+accuracy only when n is small. For _n_ _>_ 16, all models perform similarly on GSM8K and MATH,
+indicating that iterative M-DPO does not introduce new knowledge but instead enhances the quality
+of top-n responses. This observation also aligns with the result of CoT reasoning (Shao et al., 2024).
+
+
+3.3 A BLATION S TUDY AND D ISCUSSION
+
+
+
+**Moderate** **KL** **regularization** **balances** **per-**
+
+**Method** **GSM8K**
+
+**iteration** **improvement** **and** **exploration.**
+The effectiveness of iterative DPO is highly SFT 77.5 46.1
+dependent on the reference model and KL update reference + _η_ = 0 _._ 01 81.7 50.1
+coefficient. In our ablation study, we first update reference + _η_ = 0 _._ 1 83.9 51.2
+consider two different choices of the reference update reference + _η_ = 0 _._ 5 82.8 49.7
+model: (1) using the fixed reference model _π_ 0 ;
+(2) updating the reference model to the last fixed reference + _η_ = 0 _._ 1 79.9 48.0
+iteration’s model at each round, which can be
+viewed as a trade-off between the generation Table 2: Ablation study of the impact of KL regudiversity and reward optimization. As shown larization on iterative M-DPO.
+in Table 3.3, models with an updated reference
+model outperform those with a fixed reference model. We hypothesize that in reasoning tasks, the
+correct reasoning paths are highly concentrated, making diversity less crucial so optimizing the
+non-regularized reward gives superior model performance.
+
+
+Previous work (Tunstall et al., 2023) on offline DPO suggests that a lower KL coefficient (0.01)
+improves performance by allowing the model to deviate more from the SFT model _π_ 0 . In our
+ablation study, we search the KL coefficient _η_ _∈{_ 0 _._ 01 _,_ 0 _._ 1 _,_ 0 _._ 5 _}_ . According to Table 3.3, we find
+that the strongest model is obtained by a moderate KL coefficient of 0 _._ 1, outperforming both 0.01
+and 0.5. To explain this, we plot the GSM8K test accuracy (Figure 3) during iterative training. In the
+first iteration, lower KL values show larger improvements, consistent with Tunstall et al. (2023)’s
+results. However, models trained with very low KL coefficients lose diversity quickly, reducing their
+ability to generate diverse trajectories for later training, leading to diminishing returns in subsequent
+iterations. Conversely, a higher KL coefficient of 0.5 imposes too much regularization, limiting
+improvement per iteration. In summary, for online iterative training, a balance between per-iteration
+improvement and exploration efficiency is key to optimizing overall performance, an intuition that
+also applies to sampling strategies and other experimental techniques.
+
+
+
+**Method** **GSM8K** **MATH**
+
+
+
+SFT 77.5 46.1
+update reference + _η_ = 0 _._ 01 81.7 50.1
+update reference + _η_ = 0 _._ 1 83.9 51.2
+update reference + _η_ = 0 _._ 5 82.8 49.7
+
+
+
+fixed reference + _η_ = 0 _._ 1 79.9 48.0
+
+
+
+Table 2: Ablation study of the impact of KL regularization on iterative M-DPO.
+
+
+
+84
+
+
+83
+
+
+82
+
+
+81
+
+
+80
+
+
+79
+
+
+78
+
+
+77
+
+
+76
+
+
+
+GSM8K Test Accuracy
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+|||||||
+||||SFT<br>|||
+||||~~eta~~<br>eta =|~~ 0.01~~<br> 0.1||
+||||eta =<br>~~eta=~~|0.5<br>~~ 0.1 + fixed referenc~~|~~e~~|
+
+
+
+0 1 2 3
+Iteration
+
+
+
+51
+
+
+50
+
+
+49
+
+
+48
+
+
+47
+
+
+46
+
+
+45
+
+
+
+MATH Test Accuracy
+
+|Col1|S OF nixT 3 le icp yo c Smh as<br>M -t u r e S a mpli pn lg<br>p o i|ng|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+|||||||
+
+
+
+0 1 2 3
+Iteration
+
+
+
+Figure 3: Left: the test accuracy on GSM8K dataset with different levels of KL regularization.
+Right: the test accuracy on MATH dataset with different sampling strategies.
+
+
+**The** **impact** **of** **sampling** **strategy:** **data** **diversity** **and** **coverage** **are** **crucial.** During iterative
+training of Gemma-1.1-it-7B, we see an increase in correct trajectories from 47% in the first iteration to 76% in last iteration. Moreover, as the reference model updates at each step, trajectory
+diversity declines, which is critical for DPO/KTO training due to its contrastive nature. We follow
+Bai et al. (2022); Dong et al. (2024) to explore two data collection strategies: (1) on-policy sampling (trajectories sampled from the current model) and (2) mixture sampling (20 trajectories from
+the current model and 10 from model of previous iteration). As shown in Table 6, mixture sampling
+significantly outperforms on-policy sampling, particularly in the third iteration where on-policy sam
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+pling fails to improve MATH test accuracy. This highlights the importance of diversity in iterative
+training and aligns with previous findings that advanced exploration strategies help prevent diversity collapse and improve preference learning (Bai et al., 2022; Touvron et al., 2023; Xiong et al.,
+2024; Pace et al., 2024; Dong et al., 2024). It would also be interested to explore more advanced
+exploration strategy like MCTS in the future study.
+
+
+To ensure both correct and incorrect reason
+**Method** **GSM8K** **MATH**
+
+ing paths exist, we collected N trajectories per
+prompt. A larger N generally improves prompt SFT 77.5 46.1
+coverage, as more samples are needed for diffi- N=30 + Mixture 83.9 51.2
+cult problems. For example, in iteration 1, with N=12 + Mixture 83.5 51.2
+N=30, 92.5% of the prompts are covered, com- N=6 + Mixture 82.0 49.2
+pared to 83.0% for N=12 and 60% for N=6. See N=30 + On-policy 83.1 49.5
+Figure 2 for an illustration of the relationship
+between pass@1 and N. However, increasing N Table 3: Ablation study of the sampling strategy
+also increases computational costs. In our abla- with iterative M-DPO and Gemma-1.1-it-7B.
+tion study (Table 3.3), we find that increasing N
+from 6 to 12 leads to a significant performance boost, reflecting better coverage for complex problems. However, increasing N from 12 to 30 yields only minor improvements, suggesting that the
+benefits of larger N diminish quickly in vanilla rejection sampling. We expect that difficulty-aware
+sampling can lead to a better performance, while maintaining a moderate inference cost.
+
+
+
+**Method** **GSM8K** **MATH**
+
+
+
+SFT 77.5 46.1
+
+N=30 + Mixture 83.9 51.2
+
+N=12 + Mixture 83.5 51.2
+
+N=6 + Mixture 82.0 49.2
+N=30 + On-policy 83.1 49.5
+
+
+
+Table 3: Ablation study of the sampling strategy
+with iterative M-DPO and Gemma-1.1-it-7B.
+
+
+
+4 C ONCLUSION, L IMITATION, AND F UTURE R ESEARCH D IRECTION
+
+
+In this paper, we demonstrate that preference learning, as an alternative to supervised fine-tuning,
+further enhances the performance of tool-integrated reasoning LLMs after SFT. We introduce an
+online iterative multi-turn direct preference optimization algorithm, validated through extensive experiments across multiple base models. Results show significant improvements in pass@1 over the
+SFT policy, particularly on benchmarks like GSM8K and MATH. Ablation studies highlight the importance of balancing per-iteration improvement with exploration, which is achieved by moderate
+levels of KL regularization and strategic exploration choices.
+
+
+Several avenues for improvement remain unexplored. Our current approach only uses final result
+checks as preference signals, limiting the comparison between trajectories with correct or incorrect
+answers. One may use step-wise reward signal (Lightman et al., 2023) in the data ranking stage.
+Meanwhile, the fine-grained reward signals could enable the use of advanced exploration strategies
+like west-of-n sampling (Pace et al., 2024), or MCTS (Xie et al., 2024b) in our heuristic exploration
+implementation. Finally, while the direct preference learning algorithms show promising gains for
+the mathematical reasoning tasks with code interpreter, it is not directly applicable to the general
+agent learning with more complex and stochastic external environments or against dynamic opponents. In particular, it requires to construct a value network for involving an adaptive margin in
+the optimization target and take the randomness of the external environment into consideration. We
+leave the study of this more involved algorithm to the future work.
+
+
+A CKNOWLEDGEMENTS
+
+
+Wei Xiong and Tong Zhang are partially supported by an NSF IIS grant No. 2416897
+
+
+R EPRODUCIBILITY S TATEMENT
+
+
+We believe that making the result reproducible is important. Following the author guidance of
+ICLR, we present a reproducibility statement here to help the interested readers to reproduce our
+result. Most implementation details, including hyperparameters, are provided in Section 3.1 and
+Appendix B. Additionally, we have open-sourced our training code along with a step-by-step guide,
+using Gemma-1.1-it-7B as an example. We have also made the processed SFT dataset, prompt
+set, and the training data for the first iteration of M-DPO/M-KTO available for easy download (see
+supplemental materials for details). The RLHF experiments of this paper are run with 8xA100
+80G GPUs, where an additional machine with 8xA100 40G GPUs is also used to accelerate data
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+collection and model evaluation. The main experiment of this paper can be reproduced within 24
+
+- 48 hours with this setup. To improve the readability of this paper, we provide a notation table in
+Appendix A. The informal version of our main theoretical result is summarized in Theorem 1 is
+re-stated in Theorem 2 and its proof is provided in Appendix D.
+
+
+R EFERENCES
+
+
+Qwen2 technical report. 2024.
+
+
+Alekh Agarwal, Yujia Jin, and Tong Zhang. VO _Q_ L: Towards optimal regret in model-free rl with
+
+nonlinear function approximation. In _The_ _Thirty_ _Sixth_ _Annual_ _Conference_ _on_ _Learning_ _Theory_,
+pp. 987–1063. PMLR, 2023.
+
+
+Anthropic. Introducing claude. 2023. URL [https://www.anthropic.com/index/](https://www.anthropic.com/index/introducing-claude)
+[introducing-claude.](https://www.anthropic.com/index/introducing-claude)
+
+
+Peter Auer, Nicolo Cesa-Bianchi, and Paul Fischer. Finite-time analysis of the multiarmed bandit
+
+problem. _Machine learning_, 47:235–256, 2002.
+
+
+Mohammad Gheshlaghi Azar, Mark Rowland, Bilal Piot, Daniel Guo, Daniele Calandriello, Michal
+
+Valko, and R´emi Munos. A general theoretical paradigm to understand learning from human
+preferences. _arXiv preprint arXiv:2310.12036_, 2023.
+
+
+Yuntao Bai, Andy Jones, Kamal Ndousse, Amanda Askell, Anna Chen, Nova DasSarma, Dawn
+
+Drain, Stanislav Fort, Deep Ganguli, Tom Henighan, et al. Training a helpful and harmless
+assistant with reinforcement learning from human feedback. _arXiv_ _preprint_ _arXiv:2204.05862_,
+2022.
+
+
+Qi Cai, Zhuoran Yang, Chi Jin, and Zhaoran Wang. Provably efficient exploration in policy opti
+mization. In _International Conference on Machine Learning_, pp. 1283–1294. PMLR, 2020.
+
+
+Shicong Cen, Jincheng Mei, Katayoon Goshvadi, Hanjun Dai, Tong Yang, Sherry Yang, Dale Schu
+urmans, Yuejie Chi, and Bo Dai. Value-incentivized preference optimization: A unified approach
+to online and offline rlhf. _arXiv preprint arXiv:2405.19320_, 2024.
+
+
+Guoxin Chen, Minpeng Liao, Chengxi Li, and Kai Fan. Step-level value preference optimization
+
+for mathematical reasoning. _arXiv preprint arXiv:2406.10858_, 2024a.
+
+
+Wenhu Chen, Xueguang Ma, Xinyi Wang, and William W Cohen. Program of thoughts prompt
+ing: Disentangling computation from reasoning for numerical reasoning tasks. _arXiv_ _preprint_
+_arXiv:2211.12588_, 2022.
+
+
+Zixiang Chen, Yihe Deng, Huizhuo Yuan, Kaixuan Ji, and Quanquan Gu. Self-play fine-tuning
+
+converts weak language models to strong language models. _arXiv_ _preprint_ _arXiv:2401.01335_,
+2024b.
+
+
+Leshem Choshen, Lior Fox, Zohar Aizenbud, and Omri Abend. On the weaknesses of reinforcement
+
+learning for neural machine translation. _arXiv preprint arXiv:1907.01752_, 2019.
+
+
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser,
+
+Matthias Plappert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano, Christopher Hesse, and John
+Schulman. Training verifiers to solve math word problems. _arXiv_ _preprint_ _arXiv:2110.14168_,
+2021a.
+
+
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser,
+
+Matthias Plappert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano, et al. Training verifiers to
+solve math word problems. _arXiv preprint arXiv:2110.14168_, 2021b.
+
+
+Hanze Dong, Wei Xiong, Deepanshu Goyal, Yihan Zhang, Winnie Chow, Rui Pan, Shizhe Diao,
+
+Jipeng Zhang, KaShun SHUM, and Tong Zhang. RAFT: Reward ranked finetuning for generative
+foundation model alignment. _Transactions_ _on_ _Machine_ _Learning_ _Research_, 2023. ISSN 28358856. [URL https://openreview.net/forum?id=m7p5O7zblY.](https://openreview.net/forum?id=m7p5O7zblY)
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Hanze Dong, Wei Xiong, Bo Pang, Haoxiang Wang, Han Zhao, Yingbo Zhou, Nan Jiang, Doyen
+
+Sahoo, Caiming Xiong, and Tong Zhang. Rlhf workflow: From reward modeling to online rlhf.
+_arXiv preprint arXiv:2405.07863_, 2024.
+
+
+Logan Engstrom, Andrew Ilyas, Shibani Santurkar, Dimitris Tsipras, Firdaus Janoos, Larry
+
+Rudolph, and Aleksander Madry. Implementation matters in deep policy gradients: A case study
+on ppo and trpo. _arXiv preprint arXiv:2005.12729_, 2020.
+
+
+Kawin Ethayarajh, Winnie Xu, Niklas Muennighoff, Dan Jurafsky, and Douwe Kiela. Kto: Model
+
+alignment as prospect theoretic optimization. _arXiv preprint arXiv:2402.01306_, 2024.
+
+
+Luyu Gao, Aman Madaan, Shuyan Zhou, Uri Alon, Pengfei Liu, Yiming Yang, Jamie Callan, and
+
+Graham Neubig. Pal: Program-aided language models. In _International Conference on Machine_
+_Learning_, pp. 10764–10799. PMLR, 2023.
+
+
+Team Gemini, Rohan Anil, Sebastian Borgeaud, Yonghui Wu, Jean-Baptiste Alayrac, Jiahui Yu,
+
+Radu Soricut, Johan Schalkwyk, Andrew M Dai, Anja Hauth, et al. Gemini: a family of highly
+capable multimodal models. _arXiv preprint arXiv:2312.11805_, 2023.
+
+
+Zhibin Gou, Zhihong Shao, Yeyun Gong, Yelong Shen, Yujiu Yang, Nan Duan, and Weizhu Chen.
+
+Critic: Large language models can self-correct with tool-interactive critiquing. _arXiv_ _preprint_
+_arXiv:2305.11738_, 2023a.
+
+
+Zhibin Gou, Zhihong Shao, Yeyun Gong, Yujiu Yang, Minlie Huang, Nan Duan, Weizhu Chen,
+
+et al. Tora: A tool-integrated reasoning agent for mathematical problem solving. _arXiv preprint_
+_arXiv:2309.17452_, 2023b.
+
+
+Lin Gui, Cristina Gˆarbacea, and Victor Veitch. Bonbon alignment for large language models and
+
+the sweetness of best-of-n sampling. _arXiv preprint arXiv:2406.00832_, 2024.
+
+
+Caglar Gulcehre, Tom Le Paine, Srivatsan Srinivasan, Ksenia Konyushkova, Lotte Weerts, Abhishek
+
+Sharma, Aditya Siddhant, Alex Ahern, Miaosen Wang, Chenjie Gu, et al. Reinforced self-training
+(rest) for language modeling. _arXiv preprint arXiv:2308.08998_, 2023.
+
+
+Shangmin Guo, Wei Xiong, and Chaoqi Wang. ”alignment guidebook. _Notion Blog_, 2024a.
+
+
+Shangmin Guo, Biao Zhang, Tianlin Liu, Tianqi Liu, Misha Khalman, Felipe Llinares, Alexandre
+
+Rame, Thomas Mesnard, Yao Zhao, Bilal Piot, et al. Direct language model alignment from
+online ai feedback. _arXiv preprint arXiv:2402.04792_, 2024b.
+
+
+Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul Arora, Steven Basart, Eric Tang, Dawn Song,
+
+and Jacob Steinhardt. Measuring mathematical problem solving with the math dataset. _arXiv_
+_preprint arXiv:2103.03874_, 2021.
+
+
+Braden Hancock Hoang Tran, Chris Glaze. Snorkel-mistral-pairrm-dpo. [https:](https://huggingface.co/snorkelai/Snorkel-Mistral-PairRM-DPO)
+[//huggingface.co/snorkelai/Snorkel-Mistral-PairRM-DPO,](https://huggingface.co/snorkelai/Snorkel-Mistral-PairRM-DPO) 2024. URL
+[https://huggingface.co/snorkelai/Snorkel-Mistral-PairRM-DPO.](https://huggingface.co/snorkelai/Snorkel-Mistral-PairRM-DPO)
+
+
+Jiwoo Hong, Noah Lee, and James Thorne. Orpo: Monolithic preference optimization without
+
+reference model. _arXiv preprint arXiv:2403.07691_, 2(4):5, 2024.
+
+
+Albert Q Jiang, Alexandre Sablayrolles, Arthur Mensch, Chris Bamford, Devendra Singh Chaplot,
+
+Diego de las Casas, Florian Bressand, Gianna Lengyel, Guillaume Lample, Lucile Saulnier, et al.
+Mistral 7b. _arXiv preprint arXiv:2310.06825_, 2023.
+
+
+Fangkai Jiao, Chengwei Qin, Zhengyuan Liu, Nancy F Chen, and Shafiq Joty. Learning planning
+based reasoning by trajectories collection and process reward synthesizing. _arXiv_ _preprint_
+_arXiv:2402.00658_, 2024.
+
+
+Xin Lai, Zhuotao Tian, Yukang Chen, Senqiao Yang, Xiangru Peng, and Jiaya Jia. Step-dpo: Step
+wise preference optimization for long-chain reasoning of llms. _arXiv preprint arXiv:2406.18629_,
+2024.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Hunter Lightman, Vineet Kosaraju, Yura Burda, Harri Edwards, Bowen Baker, Teddy Lee, Jan
+
+Leike, John Schulman, Ilya Sutskever, and Karl Cobbe. Let’s verify step by step. _arXiv preprint_
+_arXiv:2305.20050_, 2023.
+
+
+Yong Lin, Lu Tan, Hangyu Lin, Zeming Zheng, Renjie Pi, Jipeng Zhang, Shizhe Diao, Haoxiang
+
+Wang, Han Zhao, Yuan Yao, et al. Speciality vs generality: An empirical study on catastrophic
+forgetting in fine-tuning foundation models. _arXiv preprint arXiv:2309.06256_, 2023.
+
+
+Haoxiong Liu and Andrew Chi-Chih Yao. Augmenting math word problems via iterative question
+
+composing. _arXiv preprint arXiv:2401.09003_, 2024.
+
+
+Qinghua Liu, Praneeth Netrapalli, Csaba Szepesvari, and Chi Jin. Optimistic mle: A generic model
+based algorithm for partially observable sequential decision making. In _Proceedings of the 55th_
+_Annual ACM Symposium on Theory of Computing_, pp. 363–376, 2023a.
+
+
+Tianqi Liu, Yao Zhao, Rishabh Joshi, Misha Khalman, Mohammad Saleh, Peter J Liu, and
+
+Jialu Liu. Statistical rejection sampling improves preference optimization. _arXiv_ _preprint_
+_arXiv:2309.06657_, 2023b.
+
+
+Tianqi Liu, Zhen Qin, Junru Wu, Jiaming Shen, Misha Khalman, Rishabh Joshi, Yao Zhao, Moham
+mad Saleh, Simon Baumgartner, Jialu Liu, et al. Lipo: Listwise preference optimization through
+learning-to-rank. _arXiv preprint arXiv:2402.01878_, 2024a.
+
+
+Zhihan Liu, Miao Lu, Shenao Zhang, Boyi Liu, Hongyi Guo, Yingxiang Yang, Jose Blanchet, and
+
+Zhaoran Wang. Provably mitigating overoptimization in rlhf: Your sft loss is implicitly an adversarial regularizer. _arXiv preprint arXiv:2405.16436_, 2024b.
+
+
+Zimu Lu, Aojun Zhou, Ke Wang, Houxing Ren, Weikang Shi, Junting Pan, and Mingjie Zhan. Step
+controlled dpo: Leveraging stepwise error for enhanced mathematical reasoning. _arXiv preprint_
+_arXiv:2407.00782_, 2024.
+
+
+Haipeng Luo, Qingfeng Sun, Can Xu, Pu Zhao, Jianguang Lou, Chongyang Tao, Xiubo Geng, Qing
+wei Lin, Shifeng Chen, and Dongmei Zhang. Wizardmath: Empowering mathematical reasoning
+for large language models via reinforced evol-instruct. _arXiv preprint arXiv:2308.09583_, 2023.
+
+
+Yu Meng, Mengzhou Xia, and Danqi Chen. Simpo: Simple preference optimization with a
+reference-free reward. _arXiv preprint arXiv:2405.14734_, 2024.
+
+
+Meta. Introducing meta llama 3: The most capable openly available llm to date. _Meta_ _AI_ _Blog_,
+
+2024. [https://ai.meta.com/blog/meta-llama-3/.](https://ai.meta.com/blog/meta-llama-3/)
+
+
+Swaroop Mishra, Matthew Finlayson, Pan Lu, Leonard Tang, Sean Welleck, Chitta Baral, Tanmay
+
+Rajpurohit, Oyvind Tafjord, Ashish Sabharwal, Peter Clark, et al. Lila: A unified benchmark for
+mathematical reasoning. _arXiv preprint arXiv:2210.17517_, 2022.
+
+
+Arindam Mitra, Hamed Khanpour, Corby Rosset, and Ahmed Awadallah. Orca-math: Unlocking
+
+the potential of slms in grade school math. _arXiv preprint arXiv:2402.14830_, 2024.
+
+
+R´emi Munos, Michal Valko, Daniele Calandriello, Mohammad Gheshlaghi Azar, Mark Rowland,
+
+Zhaohan Daniel Guo, Yunhao Tang, Matthieu Geist, Thomas Mesnard, Andrea Michi, et al. Nash
+learning from human feedback. _arXiv preprint arXiv:2312.00886_, 2023.
+
+
+Arkadij Semenoviˇc Nemirovskij and David Borisovich Yudin. Problem complexity and method
+
+efficiency in optimization. 1983.
+
+
+OpenAI. Gpt-4 technical report. _ArXiv_, abs/2303.08774, 2023.
+
+
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong
+
+Zhang, Sandhini Agarwal, Katarina Slama, Alex Ray, et al. Training language models to follow
+instructions with human feedback. _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, 35:
+27730–27744, 2022.
+
+
+Aliz´ee Pace, Jonathan Mallinson, Eric Malmi, Sebastian Krause, and Aliaksei Severyn. West-of-n:
+
+Synthetic preference generation for improved reward modeling. _arXiv preprint arXiv:2401.12086_,
+2024.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Richard Yuanzhe Pang, Weizhe Yuan, Kyunghyun Cho, He He, Sainbayar Sukhbaatar, and Jason
+
+Weston. Iterative reasoning preference optimization. _arXiv preprint arXiv:2404.19733_, 2024.
+
+
+Renjie Pi, Tianyang Han, Wei Xiong, Jipeng Zhang, Runtao Liu, Rui Pan, and Tong Zhang.
+
+Strengthening multimodal large language model with bootstrapped preference optimization.
+_arXiv preprint arXiv:2403.08730_, 2024.
+
+
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Stefano Ermon, Christopher D Manning, and Chelsea
+
+Finn. Direct preference optimization: Your language model is secretly a reward model. _arXiv_
+_preprint arXiv:2305.18290_, 2023.
+
+
+Rafael Rafailov, Joey Hejna, Ryan Park, and Chelsea Finn. From r to q*: Your language model is
+
+secretly a q-function. _arXiv preprint arXiv:2404.12358_, 2024.
+
+
+Corby Rosset, Ching-An Cheng, Arindam Mitra, Michael Santacroce, Ahmed Awadallah, and
+
+Tengyang Xie. Direct nash optimization: Teaching language models to self-improve with general
+preferences. _arXiv preprint arXiv:2404.03715_, 2024.
+
+
+John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Radford, and Oleg Klimov. Proximal policy
+
+optimization algorithms. _arXiv preprint arXiv:1707.06347_, 2017.
+
+
+Lior Shani, Aviv Rosenberg, Asaf Cassel, Oran Lang, Daniele Calandriello, Avital Zipori, Hila
+
+Noga, Orgad Keller, Bilal Piot, Idan Szpektor, et al. Multi-turn reinforcement learning from
+preference human feedback. _arXiv preprint arXiv:2405.14655_, 2024.
+
+
+Zhihong Shao, Fei Huang, and Minlie Huang. Chaining simultaneous thoughts for numerical rea
+soning. _arXiv preprint arXiv:2211.16482_, 2022.
+
+
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Mingchuan Zhang, YK Li, Y Wu,
+
+and Daya Guo. Deepseekmath: Pushing the limits of mathematical reasoning in open language
+models. _arXiv preprint arXiv:2402.03300_, 2024.
+
+
+Avi Singh, John D Co-Reyes, Rishabh Agarwal, Ankesh Anand, Piyush Patil, Peter J Liu, James
+
+Harrison, Jaehoon Lee, Kelvin Xu, Aaron Parisi, et al. Beyond human data: Scaling self-training
+for problem-solving with language models. _arXiv preprint arXiv:2312.06585_, 2023.
+
+
+Richard S Sutton and Andrew G Barto. _Reinforcement learning:_ _An introduction_ . MIT press, 2018.
+
+
+Gokul Swamy, Christoph Dann, Rahul Kidambi, Zhiwei Steven Wu, and Alekh Agarwal. A
+minimaximalist approach to reinforcement learning from human feedback. _arXiv_ _preprint_
+_arXiv:2401.04056_, 2024.
+
+
+Fahim Tajwar, Anikait Singh, Archit Sharma, Rafael Rafailov, Jeff Schneider, Tengyang Xie, Ste
+fano Ermon, Chelsea Finn, and Aviral Kumar. Preference fine-tuning of llms should leverage
+suboptimal, on-policy data. _arXiv preprint arXiv:2404.14367_, 2024.
+
+
+Yunhao Tang, Zhaohan Daniel Guo, Zeyu Zheng, Daniele Calandriello, R´emi Munos, Mark Row
+land, Pierre Harvey Richemond, Michal Valko, Bernardo Avila [´] Pires, and Bilal Piot. Generalized preference optimization: A unified approach to offline alignment. _arXiv_ _preprint_
+_arXiv:2402.05749_, 2024.
+
+
+CodeGemma Team. Codegemma: Open code models based on gemma. _arXiv_ _preprint_
+_arXiv:2406.11409_, 2024.
+
+
+Gemma Team, Thomas Mesnard, Cassidy Hardin, Robert Dadashi, Surya Bhupatiraju, Shreya
+
+Pathak, Laurent Sifre, Morgane Rivi`ere, Mihir Sanjay Kale, Juliette Love, et al. Gemma: Open
+models based on gemini research and technology. _arXiv preprint arXiv:2403.08295_, 2024.
+
+
+Yuxuan Tong, Xiwen Zhang, Rui Wang, Ruidong Wu, and Junxian He. Dart-math: Difficulty-aware
+
+rejection tuning for mathematical problem-solving. 2024.
+
+
+Shubham Toshniwal, Ivan Moshkov, Sean Narenthiran, Daria Gitman, Fei Jia, and Igor Git
+man. Openmathinstruct-1: A 1.8 million math instruction tuning dataset. _arXiv_ _preprint_
+_arXiv:2402.10176_, 2024.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+Hugo Touvron, Louis Martin, Kevin Stone, Peter Albert, Amjad Almahairi, Yasmine Babaei, Niko
+lay Bashlykov, Soumya Batra, Prajjwal Bhargava, Shruti Bhosale, et al. Llama 2: Open foundation and fine-tuned chat models. _arXiv preprint arXiv:2307.09288_, 2023.
+
+
+Lewis Tunstall, Edward Beeching, Nathan Lambert, Nazneen Rajani, Kashif Rasul, Younes Belkada,
+
+Shengyi Huang, Leandro von Werra, Cl´ementine Fourrier, Nathan Habib, et al. Zephyr: Direct
+distillation of lm alignment. _arXiv preprint arXiv:2310.16944_, 2023.
+
+
+Jonathan Uesato, Nate Kushman, Ramana Kumar, Francis Song, Noah Siegel, Lisa Wang, Antonia
+
+Creswell, Geoffrey Irving, and Irina Higgins. Solving math word problems with process-and
+outcome-based feedback. _arXiv preprint arXiv:2211.14275_, 2022.
+
+
+Peiyi Wang, Lei Li, Zhihong Shao, RX Xu, Damai Dai, Yifei Li, Deli Chen, Y Wu, and Zhifang
+
+Sui. Math-shepherd: Verify and reinforce llms step-by-step without human annotations. _CoRR,_
+_abs/2312.08935_, 2023a.
+
+
+Xingyao Wang, Zihan Wang, Jiateng Liu, Yangyi Chen, Lifan Yuan, Hao Peng, and Heng Ji. Mint:
+
+Multi-turn interactive evaluation for tool-augmented llms with language feedback. In _Proc. The_
+_Twelfth International Conference on Learning Representations (ICLR2024)_, 2024.
+
+
+Yuanhao Wang, Qinghua Liu, and Chi Jin. Is rlhf more difficult than standard rl? _arXiv_ _preprint_
+
+_arXiv:2306.14111_, 2023b.
+
+
+Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma, Fei Xia, Ed Chi, Quoc V Le, Denny
+
+Zhou, et al. Chain-of-thought prompting elicits reasoning in large language models. _Advances in_
+_neural information processing systems_, 35:24824–24837, 2022.
+
+
+Ronald J Williams. Simple statistical gradient-following algorithms for connectionist reinforcement
+
+learning. _Machine learning_, 8:229–256, 1992.
+
+
+Ronald J Williams and Jing Peng. Function optimization using connectionist reinforcement learning
+
+algorithms. _Connection Science_, 3(3):241–268, 1991.
+
+
+Tengyang Xie, Dylan J Foster, Yu Bai, Nan Jiang, and Sham M Kakade. The role of coverage in
+
+online reinforcement learning. _arXiv preprint arXiv:2210.04157_, 2022.
+
+
+Tengyang Xie, Dylan J Foster, Akshay Krishnamurthy, Corby Rosset, Ahmed Awadallah, and
+
+Alexander Rakhlin. Exploratory preference optimization: Harnessing implicit q*-approximation
+for sample-efficient rlhf. _arXiv preprint arXiv:2405.21046_, 2024a.
+
+
+Yuxi Xie, Anirudh Goyal, Wenyue Zheng, Min-Yen Kan, Timothy P Lillicrap, Kenji Kawaguchi,
+
+and Michael Shieh. Monte carlo tree search boosts reasoning via iterative preference learning.
+_arXiv preprint arXiv:2405.00451_, 2024b.
+
+
+Wei Xiong, Hanze Dong, Chenlu Ye, Ziqi Wang, Han Zhong, Heng Ji, Nan Jiang, and Tong Zhang.
+
+Iterative preference learning from human feedback: Bridging theory and practice for rlhf under
+kl-constraint. In _Forty-first International Conference on Machine Learning_, 2024.
+
+
+Jing Xu, Andrew Lee, Sainbayar Sukhbaatar, and Jason Weston. Some things are more cringe than
+
+others: Preference optimization with the pairwise cringe loss. _arXiv preprint arXiv:2312.16682_,
+2023.
+
+
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan, and Yuan Cao.
+
+React: Synergizing reasoning and acting in language models. _arXiv preprint arXiv:2210.03629_,
+2022.
+
+
+Chenlu Ye, Wei Xiong, Yuheng Zhang, Nan Jiang, and Tong Zhang. A theoretical analysis of
+nash learning from human feedback under general kl-regularized preference. _arXiv_ _preprint_
+_arXiv:2402.07314_, 2024.
+
+
+Longhui Yu, Weisen Jiang, Han Shi, Jincheng Yu, Zhengying Liu, Yu Zhang, James T Kwok, Zhen
+guo Li, Adrian Weller, and Weiyang Liu. Metamath: Bootstrap your own mathematical questions
+for large language models. _arXiv preprint arXiv:2309.12284_, 2023.
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+Lifan Yuan, Ganqu Cui, Hanbin Wang, Ning Ding, Xingyao Wang, Jia Deng, Boji Shan, Huimin
+
+Chen, Ruobing Xie, Yankai Lin, et al. Advancing llm reasoning generalists with preference trees.
+_arXiv preprint arXiv:2404.02078_, 2024.
+
+
+Zheng Yuan, Hongyi Yuan, Chengpeng Li, Guanting Dong, Chuanqi Tan, and Chang Zhou. Scal
+ing relationship on learning mathematical reasoning with large language models. _arXiv preprint_
+_arXiv:2308.01825_, 2023a.
+
+
+Zheng Yuan, Hongyi Yuan, Chuanqi Tan, Wei Wang, Songfang Huang, and Fei Huang. Rrhf:
+Rank responses to align language models with human feedback without tears. _arXiv_ _preprint_
+_arXiv:2304.05302_, 2023b.
+
+
+Xiang Yue, Ge Zhang Xingwei Qu, Yao Fu, Wenhao Huang, Huan Sun, Yu Su, and Wenhu Chen.
+
+Mammoth: Building math generalist models through hybrid instruction tuning. _arXiv_ _preprint_
+_arXiv:2309.05653_, 2023.
+
+
+Xiang Yue, Tuney Zheng, Ge Zhang, and Wenhu Chen. Mammoth2: Scaling instructions from the
+
+web. _arXiv preprint arXiv:2405.03548_, 2024.
+
+
+Eric Zelikman, Yuhuai Wu, Jesse Mu, and Noah Goodman. Star: Bootstrapping reasoning with
+
+reasoning. _Advances in Neural Information Processing Systems_, 35:15476–15488, 2022.
+
+
+Wenhao Zhan, Masatoshi Uehara, Nathan Kallus, Jason D Lee, and Wen Sun. Provable offline
+
+reinforcement learning with human feedback. _arXiv preprint arXiv:2305.14816_, 2023.
+
+
+Beichen Zhang, Kun Zhou, Xilin Wei, Xin Zhao, Jing Sha, Shijin Wang, and Ji-Rong Wen. Evalu
+ating and improving tool-augmented computation-intensive math reasoning. _Advances in Neural_
+_Information Processing Systems_, 36, 2024a.
+
+
+Shenao Zhang, Donghan Yu, Hiteshi Sharma, Ziyi Yang, Shuohang Wang, Hany Hassan, and Zhao
+ran Wang. Self-exploring language models: Active preference elicitation for online alignment.
+_arXiv preprint arXiv:2405.19332_, 2024b.
+
+
+Tong Zhang. Feel-good thompson sampling for contextual bandits and reinforcement learning. _SIAM_
+
+_Journal on Mathematics of Data Science_, 4(2):834–857, 2022.
+
+
+Tong Zhang. _Mathematical analysis of machine learning algorithms_ . Cambridge University Press,
+
+2023.
+
+
+Yuheng Zhang, Dian Yu, Baolin Peng, Linfeng Song, Ye Tian, Mingyue Huo, Nan Jiang, Haitao
+
+Mi, and Dong Yu. Iterative nash policy optimization: Aligning llms with general preferences via
+no-regret learning. _arXiv preprint arXiv:2407.00617_, 2024c.
+
+
+Yao Zhao, Rishabh Joshi, Tianqi Liu, Misha Khalman, Mohammad Saleh, and Peter J Liu. Slic-hf:
+
+Sequence likelihood calibration with human feedback. _arXiv preprint arXiv:2305.10425_, 2023.
+
+
+Chujie Zheng, Ziqi Wang, Heng Ji, Minlie Huang, and Nanyun Peng. Weak-to-strong extrapolation
+
+expedites alignment. _arXiv preprint arXiv:2404.16792_, 2024.
+
+
+Kunhao Zheng, Jesse Michael Han, and Stanislas Polu. Minif2f: a cross-system benchmark for
+
+formal olympiad-level mathematics. _arXiv preprint arXiv:2109.00110_, 2021.
+
+
+Han Zhong, Wei Xiong, Sirui Zheng, Liwei Wang, Zhaoran Wang, Zhuoran Yang, and Tong Zhang.
+
+Gec: A unified framework for interactive decision making in mdp, pomdp, and beyond. _arXiv_
+_preprint arXiv:2211.01962_, 2022.
+
+
+Han Zhong, Guhao Feng, Wei Xiong, Li Zhao, Di He, Jiang Bian, and Liwei Wang. Dpo meets ppo:
+
+Reinforced token optimization for rlhf. _arXiv preprint arXiv:2404.18922_, 2024.
+
+
+Denny Zhou, Nathanael Sch¨arli, Le Hou, Jason Wei, Nathan Scales, Xuezhi Wang, Dale Schuur
+mans, Claire Cui, Olivier Bousquet, Quoc Le, et al. Least-to-most prompting enables complex
+reasoning in large language models. _arXiv preprint arXiv:2205.10625_, 2022.
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+Xinyu Zhu, Junjie Wang, Lin Zhang, Yuxiang Zhang, Yongfeng Huang, Ruyi Gan, Jiaxing Zhang,
+
+and Yujiu Yang. Solving math word problems via cooperative reasoning induced language models. _arXiv preprint arXiv:2210.16257_, 2022.
+
+
+Brian D Ziebart. _Modeling_ _purposeful_ _adaptive_ _behavior_ _with_ _the_ _principle_ _of_ _maximum_ _causal_
+
+_entropy_ . Carnegie Mellon University, 2010.
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+A N OTATION T ABLE, R ELATED W ORK, AND M ISSING D ETAILS
+
+
+A.1 N OTATION T ABLE
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Notation|Description|
+|---|---|
+|_x, X_<br>_d_0<br>_sh ∈S, ah ∈A, oh_<br>_H_<br>P_∗_= [P_∗_<br>_h_]_H_<br>_h_=1<br>_τ_ = (_x, y_)<br>_u∗_<br>_M∗_= (_S, A, H,_ P_∗, d_0_, u∗_)<br>_σ_(_·_)<br>_z ∈{_0_,_ 1_}_|The prompt and the prompt space.<br>The distribution of initial state (prompt).<br>The state, action, and observation.<br>Episode length, e.g., the maximal number of tool calls.<br>The true observation kernel.<br>_τ_ is a trajectory and_ y_ is the completion part, i.e., we exclude_ x_ from_ τ_.<br>The true utility function associated with the BT model defned in Defnition 1.<br>The true model with observation kernel P_∗_and utility function_ u∗_<br>_σ_(_z_) = 1_/_(1 + exp(_−z_)) is the sigmoid function.<br>Preference signal.|
+|_π_ = [_πh_]_H_<br>_h_=1<br>_M_ = (_S, A, H,_ P_, d_0_, u_)<br>_π_ref = [_π_ref_,h_]_H_<br>_h_=1<br>_J_(_π_;_ M, π_ref)<br>_η_<br>_QM_ = [_QM,h_]_H_<br>_h_=1<br>_VM_ = [_VM,h_]_H_<br>_h_=1<br>_πM_ = [_πM,h_]_H_<br>_h_=1|The policy, which is parameterized by the LLM.<br>One arbitrary environment with observation kernel P and utility function_ u_.<br>One arbitrary reference policy.<br>The KL-regularized target (equation 2) with environment_ M_ and reference_ π_ref.<br>The coeffcient of KL penalty, defned in equation 2.<br>The optimal_ Q_-values associated with_ J_(_π_;_ M, π_ref), defned in equation 3.<br>The optimal_ V_ -values associated with_ J_(_π_;_ M, π_ref), defned in equation 4.<br>The optimalpolicy associated with_ J_(_π_;_ M, π_ref), defned in equation 4.|
+|_L_M-DPO(_·_)<br>_L_M-KTO(_·_)|M-DPO loss, defned in equation 10.<br>M-KTO loss, defned in equation 13.|
+|_J_(_π_)<br>_π∗_= [_π∗_<br>_h_]_H_<br>_h_=1<br>_π_1<br>_t, π_2<br>_t_<br>Reg(_T_)<br>_U, P_<br>_B_<br>ˆ_ut,_ ˆP_t_<br>e_Ut,_ e_Pt_<br>_c_1_, c_2_, c_<br>_κ_<br>_dU_<br>_dP, ξ_(_·_)<br>TV(_·, ·_)|The abbreviation of_ J_(_π_;_ M_~~_∗_~~_, π_0), defned in equation 14.<br>The optimal policy associated with_ J_(_π_).<br>The main and exploration policy at round_ t_<br>Regret over horizon_ T_, defned in equation 15.<br>Known sets such that_ u∗∈U_ and P_∗∈P_<br>Assuming_ u∗_(_x, y_)_ ∈_[0_, B_]_, ∀_(_x, y_).<br>MLE of_ u∗_and P_∗_at round_ t_, defned in equation 16 and equation 17.<br>Confdences sets of_ u∗_and P_∗_at round_ t_, defned in equation 19.<br>Absolute constants.<br>1_/_(2 + exp(_−B_) + exp(_B_)).<br>Eluder coeffcient from Defnition 3.<br>Generalized Eluder-type condition from Defnition 4.<br>Total variation distance between two distributions.|
+
+
+
+Table 4: The table of notations used in this paper.
+
+
+A.2 R ELATED W ORK
+
+
+**LLMs for Mathematical Problem Solving.** A line of works proposes to prompt LLMs to solve
+the complex reasoning task in a step-by-step manner, known as the Chain-of-Thought (CoT) prompting (Wei et al., 2022; Zhou et al., 2022; Zhu et al., 2022; Tong et al., 2024), which has been a standard
+practice in reasoning task. However, LLMs often struggle with basic arithmetic and symbolic manipulations when relying solely on internal knowledge and natural language reasoning, as measured
+by standard benchmarks (Cobbe et al., 2021a; Hendrycks et al., 2021). To overcome these limitations, several studies have explored the use of external tools to enhance the LLMs’ problem-solving
+abilities. This includes calculators (Cobbe et al., 2021b; Shao et al., 2022), symbolic solvers (Zhang,
+2023), and code interpreters (Mishra et al., 2022; OpenAI, 2023). A particularly effective approach
+is the Program-based method (PoT), which performs CoT reasoning by writing code and using the
+output of the written code as the final answer (Gao et al., 2023; Chen et al., 2022). This method
+significantly outperforms traditional CoT-based techniques in mathematical problem solving. However, PoT also faces challenges in planning and error handling, where natural language reasoning is
+more suitable (Gou et al., 2023a). In view of this, tool-integrated reasoning is proposed to combine
+the natural-language-based intrinsic reasoning with the external tools (Gou et al., 2023b) and has
+achieved great progresses in recent studies (Gou et al., 2023b; Yue et al., 2023; Yu et al., 2023;
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+Shao et al., 2024; Toshniwal et al., 2024). While these efforts have primarily focused on synthetic
+data generation for tool-integrated reasoning, our work aims to further boost the performance of
+tool-integrated LLMs by RLHF.
+
+
+**RLHF** **and** **RLHF** **Algorithms.** The predominant approach in RLHF is the deep RL method,
+Proximal Policy Optimization Algorithms (PPO) (Schulman et al., 2017), which leads to the great
+successes in Chat-GPT (OpenAI, 2023), Gemini (Gemini et al., 2023), and Claude (Anthropic,
+2023). However, applying PPO requires extensive efforts and resources (Choshen et al., 2019; Engstrom et al., 2020), often beyond the scope of open-source capabilities. In view of this, alternative
+approaches have been developed. The rejection sampling fine-tuning was first proposed with the
+name RAFT (reward ranked fine-tuning) in RLHF (Dong et al., 2023) and was later extended to
+machine translation (Gulcehre et al., 2023) and mathematical problem solving (Yuan et al., 2023a).
+Its theoretical advantage was explored in Gui et al. (2024). Subsequently, another long line of works
+proposes direct preference learning algorithms, including SLiC (Zhao et al., 2023), DPO (Rafailov
+et al., 2023), IPO (Azar et al., 2023), KTO (Ethayarajh et al., 2024), and GPO (Tang et al., 2024).
+These algorithms bypass the reward modeling step and optimize carefully designed loss objectives
+directly on the preference dataset, hence the name direct preference learning. There are also some
+works focusing on more general preference structure Munos et al. (2023); Swamy et al. (2024); Ye
+et al. (2024); Rosset et al. (2024) beyond the reward-based framework or post-processing of the
+model (Lin et al., 2023; Zheng et al., 2024).
+
+
+The newly proposed direct preference learning algorithms have largely advanced the RLHF area,
+particularly the post-training of open-source models, with the Zephyr project as a notable example
+(Tunstall et al., 2023). After this, a long line of work (e.g., Liu et al., 2023b; Xiong et al., 2024; Guo
+et al., 2024b; Xu et al., 2023; Tajwar et al., 2024; Xie et al., 2024a; Zhang et al., 2024b; Liu et al.,
+2024a;b; Meng et al., 2024) demonstrates the effectiveness of on-policy sampling (the samples are
+generated by the policy to be trained) and online exploration in enhancing direct preference learning.
+In particular, the online iterative DPO (Xiong et al., 2024; Xu et al., 2023; Hoang Tran, 2024) and
+its variants (e.g., Chen et al., 2024b; Rosset et al., 2024; Cen et al., 2024; Zhang et al., 2024c) have
+made state-of-the-art open-source models (Dong et al., 2024), or even the industry models (qwe,
+2024; Meta, 2024). Despite these advancements, most algorithms are proposed and designed for
+single-turn interactions and chat. The scenarios beyond single-turn chat remain largely unexplored
+in the existing literature. One exception is the very recent work by Shani et al. (2024), which studies
+multi-turn chat task under general preferences. In contrast, in this paper, we aim to explore the use of
+RLHF in multi-turn tasks that incorporate interactions with external tools. Meanwhile, they derive
+a mirror-descent-based policy optimization algorithm, which is also different from ours.
+
+
+**RLHF for Math Problem Solving.** Algorithms traditionally used in general chatbot applications
+have been adapted to enhance the reasoning capabilities of LLMs in mathematical contexts. For
+instance, RAFT (Reward-rAnked Fine-Tuning) (Dong et al., 2023; Yuan et al., 2023b; Touvron
+et al., 2023) is extensively employed for synthetic data generation, whether through on-policy (selfimproving) (Yuan et al., 2023a) or off-policy (knowledge distillation) methods (Gou et al., 2023b;
+Yu et al., 2023; Toshniwal et al., 2024; Singh et al., 2023; Tong et al., 2024). The reward signal in
+these scenarios is typically derived from either final result checking or Outcome-supervised Reward
+Models (ORMs) (Uesato et al., 2022; Zelikman et al., 2022). A novel approach by Lightman et al.
+(2023) introduces Process-supervised Reward Models (PRMs), which provide feedback at each step
+of the Chain-of-Thought, demonstrating significant improvements over ORMs when combined with
+rejection sampling (Lightman et al., 2023; Wang et al., 2023a).
+
+
+In addition to the RAFT, the GRPO algorithm proposed in Shao et al. (2024) studies multi-turn
+math problem solving but focuses on the CoT format without external inputs and the resulting model
+achieves the state-of-the-art performance in its class. The GRPO is a variant of Reinforce (Williams,
+1992) thus falling into the scope of deep RL methods.
+
+
+Further advancements include adapting direct preference learning algorithms to mathematical problem solving. For instance, Jiao et al. (2024); Yuan et al. (2024) have applied the original DPO or
+KTO by taking the trajectory completion as a “meta” action. Xie et al. (2024b); Pang et al. (2024)
+further adapt the online iterative DPO originally designed for chat (Xiong et al., 2024; Xu et al.,
+2023; Hoang Tran, 2024) and achieve better performance for CoT reasoning. Inspired by the success of PRMs, recent studies have explored generating proxy step-wise labels for the intermediate
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+steps of the reasoning trajectories. For instance, Xie et al. (2024b); Chen et al. (2024a); Lai et al.
+(2024) leverage Monte Carlo Tree Search (MCTS) and use the estimated Q value to generate the
+proxy labels for the intermediate steps. Lai et al. (2024) proposes to use AI feedback like GPT-4
+(Lai et al., 2024) to find the first error step in the trajectory. Meanwhile, Lu et al. (2024) identifies a
+trajectory with the correct final answer and no errors as preferable, and prompts the SFT model with
+a high temperature, starting from some intermediate step to collect a rejected trajectory with errors
+(Pi et al., 2024). Finally, a very recent study by Chen et al. (2024a) proposes to use MCTS with a
+backward iteration from the final leaf node to compute the proxy unregularized value of each node.
+Preference pairs are then extracted from the tree by fixing the prefix and comparing _the next single_
+_reasoning step_ . Then, they run the original DPO on these intermediate actions with the proxy labels
+from MCTS. To summarize, these works present different ways of preference data collection and
+apply the original DPO algorithm (with some additional marginal loss and regularization adapted
+from the literature), thereby differing from our work in both algorithmic concepts and application
+scope. In contrast, we study preference learning in the context of trajectory-level comparison, where
+we derive the optimality condition and introduce a multi-turn DPO within an online iterative framework, specifically for tool-integrated mathematical problem solving. However, we remark that while
+we focus on the trajectory-level comparison, the preference signal itself can be generated in a stepby-step supervision (see Section 2.1 for the detailed examples). When preference signals for partial
+trajectories with shared prefixes are available, our method can also adapt to learn these step-level
+signals (see the optimality condition in equation 9). In particular, the algorithmic design presented in
+this paper can be readily combined with the MCTS-based data collection strategy outlined in recent
+literature, which we leave for future work.
+
+
+A.3 M ISSING D ETAILS
+
+
+
+**Multi-turn KTO.** With equation 9 implying that with term ( _C_ ) = 0, the implicit reward is given
+
+_π_ _h_ _[∗]_ [(] _[a]_ _[h]_ _[|][s]_ _[h]_ [)]
+
+by _A_ = _η_ [�] _[H]_ _h_ =1 [log] [, a multi-turn version of KTO (Ethayarajh et al., 2024), denoted as]
+
+
+
+_π_ _h_ _[∗]_
+
+_[H]_ _h_ =1 [log] _π_
+
+
+
+_π_ _h_ _[∗]_ [(] _[a]_ _[h]_ _[|][s]_ _[h]_ [)]
+
+by _A_ = _η_ [�] _[H]_ _h_ =1 [log] _π_ ref _,h_ ( _a_ _h_ _|s_ _h_ ) [, a multi-turn version of KTO (Ethayarajh et al., 2024), denoted as]
+
+M-KTO, can also be naturally derived:
+
+
+
+� _λ_ _y_ _−_ _v_ ( _x, y_ )� _,_ (13)
+
+
+
+� _λ_ _y_ _−_ _v_ ( _x, y_ )
+
+
+
+_L_ M-KTO ( _θ_ ) = E _x,y∼D_
+
+
+
+where
+
+
+and
+
+
+
+_u_ _θ_ ( _x, y_ ) = _η_
+
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+
+log _[π]_ _[u][,][h]_ [(] _[a]_ _[h]_ _[|][s]_ _[h]_ [)]
+
+_π_ ref _,h_ ( _a_ _h_ _|s_ _h_ ) _[,]_
+
+
+
+_z_ 0 = E _x_ _′_ _∼D,τ_ _′_ _∼π_ _θ_ ( _·|x_ _′_ )
+
+
+
+_H_
+� _D_ KL
+
+
+_h_ =1
+
+
+
+� _π_ _θ_ ( _·|s_ _h_ ) _, π_ ref ( _·|s_ _h_ )� _,_
+
+
+
+_v_ ( _x, y_ ) =
+
+
+
+_λ_ + _σ_
+
+
+_λ_ _−_ _σ_
+
+�
+
+
+
+� _η_ ( _u_ _θ_ ( _x, y_ ) _−_ _z_ 0 )� if _y_ _∼_ _y_ _desirable_ _|x_
+
+
+
+� _η_ ( _z_ 0 _−_ _u_ _θ_ ( _x, y_ ))� if _y_ _∼_ _y_ _undesirable_ _|x_ _[.]_
+
+
+
+Here _λ_ + and _λ_ _−_ are two hyper-parameters. We notice that Mitra et al. (2024) developed an online
+iterative version of KTO for the CoT format reasoning task. Here we extend it to build the toolintegrated reasoning agent.
+
+
+B I MPLEMENTATION D ETAILS
+
+
+**Supervised fine-tuning (SFT).** We first fine-tune the model for the tool-integrated reasoning task
+(Gou et al., 2023b), using a subset of the Open-MathInstruct dataset, which was generated by the
+permissively licensed Mixtral-8x7B model through in-context learning. The problems are from
+the training sets of MATH and GSM8K datasets. We restrict the number of samples for each question
+to be 50 and remove the nearly duplicate responses. Eventually we get 510K samples in the SFT
+dataset. We train the models for 4 epochs at most with a learning rate of 5e-6 for Gemma instruct
+models (Team et al., 2024) and a learning rate of 1e-5 for Mistral-v0.3 model (Jiang et al., 2023).
+The learning rates are determined by searching _{_ 2e-6, 5e-6, 1e-5 _}_ . We use a cosine learning rate
+scheduler and set the warm-up steps as 100. The samples are packed into blocks with length 4096 to
+accelerate training and a global batch size of 64 is used. We also mask all the user messages (i.e., the
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 4: An example of multi-turn mathematical reasoning with Python interpreter. The action is
+in a ReAct style (Yao et al., 2022) where it consists of a reasoning step _f_ _h_ and an execution step _e_ _h_ .
+
+
+prompt and the messages returned by the Python interpreter) in the training. The checkpoint at the
+end of the third epoch is used for Gemma and the checkpoint of the end of the second epoch is used
+for Mistral as the starting point for RLHF. This is because these models outperform the last-iteration
+one with considerable margin and is very close to the next one. An ablation study on the SFT epochs
+is also included.
+
+
+**Data** **format** **and** **generation.** We format the data into a multi-turn chat where the user asks the
+LLMs a question, and provide the messages returned by the Python interpreter in the subsequent
+user rounds of chat. For all the data generation process, we adopt the following constraints: (1) for
+each turn, the model can generate up to 512 tokens; (2) the maximal number of steps is H=6; (3)
+the maximal number of token for each trajectory is 2048. Following Gou et al. (2023b); Toshniwal
+et al. (2024), the LLM agent is allowed to call the python interpreter when it decodes a python code
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+starting with ```python and ending with ```. For each step _h_, to generate the observation _o_ _h_, we
+leverage the python package IPython, and run all the codes in the history one by one and treat
+each code snippet as a Jupyter cell. We only return the standard output or the error message from
+the last snippet. When there exists some bug in the code, we only return the error message which
+is typically less than 20 tokens as in Toshniwal et al. (2024). We notice that some works (e.g. Shao
+et al. (2024)) also returns the first and the last 50 tokens of the trackback information.
+
+
+**Evaluation Configuration.** All the models are evaluated in the zero-shot setting. For all the data
+generation process, we adopt the following constraints: (1) for each turn, the model can generate
+up to 512 tokens; (2) the maximal number of steps is H=6; (3) the maximal number of generated
+token for each trajectory is 2048. When collecting new data for online iterative M-DPO, we set
+temperature to be 1.0 and decode without top-K or top-p sampling. For evaluation, greedy decoding
+is employed so that the results are generally comparable with previous works Gou et al. (2023b);
+Toshniwal et al. (2024). For evaluating the models with pass@n rate, we follow Toshniwal et al.
+(2024) to adopt a temperature of 0 _._ 7.
+
+
+**Python Experiment Environment.** We find that the evaluation can be influenced by the python
+environment, the precision (especially for the Gemma-1.1 models), and even the virtual machine
+we use. This does not affect the overall trend and conclusion because the magnitude of oscillation
+is relatively small compared to the overall improvement. For completeness, however, we specify
+some of the key package versions here. We use transformers 4.42.4, torch 2.3.0, sympy 1.2, antlr4python3-runtime 4.11.0, IPython 8.26.0 for all models. We evaluate the models using torch.float and
+use vllm 0.5.0.post1 for most the experiments except for Gemma-2 where vllm 0.5.1 is required. The
+inconsistency of vllm version is because Gemma-2 model was not released when we performed the
+main experiments of this project. We fix the python environment and machine for our evaluation
+throughout the experiment. For SFT, we use the open-source axolotl project with version 0.4.1
+and for online iterative preference learning and RAFT, we use the code base from RLHF Workflow
+(Dong et al., 2024).
+
+
+**RAFT implementation.** RAFT first collects N trajectories per prompt, filters the low-quality data
+(by reward function), and fine-tune on the selected trajectories. The data generation step is similar
+to the online iterative M-DPO training, except that we only keep the trajectories with correct final
+answer. For each prompt, we sample at most _k_ trajectories where we search _k_ _∈{_ 1 _,_ 3 _,_ 8 _}_ and use
+_k_ = 1 eventually because we do not see improvement by leveraging more data. We run the algorithm
+for three iterations in total. The training parameters are similar to the SFT stage, but we use a smaller
+batch size of 32 so that there are enough optimization steps. For Gemma models, we use a learning
+rate of 5e-6. For each training stage, we train the models for two epochs in total according to our
+parameter search. For Mistral model, we find that a smaller learning rate of 1e-6 and training for 1
+epoch give us much better performance.
+
+
+**Prompt template.** We do not tune the prompt though we do observe that the prompt engineering
+can further improve the performance. For all the experiments, we simply adopt the chat template of
+the models to form a multi-turn chat as in Figure 4.
+
+
+C A DDITIONAL E XPERIMENTAL R ESULTS
+
+
+We include additional ablation studies in this section for a more comprehensive understanding of
+the proposed algorithm.
+
+
+**The best model is obtained with starting checkpoint fine-tuned with more than 1 epochs.** Tunstall et al. (2023) finds that if the SFT model is trained for more than one epoch, the subsequent DPO
+training will lead to performance regression with longer training in terms of instruction-following
+ability and benchmark for a general chatbot. In other words, there exists a trade-off between the
+SFT training epochs and the DPO training steps. Moreover, the best model is obtained by SFT for
+one epoch in their practice. We also conduct an ablation study on the impact of the SFT epoch and
+summarize the results in Table 5. Consistently across all tested scenarios, the subsequent iterative
+M-DPO training leads to considerable model improvement compared to the SFT model. Meanwhile,
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 5: An example of external messages returned by the Python interpreter. The model writes
+down a bad python code leading to an anomalous and lengthy error message.
+
+
+we also observe a similar trade-off between SFT and RLHF training because with more SFT epochs,
+the gains from the RLHF stage decrease. However, in our case, the strongest model is obtained with
+three epochs of SFT, followed by fine-tuning through iterative M-DPO, which is different from the
+offline DPO training (Tunstall et al., 2023) or the iterative DPO for general chatbot (Dong et al.,
+2024) with only one epoch of SFT.
+
+
+Table 5: Ablation study of the impact of SFT epoch. Mixture sampling is adopted for the iterative
+M-DPO training and we run for three iterations in total. The gains relative to their starting SFT
+checkpoints are marked by _↑_ .
+
+
+**Model** **Method** **GSM8K** **MATH**
+
+
+Gemma-1.1-it-7B SFT 1 epoch 75.1 41.1
+Gemma-1.1-it-7B SFT 1 epoch + Iterative M-DPO 80.6 _↑_ 5.5 46.7 _↑_ 5.6
+Gemma-1.1-it-7B SFT 2 epoch 75.3 44.0
+Gemma-1.1-it-7B SFT 2 epoch + Iterative M-DPO 82.4 _↑_ 7.1 49.8 _↑_ 5.8
+Gemma-1.1-it-7B SFT 3 epoch 77.5 46.1
+Gemma-1.1-it-7B SFT 3 epoch + Iterative M-DPO 83.9 _↑_ 6.4 51.2 _↑_ 5.1
+
+
+**NLL loss helps when the SFT model is substantially underfitting.** The recent work Pang et al.
+(2024) has introduced iterative RPO, specifically aimed at enhancing Chain of Thought (CoT) capabilities for solving mathematical problems. A key feature of this approach is the inclusion of
+an additional negative log-likelihood (NLL) loss for the preferred response. The main intuition for
+adding the NLL loss is that the original DPO algorithm (Rafailov et al., 2023) tends to reduce the
+likelihood of the preferred responses, and this is believed to hurt the reasoning ability (Wang et al.,
+2024). Motivated by their results, we explored the applicability of this idea to our setup. We conduct
+an ablation study by adding the NLL loss into the iterative M-DPO training and observe performance
+regression as reported in Table 6. We observe that the best model is obtained in the second iteration if
+we add the additional NLL loss even though we use the mixture sampling to increase the diversity of
+the collected data. With time-weighted exponential moving average for smoothing training record,
+we observe that the log probability of the chosen responses and rejected responses are (-126, -222) at
+the 200th step of the third iteration training when we add the NLL loss, as compared to (-166, -350)
+in the case without the NLL loss. This is consistent with the result of Pang et al. (2024) where with
+the additional NLL loss, both the log probability of chosen responses and that of rejected responses
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+increase. These evidences indicate that the NLL loss further contributes to the model distribution
+collapse and eventually hurt the overall performance of online iterative learning. Finally, we notice
+that the additional NLL loss can be viewed as an implementation of the pessimistic principle (Liu
+et al., 2024b). This also explains its inferior in-domain performance though it may be helpful to
+stable the training, which requires more in-depth studies.
+
+
+However, one distinct feature between our setup and Pang et al. (2024) is whether we first fine-tune
+the initialized SFT model with in-domain data. To further understand the phenomena, we fine-tune
+the Gemma-1.1-it-7B with only 100 steps (so that the model knows to leverage Python code to solve
+the problem) as the starting checkpoint of preference learning and conduct an ablation study with
+the NLL loss using this model. We observe when the SFT model is substantially underfitting, the
+addition of NLL loss actually enhances performance. This scenario mirrors the findings of Pang
+et al. (2024), who utilized a general LLaMA2-70B-chat model (Touvron et al., 2023) without firstly
+fine-tuning on the in-domain data. Our observations align with prior research in the context of
+developing general chatbots (Lin et al., 2023), which suggests that RLHF is less effective without
+preliminary SFT.
+
+
+Table 6: Other ablation studies. Mixture sampling is adopted for the iterative M-DPO training and
+we run for three iterations in total. The gains relative to the iterative M-DPO are marked by _↑_ .
+
+
+**Model** **Method** **GSM8K** **MATH**
+
+
+Gemma-1.1-it-7B SFT 3 epoch 77.5 46.1
+Gemma-1.1-it-7B SFT 3 epoch + Iterative M-DPO 83.9 51.2
+Gemma-1.1-it-7B Iterative M-DPO with NLL loss 81.7 _↓_ 2.2 49.5 _↓_ 1.7
+
+
+Gemma-1.1-it-7B SFT 100 steps 50.8 23.7
+Gemma-1.1-it-7B + M-DPO Iteration 1 57.8 27.9
+Gemma-1.1-it-7B + M-DPO and NLL loss Iteration 1 61.0 _↑_ 3.2 30.1 _↑_ 2.2
+
+
+**On-policy** **sampling** **and** **small** **learning** **rate** **mitigate** **the** **probability** **drops** **in** **preferred** **re-**
+**sponses.** In the literature, the Direct Preference Optimization (DPO) algorithm is often reported
+to diminish reasoning capabilities by reducing the likelihood of preferred responses (Yuan et al.,
+2024; Hong et al., 2024; Meng et al., 2024). In our preliminary experiments, we also observe similar phenomena with a large learning rate (1e-6), where the model’s reasoning ability collapses after
+only a few training steps, preventing convergence to good reasoning performance. In contrast, we
+find that using on-policy sampling within our online iterative training framework, coupled with a
+smaller learning rate (2e-7 or 4e-7), the DPO algorithm enhances the model’s reasoning abilities. To
+interpret our observation, we can first write down the gradient of the DPO as follows:
+
+
+
+_,_
+�
+
+
+
+_∇_ _θ_ _L_ _DP O_ ( _π_ _θ_ _, π_ ref ) = _−η · σ_
+
+
+
+_r_ _θ_ ( _x, y_ _[l]_ ) _−_ _r_ _θ_ ( _x, y_ _[w]_ )
+�
+
+
+
+�� _π_ _θ_ ( _y_ 1 _[w]_ _|x_ ) _[∇]_ _[θ]_ _[π]_ _[θ]_ [(] _[y]_ _[w]_ _[|][x]_ [)] _[ −]_ _π_ _θ_ ( _y_ 1 _[l]_ _|x_ ) _[∇]_ _[θ]_ _[π]_ _[θ]_ [(] _[y]_ _[l]_ _[|][x]_ [)]
+
+
+
+where _r_ _θ_ ( _x, y_ ) = _η_ log _π_ _[π]_ ref _[θ]_ [(] ( _[x]_ _x,y_ _[,y]_ [)] ) [is the implicit reward and we use the single-turn one for simplicity.]
+
+In practice, the probability of the rejected responses typically decrease, and their gradient quickly
+dominates when _π_ _θ_ ( _y_ _[l]_ _|x_ ) _<<_ _π_ _θ_ ( _y_ _[w]_ _|x_ ) and the optimization becomes unlearning of the rejected
+responses. In this case, the probability of the chosen responses cannot increase. This phenomenon
+was also discussed in the blog Guo et al. (2024a). When we adopt on-policy sampling, it leads to a
+relatively large probability for both rejected and chosen responses at the initial stage, ensuring that
+both gradients remain valid and effective. Moreover, a small learning rate prevents the model from
+deviating too significantly, maintaining the effectiveness of both gradients. We also notice that for
+the KTO algorithm, the preferred responses and the rejected responses do not appear in pairs. We
+suspect that the probability of the preferred response increases because the gradients of the rejected
+response do not dominate in every mini-batch of data. A more comprehensive understanding of the
+training dynamic of the direct preference learning algorithms remains largely open and we leave a
+more detailed study of this phenomena to future study.
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+D T HEORETICAL P ROOFS
+
+
+D.1 T HEORETICAL R ESULTS
+
+
+In this following, we show that the multi-turn RLHF problem can be solved in a statistically efficient
+manner under standard assumptions in learning theory literature. In particular, for generality, we target the most challenging scenario with stochastic and unknown transitions, while as aforementioned,
+multi-turn mathematical reasoning with external tools falls into a relatively easier regime with deterministic transitions. As mentioned in the main paper, we mostly study the KL-regularized target
+due to the lack of theoretical research on it. The other target of optimizing the rewards has been
+theoretically studied in Wang et al. (2023b) while the techniques of analyzing mirror-descent-style
+algorithm and corresponding guarantees have also been developed in Cai et al. (2020), which can
+be migrated to considering preference feedbacks. Also, to ease the presentation, we consider the
+scenario with batch size _m_ = 1, while the results can be easily generalized to large batches.
+
+
+First, to measure the online learning process, we define the optimal policy as
+
+
+_π_ _[∗]_ := arg max _J_ ( _π_ ) := _J_ ( _π_ ; _M_ _[∗]_ _, π_ 0 ) _,_ (14)
+
+
+_π_
+
+
+and introduce the standard notion of regret as
+
+
+
+Reg( _T_ ) :=
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+_J_ ( _π_ _[∗]_ ) _−_ _J_ ( _π_ _t_ [1] [)] _[,]_ (15)
+
+
+
+which represents the cumulative performance loss over _T_ steps comparing the learned policies
+
+[ _π_ _t_ [1] []] _[T]_ _t_ =1 [against the optimal policy] _[ π]_ _[∗]_ [.] [In addition, we consider that a bounded] _[ u]_ _[∗]_ [(] _[x, y]_ [)] _[ ∈]_ [[0] _[, B]_ []][ for]
+
+all ( _x, y_ ) to maintain a reasonable utillity regime. Also, it is assumed that we have accesses to the
+following policy improvement oracle, that is analogue to the one considered in Xiong et al. (2024).
+**Definition 2** (Policy Improvement Oracle) **.** _For any model M_ = ( _S, A, H,_ P _, d_ 0 _, u_ ) _and a reference_
+_function_ _π_ ref _,_ _we_ _can_ _compute_ _the_ _optimal_ _policy_ _associated_ _with_ _the_ _model_ [ _π_ _M,h_ ] _[H]_ _h_ =1 _[iteratively]_
+
+_as in equation 4._
+
+
+
+The overall algorithm, i.e., the theoretical version of online iterative M-GSHF, is also summarized in
+Algorithm 1. At each round _t_, with _D_ = _∪_ _[t]_ _i_ =1 _[−]_ [1] _[D]_ _[i]_ [ as the aggregated dataset, it starts with performing]
+
+a maximum likelihood estimation (MLE) of the reward function _u_ _[∗]_ over a set _U_, whose elements
+are bounded in [0 _, B_ ], as
+
+
+
+_u_ ˆ _t_ = arg max _u_ ˆ _∈U_
+
+
+
+_L_ _t_ (ˆ _u_ )
+
+
+
+ˆ ˆ (16)
+_z_ log( _σ_ (ˆ _u_ ( _τ_ [1] ) _−_ _u_ ( _τ_ [2] ))) + (1 _−_ _z_ ) log( _σ_ (ˆ _u_ ( _τ_ [2] ) _−_ _u_ ( _τ_ [1] ))) _,_
+� �
+
+
+
+:=
+
+
+
+�
+
+
+
+( _x,τ_ [1] _,τ_ [2] _,z_ ) _∈∪_ _[t]_ _i_ =1 _[−]_ [1] _[D]_ _[i]_
+
+
+and also an MLE of the transition kernel P _[∗]_ over a set _P_ as
+
+
+
+Pˆ _t_ = arg max Pˆ _∈P_
+
+
+
+_L_ _t_ (P [ˆ] ) :=
+
+
+
+�
+
+( _π,τ_ ) _∈∪_ _[t]_ _i_ =1 _[−]_ [1] _[D]_ _[i]_
+
+
+
+log P [ˆ] _[π]_ ( _τ_ ) _,_ (17)
+
+
+
+where P _[π]_ ( _τ_ ) denotes the probability of trajectory _τ_ under policy _π_ and transition kernel P. With the
+obtained model _M_ [ˆ] _t_ = (ˆ _u_ _t_ _,_ P [ˆ] _t_ ), the Oracle defined in Definition 2 is called with the reference policy
+_π_ ref set as the initial policy _π_ 0, whose output is adopted as the main policy _π_ _t_ [1] [.]
+
+
+
+Then, we specify how to choose a theoretically sound exploration policy _π_ _t_ [2]
+
+
+
+Then, we specify how to choose a theoretically sound exploration policy _π_ _t_ [.] [The] [previous] [work]
+
+of Xiong et al. (2024) on single-turn RLHF has demonstrated the intuition that the exploration
+policy should be in charge of collecting information of the uncertain parts of the environment _M_,
+which is thus often selected to maximize one uncertainty measurement. In the multi-turn RLHF
+setup considered in this work, the following proposition serves as the cornerstone to find a suitable
+uncertainty measurement to decide the exploration policy. In particular, we can observe that the
+optimal policy is parameterized by the optimal _Q_ -function. If a different set of _Q_ -function is adopted
+for policy parameterization, we can bound its performance as follows.
+
+**Proposition** **2** (Value Decomposition Lemma for KL-regularized MDP) **.** _If_ _considering_ _a_ _set_ _of_
+_Q-functions_ [ _Q_ [ˆ] _h_ ] _[H]_ _h_ =1 _[and a reference policy][ π]_ [ref] _[with the induced policy]_ _[π]_ [ˆ] _[ as]_
+
+
+
+_h_ =1 _[and a reference policy][ π]_ [ref] _[with the induced policy]_ _[π]_ [ˆ] _[ as]_
+
+
+
+_,_
+�
+
+
+
+ˆ
+_π_ _h_ ( _a_ _h_ _|s_ _h_ ) _∝_ _π_ ref _,h_ ( _a_ _h_ _|s_ _h_ ) _·_ exp
+
+
+25
+
+
+
+ˆ
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ ) _/η_
+�
+
+
+Published as a conference paper at ICLR 2025
+
+
+_and the corresponding set of V -functions_ [ _V_ [ˆ] _h_ ] _[H]_ _h_ =1 _[as]_
+
+
+
+ˆ
+_V_ _h_ ( _s_ _h_ ) = E _a_ _h_ _∼π_ ˆ _h_ ( _·|s_ _h_ )
+
+
+
+ˆ ˆ
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ ) _−_ _ηD_ KL (ˆ _π_ _h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ )) _,_ _V_ _H_ +1 ( _s_ _H_ +1 ) = 0 _,_
+� �
+
+
+
+_for any comparator policy π, it holds that_
+
+
+_J_ ( _π_ ) _−_ _J_ (ˆ _π_ )
+
+= E _d_ 0 _,π,_ P _∗_ [ _u_ _[∗]_ ( _s_ _H_ _, a_ _H_ )] _−_ E _d_ 0 _,π,_ ˆ P _∗_ [ _u_ _[∗]_ ( _s_ _H_ _, a_ _H_ )]
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+ˆ ˆ
+_V_ _h_ +1 ( _s_ _h_ +1 ) _−_ _Q_ _h_ ( _s_ _h_ _, a_ _h_ ) _−_
+� �
+
+
+
+E _d_ 0 _,π,_ ˆ P _∗_
+
+
+
+ˆ ˆ
+_V_ _h_ +1 ( _s_ _h_ +1 ) _−_ _Q_ _h_ ( _s_ _h_ _, a_ _h_ )
+� �
+
+
+
++
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+E _d_ 0 _,π,_ P _∗_
+
+
+
+_−_ _η ·_
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+E _d_ 0 _,π,_ P _[∗]_ [ _D_ KL ( _π_ _h_ ( _·|s_ _h_ ) _,_ ˆ _π_ _h_ ( _·|s_ _h_ ))] _,_
+
+
+
+_where the expectation_ E _d_ 0 _,π,_ P _∗_ _is with respect to the prompt and response (i.e., the trajectory) gen-_
+_erated following d_ 0 _,_ P _[∗]_ _and π._
+
+
+Based on Proposition 2, the exploration policy _π_ _t_ [2] [is selected as]
+
+
+
+_π_ [2]
+
+
+
+max
+_π_ _u_ � _∈U_ [�] _t_ _,_ [�] P _∈P_ [�] _t_
+
+
+
+_t_ [= arg max]
+
+
+
+�
+E _d_ 0 _,π,_ �P [ _u_ ( _s_ _H_ _, a_ _H_ )] _−_ E _d_ 0 _,π_ _t_ 1 _[,]_ [�][P] [ [] _[u]_ [�][(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+�
+
+
+
+_−_
+
+
++
+
+
+
+�E _d_ 0 _,π,_ �P [ˆ _u_ _t_ ( _s_ _H_ _, a_ _H_ )] _−_ E _d_ 0 _,π_ _t_ 1
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+E �
+_d_ 0 _,π,_ P
+
+
+
+1
+
+_t_ _[,]_ [�][P] [ [ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+(18)
+
+
+
+( _s_ _h_ _, a_ _h_ ) _,_
+� �
+
+
+
+_V_ ˆ _t,h_ +1 ( _s_ _h_ +1 ) _−_ Pˆ _t,h_ ˆ _V_ _t,h_ +1
+� �
+
+
+
+where _U_ [�] _t_ and _P_ [�] _t_ are two confidence sets defined as
+
+
+�
+_U_ _t_ = _{u ∈U_ : _L_ _t_ ( _u_ ) _≥_ _L_ _t_ (ˆ _u_ _t_ ) _−_ _c_ 1 log( _|U|T/δ_ ) _},_
+� (19)
+_P_ _t_ = _{_ P _∈P_ : _L_ _t_ (P) _≥_ _L_ _t_ (ˆP _t_ ) _−_ _c_ 1 log( _|P|T/δ_ ) _}_
+
+
+with _c_ 1 denoting an absolute constant here. Note that for the theoretical convenience, we have assumed _U_ and _P_ are finite here, which can be extended to the infinite case using standard discretization techniques. It can be observed that _π_ _t_ [2] [is] [selected] [to] [maximize] [a] [combination] [of] [uncertainty]
+
+from estimations of both rewards and transitions. If considering known transitions (i.e., without the
+need to estimate P), the uncertainty from the estimation of transitions dimimishes, which leads to a
+similar uncertainty measurement adopted in Xiong et al. (2024).
+
+
+The following theorem establishes a rigorous guarantee for the regret incurred.
+
+
+**Theorem 2.** _Assuming u_ _[∗]_ _∈U_ _and_ P _[∗]_ _∈P, with probability at least_ 1 _−_ _δ, we have that_
+
+
+
+Reg( _T_ ) ≲ _κ_ _[−]_ [1] _B_
+
+
+_−_ _η ·_
+
+
+
+� _d_ _U_ _T_ log( _|U|T/δ_ ) + _B_ [2] _Hξ_ ( _d_ _P_ _, T, c_ 2 log( _|P|HT/δ_ ))
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+E _d_ 0 _,π_ _[∗]_ _,_ P _[∗]_ [�]
+
+
+
+_D_ KL ( _π_ _h_ _[∗]_
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+� _,_
+
+
+
+_h_ _[∗]_ [(] _[·|][s]_ _[h]_ [)] _[, π]_ [1]
+
+
+
+_t,h_ [(] _[·|][s]_ _[h]_ [))]
+
+
+
+_where_ _κ_ := 1 _/_ (2 + exp( _−B_ ) + exp( _B_ )) _,_ _c_ 2 _is_ _an_ _absolute_ _constant,_ _d_ _U_ _is_ _the_ _Eluder_ _coefficient_
+_defined in Definition 3 while d_ _P_ _and ξ_ ( _·_ ) _are from the generalized Eluder-type condition defined in_
+_Definition 4._
+
+
+We note that the Eluder coefficient and the generalized Eluder-type condition are standard and welladopted conditions in the theoretical studies on RL (Zhang, 2023; Zhong et al., 2022; Liu et al.,
+2023a; Xie et al., 2022; Agarwal et al., 2023) and also RLHF (Zhan et al., 2023; Wang et al.,
+2023b; Ye et al., 2024). Moreover, for a board class of RL problems (see Zhang (2023); Liu et al.
+(2023a) for more details), the Eluder coefficient _d_ _U_ is small and the condition is satisfied with
+_ξ_ ( _d_ _P_ _, T, c_ 2 log( _|P|HT/δ_ )) ≲ ~~�~~ _d_ _P_ _T_ log( _|P|HT/δ_ ), which implies that the regret of theoretical
+
+version of Algorithm 1 is sublinear in _T_, further evidencing its statistical efficiency.
+
+
+26
+
+
+Published as a conference paper at ICLR 2025
+
+
+D.2 P ROOF OF P ROPOSITION 2
+
+
+_Proof of Proposition 2._ For one policy _π_, starting with _V_ _M_ _[π]_ _,H_ +1 [=] [0][,] [we recursively define its] _[ V]_ [ -]
+
+value and _Q_ -value functions on one model _M_ = ( _S, A, H,_ P _, d_ 0 _, u_ ) and the reference policy _π_ ref
+
+as
+
+
+
+_Q_ _[π]_ _M,h_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [) :=]
+
+
+
+_u_ ( _s_ _H_ _, a_ _H_ ) _,_ if _h_ = _H,_
+� E _o_ _h_ _∼_ P _h_ ( _·|s_ _h_ _,a_ _h_ ) [ _V_ _M_ _[π]_ _,h_ +1 [(] _[s]_ _[h]_ [+1] [)]] _[,]_ if _h ≤_ _H_ _−_ 1 _,_
+
+
+
+� _Q_ _[π]_ _M,h_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[η][ ·][ D]_ [KL]
+
+
+
+� _π_ _h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ )�� _._
+
+
+
+_V_ _M_ _[π]_ _,h_ [(] _[s]_ _[h]_ [) :=][ E] _a_ _h_ _∼π_ _h_ ( _·|s_ _h_ )
+
+
+
+_M_ _[π]_ _,h_ [(] _[s]_ _[h]_ [) :=][ E] _a_ _h_ _∼π_ _h_ ( _·|s_ _h_ )
+
+
+
+It is noted that with the optimal policy _π_ _M_, _Q_ _M,h_ = _Q_ _[π]_ _M_ _[M]_
+
+
+
+
+_[π]_ _M_ _[M]_ _,h_ [and] _[ V]_ _[M][,h]_ [=] _[V]_ _M_ _[π]_ _[M]_ _,h_
+
+
+
+
+_[M]_ _[M]_
+It is noted that with the optimal policy _π_ _M_, _Q_ _M,h_ = _Q_ _M,h_ [and] _[ V]_ _[M][,h]_ [=] _[V]_ _M,h_ [.] [In the following]
+
+discussions, we exclusively focus on the model _M_ _[∗]_ = ( _S, A, H,_ P _[∗]_ _, d_ 0 _, u_ _[∗]_ ) with abbreviations
+_Q_ _[π]_ _h_ [=] _[ Q]_ _[π]_ _[∗]_ [and] _[ V]_ _h_ _[π]_ [=] _[ V]_ _[π]_ _[∗]_ [.]
+
+
+
+
+_[π]_ _h_ [=] _[ Q]_ _[π]_
+
+
+
+_h_ _[π]_ [=] _[ V]_ _[π]_
+
+
+
+
+_[π]_ _M_ _[∗]_ _,h_ [and] _[ V]_ _h_ _[π]_
+
+
+
+_M_ _[∗]_ _,h_ [.]
+
+
+
+For any comparator policy _π_, it holds that
+
+
+
+_J_ ( _π_ ) _−_ _J_ (ˆ _π_ ) = E _d_ 0
+
+
+For any _h ∈_ [ _H_ ], we can obtain that
+
+
+
+_V_ 1 _[π]_ [(] _[s]_ [1] [)] _[ −]_ _[V]_ [ˆ] [1] [(] _[s]_ [1] [)] _−_ E _d_ 0
+� �
+
+
+
+_V_ 1 _[π]_ [ˆ] [(] _[s]_ [1] [)] _[ −]_ _[V]_ [ˆ] [1] [(] _[s]_ [1] [)] _,_
+� �
+
+
+
+_V_ 1 _[π]_ [ˆ]
+�
+
+
+
+�
+
+
+
+� _−_ E _d_ 0 _,π_ ˆ 1: _h−_ 1 _,_ P _[∗]_ 1:
+
+
+
+1: _h−_ 1
+
+
+
+E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1
+
+
+
+_V_ _h_ _[π]_
+�
+
+
+
+_h_ _[π]_ [(] _[s]_ _[h]_ [)] _[ −]_ _[V]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ [)]
+
+
+
+_V_ _h_ _[π]_ [ˆ]
+�
+
+
+
+_h_ _[π]_ [ˆ] [(] _[s]_ _[h]_ [)] _[ −]_ _[V]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ [)]
+
+
+
+( _a_ )
+= E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1 [[][E] _[π]_ _[h]_ [ [] _[Q]_ _h_ _[π]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]] _[ −]_ _[ηD]_ [KL] [(] _[π]_ _[h]_ [(] _[·|][s]_ _[h]_ [)] _[, π]_ [ref] _[,h]_ [(] _[·|][s]_ _[h]_ [))]]
+
+
+
+ˆ
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+�
+
+
+
+_−_ E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1
+
+
+
+E _π_ ˆ _h_
+�
+
+
+
+_−_ _ηD_ KL (ˆ _π_ _h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ ))
+�
+
+� _−_ _ηD_ KL (ˆ _π_ _h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ ))�
+
+
+_−_ _ηD_ KL (ˆ _π_ _h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ ))
+�
+
+
+
+_−_ E _d_ 0 _,π_ ˆ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1 �E _π_ ˆ _h_
+
+
+
+� _Q_ _[π]_ _h_ [ˆ]
+
+
+
+
+_[π]_
+
+_h_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+�
+
+�
+
+
+
+ˆ
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ )
+�
+
+
+
++ E _d_ 0 _,π_ ˆ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1
+
+
+
+E _π_ ˆ _h_
+�
+
+
+
+_Q_ _[π]_ _h_ [ˆ]
+�
+
+
+
+�
+
+
+
+� _−_ E _d_ 0 _,π_ ˆ 1: _h_ _,_ P _[∗]_ 1:
+
+
+
+1: _h−_ 1
+
+
+
+= E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_ 1: _h−_ 1
+
+
+
+= E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_
+
+
+
+_Q_ _[π]_ _h_
+�
+
+
+
+
+_[π]_ _h_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[Q]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+
+_[π]_ _h_ [ˆ] [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[Q]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+ˆ
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ ) _−_ E _π_ ˆ _h_
+� �
+
+
+
+ˆ
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ )
+� ��
+
+
+
++ E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1
+
+
+
+E _π_ _h_
+�
+
+
+
+� �� �
+term (I)
+_−_ _η ·_ E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1 [[] _[D]_ [KL] [ (] _[π]_ _[h]_ [(] _[·|][s]_ _[h]_ [)] _[, π]_ [ref] _[,h]_ [(] _[·|][s]_ _[h]_ [))]]
+
+
+
++ _η ·_ E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1 [[] _[D]_ [KL] [ (ˆ] _[π]_ _[h]_ [(] _[·|][s]_ _[h]_ [)] _[, π]_ [ref] _[,h]_ [(] _[·|][s]_ _[h]_ [))]]
+
+
+
+( _b_ )
+= E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_ 1: _h−_ 1
+
+
+
+( _b_ )
+= E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_
+
+
+
+_Q_ _[π]_ _h_
+�
+
+
+
+�
+
+
+
+_Q_ _[π]_ _h_ [ˆ]
+�
+
+
+
+� _−_ E _d_ 0 _,π_ ˆ 1: _h_ _,_ P _[∗]_ 1:
+
+
+
+
+_[π]_ _h_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[Q]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+1: _h−_ 1
+
+
+
+
+_[π]_ _h_ [ˆ] [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[Q]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+_−_ _η ·_ E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1 [[] _[D]_ [KL] [ (] _[π]_ _[h]_ [(] _[·|][s]_ _[h]_ [)] _[,]_ [ ˆ] _[π]_ _[h]_ [(] _[·|][s]_ _[h]_ [))]] _[ .]_
+
+
+
+In the above derivation, equation (a) is from the definitions of _Q_ _[π]_ and _V_ _[π]_, and the relationship
+between _Q_ [ˆ] and _V_ [ˆ] . The equation (b) is because
+
+
+
+ˆ
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ )
+� �
+
+
+
+(term I) := E _π_ _h_
+
+
+
+ˆ
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ ) _−_ E _π_ ˆ _h_
+� �
+
+
+
+_π_ ˆ _h_ ( _a_ _h_ _|s_ _h_ )
+log
+� _π_ ref _,h_ ( _a_ _h_ _|s_ _h_ )
+
+
+
+�
+
+
+
+= _η ·_ E _π_ _h_
+
+
+
+_π_ ˆ _h_ ( _a_ _h_ _|s_ _h_ )
+log
+� _π_ ref _,h_ ( _a_ _h_ _|s_ _h_ )
+
+
+
+_−_ _η ·_ E _π_ ˆ _h_
+�
+
+
+
+= _η · D_ KL ( _π_ _h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ )) _−_ _η · D_ KL ( _π_ _h_ ( _·|s_ _h_ ) _,_ ˆ _π_ _h_ ( _·|s_ _h_ ))
+_−_ _η · D_ KL (ˆ _π_ _h_ ( _·|s_ _h_ ) _, π_ ref _,h_ ( _·|s_ _h_ )) _._
+
+
+where the second equation is from the relationship that
+
+
+ˆ
+ˆ _π_ _h_ ( _a_ _h_ _|s_ _h_ )
+_Q_ _h_ ( _s_ _h_ _, a_ _h_ ) = _η ·_ log _[Z]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ [)] _[.]_
+_π_ ref _,h_ ( _a_ _h_ _|s_ _h_ ) _[−]_ _[η][ ·]_ [ log]
+
+
+Furthermore, if _h_ = _H_, we can obtain that
+
+
+
+
+_[∗]_ 1: _H−_ 1 � _V_ _H_ _[π]_
+
+
+
+_−_ E _d_ 0 _,π_ ˆ 1: _H−_ 1 _,_ P _[∗]_
+�
+
+
+
+�
+
+
+
+
+_[∗]_ 1: _H−_ 1 � _V_ _H_ _[π]_ [ˆ]
+
+
+
+_H_ _[π]_ [ˆ] [(] _[s]_ _[H]_ [)] _[ −]_ _[V]_ [ˆ] _[H]_ [(] _[s]_ _[H]_ [)]
+
+
+
+E _d_ 0 _,π_ 1: _H−_ 1 _,_ P _[∗]_
+
+
+
+_H_ _[π]_ [(] _[s]_ _[H]_ [)] _[ −]_ _[V]_ [ˆ] _[H]_ [(] _[s]_ _[H]_ [)]
+
+
+
+27
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+_[∗]_ 1: _H−_ 1 � _u_ _[∗]_ ( _s_ _H_ _, a_ _H_ ) _−_ _Q_ [ˆ] _H_ ( _s_ _H_ _, a_ _H_ )
+
+
+
+
+_[∗]_ 1: _H−_ 1 � _u_ _[∗]_ ( _s_ _H_ _, a_ _H_ ) _−_ _Q_ [ˆ] _H_ ( _s_ _H_ _, a_ _H_ )
+
+
+
+�
+
+
+
+= E _d_ 0 _,π_ 1: _H_ _,_ P _[∗]_
+
+
+
+_−_ E _d_ 0 _,π_ ˆ 1: _H_ _,_ P _[∗]_
+�
+
+
+
+_−_ _η ·_ E _d_ 0 _,π_ 1: _H−_ 1 _,_ P _[∗]_ 1: _H−_ 1 [[] _[D]_ [KL] [ (] _[π]_ _[H]_ [(] _[·|][s]_ _[H]_ [)] _[,]_ [ ˆ] _[π]_ _[H]_ [(] _[·|][s]_ _[H]_ [))]]
+
+
+
+= E _d_ 0 _,π_ 1: _H_ _,_ P _[∗]_ 1: _H−_ 1 [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,][π]_ [ˆ] [1:] _[H]_ _[,]_ [P] _[∗]_ 1: _H−_ 1 [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+ˆ ˆ
+
+_[∗]_ 1: _H_ � _V_ _H_ +1 ( _s_ _H_ +1 ) _−_ _Q_ _H_ ( _s_ _H_ _, a_ _H_ )
+
+
+
+ˆ ˆ
+
+_[∗]_ 1: _H_ � _V_ _H_ +1 ( _s_ _H_ +1 ) _−_ _Q_ _H_ ( _s_ _H_ _, a_ _H_ )
+
+
+
+�
+
+
+
++ E _d_ 0 _,π_ 1: _H_ _,_ P _[∗]_
+
+
+
+� _−_ E _d_ 0 _,π_ ˆ 1: _H_ _,_ P _[∗]_ 1:
+
+
+
+_−_ _η ·_ E _d_ 0 _,π_ 1: _H−_ 1 _,_ P _[∗]_ 1: _H−_ 1 [[] _[D]_ [KL] [ (] _[π]_ _[H]_ [(] _[·|][s]_ _[H]_ [)] _[||][π]_ [ˆ] _[H]_ [(] _[·|][s]_ _[H]_ [))]] _[,]_
+
+
+where the second equality leverages that _V_ [ˆ] _H_ +1 ( _s_ _H_ +1 ) = 0; otherwise, for all _h_ _≤_ _H_ _−_ 1, it holds
+that
+
+
+
+_−_ E _d_ 0 _,π_ ˆ 1: _h−_ 1 _,_ P _[∗]_
+�
+
+
+
+�
+
+
+
+1: _h−_ 1
+
+
+
+E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1
+
+
+
+_V_ _h_ _[π]_
+�
+
+
+
+_h_ _[π]_ [(] _[s]_ _[h]_ [)] _[ −]_ _[V]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ [)]
+
+
+
+_V_ _h_ _[π]_ [ˆ]
+�
+
+
+
+_h_ _[π]_ [ˆ] [(] _[s]_ _[h]_ [)] _[ −]_ _[V]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ [)]
+
+
+
+� _−_ E _d_ 0 _,π_ ˆ 1: _h_ _,_ P _[∗]_ 1:
+
+
+
+�
+
+
+
+1: _h−_ 1
+
+
+
+= E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_ 1: _h−_ 1
+
+
+
+_Q_ _[π]_ _h_
+�
+
+
+
+
+_[π]_ _h_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[Q]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+_Q_ _[π]_ _h_ [ˆ]
+�
+
+
+
+
+_[π]_ _h_ [ˆ] [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[Q]_ [ˆ] _[h]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+_−_ _η ·_ E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1 [[] _[D]_ [KL] [ (] _[π]_ _[h]_ [(] _[·|][s]_ _[h]_ [)] _[||][π]_ [ˆ] _[h]_ [(] _[·|][s]_ _[h]_ [))]]
+
+
+
+ˆ ˆ
+_V_ _h_ +1 ( _s_ _h_ +1 ) _−_ _Q_ _h_ ( _s_ _h_ _, a_ _h_ )
+� �
+
+
+
+ˆ ˆ
+_V_ _h_ +1 ( _s_ _h_ +1 ) _−_ _Q_ _h_ ( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+= E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_ 1: _h_
+
+
+
+ˆ ˆ
+_V_ _h_ +1 ( _s_ _h_ +1 ) _−_ _Q_ _h_ ( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+� _−_ E _d_ 0 _,π_ ˆ 1: _h_ _,_ P _[∗]_ 1:
+
+
+
+1: _h_
+
+
+
+_−_ _η ·_ E _d_ 0 _,π_ 1: _h−_ 1 _,_ P _[∗]_ 1: _h−_ 1 [[] _[D]_ [KL] [ (] _[π]_ _[h]_ [(] _[·|][s]_ _[h]_ [)] _[||][π]_ [ˆ] _[h]_ [(] _[·|][s]_ _[h]_ [))]]
+
+
+
+_._
+�
+
+
+
+_−_ E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_
+�
+
+
+
+1: _h_
+
+
+
++ E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_ 1: _h_
+
+
+
++ E _d_ 0 _,π_ 1: _h_ _,_ P _[∗]_
+
+
+
+_V_ _h_ _[π]_
+�
+
+
+
+_h_ _[π]_ +1 [(] _[s]_ _[h]_ [+1] [)] _[ −]_ _[V]_ [ˆ] _[h]_ [+1] [(] _[s]_ _[h]_ [+1] [)]
+
+
+
+_V_ _h_ _[π]_ [ˆ]
+�
+
+
+
+_h_ _[π]_ [ˆ] +1 [(] _[s]_ _[h]_ [+1] [)] _[ −]_ _[V]_ [ˆ] _[h]_ [+1] [(] _[s]_ _[h]_ [+1] [)]
+
+
+
+The proposition can be obtained by iteratively using the above relationship for _h ∈_ [ _H_ ].
+
+
+D.3 P ROOF OF T HEOREM 2
+
+
+First, with the assumption _u_ _[∗]_ _∈U_ and P _[∗]_ _∈P_, the following lemma demonstrates that _U_ [�] _t_ and _P_ [�] _t_
+are valid confidence sets.
+
+**Lemma 1** (Proposition B.1 from Liu et al. (2023a)) **.** _There exists an absolute constant c_ 1 _such that_
+_for any δ_ _∈_ (0 _,_ 1] _, with probability at least_ 1 _−_ _δ, for all t ∈_ [ _T_ ] _,_ _u_ ˆ _∈U, and_ P [ˆ] _∈P, it holds that_
+
+_L_ _t_ (ˆ _u_ ) _−_ _L_ _t_ ( _u_ _[∗]_ ) _≤_ _c_ 1 log( _|U|T/δ_ ) _,_ _L_ _t_ (P [ˆ] ) _−_ _L_ _t_ (P _[∗]_ ) _≤_ _c_ 1 log( _|P|T/δ_ ) _,_
+
+
+_which implies that u_ _[∗]_ _∈_ _U_ [�] _t_ _and_ P _[∗]_ _∈_ _P_ [�] _t_ _._
+
+
+
+Then, we provide an additional lemma demonstrating the in-sample error of the MLE and optimistic
+estimators.
+
+**Lemma 2.** _There exists an absolute constant c_ 2 _such that for any δ_ _∈_ (0 _,_ 1] _, with probability at least_
+1 _−_ _δ, for all t ∈_ [ _T_ ] _, we have_
+
+
+ˆ 2
+
+� �� _σ_ � _u_ _t_ ( _s_ [2] _i,H_ _[, a]_ _i,H_ [2] [)] _[ −]_ _[u]_ [ˆ] _[t]_ [(] _[s]_ [1] _i,H_ _[, a]_ [1] _i,H_ [)] � _−_ _σ_ � _u_ _[∗]_ ( _s_ [2] _i,H_ _[, a]_ _i,H_ [2] [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [1] _i,H_ _[, a]_ [1] _i,H_ [)] ��� _≤_ _c_ 2 log( _|U|T/δ_
+
+
+
+_i,H_ [)]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [1]
+
+
+
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+
+[2]
+
+_i,H_ _[, a]_ [2]
+
+
+
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+�� _σ_ � _u_ ˆ _t_ ( _s_ [2]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ [ˆ] _[t]_ [(] _[s]_ [1]
+
+
+
+2
+��� _≤_ _c_ 2 log( _|U|T/δ_ );
+
+
+
+_i,H_ [)]
+
+
+
+_−_ _σ_
+�
+
+
+
+� _u_ _[∗]_ ( _s_ [2]
+
+
+
+
+[2]
+
+_i,H_ _[, a]_ [2]
+
+
+
+_i<t_
+
+�
+
+
+_i<t_
+
+
+
+�� _σ_ � _u_ � _t_ ( _s_ [2] _i,H_ _[, a]_ [2]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ [�] _[t]_ [(] _[s]_ [1]
+
+
+
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+_i,H_ [)]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [1]
+
+
+
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+_i,H_ [)]
+
+
+
+2
+��� _≤_ _c_ 2 log( _|U|T/δ_ ) _,_
+
+
+
+_−_ _σ_
+�
+
+
+
+� _u_ _[∗]_ ( _s_ [2]
+
+
+
+
+[2]
+
+_i,H_ _[, a]_ [2]
+
+
+
+_and for all t ∈_ [ _T_ ] _, h ∈_ [ _H_ ] _, we have_
+
+
+
+2
+
+_[∗]_ 1: _H_ _[}]_ _≤_ _c_ 2 log( _|P|HT/δ_ );
+
+�
+
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+�
+
+
+_i<t_
+
+
+�
+
+
+_i<t_
+
+
+
+_{d_ 0 _, π_ _i_ _[j]_
+�
+
+
+
+_i_ _[,]_ [ P] _[∗]_
+
+
+
+TV
+
+
+TV
+
+
+
+_i_ _[,]_ [ [][P] 1: _[∗]_
+
+
+
+_i_ _[,]_ [ [][P] 1: _[∗]_
+
+
+
+
+_[∗]_ 1: _h−_ 1 _[,]_ [ ˆ][P] _[t,h]_ _[,]_ [ P] _[∗]_ _h_ +1: _H_ []] _[}][,][ {][d]_ [0] _[, π]_ _i_ _[j]_
+
+
+
+
+_[∗]_ 1: _h−_ 1 _[,]_ [ �][P] _[t,h]_ _[,]_ [ P] _[∗]_ _h_ +1: _H_ []] _[}][,][ {][d]_ [0] _[, π]_ _i_ _[j]_
+
+
+
+_{d_ 0 _, π_ _i_ _[j]_
+�
+
+
+
+2
+
+_[∗]_ 1: _H_ _[}]_ _≤_ _c_ 2 log( _|P|HT/δ_ ) _,_
+
+�
+
+
+
+_i_ _[,]_ [ P] _[∗]_
+
+
+
+_where_ TV( _{d_ 0 _, π,_ P _}, {d_ 0 _, π_ _[′]_ _,_ P _[′]_ _}_ ) _denotes_ _the_ _TV_ _distance_ _between_ _the_ _probability_ _distributions_
+_over the trajectories induced by d_ 0 _, π,_ P _and d_ 0 _, π_ _[′]_ _,_ P _[′]_ _._
+
+
+_Proof of Lemma 2._ First, for _u_ � _t_, we can obtain that with probability at least 1 _−_ _δ_, there exists an
+absolute constant _c_ such that for all _t ∈_ [ _T_ ],
+
+
+
+�
+
+
+_i<t_
+
+
+
+�� _σ_ � _u_ � _t_ ( _s_ [2] _i,H_ _[, a]_ [2]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ [�] _t_ [(] _[s]_ [1]
+
+
+
+
+[1] _i,H_ _[, a]_ [1]
+
+
+
+_i,H_ [)]
+
+
+
+_−_ _σ_
+�
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [1]
+
+
+
+
+[1] _i,H_ _[, a]_ [1]
+
+
+
+_i,H_ [)]
+
+
+
+��� 2
+
+
+
+� _u_ _[∗]_ ( _s_ [2]
+
+
+
+
+[2] _i,H_ _[, a]_ [2]
+
+
+
+28
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+[1] _i,H_ [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [2]
+
+[1] _i,H_ [)] _[ −]_ _[u]_ [�] _[t]_ [(] _[s]_ [2]
+
+
+
+
+[2] _i,H_ _[, a]_ [2]
+
+[2]
+
+_i,H_ _[, a]_ [2]
+
+
+
+_i,H_ [)]
+
+[2] _i,H_ [)]
+
+
+
+� + (1 _−_ _z_ _i_ ) _· σ_
+
+� + (1 _−_ _z_ _i_ ) _· σ_
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [1]
+
+
+
+
+[1] _i,H_ _[, a]_ [1]
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+_i,H_ [)]
+
+
+
+�
+
+
+
+
+[2] _i,H_ _[, a]_ [2]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ [�] _[t]_ [(] _[s]_ [1]
+
+
+
+� _u_ _[∗]_ ( _s_ [2]
+
+
+
+� _u_ � _t_ ( _s_ [2] _i,H_ _[, a]_ [2]
+
+
+
+
+[1] _i,H_ _[, a]_ [1]
+
+
+
+log _[z]_ _[i]_ _[ ·][ σ]_
+
+
+
+� _u_ _[∗]_ ( _s_ [1]
+
+
+
+_≤_ _c ·_
+
+
+
+�
+
+
+_i<t_
+
+
+
+
+[1] _i,H_ [)]
+
+
+
+�
+
+
+
+_z_ _i_ _· σ_
+
+
+
+� _u_ � _t_ ( _s_ [1] _i,H_ _[, a]_ [1]
+
+
+
++ _c ·_ log( _|U|T/δ_ )
+
+
+�
+= _c_ ( _L_ _t_ ( _u_ _[∗]_ ) _−_ _L_ _t_ ( _u_ _t_ ) + log( _|U|T/δ_ ))
+
+
+_≤_ _c_ ( _L_ _t_ ( _u_ _[∗]_ ) _−_ _L_ _t_ (ˆ _u_ _t_ ) + _c_ 1 log( _|U|T/δ_ ) + log( _|U|T/δ_ ))
+_≤_ _c_ 2 log( _|U|T/δ_ ) _._
+
+
+where the first inequality is from Proposition B.2 from Liu et al. (2023a) and the second inequality
+uses Lemma 1. The result for _u_ ˆ _t_ can be similarly established.
+
+
+Then, following similar steps, for P [�] _t_, we can obtain that with probability at least 1 _−_ _δ_, there exists
+an absolute constant _c_ such that for all _t ∈_ [ _T_ ],
+
+
+
+2
+
+_[∗]_ 1: _H_ _[}]_
+
+�
+
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+�
+
+
+_i<t_
+
+
+
+_{d_ 0 _, π_ _i_ _[j]_
+�
+
+
+
+_i_ _[,]_ [ P] _[∗]_
+
+
+
+TV
+
+
+
+_i_ _[,]_ [ [][P] _[∗]_
+
+
+
+
+_[∗]_ 1: _h−_ 1 _[,]_ [ �][P] _[t,h]_ _[,]_ [ P] _[∗]_ _h_ +1: _H_ []] _[}][,][ {][d]_ [0] _[, π]_ _i_ _[j]_
+
+
+
+
+_[j]_ _i,h_ _[, a]_ _[j]_ _i,_
+
+_[j]_
+
+_i,h_ _[, a]_ _[j]_
+
+
+
+P _[∗]_ _h_ [(] _[s]_ _i,h_ +1 _[|][s]_ _i,h_ _[, a]_ _i,h_ [)]
+
+P� _t,h_ ( _s_ _[j]_ _i,h_ +1 _[|][s]_ _[j]_ _i,h_ _[, a]_ _[j]_ _i,h_ [)]
+
+
+
+
+_[j]_ _i,h_ +1 _[|][s]_ _i_ _[j]_ _,_
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+�� _i<t_
+
+
+
+P _[∗]_
+
+
+
+
+_[∗]_ _h_ [(] _[s]_ _[j]_ _i_
+
+
+
+_i,h_ [)]
+
+
+
+_≤_
+
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+_c ·_
+
+
+
+log
+
+
+
++ log( _|P_ _h_ _|HT/δ_ )
+
+�
+
+
+
+
+
++ 2 log( _|P|HT/δ_ )
+
+
+
+
+
+log [P] _[∗][,π]_ _i_ _[j]_
+
+
+
+_πt_ _i_ [(] _[τ]_ _[ j]_ _i_
+
+
+
+_i_ ( _τ_ _i_ _[j]_
+
+
+
+_i_ [)]
+
+
+
+= _c ·_
+
+
+= _c ·_
+
+
+_≤_ _c ·_
+
+
+
+
+
+
+
+ _j∈{_ [�] 1 _,_
+
+
+
+_L_ _t_ (P _[∗]_ ) _−_ _L_ _t_ (P [ˆ] _t_ ) + _c_ 1 log( _|P|T/δ_ ) + 2 log( _|P|HT/δ_ )
+� �
+
+
+
+_i_ [)]
+
+
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+�
+
+
+_i<t_
+
+
+
+P� _π_ _i_ _[j]_
+
+
+
+_L_ _t_ (P _[∗]_ ) _−_ _L_ _t_ (P [�] _t_ ) + 2 log( _|P|HT/δ_ )
+� �
+
+
+
+_≤_ _c_ 2 log( _|P|HT/δ_ ) _._
+
+
+The result for P [ˆ] _t_ can also be similarly established.
+
+
+_Proof of Theorem 2._ In the following proofs, we omit the KL term in the decomposition to ease the
+presentation. Then, with probability at least 1 _−_ _δ_, for all _t ∈_ [ _T_ ], we can obtain that
+
+
+_J_ ( _π_ _[∗]_ ) _−_ _J_ ( _π_ _t_ [1] [)]
+
+
+
+�
+
+
+
+= E _d_ 0 _,π_ _[∗]_ _,_ P _[∗]_ [ _u_ _[∗]_ ( _s_ _H_ _, a_ _H_ )] _−_ E _d_ 0 _,π_ _t_ 1 _[,]_ [P] _[∗]_ [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+�E _d_ 0 _,π_ _[∗]_ _,_ P _[∗]_ [ˆ _u_ _t_ ( _s_ _H_ _, a_ _H_ )] _−_ E _d_ 0 _,π_ _t_ 1
+
+
+
+1
+
+_t_ _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+( _s_ _h_ _, a_ _h_ )
+� �
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+�
+
+
+
+( _s_ _h_ _, a_ _h_ ) _−_
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+ˆ
+_V_ _t,h_ +1 ( _s_ _h_ +1 ) _−_
+�
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+�
+
+
+
+E _d_ 0 _,π_ _t_ 1 _[,]_ [P] _[∗]_
+
+
+
+ˆ
+_V_ _t,h_ +1 ( _s_ _h_ +1 ) _−_
+�
+
+
+
++
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+E _d_ 0 _,π_ _[∗]_ _,_ P _[∗]_
+
+
+
+2
+
+_t_ _[,]_ [�][P] _[t]_ [ [] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+�E _d_ 0 _,π_ _t_ 2 _[,]_
+
+
+
+2
+
+_t_ _[,]_ [�][P] _[t]_ [ [ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+_t_ [1] _[,]_ [�][P] _[t]_ [ [ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+�
+
+
+
+_≤_ E _d_ 0 _,π_ 2
+
+
+
+_t_ [1] _[,]_ [�][P] _[t]_ [ [] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+� �� �
+term (I) _t_
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+�
+
+
+
+( _s_ _h_ _, a_ _h_ ) +
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+( _s_ _h_ _, a_ _h_ ) _−_ _V_ [ˆ] _t,h_ +1 ( _s_ _h_ +1 ) _,_
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ ) _−_ _V_ [ˆ] _t,h_ +1 ( _s_ _h_ +1 )
+�
+
+
+
+ˆ
+_V_ _t,h_ +1 ( _s_ _h_ +1 ) _−_
+�
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+��
+
+
+
++
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+E _d_ 0 _,π_ _t_ 2 _[,]_ [�][P] _[t]_
+
+
+
+E _d_ 0 _,π_ _t_ 1 _[,]_ [P] _[∗]_
+
+
+
+_,_
+
+
+
+� �� �
+term (II) _t_
+
+
+where the inequality is from the definition of _π_ _t_ [2] [and the fact that][ (] _[u]_ _[∗]_ _[,]_ [ P] _[∗]_ [)] _[ ∈]_ _[U]_ [�] _[t]_ _[×]_ _[P]_ [�] _[t]_ [from Lemma 1.]
+
+
+We define the following terms:
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1] _[,]_
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+term (A) _t_ := E _d_ 0 _,π_ 2
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+�E _d_ 0 _,π_ _t_ 2 _[,]_
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+_,_
+�
+
+
+_,_
+�
+
+
+
+term (B) _t_ := E _d_ 0 _,π_ 2
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _h_ _[, a]_ _h_ [)] _,_
+� ��
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _h_ _[, a]_ _h_ [)]
+�
+
+
+
+term (C) _t_ :=
+
+
+term (D) _t_ :=
+
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+E _d_ 0 _,π_ _tj_ _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ _tj_ _[,]_ [P] _[∗]_
+
+
+
+_._
+��
+
+
+
+TV
+�
+
+
+TV
+�
+
+
+
+Pˆ _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_
+�
+
+
+
+
+_[∗]_ _h_ [(] _[·|][s]_ _h_ _[, a]_ _h_ [)]
+
+
+
+29
+
+
+Published as a conference paper at ICLR 2025
+
+
+For term (I) _t_, we have that
+
+
+
+�
+
+
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
+2
+
+_t_ _[,]_ [�][P] _[t]_ [ [ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+_t_ [1] _[,]_ [�][P] _[t]_ [ [ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+2
+
+_t_ _[,]_ [�][P] _[t]_ [ [] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1] _[,]_
+
+
+
+term (I) _t_ := E _d_ 0 _,π_ 2
+
+
+
+_t_ [1] _[,]_ [�][P] _[t]_ [ [] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+�
+
+�
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]]
+
+
+
+_t_ 2 _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_ [E] _d_ 0 _,π_ [1]
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
+= E _d_ 0 _,π_ 2 _[,]_
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+_t_ 2 _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_
+
+
+
++ E _d_ 0 _,π_ 2
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_ [E] _d_ 0 _,π_ [1]
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+_t_ [1] _[,]_ [�][P] _[t]_ [ [ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+2
+
+_t_ _[,]_ [�][P] _[t]_ [ [] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+�E _d_ 0 _,π_ _t_ 2 _[,]_
+
+�E _d_ 0 _,π_ _t_ 2
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
++ E _d_ 0 _,π_ _t_ 2
+
+
++ E _d_ 0 _,π_ 2
+
+
+
+2
+
+_t_ _[,]_ [�][P] _[t]_ [ [ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1] _[,]_
+
+
+
+�
+
+�
+
+
+
+�
+
+�
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]]
+
+
+
+_≤_ E _d_ 0 _,π_ 2 _[,]_
+
+
+
+_t_ [1] _[,]_ [�][P] _[t]_ [ [] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+_t_ 2 _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_ [E] _d_ 0 _,π_ [1]
+
+
+
+_t_ 2 _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_
+
+
+
++ E _d_ 0 _,π_ 2
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_ [E] _d_ 0 _,π_ [1]
+
+
+
+�
+
+
+
++ 4 _B ·_ TV
+�
+
+
+
+_{d_ 0 _, π_ _t_ [2]
+�
+
+
+
+_t_ [2] _[,]_ [ �][P] _t_ _[}][,][ {][d]_ 0 _[, π]_ _t_ [2]
+
+
+
++ 4 _B ·_ TV
+
+
+
+_{d_ 0 _, π_ _t_ [1]
+�
+
+
+
+_t_ [1] _[,]_ [ �][P] _t_ _[}][,][ {][d]_ 0 _[, π]_ _t_ [1]
+
+
+
+_t_ _[,]_ [ P] _[∗]_ _[}]_
+
+
+
+_t_ _[,]_ [ P] _[}]_
+
+
+
+�
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]]
+
+
+
+_t_ 2 _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_ [E] _d_ 0 _,π_ [1]
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
+_≤_ E _d_ 0 _,π_ 2 _[,]_
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+� �� �
+term (A) _t_
+
+
+
+_t_ 2 _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _t_ _[∗]_
+
+
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[ˆ] _[u]_ _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+�
+
+
+
++ E _d_ 0 _,π_ 2
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_ [E] _d_ 0 _,π_ [1]
+
+
+
+
+_[∗]_ _t_ [(] _[s]_ _H_ _[, a]_ _H_ [)]] _[ −]_
+
+
+
+� �� �
+term (B) _t_
+
+
+
+TV
+�
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _h_ _[, a]_ _h_ [)]
+� ��
+
+
+
++ 4 _B ·_
+
+
+
+� �
+
+_j∈{_ 1 _,_ 2 _}_ _h∈_ [ _H_ ]
+
+
+
+E _d_ 0 E _π_ _tj_ _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 E _π_ _j_
+
+
+
+_._
+
+
+
+� �� �
+term (C) _t_
+
+
+For term (II) _t_, we have that
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+�
+
+
+
+( _s_ _h_ _, a_ _h_ )
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+�
+
+_h∈_ [ _H_ ]
+
+
+�
+
+_h∈_ [ _H_ ]
+
+�
+
+_h∈_ [ _H_ ]
+
+�
+
+_h∈_ [ _H_ ]
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+ˆ
+_V_ _t,h_ +1 ( _s_ _h_ +1 ) _−_
+�
+
+
+
+=
+term (II) _t_
+
+
++
+
+
+=
+
+
++
+
+
+_−_
+
+
++
+
+
+
+E _d_ 0 _,π_ _t_ 1 _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ 1
+
+
+
+E _d_ 0 _,π_ _t_ 2 _[,]_ [�][P] _[t]_
+
+
+
+E _d_ 0 _,π_ _t_ 1 _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ 1
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+��
+
+
+
+( _s_ _h_ _, a_ _h_ ) _−_ _V_ [ˆ] _t,h_ +1 ( _s_ _h_ +1 )
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ ) _−_ _V_ [ˆ] _t,h_ +1 ( _s_ _h_ +1 )
+�
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+�
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+�
+
+
+
+( _s_ _h_ _, a_ _h_ )
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+( _s_ _h_ _, a_ _h_ )
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+E _d_ 0 _,π_ _t_ 2 _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ 2
+
+
+
+ˆ
+_V_ _t,h_ +1 ( _s_ _h_ +1 ) _−_
+�
+
+
+ˆ
+_V_ _t,h_ +1 ( _s_ _h_ +1 ) _−_
+�
+
+
+ˆ
+_V_ _t,h_ +1 ( _s_ _h_ +1 ) _−_
+�
+
+
+
+E _d_ 0 _,π_ _t_ 2 _[,]_ [�][P] _[t]_
+
+
+
+E _d_ 0 _,π_ 2
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+�
+
+
+
+( _s_ _h_ _, a_ _h_ )
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ )
+�
+
+
+
+E _d_ 0 _,π_ _t_ 2 _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ 2
+
+
+
+Pˆ _t,h_ ˆ _V_ _t,h_ +1
+��
+
+
+
+( _s_ _h_ _, a_ _h_ ) _−_ _V_ [ˆ] _t,h_ +1 ( _s_ _h_ +1 )
+� �
+
+
+
+( _s_ _h_ _, a_ _h_ ) _−_ _V_ [ˆ] _t,h_ +1 ( _s_ _h_ +1 )
+�
+
+
+
+�
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+TV(P [ˆ] _t,h_ ( _·|s_ _h_ _, a_ _h_ )) _,_ P _[∗]_ _h_
+�
+
+
+
+
+_[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+_≤_ 2 _B ·_
+
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+E _d_ 0 _,π_ _tj_ _[,]_ [P] _[∗]_
+
+
+
+_t_ [2] _[,]_ [ �][P] _[t]_ _[}][,][ {][d]_ [0] _[, π]_ _t_ [2]
+
+
+
++ 2 _BH_ _·_ TV( _{d_ 0 _, π_ _t_ [2]
+
+
+
+_t_ _[,]_ [ P] _[∗]_ _[}]_ [)]
+
+
+
+�
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+TV(P [ˆ] _t,h_ ( _·|s_ _h_ _, a_ _h_ )) _,_ P _[∗]_ _h_
+�
+
+
+
+
+_[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
+_≤_ 2 _B ·_
+
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+E _d_ 0 _,π_ _tj_ _[,]_ [P] _[∗]_
+
+
+
+� �� �
+term (D) _t_
+
+
+
+�
+
+
+
+TV(P [�] _t,h_ ( _·|s_ _h_ _, a_ _h_ )) _,_ P _[∗]_ _h_
+�
+
+
+
+
+_[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+
+
++ 2 _BH_ _·_
+
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+E _d_ 0 _,π_ _tj_ _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ _j_
+
+
+
+_._
+
+
+
+� �� �
+term (C) _t_
+
+
+30
+
+
+Published as a conference paper at ICLR 2025
+
+
+In the above derivations, we have repeatedly used similar relationships as follows:
+
+
+
+_t_ [2] _[,]_ [ �][P] _[t]_ _[}][,][ {][d]_ [0] _[, π]_ _t_ [2]
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+TV( _{d_ 0 _, π_ _t_ [2]
+
+
+
+_t_ _[,]_ [ P] _[∗]_ _[}]_ [)] _[ ≤]_
+
+
+
+E _d_ 0 _,π_ _t_ 2 _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ 2
+
+
+
+TV
+�
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)] _,_
+� ��
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)]
+�
+
+
+
+which can be derived as
+
+
+
+_t_ [2] _[,]_ [ �][P] _[t]_ _[}][,][ {][d]_ [0] _[, π]_ _t_ [2]
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+TV( _{d_ 0 _, π_ _t_ [2] _[,]_
+
+
+
+_t_ _[,]_ [ P] _[∗]_ _[}]_ [)] _[ ≤]_
+
+
+
+
+_[∗]_ 1: _h_ _[,]_ [ �][P] _[t,h]_ [+1:] _[H]_ _[}]_
+
+�
+
+
+
+TV
+
+
+
+_{d_ 0 _, π_ _t_ [2]
+�
+
+
+
+_t_ _[,]_ [ P] _[∗]_ 1:
+
+
+
+
+_[∗]_ 1: _h−_ 1 _[,]_ [ �][P] _[t,h]_ [:] _[H]_ _[}][,][ {][d]_ [0] _[, π]_ _t_ [2] _[,]_ [ P] _[∗]_
+
+
+
+TV
+�
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)] _[}]_ _._
+� ��
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)] _[}]_
+�
+
+
+
+=
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+E _d_ 0 _,π_ _t_ 2 _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ 2
+
+
+
+Then, we can obtain that
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+_J_ ( _π_ _[∗]_ ) _−_ _J_ (ˆ _π_ _t_ [1] [)] _[ ≤]_
+
+
+
+_J_ ( _π_ _[∗]_ ) _−_ _J_ (ˆ _π_ _t_ [1]
+
+
+
+term (A) _t_ +
+
+
+
+term (B) _t_
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
++ (4 _B_ + 2 _BH_ )
+
+
+
+term (C) _t_ + 2 _B_
+
+
+
+term (D) _t_ _._
+
+
+
+Then, we control the sum of each individual term in the following. First, for term (A) _t_, with probability at least 1 _−_ _δ_, we have that
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+term (A) _t_
+
+
+
+�
+
+
+
+�E _d_ 0 _,π_ _t_ 2
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ _[∗]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]]
+
+
+
+_t_ [1] _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_
+
+
+
+=
+
+
+_≤_
+
+
+_≤_
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+�
+
+_t∈_ [ _T_ ]
+
+
+~~�~~
+�
+�� _d_ _U_
+
+
+
+E _d_ 0 _,π_ 2
+
+
+
+_T_
+�
+
+
+_t_ =2
+
+
+
+1 +
+
+�
+
+
+
+�
+
+
+
+2
+
+_t_ _[,]_ [P] _[∗]_ [[] _[u]_ [�] _[t]_ [(] _[s]_ _[H]_ _[, a]_ _[H]_ [)]] _[ −]_ [E] _[d]_ [0] _[,π]_ _t_ [1]
+
+
+
+� _u_ � _t_ ( _s_ [2] _i,H_ _[, a]_ [2]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ [�] _[t]_ [(] _[s]_ [1]
+
+
+
+_u_ � _t_ ( _s_ [2] _t,H_ _[, a]_ [2]
+
+
+
+
+[2] _t,H_ [)] _[ −]_ _[u]_ [�] _t_ [(] _[s]_ [1]
+
+
+
+
+[1] _t,H_ _[, a]_ [1]
+
+
+
+_t,H_ [)] _[ −]_
+
+
+
+� _u_ _[∗]_ ( _s_ [2]
+
+
+
+
+[2] _t,H_ [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [1]
+
+
+
+
+[1] _t,H_ _[, a]_ [1]
+
+
+
+_t,H_ [)]
+
+
+
+� + _O_ ( _B_
+
+
+
+~~�~~ _T_ log(1 _/δ_ ))
+
+
+
+
+[2] _t,H_ _[, a]_ [2]
+
+
+
+_t−_ 1
+�
+
+
+_i_ =1
+
+
+
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [1]
+
+
+
+
+[1] _i,H_ [)] _[ −]_
+
+
+
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+
+[1] _i,H_ [)]
+
+
+
+�� 2
+�
+
+
+
+� _u_ _[∗]_ ( _s_ [2]
+
+
+
+
+[2]
+
+_i,H_ _[, a]_ [2]
+
+
+
++ _O_ ( _B_ ~~�~~ _T_ log(1 _/δ_ ))
+
+
+
+_i_ =1
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ [�] _[t]_ [(] _[s]_ [1]
+
+
+
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+� _u_ _[∗]_ ( _s_ [2]
+
+
+
+
+[2]
+
+_i,H_ _[, a]_ [2]
+
+
+
+
+[2] _i,H_ [)] _[ −]_ _[u]_ _[∗]_ [(] _[s]_ [1]
+
+
+
+
+[1] _i,H_ [)]
+
+
+
+_−_ _σ_
+�
+
+
+
+
+[1]
+
+_i,H_ _[, a]_ [1]
+
+
+
+
+[1] _i,H_ [)]
+
+
+
+�� 2
+�
+
+
+
+_≤_
+
+
+
+~~�~~
+�
+�� _d_ _U_
+
+
+
+_T_
+�
+
+
+_t_ =2
+
+
+
+�
+
+
+
+_t−_ 1
+1 + _κ_ _[−]_ [2] �
+
+
+
+_σ_
+�
+
+
+
+� _u_ � _t_ ( _s_ [2] _i,H_ _[, a]_ [2]
+
+
+
++ _O_ ( _B_ ~~�~~ _T_ log(1 _/δ_ ))
+
+
+
+≲ _κ_ _[−]_ [1] _B_ ~~�~~ _d_ _U_ _T_ log( _|U|T/δ_ ) _,_
+
+
+where the first inequality is from the Hoeffding inequality, the second inequality uses the Eluder
+coefficient _d_ _U_ := EC(1 _, U_ _−U, T_ ) from Definition 3, the third inequality leverages the mean value
+theorem with _κ_ := 1 _/_ (2 + exp( _−B_ ) + exp( _B_ )) representing the minimum derivative of _σ_ ( _·_ ) in the
+regime of [0 _, B_ ], and the last inequality incorporates Lemma 2. A similar result can be obtained for
+term (B) _t_ .
+
+
+For term (C) _t_, we have that
+
+
+
+=
+
+� term (C) _t_
+
+_t∈_ [ _T_ ]
+
+
+=
+
+
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+�
+
+_j∈{_ 1 _,_ 2 _}_
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+TV
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+E _d_ 0 _,π_ _tj_ _[,]_ [P] _[∗]_
+
+
+
+E _d_ 0 _,π_ _j_
+
+
+
+TV
+�
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)]
+� ��
+
+
+
+P� _t,h_ ( _·|s_ _h_ _, a_ _h_ ) _,_ P _[∗]_ _h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)]
+�
+
+
+
+
+_[∗]_ 1: _H_ _[}]_
+
+�
+
+
+
+_t_ _[,]_ [ P] _[∗]_
+
+
+
+_{d_ 0 _, π_ _t_ _[j]_
+�
+
+
+
+_t_ _[,]_ [ [][P] _[∗]_
+
+
+
+
+_[∗]_ 1: _h−_ 1 _[,]_ [ �][P] _[t,h]_ _[,]_ [ P] _[∗]_ _h_ +1: _H_ []] _[}][,][ {][d]_ [0] _[, π]_ _t_ _[j]_
+
+
+
+_≤_ 2 _H_ _· ξ_ ( _d_ _P_ _, T, c_ 2 log( _|P|HT/δ_ )) _,_
+
+
+where the last step is from the generalized Eluder-type condition in Definition 4 and Lemma 2. A
+similar result can be obtained for term (D) _t_ .
+
+
+Finally, we obtain that
+
+
+
+Reg( _T_ ) ≲ _κ_ _[−]_ [1] _B_
+
+
+
+� _d_ _U_ _T_ log( _|U|T/δ_ ) + _B_ [2] _Hξ_ ( _d_ _P_ _, T, c_ 2 log( _|P|HT/δ_ )
+
+
+31
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+�
+
+_h∈_ [ _H_ ]
+
+
+
+� _,_
+
+
+
+_h_ _[∗]_ [(] _[·|][s]_ _[h]_ [)] _[, π]_ [1]
+
+
+
+_t,h_ [(] _[·|][s]_ _[h]_ [))]
+
+
+
+_−_ _η ·_
+
+
+which concludes the proof.
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+E _d_ 0 _,π_ _[∗]_ _,_ P _[∗]_ [�]
+
+
+
+_D_ KL ( _π_ _h_ _[∗]_
+
+
+
+E T ECHNICAL L EMMAS
+
+
+**Lemma 3** (Solution of KL-regularized Optimization (Proposition 7.16 and Theorem 15.3 of Zhang
+(2023))) **.** _Given a loss functional with respect to p_ ( _·|x_ ) _, written as_
+
+
+
+� [�]
+
+
+
+E _w∼p_ ( _·_ )
+
+
+
+_−_ _U_ ( _w_ ) + _ηD_ KL
+�
+
+
+
+� _p_ ( _·_ ) _, p_ 0 ( _·_ )� [�]
+
+
+
+1
+� _η_ _[U]_ [(] _[w]_ [)] � _,_
+
+
+
+1
+� _η_ _[U]_ [(] _[w]_ [)]
+
+
+
+1
+� _η_ _[U]_ [(] _[·]_ [)] �� _−_ _η ·_ log E _w∼p_ 0 ( _·_ ) exp
+
+
+
+= _ηD_ KL
+
+
+
+_p_ ( _·_ ) _, p_ 0 ( _·_ ) exp
+�
+
+
+
+_,_
+
+
+
+� �� �
+_C_ _r_
+
+
+
+1 1
+_where the minimizer of the loss functional is p_ _[∗]_ ( _w_ ) = _C_ _r_ _[p]_ [0] [(] _[w]_ [) exp] � _η_ _[U]_ [(] _[w]_ [)] � _, also known as Gibbs_
+
+_distribution._
+
+
+
+1
+_where the minimizer of the loss functional is p_ _[∗]_ ( _w_ ) = _C_ _r_ _[p]_ [0] [(] _[w]_ [) exp]
+
+
+
+1
+� _η_ _[U]_ [(] _[w]_ [)]
+
+
+
+**Definition** **3** (Eluder Coefficient, Definition 17.17 in Zhang (2023)) **.** _Given_ _a_ _function_ _class_ _F,_
+_its_ _Eluder_ _coefficient_ _EC_ ( _λ, F, T_ ) _is_ _defined_ _as_ _the_ _smallest_ _number_ _d_ _so_ _that_ _for_ _any_ _sequence_
+_{x_ _t_ : _t ∈_ [ _T_ ] _} and {f_ _t_ : _t ∈_ [ _T_ ] _} ∈F,_
+
+
+
+_λ_ +
+
+�
+
+
+
+_t−_ 1
+�( _f_ _t_ ( _x_ _i_ ) _−_ _f_ _[∗]_ ( _x_ _i_ )) [2]
+
+
+_i_ =1
+
+
+
+_T_
+�
+
+
+_t_ =2
+
+
+
+~~�~~
+�
+� _d_
+�
+
+
+
+_._
+
+�
+
+
+
+_|f_ _t_ ( _x_ _t_ ) _−_ _f_ _[∗]_ ( _x_ _t_ ) _| ≤_
+
+
+
+_T_
+�
+
+
+_t_ =2
+
+
+
+**Definition 4** (Generalized Eluder-type Condition, Condition 3.1 in Liu et al. (2023a)) **.** _There exists a_
+_real number d_ _P_ _∈_ R [+] _and a function ξ such that for any_ ( _T,_ ∆) _∈_ N _×_ R [+] _, transitions {_ P _[′]_ _t_ [:] _[ t][ ∈]_ [[] _[T]_ []] _[}]_
+
+_and policies {π_ _t_ : _t ∈_ [ _T_ ] _}, we have_
+
+
+
+_∀t ∈_ [ _T_ ] _,_
+
+
+
+�
+
+
+_i<t_
+
+
+_⇒_
+
+
+
+TV( _{d_ 0 _,_ P _[′]_ _i_ _[, π]_ _[i]_ _[}][,][ {][d]_ [0] _[,]_ [ P] _[, π]_ _[i]_ _[}]_ [)] [2] _[≤]_ [∆]
+
+
+
+
+_[′]_ _i_ _[, π]_ _[i]_ _[}][,][ {][d]_ [0] _[,]_ [ P] _[, π]_ _[i]_ _[}]_ [)] [2] _[≤]_ [∆]
+
+
+
+�
+
+_t∈_ [ _T_ ]
+
+
+
+TV( _{d_ 0 _,_ P _[′]_ _t_ _[, π]_ _[t]_ _[}][,][ {][d]_ [0] _[,]_ [ P] _[, π]_ _[t]_ _[}]_ [)] _[ ≤]_ _[ξ]_ [(] _[d]_ _[P]_ _[, T,]_ [ ∆)] _[.]_
+
+
+32
+
+

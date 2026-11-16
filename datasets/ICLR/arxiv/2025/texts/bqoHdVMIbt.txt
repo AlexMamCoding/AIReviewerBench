@@ -1,0 +1,3435 @@
+Published as a conference paper at ICLR 2025
+
+# - M ULTIMODAL U NSUPERVISED D OMAIN G ENERALIZA TION BY R ETRIEVING A CROSS THE M ODALITY G AP
+
+
+
+**Theodoros Tsiligkaridis**
+MIT Lincoln Laboratory
+ttsili@ll.mit.edu
+
+
+
+**Christopher Liao**
+Boston University
+cliao25@bu.edu
+
+
+
+**Christian So**
+Boston University
+cbso@bu.edu
+
+
+
+**Brian Kulis**
+Boston University
+bkulis@bu.edu
+
+
+
+A BSTRACT
+
+Domain generalization (DG) is an important problem that involves learning a
+model which generalizes to unseen test domains by leveraging one or more source
+domains, under the assumption of shared label spaces. However, most DG methods
+assume access to abundant source data in the target label space, a requirement that
+proves overly stringent for numerous real-world applications, where acquiring the
+same label space as the target task is prohibitively expensive. For this setting, we
+tackle the multimodal version of the _unsupervised domain generalization_ (MUDG)
+problem, which uses a large _task-agnostic unlabeled_ source dataset during finetuning. Our framework relies only on the premise that the source dataset can be
+accurately and efficiently searched in a joint vision-language space. We make three
+contributions in the MUDG setting. Firstly, we show theoretically that cross-modal
+approximate nearest neighbor search suffers from low recall due to the large distance between text queries and the image centroids used for coarse quantization.
+Accordingly, we propose _paired k-means_, a simple clustering algorithm that improves nearest neighbor recall by storing centroids in query space instead of image
+space. Secondly, we propose an adaptive text augmentation scheme for target
+labels designed to improve zero-shot accuracy and diversify retrieved image data.
+Lastly, we present two simple but effective components to further improve downstream target accuracy. We compare against state-of-the-art name-only transfer,
+source-free DG and zero-shot (ZS) methods on their respective benchmarks and
+show consistent improvement in accuracy on 20 diverse datasets. Code is available:
+[https://github.com/Chris210634/mudg](https://github.com/Chris210634/mudg)
+
+
+1 I NTRODUCTION
+
+
+
+**Multimodal Unsupervised**
+**Domain Generalization (MUDG)**
+
+
+
+**Domain Generalization (DG)**
+
+
+
+**Unsupervised Domain**
+**Generalization (UDG)**
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_Domain_ _generalization_ _(DG)_ is
+widely studied in the computer
+vision literature because the train
+and test image data distributions
+often differ for many applications.
+However, traditional DG methods
+assume access to labeled task-specific
+source data, which is expensive
+for many real-world applications.
+Consequently, more recent studies
+have tackled the unsupervised DG
+(UDG) problem, where source labels
+are not used during finetuning (Zhang
+et al., 2022; Narayanan et al., 2022;
+Harary et al., 2022). Unfortunately,
+this experimental procedure is fairly
+restrictive and impractical, since it
+still assumes that the source and
+target label spaces are identical. To
+address this shortcoming, we propose
+studying a more realistic multimodal
+UDG (MUDG) setting, where the
+source data is both unlabeled and
+“task-agnostic”, i.e. the source dataset
+
+
+
+Figure 1: Comparison of Problem Settings. DG assumes
+labeled source data for the target task. UDG assumes the
+same data, but without labels. Our MUDG setting assumes
+a superset of the unlabeled source data, most of which is
+irrelevant to the target task. The core challenge of MUDG is
+constructing a task-specific dataset for model finetuning.
+
+
+
+is not specifically designed for the
+target task. Instead, we only require that the source dataset contains the target visual concepts, and
+that these target visual concepts are aligned with the corresponding target language concepts in the
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+Task-agnostic Task-specific Unlabeled Target
+Setting Source Source Target Label Names
+
+
+DA (Sun et al., 2016; Saito et al., 2019; Acuna et al., 2021) - labeled ✓ ✓
+SFDA - - ✓ ✓
+ZS (Menon and Vondrick, 2022; Pratt et al., 2023; Roth et al., 2023; Novack et al., 2023) - - - DG (Cha et al., 2022; Min et al., 2022; Shu et al., 2023; Khattak et al., 2023) - labeled - ✓
+UDG (Zhang et al., 2022; Narayanan et al., 2022; Harary et al., 2022) - unlabeled - ✓
+SFDG (Cho et al., 2023) - - - ✓
+**MUDG** (Udandarao et al., 2023) (our work) ✓ - - ✓
+
+Table 1: Comparison to related works based on the information available at training time. DA domain adaptation; DG - domain generalization; SF - source free; ZS - zero-shot. UDG - unsupervised
+DG. MUDG - multimodal UDG is our setting.
+
+
+CLIP embedding space used for indexing. Under these relaxed assumptions, we can leverage publicly
+available large-scale image datasets to improve DG accuracy by building a subset of images relevant
+to the target task. Figure 1 compares our proposed MUDG with the most relevant problem settings.
+
+
+**Multimodal Unsupervised Domain Generalization (MUDG)** In order to leverage publicly available unlabeled image data, such as LAION (Schuhmann et al., 2022), YFCC100M Thomee et al.
+(2016), WIT Srinivasan et al. (2021), and CC12M Changpinyo et al. (2021), we study MUDG, a
+generalization of UDG classification. “Multimodal” refers to the requirement for the source dataset
+to be accurately and efficiently searchable in a joint vision-language space using a pretrained CLIP
+model. Using this searchable index, our goal is to build a pseudo-labeled subset of the source
+data to train a model for a given target classification task. Table 1 positions our problem setting
+relative to related works. Our work can be viewed as an extension of the recent source-free domain
+generalization (SFDG) problem (Cho et al., 2023), which only uses the target label names during
+finetuning. Compared to SFDG, finding a suitable subset of the source data poses an interesting
+challenge, and our results show that the margin for accuracy improvement is much larger under
+our MUDG setting. MUDG is most similar to the “name-only transfer” problem posed by SuS-X
+Udandarao et al. (2023), but our work is more in line with the DG literature.
+
+
+To illustrate the practical benefits of MUDG over UDG, consider a set of e-commerce classification
+tasks (e.g. “casual” vs. “formal”, “modern” vs. “traditional”). In the traditional UDG setting, a
+dataset must be curated for each category in each classification task. In contrast, MUDG allows for
+the use of _one_ universal unlabeled dataset of general product images. We accomplish this by selecting
+a relevant and representative subset of the general dataset using the target class names, and then
+training a customized model for each task. This approach is more practical and scalable, since it
+eliminates the need for handcrafted task-specific datasets.
+
+
+
+**Cross-modal Retrieval with Paired k-means**
+
+
+Figure 2: Illustration of Paired k-means. In this example, image samples are grouped using k-means,
+and the search is limited to the group whose centroid is closest to the query. Left: Due to the
+large distance between the query and image samples, the true nearest neighbor is unlikely to reside
+within the Voronoi cell of the closest image centroid. Right: We correct this issue by maintaining
+the centroids of the Voronoi cells in query space.
+
+
+2
+
+
+
+**Accurate** **and** **Efficient** **Retrieval** The core
+
+2. During deployment, the index calculates similarity scores between the query and images only
+in the bucket corresponding to the closest centroid. This simple search algorithm works well
+when the probability of the query and its nearest
+neighbor residing in the same Voronoi cell is
+high. However, we show theoretically that this
+probability is low when the query belongs to a
+different modality due to the well-known modality gap (Liang et al., 2022; Oh et al., 2024; Shi
+et al., 2023; Ming and Li, 2024). We empirically
+
+
+Published as a conference paper at ICLR 2025
+
+
+confirm that cross-modal approximate nearest neighbor search using an IVF index has lower recall
+than in-modal search. In other words, a query may return images that belong to a different label,
+leading to low downstream target accuracy. To mitigate this issue, we propose _paired k-means_, a
+clustering algorithm that maximizes the probability of a text query and its closest image sample
+belonging to the same Voronoi cell by updating the centroids to be in the query distribution. We
+show empirically that paired k-means converges and leads to better cross-modal recall under the same
+latency constraint.
+
+
+**Diversified Retrieval** On the other hand, ac- **Unsupervised Objective for Adaptive Label Augmentation**
+
+query, but Roth et al. (2023) suggest that these
+
+LLM descriptors achieve the same zero-shot Figure 3: Adaptive Label Augmentation. Starting
+accuracy as random text augmentations. Intu- with a base classification problem, our goal is to
+itively, querying with descriptors that already find label augmentations that preserve the variance
+achieve high zero-shot accuracy should lead to of the classifier prototypes. Intuitively, maintaining
+better target performance after finetuning. Fol- feature variance enhances zero-shot accuracy by
+lowing this intuition, we design an unsuper- better capturing the underlying data distribution.
+vised heuristic to select good label augmentations adaptively based on the target classification task, without an LLM or image data. Our heuristic
+favors augmentations that do not reduce the variance between target text features (see Figure 3). We
+show that our adaptive descriptor selection achieves state-of-the-art zero-shot accuracy across 10
+standard datasets, and that this translates to additional gains in downstream target accuracy.
+
+
+Finally, we introduce two additional components that makes our method more robust to irregularities
+in the source data and the target task: (1) Sample selection by clustering: cluster image embeddings
+into _k_ clusters within each label group and randomly select one sample from each cluster. The purpose
+of this step is twofold: to build a balanced dataset, with _k_ samples per label; and to ensure that no two
+images are semantically similar. (2) Diversity preserving loss: regularize the KL divergence between
+current and initial soft predictions on training samples for every augmentation to avoid collapse of
+textual representations.
+
+
+Overall, we make two core contributions related to retrieval in the context of MUDG:
+
+    - We identify a fundamental limitation of cross-modal approximate nearest neighbor search
+caused by the modality gap. We investigate this challenge theoretically, and propose a paired
+k-means clustering algorithm for building an index with better cross-modal recall.
+
+    - We develop an unsupervised adaptive label augmentation scheme for diversified retrieval.
+
+
+2 R ELATED W ORK
+
+
+**Multimodal foundational models** Multimodal foundational models (Radford et al., 2021; Jia et al.,
+2021; Li et al., 2022b; Yu et al., 2022) use separate image and language encoders to embed the two
+modalities into a joint space. Once pretrained, these embeddings can be used to create a database
+searchable by both image and text (Schuhmann et al., 2022). Large-scale efficient search is enabled
+by approximate nearest neighbor search libraries such as FAISS (Douze et al., 2024). A recent work
+(Gadre et al., 2023) achieved the latest state-of-the-art on ZS ImageNet by cleaning LAION-5B
+with a teacher CLIP model. Another recent work (Sun et al., 2023) uses a large CLIP model and
+unpaired web-crawled data to train a smaller foundational model in a distillation-inspired manner.
+The above works focus on generalist pretraining from scratch, which remains out-of-reach of most
+academic researchers. We focus instead on task-specific finetuning using a constructed dataset of up
+to 100K samples. React (Liu et al., 2023) tackles the so-called “model customization” problem; in
+comparison, our work is more focused on the source subset construction portion of the finetuning
+pipeline, and consequently, we achieve similar accuracy improvements as React with a 100 _×_ smaller
+retrieved dataset. Our problem setting is most similar to SuS-X (Udandarao et al., 2023), which
+retrieves a support set from LAION-5B, but they focus on the training-free regime. Many recent
+
+
+3
+
+
+
+**Unsupervised Objective for Adaptive Label Augmentation**
+
+
+
+Figure 3: Adaptive Label Augmentation. Starting
+with a base classification problem, our goal is to
+find label augmentations that preserve the variance
+of the classifier prototypes. Intuitively, maintaining
+feature variance enhances zero-shot accuracy by
+better capturing the underlying data distribution.
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 4: Illustration of Our Training Pipeline. In step 1, we select good label augmentations
+according to Fig. 3 and retrieve their nearest neighbors using the procedure shown in Fig. 2. In step
+2, we pseudo-label the retrieved images with the closest label feature. In step 3, we de-duplicate the
+retrieved dataset by clustering and then selecting one image from each cluster. Finally, we finetune
+the CLIP classifier on the dataset.
+
+
+works strive to understand and tackle the modality gap (Liang et al., 2022; Oh et al., 2024; Shi et al.,
+2023; Ming and Li, 2024) in the context of model transfer; unlike these works, we study the modality
+gap’s implications on cross-modal search. Ming and Li (2024); Iscen et al. (2023); Liu et al. (2023)
+work around the cross-modal retrieval problem by additionally performing in-modal search, which is
+not possible for every application; we work towards more effective cross-modal search.
+
+**Flavors of domain generalization** Table 1 is a non-exhaustive summary of variations on generalization settings studied in recent literature. Domain adaptation (Sun et al., 2016; Saito et al., 2019; Acuna
+et al., 2021) aims to leverage out-of-distribution (OOD) but task-specific source data in conjunction
+with unlabeled target data. Traditional DG (Muandet et al., 2013; Cha et al., 2022; Min et al., 2022)
+trains on OOD task-specific source data from multiple domains, without knowledge of target data. A
+more recent flavor of DG (Shu et al., 2023; Khattak et al., 2023) trains on generic labeled source data
+(e.g. ImageNet) with the goal of generalizing to any classification task, by leveraging transferability
+of the image-text alignment in CLIP. Unsupervised DG (Zhang et al., 2022; Narayanan et al., 2022;
+Harary et al., 2022) trains on unlabeled task-specific source data. Source-free DG (SFDG) (Cho et al.,
+2023) aims to increase pretrained accuracy with only the target task information, but the improvement
+over ZS methods is not consistent empirically. ZS methods (Menon and Vondrick, 2022; Pratt et al.,
+2023; Roth et al., 2023; Novack et al., 2023) improve accuracy by ensembling multiple text features.
+Our problem setting, multimodal UDG, takes advantage of plentiful unlabeled non-task-specific
+image data, which offers more leverage than the SFDG setting, while not relying on any task-specific
+or labeled images contrary to the DA and DG studies.
+
+**Webly supervised, open world, and open set** The webly supervised literature (Chen and Gupta,
+2015; Li et al., 2020) focuses on learning from a noisy web-crawled dataset (Li et al., 2017b; Sun
+et al., 2021) and is very closely related to the large body of work on noisy supervised learning, see
+survey (Song et al., 2022). These works focus on the finetuning algorithm given a dataset, rather than
+the construction of the training data, unlike our work. Another popular research direction focuses on
+generalization to unseen classes given a certain set of (possibly related) training classes; these works
+fall under open-set (Saito et al., 2021; Du et al., 2023; Panareda Busto and Gall, 2017) open-world
+(Bendale and Boult, 2015; Boult et al., 2019; Cao et al., 2022) or base-to-novel (Zhou et al., 2022;
+Khattak et al., 2023; Kan et al., 2023) semi-supervised learning. Finally, some works selectively
+retrieve from an unlabeled data pool to expand a smaller set of labeled training samples (Sener and
+Savarese, 2017; Killamsetty et al., 2021; Kim et al., 2023), referred to as core-set sampling. Contrary
+to these works, we assume no labeled data of any kind at training time. Retrieval augmentation
+(Blattmann et al., 2022; Gur et al., 2021; Long et al., 2022; Iscen et al., 2023) is a related line of work
+which requires a retrieval system at test time, adding substantially heavier evaluation overhead.
+
+
+3 M ETHOD
+
+Figure 4 illustrates our method. Concisely, we use augmented copies of the target label names to
+query a large source dataset and then finetune the student CLIP model on retrieved images, with the
+ultimate objective of high target accuracy. Toward achieving this objective, we identify two necessary
+sub-goals: building a search index with good cross-modal recall and designing a label augmentation
+scheme with high ZS accuracy. Section 3.1 tackles the first sub-goal with a novel cross-modal
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+1e7
+
+1.0
+
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+
+0.4 0.2 0.0 0.2 0.4 0.6 0.8 1.0
+Cosine Similarity
+
+
+
+
+
+
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+
+1 2 4 8 16 32 64 128
+n_probe
+
+
+
+0.4 0.6 0.8 1.0
+Cosine similarity to closest centroid
+
+
+
+Figure 5: Left: Empirical confirmation of the modality gap; cross-modal similarity scores are lower
+than in-modal similarity scores. Middle: Cross-modal nearest neighbor search suffers from lower
+recall than in-modal search. Right: Empirical verification of Theorem 1; queries that are farther away
+from the closest centroid have lower recall.
+
+
+indexing scheme for accurate and efficient retrieval; Section 3.2 solves the second sub-goal with an
+unsupervised heuristic to select good descriptors for augmenting label names; Section 3.3 finishes
+with a diversity preserving loss for model finetuning.
+
+
+
+3.1 M ORE A CCURATE C ROSS - MODAL R ETRIEVAL
+
+**Background** For this paper we will consider a two-level IVF indexing scheme used by Udandarao
+et al. (2023); Liu et al. (2023); Iscen et al. (2023). The first level is a coarse quantization consisting
+of _k_ buckets obtained by k-means clustering; the index stores the coordinates of the centroids and a
+list of sample IDs belonging to each bucket along with their residual features. The second level is a
+fine quantization scheme used to reduce disk storage. We will consider only the coarse quantization
+scheme. During deployment, the index sorts the centroids by decreasing similarity with the query and
+searches through the first _n_ probe buckets for its nearest neighbor. Assuming that each bucket contains
+a similar number of samples, the query speed is proportional to _n_ probe . The quality of the index can
+be measured by the percentage of queries where the true nearest neighbor among all gallery samples
+is retrieved, “R@1”, for constant _n_ probe .
+
+
+**Motivational Issue** Figure 5 Middle shows that the R@1 for text-to-image searches is about 30%
+lower than in-modal queries for small _n_ probe . This is a concern for many multimodal applications,
+since cross-modal retrieval exhibits a far worse recall-latency tradeoff than in-modal retrieval using
+existing technology. We hypothesize that this drop in recall is caused by the modality gap (Liang
+et al., 2022; Oh et al., 2024; Shi et al., 2023; Ming and Li, 2024), illustrated in Figure 5 Left. Text
+queries tend to be far away from the image centroids. Moreover, on a closed space, points far away
+from centroids are closer to the boundaries of the Voronoi cells, and the neighbors of boundary points
+are more likely to reside in neighboring cells.
+**Assumptions 1** Consider _n_ points _{_ **x** 1 _, ...,_ **x** _n_ _}_ drawn uniformly from the unit sphere _S_ _[d]_ := _{_ **x** _∈_
+R _[d]_ _| ∥_ **x** _∥_ 2 = 1 _}_ . Consider _k_ additional points _{_ **c** 1 _, ...,_ **c** _k_ _}_ drawn uniformly from _S_ _[d]_ . We refer to
+these points as “centroids”; _k_ _<< n_ . The Voronoi cell around a centroid is the set of all points closer
+to that centroid than all other centroids, i.e. Vor( **c** ) := _{_ **x** _∈S_ _[d]_ _| ∥_ **x** _−_ **c** _∥_ 2 _≤∥_ **x** _−_ **c** _i_ _∥_ 2 _, ∀_ **c** _i_ _∼_
+_{_ **c** 1 _, ...,_ **c** _k_ _}\_ **c** _}_ . We assume that Vor( **c** ) is a strict subset of the hemisphere centered at **c** .
+**Theorem** **1** **(Decreasing** **recall** **on** **closed** **space)** Under Assumptions 1, _∀_ **c** _∈{_ **c** 1 _, ...,_ **c** _k_ _},_ **p** _∈_
+Vor( **c** ):
+
+
+
+_g_ **c** ( **p** ) _≤_ Pr
+
+
+
+�
+
+
+
+arg min
+**x** _i_ _∼{_ **x** 1 _,...,_ **x** _n_ _}_
+
+
+
+_≤_ _g_ **c** ( **p** ) + _ϵ_ (1)
+
+
+
+_∥_ **x** _i_ _−_ **p** _∥_ 2 _∈_ Vor( **c** )
+
+
+
+�
+
+
+
+where _ϵ_ := 1 _−_ _ρ_ ( _s_ _[′]_ ) ; _ρ_ (cos( _θ_ )) := [1] 2 _[I]_ [sin] [2] _[ θ]_ � _d−_ 2 1 _[,]_ [1] 2 � ; _I_ _x_ ( _·, ·_ ) is the regularized incomplete beta
+
+function; and _g_ **c** ( **p** ) is a function defined over Vor( **c** ) which satisfies the following properties:
+
+
+1
+1. _g_ **c** ( **c** ) = _ρ_ ( _s_ _[′]_ ), where, _s_ _[′]_ := cos � 2 [cos] _[−]_ [1] [ max] **[c]** _[i]_ _[∈{]_ **[c]** [1] _[,...,]_ **[c]** _[k]_ _[}\]_ **[c]** _[⟨]_ **[c]** _[,]_ **[ c]** _[i]_ _[⟩]_ �.
+2. _g_ **c** ( **b** ) + _ϵ_ = 2 [1] [for all points] **[ b]** [ on the boundary of set][ Vor(] **[c]** [)][.]
+3. _g_ **c** is non-increasing in all directions from **c** in the following sense:
+
+
+_g_ **c** (proj _S_ _d_ ( _a_ **u** + **c** )) _≤_ _g_ **c** (proj _S_ _d_ ( _b_ **u** + **c** )) _,_ _∀a > b >_ 0 _,_ **u** _∈_ R _[d]_
+
+
+given that all inputs to function _g_ **c** remain within Vor( **c** ) . proj _S_ _d_ denotes L2-normalization.
+
+
+The proof follows from the convexity of Voronoi regions, see Appendix A.1. Note that _ρ_ (cos( _θ_ ))
+denotes the surface area of a spherical cap with angle _θ_ as a fraction of the unit sphere’s surface area
+(Li, 2010), and _ρ_ ( _s_ _[′]_ ) is close to 1. In plain words, Theorem 1 states that under Assumptions 1, the
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+Theorem 2 PDF, ||p|| = 2
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+0
+
+
+6
+
+
+
+Theorem 2 PDF, ||p|| = 12
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+6
+
+
+
+1.6
+
+
+1.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+||k-<br>~~pa~~|means<br>~~ired k-~~|~~ means~~|
+|||||
+
+
+0 5 10 15
+iteration
+
+
+
+|Col1|k-<br>pa|means<br>ired k-|means|
+|---|---|---|---|
+|||||
+|||||
+|||||
+
+
+0 5 10 15
+iteration
+
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+
+Figure 6: Left: Plots of the PDF in Eq. 2 of Theorem 2 for _d_ = 2, illustrating both the small variance
+regime when **p** is in-distribution and the large variance regime when **p** is out-of-distribution. Right:
+Convergence of the two objectives in Eq. 5; note that the paired k-means algorithm is better at
+minimizing _L_ cross-modal, the rate of cross-modal search failures on training data.
+
+
+bounds on the probability that the nearest neighbor resides in the same Voronoi cell as the query
+decrease monotonically in all great circle directions from the centroid. This probability is equivalent
+to R@1 with _n_ probe = 1 . The assumptions are somewhat stringent, but Figure 5 Right empirically
+verifies this behavior with a 20M subset of LAION-2B.
+
+
+Theorem 1 partially explains the empirical observations in Figure 5 Middle, and text queries are
+certainly far away from their image centroids. However, Theorem 1 assumes that the query belongs
+to the same distribution as the gallery set. This is clearly not true for cross-modal retrieval. To
+understand the drop in recall when the query is not in the support of the gallery distribution, we
+need another set of assumptions. Theorem 2 will show that as a query moves away from a Gaussian
+distributed gallery distribution, the probability that the closest gallery sample and the closest centroid
+are close decreases. In fact, the distribution of the closest gallery sample approaches a Gaussian
+distribution in all except one dimension in the limit, i.e. if a query is far away, its position provides
+little information about the location of the closest gallery sample.
+**Assumptions 2** Consider _n_ points drawn uniformly from _N_ ( **0** _,_ **I** _d_ ), the standard normal distribution
+in R _[d]_ . Denote as _{_ **x** 1 _, ...,_ **x** _n_ _}_ . Let **q** ( **p** ) := arg min **x** _i_ _∼{_ **x** 1 _,...,_ **x** _n_ _}_ _∥_ **x** _i_ _−_ **p** _∥_ 2 .
+**Theorem 2** Under Assumptions 2, the probability density function of the closest point to query **p** is:
+
+
+
+_,_ _r_ := _∥_ **x** _−_ **p** _∥_ 2 (2)
+�
+
+
+
+Pr[ **q** ( **p** ) = **x** ] = _n_ (1 _−_ Pr[ **x** _i_ _∈B_ _r_ ( **p** )]) _[n][−]_ [1] (2 _π_ ) _[−][d/]_ [2] exp
+
+
+
+_−_ [1]
+� 2 _[∥]_ **[x]** _[∥]_ 2 [2]
+
+
+
+where Pr[ **x** _i_ _∈B_ _r_ ( **p** )] indicates the probability that a single point drawn from _N_ ( **0** _,_ **I** _d_ ) resides in
+the R _[d]_ ball of radius _r_ centered at **p** .
+**Corollary 2** The probability density function derived in Theorem 2 satisfies the following:
+
+
+1. (Small variance when _∥_ **p** _∥_ 2 is small)
+
+
+
+_r_ _[d]_
+� 2 _[d/]_ [2] Γ �
+
+
+
+
+[1]
+
+2 [(] _[∥]_ **[p]** _[∥]_ [2] [ +] _[ r]_ [)] [2] � [��] _[n]_
+
+
+
+Pr[ _∥_ **q** ( **p** ) _−_ **p** _∥_ 2 _> r_ ] _≤_
+
+
+
+�
+
+
+
+1 _−_
+
+
+
+_r_ _[d]_
+
+_−_ [1]
+2 _[d/]_ [2] Γ � _d_ 2 [+ 1] � exp � 2
+
+
+
+(3)
+
+
+
+2. (Large variance when _∥_ **p** _∥_ 2 is large).
+
+
+
+(4)
+�
+
+
+
+lim �Φ
+_∥_ **p** _∥_ 2 _→∞_ [Pr[] **[q]** [(] **[p]** [) =] **[ x]** [] =] _[ n]_
+
+
+
+� _∥_ proj **p** ( **x** ) _∥_ 2
+
+
+
+�� _n−_ 1 (2 _π_ ) _−d/_ 2 exp _−_ [1] 2
+� 2 _[∥]_ **[x]** _[∥]_ [2]
+
+
+
+where _∥_ proj **p** ( **x** ) _∥_ 2 denotes the length of **x** projected onto **p**, and Φ denotes the CDF of the
+standard normal distribution in 1D.
+
+
+Proofs are in Appendix A.2. Theorem 2 states the probability density of the closest gallery sample
+**q** ( **p** ) in terms of the location of **p**, and Corollary 2 interprets the density function by splitting it into
+a small variance and large variance regime. When _∥_ **p** _∥_ is small, the blue term in Eq.2 dominates
+and Pr[ **q** ( **p** ) = **x** ] looks like a Dirac delta, see Fig. 6 Left. In other words, the nearest neighbor is
+likely to be in a small region; Eq. 3 states this formally. When _∥_ **p** _∥_ is large, the red term in Eq. 2
+dominates and Pr[ **q** ( **p** ) = **x** ] looks like a Gaussian with the same variance as the sample distribution
+in all directions except for **p**, see Fig. 6 Middle Left. Clearly, this implies that a query that is far away
+from the gallery distribution is unlikely to belong to the same Voronoi cell as its nearest neighbor. We
+sketch a geometric argument for this implication using the boundary of Voronoi cells in Appendix
+A.4 but do not give a formal proof.
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+_̸_
+
+
+
+16-bit, k-means
+
+16-bit, paired k-means
+
+8-bit, k-means
+
+
+_̸_
+
+
+
+8-bit, paired k-means
+
+4-bit, k-means
+
+4-bit, paired k-means
+
+
+_̸_
+
+
+
+_̸_
+
+
+|WaffleCLIP ZS|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|ae<br>Random Descriptors<br>Adaptive Text Augment<br><br>Visual Descriptors|ae<br>Random Descriptors<br>Adaptive Text Augment<br><br>Visual Descriptors|ae<br>Random Descriptors<br>Adaptive Text Augment<br><br>Visual Descriptors|ae<br>Random Descriptors<br>Adaptive Text Augment<br><br>Visual Descriptors|ae<br>Random Descriptors<br>Adaptive Text Augment<br><br>Visual Descriptors|ae<br>Random Descriptors<br>Adaptive Text Augment<br><br>Visual Descriptors|
+|||||||
+|||||||
+|||||||
+
+
+
+2 4 8 16 32
+Number of Augmentations m
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+0.9
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+_̸_
+
+
+
+76
+
+
+74
+
+
+72
+
+
+70
+
+
+68
+
+
+66
+
+
+64
+
+
+62
+
+
+_̸_
+
+
+
+Candidate Augmentations
+
+No Augmentation (Cosine Similarity)
+
+No Augmentation (Accuracy)
+
+
+0.60 0.65 0.70 0.75 0.80
+Average Pairwise Cosine Similarity
+Between Label Text Features Within Cluster
+
+
+_̸_
+
+
+
+66.4
+
+
+66.2
+
+
+66.0
+
+
+65.8
+
+
+65.6
+
+
+65.4
+
+
+65.2
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+1 ms 10 ms
+Query Latency (milliseconds)
+
+
+_̸_
+
+
+
+Figure 7: Left: Improvement of nearest neighbor recall with paired k-means at various latency settings
+and fine quantization levels. Middle: Correlation between variance of text features and ZS accuracy.
+Right: Intermediary ZS accuracy result with adaptive label augmentation.
+
+
+_̸_
+
+
+
+**Algorithm 1** Paired k-means
+
+
+1: **Input:** Image samples _{_ **x** 1 _, ...,_ **x** _n_ _}_, text samples _{_ **p** 1 _, ...,_ **p** _n_ _}_, number of clusters _k_ .
+2: Initialize cluster centroids _{_ **c** 1 _, ...,_ **c** _k_ _}_ .
+3: Calculate the nearest image sample to each
+text sample, _{_ **q** ( **p** 1 ) _, ...,_ **q** ( **p** _n_ ) _}_ . Note that
+there can be redundancies.
+4: **for** a fixed number of iterations **do**
+5: **Assign** each image sample in
+_{_ **q** ( **p** 1 ) _, ...,_ **q** ( **p** _n_ ) _}_ to the nearest
+centroid.
+6: **Update** each centroid **c** in _{_ **c** 1 _, ...,_ **c** _k_ _}_ to
+be the mean of text features paired with
+image features assigned to the cluster:
+
+
+_̸_
+
+
+
+**Algorithm 2** MUDG
+**Input:** Source dataset _X_ _s_, _A_ 1 _...A_ _m_, _n_ neighbors, _k_ 1,
+pretrained _f_ index and _f_ student, _{_ **t** 1 _, ...,_ **t** _c_ _}_ .
+**Step** **1:** Let _Q_ = _{f_ index _,_ text ( _A_ _j_ ( **t** _i_ )) _, ∀i_ = 1 :
+_c, j_ = 1 : _m}_ denote the query set. For _q_ _∈Q_,
+retrieve _n_ neighbors closest samples in _X_ _s_ . Combine
+retrieved images from all queries; denote as _X_ 1 .
+**Step 2:** For _q_ _∈Q_, sort **x** _∈X_ 1 by decreasing
+cosine similarity between _q_ and _f_ index, image ( **x** ) .
+Denote rank of **x** relative to _q_ as rank( **x** _, q_ ) _≥_ 1 .
+Assign each **x** _∈X_ 1 the label corresponding to
+the closest ranked query, i.e. arg min _q_ rank( **x** _, q_ ) .
+Denote the labeled set as _X_ 2 .
+**Step** **3:** Initialize an empty labeled dataset _X_ 3 .
+For each label _y_ _∈_ 1 : _c_, find the subset of _X_ 2
+with label _y_ . Cluster into _k_ 1 clusters, using kmeans. Randomly select one sample from each
+cluster and append to _X_ 3 .
+_X_ 3 contains _ck_ 1 samples.
+**Step 4:** Finetune _f_ student on _X_ 3 for _N_ iterations,
+using _L_ train (Eq. 7).
+**Output:** finetuned _f_ student .
+
+
+_̸_
+
+
+
+1
+**c** =
+_|_ Vor( **c** ) _|_
+
+
+_̸_
+
+
+
+**p** _∈{_ **p** 1 _,...,_ **p** _n_ _}|_ **q** ( **p** ) _∈_ Vor( **c** )
+
+
+_̸_
+
+
+
+�
+
+
+_̸_
+
+
+
+**p**
+
+
+_̸_
+
+
+
+7: Normalize centroids.
+
+8: **end for**
+9: **Output:** cluster centroids _{_ **c** 1 _, ...,_ **c** _k_ _}_ .
+
+
+_̸_
+
+
+
+**Paired k-means** The fundamental issue causing the degradation in cross-modal recall is that the
+image centroids and queries are far away from each other in feature space. Consequently, the nearest
+centroid to a query does not provide much information about the location of the true nearest neighbor.
+To resolve this issue, we modify the k-means algorithm to update the centroids with the average of
+text features instead of image features. See Algorithm 1. This algorithm is an attempt at simultaneous
+minimization of the following two objectives heuristically:
+
+
+_̸_
+
+
+
+� _̸_
+
+**x** _∈_ Vor( **c** _i_ )
+
+
+
+_L_ kmeans = [1] _̸_
+
+_n_
+
+
+
+_k_
+� _̸_
+
+
+_i_ =1
+
+
+
+2 [2] _[,]_ _L_ cross-modal = [1] _̸_
+
+
+
+_∥_ **x** _−_ **c** _i_ _∥_ 2 [2] _̸_
+
+
+
+_̸_
+
+_n_
+
+
+
+_n_
+� _̸_
+
+**p** _∈{_ **p** 1 _,...,_ **p** _n_ _}_
+
+
+
+**1** [ **c** ( **q** ( **p** )) = _̸_ **c** ( **p** )] (5)
+
+
+
+_̸_
+
+
+where _{_ **p** 1 _, ...,_ **p** _n_ _} ∈S_ _[d]_ denotes a set of _n_ text queries, and **c** ( **p** ) := arg min **c** _i_ _∼{_ **c** 1 _,...,_ **c** _k_ _}_ _∥_ **c** _i_ _−_ **p** _∥_ 2
+denotes the closest centroid to a query **p** . The first objective is the k-means objective. The second
+objective is the fraction of text queries **p** whose nearest centroid **c** ( **p** ) is different from the closest
+centroid to the nearest image sample **c** ( **q** ( **p** )) . The first objective enforces good clustering, while the
+second objective forces query features to be mapped to the same Voronoi cell as the nearest gallery
+feature. We show that both objectives converge empirically in Fig. 6 Right.
+
+
+**Nearest neighbor search results** Figure 7 Left shows that an index trained with paired k-means
+outperforms the standard k-means index in R@1 for various values of _n_ probe and fine quantization
+levels. The cross-modal recall is directly related to the downstream target accuracy, since subsequent
+steps in our method rely on retrieving images that are relevant to the target task.
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+3.2 D IVERSIFIED R ETRIEVAL WITH A DAPTIVE T EXT A UGMENTATION
+
+There is very little semantic diversity among the nearest neighbors of any single query, which likely
+leads to severe overfitting during training, see Figures 16 and 17 in the Appendix. To ensure diversity
+of finetuning data, we propose to search the source dataset with augmented text queries in the format
+of “a photo of a _⟨_ label _⟩_, _⟨_ descriptor _⟩_ .” Previously, the authors of visual descriptors Menon and
+Vondrick (2022) proposed to use GPT to generate phrases that describe the label, e.g. “a photo of a
+chicken, which has two legs”. Subsequently, waffleCLIP Roth et al. (2023) showed that the visual
+descriptors achieve similar zero-shot accuracies as random text augmentations on diverse datasets,
+see Figure 7 Right.
+
+
+We consider two factors when choosing an appropriate augmentation function: (1) the augmented
+text does not change the label of the original text; and (2) the resulting distribution of augmented
+queries covers the entire concept of the class. The first requirement can be measured by the zero-shot
+accuracy of an ensemble of augmented texts. Let _{A_ 1 _, ..., A_ _M_ _}_ denote a set of _M_ text augmentation
+functions. We aim to select a subset of size _m << M_ that does not change the meaning of the labels.
+We use the heuristic in Eq. 6 to choose the augmentation subset based on the target labels _{_ **t** 1 _, ...,_ **t** _c_ _}_ .
+First, we cluster the label text features into _k_ 2 clusters using k-means. Denote the label clusters as
+_{S_ **t** _,_ 1 _, ..., S_ **t** _,k_ 2 _}_ and the text encoder as _f_ text :
+
+
+
+_⟨f_ text ( _A_ ( **t** _i_ )) _, f_ text ( _A_ ( **t** _j_ )) _⟩_ _>_
+
+
+
+
+
+
+
+�
+ **t** _i_ _,_ **t** _j_
+
+
+
+**t** _i_ _,_ **t** _j_ _∼S_ **t** _,i_
+
+
+
+
+
+
+
+(6)
+
+
+
+
+�
+
+**t** _i_ _,_ **t** _j_ _∼S_ **t** _,i_
+
+
+
+_⟨f_ text ( **t** _i_ ) _, f_ text ( **t** _j_ ) _⟩_
+
+
+
+arg min
+_A∼{A_ 1 _,...,A_ _M_ _}_
+
+
+
+_k_ 2
+�
+
+
+_i_ =1
+
+
+
+**1**
+
+
+
+Intuitively, an augmentation is desireable if it does not reduce the variance of the text features within
+any label cluster. Eq. 6 measures the variance of label features using their average pairwise cosine
+similarities, and counts the number of clusters where the augmentation _A_ decreases this variance.
+For example, on ImageNet, the augmentation “a photo of a _⟨_ label _⟩_, which can be any size or shape”
+is a good augmentation because it does not reduce the distance between any two ImageNet labels,
+and the indicator function in Eq. 6 evaluates to 0 for all label clusters. On the other hand “a photo of
+a _⟨_ label _⟩_, which has sharp teeth” is a bad augmentation for ImageNet because it reduces the distance
+among text features corresponding to animal labels. This reduction degrades the model’s ability to
+discriminate among the labels within the cluster, and the ZS accuracy decreases as a consequence,
+see Figure 7 Middle. Table 11 in the Appendix provides qualitative examples of augmentations with
+varying loss values.
+
+
+We select the _m_ augmentations _{A_ 1 _, ..., A_ _m_ _}_ with the lowest loss according to Eq. 6 and construct
+a dataset with _mc_ queries: _{f_ index _,_ text ( _A_ _j_ ( **t** _i_ )) _, ∀i_ = 1 : _c, j_ = 1 : _m}_ . _f_ index _,_ text denotes the text
+encoder used for indexing the source dataset _X_ _s_ . We retrieve the _n_ neighbors nearest neighbors to each
+query in _X_ _s_ and remove redundancies, resulting in a preliminary dataset size of at most _mcn_ neighbors .
+See step 1 of Algorithm 2.
+
+
+3.3 A DDITIONAL T RICKS FOR S AMPLE S ELECTION AND F INETUNING
+
+
+We label each retrieved image sample according to the text feature to which it is ranked the highest,
+see step 2 of Algorithm 2 and Appendix C.2 for a justification. We then select _k_ 1 images for each
+label according to step 3 of Algorithm 2; the detailed procedure is presented in Appendix C.3. Finally,
+we finetune using the diversity preserving loss presented in Liao et al. (2023):
+
+
+
+_L_ train = [1]
+
+_m_
+
+
+
+�
+
+_A∼{A_ 1 _,...,A_ _m_ _}_
+
+
+
+ˆ
+CE (ˆ _y_ _A_ _,_ (1 _−_ _λ_ ) _y_ + _λy_ _A,_ 0 ) (7)
+
+
+
+where CE denotes the cross entropy loss, _y_ ˆ _A_ _∈_ ∆ _c_ denotes the soft prediction of the model with
+augmentation _A_, _y_ denotes the one-hot encoded pseudo-label, and _y_ ˆ _A,_ 0 denotes the soft prediction of
+the initial model with augmentation _A_ . _λ_ is a hyperparameter. _L_ train learns the pseudo-labels while
+simultaneously preserving the diversity present in the initial text encoder.
+
+
+4 E XPERIMENTS
+
+We experiment with the ViT B/16 and ViT L/14 pretrained weights released by Radford et al. (2021)
+and available through the Python openclip package (Ilharco et al., 2021). The indexing model is
+ViT L/14; we modify FAISS (Douze et al., 2024) to build a search index for the source dataset,
+LAION-2B-en (Schuhmann et al., 2022). We experiment with two model sizes to show that we
+achieve large gains in target accuracies even when the indexing model and the student model are
+identical.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+Setting ImageNet Caltech Pets Cars Flowers Food Aircraft SUN DTD EuroSAT UCF **Mean**
+
+
+**Open-AI CLIP ViT-B/16**
+
+
+**Open-AI CLIP ViT-L/14**
+
+
+Table 2: Comparison of our MUDG baseline with ZS baselines and SuS-X on 11 diverse datasets.
+Average of three experiments. For MUDG rows, dataset construction and model training is separate
+for each dataset. “Nearest neighbors” refers to simple nearest neighbors retrieval. _†_ indicates results
+reported by the authors; all other results are our reproductions. We finetune the ViT-B/16 model on
+16-shot target training data as an upper bound.
+
+
+ImageNet Office Home DomainNet
+
+
+Setting V2 Sketch A R **Mean** A C P R **Mean** **Mean**
+
+
+**Open-AI CLIP ViT-B/16**
+
+
+**Open-AI CLIP ViT-L/14**
+
+
+Table 3: Comparison of our MUDG baseline with ZS baselines and PromptStyler on DG benchmarks.
+Average of three trials. Dataset construction and model training is performed once and evaluated on
+all domains for Office Home, Terra Incognita, and DomainNet; but we perform the steps separately
+for each ImageNet domain, due to differences in label spaces. PromptStyler (Cho et al., 2023) _†_
+results are those reported by the authors; all other results are our reproductions.
+
+
+**Datasets** We experiment with a diverse set of target classification tasks. ImageNet-1K (Russakovsky
+et al., 2015), Caltech-101 (Li et al., 2022a), Oxford-Pets (Parkhi et al., 2012), Stanford-Cars (Krause
+et al., 2013), Flowers-102 (Nilsback and Zisserman, 2008), Food-101 (Bossard et al., 2014), FGVCAircraft (Maji et al., 2013), SUN-397 (Xiao et al., 2010), Describable-Textures (DTD) (Cimpoi et al.,
+2013), EuroSAT (Helber et al., 2019), UCF-101 (an action recognition dataset) (Soomro et al., 2012)
+in Table 2 and ImageNet-V2 (Recht et al., 2019), ImageNet-Sketch (Wang et al., 2019), ImageNet-A
+(natural adversarial examples) (Hendrycks et al., 2021b), and ImageNet-R (Hendrycks et al., 2021a)
+in Table 3 are commonly used by zero-shot papers, while Office Home (Venkateswara et al., 2017),
+Terra Incognita (Beery et al., 2018), DomainNet (Peng et al., 2019), VLCS (Torralba and Efros,
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+76
+
+
+75
+
+
+
+Sample Selection Methods
+
+
+
+Additional Comparisons
+
+
+
+73
+
+
+72
+
+
+71
+
+
+70
+
+
+69
+
+
+
+Paired k-means vs k-means
+
+
+
+Compare Augmentation Methods
+
+
+
+Comparison of Loss Functions
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+73
+
+
+
+
+
+
+
+
+
+
+
+
+
+73
+
+
+
+
+
+76
+
+
+75
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+10
+
+
+|70.4|Col2|70.4 85.7|Col4|P ka -mre ed ns-<br>a|Col6|Col7|means|72<br>(%)<br>71 70.4 Accuracy<br>70<br>69<br>68 Imag<br>ryof<br>Liet<br>ndixB<br>mpare<br>SFDG<br>ndom<br>Tothe<br>SuS<br>-<br>trepre<br>e 201<br>,<br>DGb<br>afort<br>adap<br>4 5a<br>,<br>nd10o<br>Appe<br>etrieva<br>telescope Granny Smit|70.4|Col11|A<br>W<br>85.7<br>70.3|Col13|Col14|d aa ffp let Cve PAugmen<br>LI<br>85.5|Col16|Col17|taton|72<br>(%)<br>71 70.4 Accuracy<br>70<br>69<br>68 Imag<br>iments<br>com<br>tal 2<br>.,<br>023) a<br>,<br>eline<br>nowle<br>etal<br>.,<br>setsel<br>imple<br>asER<br>Ablat<br>menta<br>ppend<br>x An<br>.<br>tiver<br>9and1<br>dio throne room|70.4|Col21|Dv<br>Cro<br>85.7<br>70.2|Col23|Col24|e ssrs Et ny rP or pe yse Lr ov sn<br>t s<br>85.3|Col26|Col27|g Loss|74<br>73 (%)<br>72 Accuracy<br>71<br>70 69.969.8<br>69<br>68<br>67 Imag<br>ixTable<br>DAdata<br>etal 2<br>.,<br>dandara<br>lesrand<br>yler(Ch<br>ostsuit<br>es(Col<br>Guoet<br>(Chae<br>ideabla<br>y preser<br>rizedin<br>onm n<br>,<br>ovidequ<br>Volvo C30 Ferrari FF Coupe|Col30|Col31|Col32|R Na en asd eo sm Nls ea im hp ble rs<br>N o ra m tp e s ge le c t i<br>o<br>71.170.97|Col34|Col35|Col36|Col37|election<br>on<br>s<br>0.7|74<br>73 (%)<br>72 Accuracy<br>77 01 70.369.9<br>69<br>68<br>s 67 Imag<br>fordeta<br>c VLC<br>,<br>andVo<br>3)baseli<br>edvisua<br>3)isthe<br>baseline<br>2019;W<br>Wedo<br>sinceth<br>justifyi<br>nd sam<br>perpar<br>and npro<br>amples<br>waflfed st|70.3|Col41|Col42|C Cr oo ns ts ae<br>r s<br>Soft pse<br>71.171.1|Col44|Col45|Col46|Col47|ntropy<br>t uiv de ll ao bs es<br>o ls<br>70.9|Col49|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|||||61.2<br>84.3|61.2<br>84.3|61.2<br>84.3|61.0|61.0|||||||61.2|61.2|60.9|60.9|||||||61.2|61.2|60.9|60.9||69.9|69.8<br>|69.1<br>~~69.4~~|69.1<br>~~69.4~~|69.1<br>~~69.4~~|||67.9|67.9|||69.9|~~68.4~~|69.9|||||~~69.5~~|
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|Off<br> 8:<br> nd<br> re<br>**es**<br>  al.,<br> a s<br>  al.<br> ase<br> par<br> nd<br> sup<br> lab<br>s i<br>s in<br>  Ta<br> e 1<br> ucc<br>clo|ice<br>  S<br>  P<br>  in<br> <br>   2<br>  tr<br>  ,<br> li<br> e<br>  S<br> e<br> el<br>nd<br> <br>  bl<br>  5<br> e<br>gs|u<br>  A<br>   A<br>W<br>   0<br>  on<br>   20<br> ne<br>  ag<br>  av<br> rv<br> ed<br>e<br>  Ta<br>  es<br>   o<br> ss<br>    gr|Doma<br>m<br>  C<br>   p<br>e<br>   23<br>  g<br>   2<br>  a<br>  a<br>  ar<br> is<br>  d<br>xi<br>  bl<br>   9<br>   f t<br> fu<br>    ey fox|inNet<br>ma<br>  S (<br>   pe<br> co<br>   ),<br>   ra<br>   3). <br>  nd<br>  ins<br>  es<br> ed<br>  at<br>ng,<br>  es<br>    a<br>    he<br> l r<br>    radio|inNet<br>ma<br>  S (<br>   pe<br> co<br>   ),<br>   ra<br>   3). <br>  nd<br>  ins<br>  es<br> ed<br>  at<br>ng,<br>  es<br>    a<br>    he<br> l r<br>    radio|inNet<br>ma<br>  S (<br>   pe<br> co<br>   ),<br>   ra<br>   3). <br>  nd<br>  ins<br>  es<br> ed<br>  at<br>ng,<br>  es<br>    a<br>    he<br> l r<br>    radio|Imag<br> f<br>    t<br>    B<br> re<br>    G<br>   m<br> he<br>   -<br>   re<br>   01<br>   b<br>    t<br>p<br>     a<br>      o<br>     pe<br>  va<br>         ny Smit|eNet<br>  ab<br>     al.<br>    .<br>  to<br>     (C<br>    de<br>  b<br>   X<br>   se<br>   7)<br>   as<br>    he<br>tiv<br>     nd<br>      f<br>     nd<br>  ls<br>          h<br>|la<br>     ,<br> <br>     h<br>    s<br>  e<br>    (U<br>   n<br>   ,  <br>   el<br>     ta<br>e <br> <br>       th<br>     i<br>   in<br>   hot do|Off<br>  ti<br>      20<br>   ZS<br>     o<br>    cr<br>  st<br>    d<br>   ta<br>us<br>   in<br>     r<br> la<br>      6 i<br>       e<br>     x. <br> <br>    g|ice<br>  on<br>      1<br>    (<br>      et<br>    ipt<br>   of<br>    an<br>   tiv<br>in<br>   es<br>     ge<br>b<br>       n<br>        A<br> **Q**<br>    Fig<br>  beaut|e<br>      7a<br>    R<br>       a<br>    o<br>    o<br>    d<br>   e<br>g<br>   ,<br>     t t<br>el <br>        th<br>        pp<br>**u**<br>    u<br>  y salo|Doma<br>   xp<br>      )<br>    ot<br>       l.,<br>    r<br>    u<br>    ar<br>    c<br> th<br>    su<br>      as<br> a<br>        e<br>        en<br>**al**<br>    re<br>   n telev|inNet<br>   er<br>       are<br>    h e<br>        2<br>     bas<br>    r k<br>    ao<br>    ore<br> e<br>    ch<br>      k. <br>ug<br>         A<br>        di<br>**ita**<br>    s<br>    ision stu|inNet<br>   er<br>       are<br>    h e<br>        2<br>     bas<br>    r k<br>    ao<br>    ore<br> e<br>    ch<br>      k. <br>ug<br>         A<br>        di<br>**ita**<br>    s<br>    ision stu|inNet<br>   er<br>       are<br>    h e<br>        2<br>     bas<br>    r k<br>    ao<br>    ore<br> e<br>    ch<br>      k. <br>ug<br>         A<br>        di<br>**ita**<br>    s<br>    ision stu|Imag<br>   nts<br>        m<br>       2<br>         a<br>     e<br>     le<br>      .,<br>     el<br>  e<br>      R<br>**at**<br>ta<br>         d<br>n<br>** r**<br>       1<br>           m<br>|eNet<br>   .  <br>        mo<br>       02<br>         nd<br>      wh<br>     dg<br>       20<br>     ec<br>  me<br>      M<br>**io**<br>tio<br>         ix<br> ab<br>** es**<br>       0.<br>   corral|S<br>        n<br>       3<br> <br>      i<br>     e,<br>       2<br>     ti<br>  n<br> <br>**n**<br>n<br>          a<br> la<br>** u**<br> <br>|Off<br>ee<br>         D<br>       ;<br>          M<br>      ch<br>      P<br>       3)<br>     o<br>  ta<br>       an<br>**s**  <br>, <br>          nd<br> ti<br>** lts**<br>  drive|ice<br> A<br>         G<br>        Ra<br>          UD<br>       en<br>      ro<br>        is<br>     n b<br>  tio<br>       d<br>W<br>di<br>           s<br> on<br>   <br>  way<br>|p<br>          a<br>        d<br> <br>       s<br>      m<br>         t<br>      a<br>  n<br>        M<br>e<br>v<br>           u<br>  s<br> <br>   Mits|Doma<br> pe<br>          n<br>        fo<br>          G<br>       e<br>      p<br>         he<br>      se<br>  s<br>        I<br> pr<br>ers<br>           m<br>  tu<br>e<br>   ubishi L|inNet<br> nd<br>          d<br>        rd<br>           (U<br>       mb<br>      tSt<br>          m<br>      lin<br>   by<br>        RO<br> ov<br>it<br>           ma<br>  dy<br> pr<br>    ancer|inNet<br> nd<br>          d<br>        rd<br>           (U<br>       mb<br>      tSt<br>          m<br>      lin<br>   by<br>        RO<br> ov<br>it<br>           ma<br>  dy<br> pr<br>    ancer|inNet<br> nd<br>          d<br>        rd<br>           (U<br>       mb<br>      tSt<br>          m<br>      lin<br>   by<br>        RO<br> ov<br>it<br>           ma<br>  dy<br> pr<br>    ancer|ab<br>            a<br>          .,<br>           a<br>        a<br>       (<br>           u<br>       C<br>    o<br>         a<br>  ab<br>s<br>           d<br>_ m_,<br> e<br>                  ari FF|Imag<br>  le<br>            ta<br>           2<br>           ra<br>        nd<br>       Ch<br>           it<br>       ol<br>     et<br>          e<br>  la<br>er<br>            in<br>_ n_<br>  qu<br>                    Coupe|eNet<br>  s<br>            se<br>           0<br>           o<br>        o<br>       o<br>           ab<br>       e<br>      a<br>          t<br>  ti<br>v<br> <br> n<br>  a<br>                        BMW|4<br>            t<br>           21<br>            e<br>        m<br>        e<br>           le<br>       m<br>      l.<br>           al<br>  o<br>in<br>             Fi<br>eig<br>  li<br>                         X6 S|Av<br>   ,<br>            s. <br>           ;<br>            t a<br>        l<br>        t<br> <br>       an<br>       (<br>           .,<br>  n<br>g <br>             g.<br>hb<br>  ta<br>                          UV     F|erag<br>    5<br> T<br>            M<br>             l.<br>        y<br>         al<br>            M<br>        e<br>       2<br>            2<br>   st<br> l<br>  8<br>or<br>  ti<br>                               ord Exp|e of 11<br>     an<br>er<br>            en<br>             , 2<br>         sel<br>         ., 2<br>            U<br>        t a<br>       02<br>            02<br>   ud<br>oss<br>. <br>s, <br>  ve<br>                                edition|dataset<br>     d 6<br>raIn<br>            on<br>              02<br>         ect<br>          02<br>            DG<br>         l.,<br>       2). <br>            2),<br>   ies<br>, a<br>**Hy**<br>_ k_1 <br>   ex<br>   porous|dataset<br>     d 6<br>raIn<br>            on<br>              02<br>         ect<br>          02<br>            DG<br>         l.,<br>       2). <br>            2),<br>   ies<br>, a<br>**Hy**<br>_ k_1 <br>   ex<br>   porous|dataset<br>     d 6<br>raIn<br>            on<br>              02<br>         ect<br>          02<br>            DG<br>         l.,<br>       2). <br>            2),<br>   ies<br>, a<br>**Hy**<br>_ k_1 <br>   ex<br>   porous|de<br> L<br>              V<br>               s<br>          is<br>            t<br>             li<br>          ;<br> d<br>             e<br>    fy<br>a<br>**a**<br>_ n_p<br>   e<br>   d|Imag<br>        ta<br> C<br>              o<br>               eli<br>          ua<br>            he<br>             ne<br>           W<br> o<br>              th<br>    i<br>m<br>**r**<br>ro<br>   s<br>  st|eNet<br>        il<br> S<br>              nd<br>               n<br>          l<br>             o<br>             . <br>           e<br>  n<br>              o<br>    ng<br>pl<br>**a**<br>be <br>    of<br>  ratiﬁed|e<br>  a<br>              r<br>               es<br>           d<br>             n<br> In<br>           lli<br>  ot<br>              se<br>     o<br>e <br>**m**<br> is<br>     s<br>|Av<br>        d t<br>  n<br>              ic<br>               .  <br>           es<br>             ly<br> a<br>           n<br>   c<br> <br>     u<br> s<br>**et**<br>  i<br>     u<br>  mat|erag<br>         a<br>  d<br>              k,<br>W<br>           cr<br>              c<br> d<br>           g,<br>   o<br>               me<br>     r<br>el<br>**e**<br>  n<br>     cc<br>  ted|e of<br>         bl<br>   P<br>               2<br>e<br>           ip<br>              u<br> di<br>            2<br>   m<br>               t<br>      pa<br>ec<br>**rs** <br>  cl<br>     e<br>|11 d<br>         es<br>   A<br>               0<br> a<br>           t<br>              rr<br> ti<br>            0<br>   p<br>               ho<br>      ir<br>ti<br> <br>  ud<br>     ss<br>pothol|atase<br>         .<br>   C<br>               22<br> ls<br>           or<br>              en<br> o<br>            09<br>   ar<br>               d<br>      e<br>o<br>ar<br>  e<br>     fu<br>ed|
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|||||||||||||||||||||||||||||||||||||||||||||||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|||||||||||||||||||||||||||||||||||||||||||||||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|||||||||||||||||||||||||||||||||||||||||||||||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|windﬂ|ower|wall|ﬂower|trump|et creeper    pink|et creeper    pink|primro|se     bo|ugainv|illea|croque|mada|me       c|rab cakes|<br>lobster bisqu|<br>lobster bisqu|e       de|villed eg|gs|cevic|he<br>  S|cott|ish terri|er  Stafo|rdshire terrier   ke|rdshire terrier   ke|eshon|d       w|heate|n terrie|r     Bri|tish sh|orthair|rafting|playing Dh|playing Dh|ol        h|amme|r thro|w      b|aby cr|awling|<br>m|ixing||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|||||||||||||||||||||||||||||||||||||||||||||||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|||||||||||||||||||||||||||||||||||||||||||||||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|||||||||||||||||||||||||||||||||||||||||||||||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|:  <br>  23<br> n o<br>padd|Q<br>  ). <br>  rd<br>le|ua<br> O<br>  e<br>   pad|lit<br>u<br>  r:  <br>   dle|at<br>r<br>Im<br>    p|ive c<br> meth<br>age<br>    addle<br>  p|ive c<br> meth<br>age<br>    addle<br>  p|o<br> od<br>Ne<br>  addle|m<br>  r<br>t,|pa<br>  et<br> S<br>    silv|ri<br>  rie<br> U<br>    erbush|so<br>  v<br> N<br> <br>   sil|n<br>  es<br> ,<br>   verbus|o<br>   i<br>  Ca<br>   h|f o<br>   ma<br>  rs,<br>   silverb|ur r<br>   ges<br>   DT<br>   ush<br>  silverb|ur r<br>   ges<br>   DT<br>   ush<br>  silverb|etr<br>    w<br>   D,<br>  ush|ie<br>    hic<br>    F<br>  clea|v<br>    h<br>    lo<br>  n roo|al<br>     a<br>    w<br>   m<br>|re<br>     re<br>    er<br>    clean ro|s<br>      m<br>    s,<br>     om|ult<br>      o<br>     F<br>  cl|s<br>      re<br>     oo<br>  ean room|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|against the baseline method (Udandara<br>       aligned with the target concepts. Datase<br>     d, Pets, UCF.<br> <br>   clean room<br>  lacelike<br>lacelike<br>  lacelike<br>   lacelike<br>  playing Daf<br>  playing Daf<br>    playing Daf|
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|||||||||||||||||||||||||||||||||||||||||||||||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|||||||||||||||||||||||||||||||||||||||||||||||
+|<br> <br>s<br><br>a<br>c<br>o<br> <br> <br> <br>a<br>q<br><br>h<br>t<br> <br>d<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br> <br>Sa<br>e<br>m<br>e<br>Sa<br>a<br>Q<br>Q<br>g<br> a<br> <br>Te<br>m<br>ra<br>p<br>u<br>g<br>f<br> <br>i<br>o<br>e<br>r<br>t<br>g<br>t<br>n|Imag<br>ig<br>11<br>ul<br>**se**<br>tt<br>lu<br>th<br>D<br> c<br>ne<br>in<br>ui<br>e<br>e<br>ed<br> Fi<br> u<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>Test<br>mpl<br>st Tr<br>ple (<br>st Tr<br>mpl<br>selin<br>uery<br>uery<br>ur<br> l.<br>me<br>st<br>ple<br>inin<br>les (<br>ery<br>ur<br>er<br>f”<br><br>s<br>de<br> b<br> e<br>h<br>m<br>a<br>c|eNet<br>ure<br>), a<br>ts a<br>**lin**<br> et<br>de<br> et<br>G b<br> om<br>r a<br>st<br>re<br>an<br>me<br> in<br> gur<br> ns<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br>e<br> aining<br> ours)<br> aining<br>e<br>e)<br><br><br>e 9<br> , 20<br>s i<br>s<br>g<br> ours)<br>e <br>en<br>, th<br>CO<br> wo<br>l f<br> rok<br> ach<br> sup<br>en<br> wit<br>hm|10: <br>t fr<br> e t<br>N<br> rk<br> or<br> e t<br>  su<br> eri<br>tat<br> h a<br>ark|E<br> o<br>  ex<br>C<br>  ta<br>  a<br>  he<br>  b<br> or<br>io<br>   d<br>s.|x<br> m<br>  tu<br>L<br>  c<br>   ta<br> <br>  -p<br>  c<br>ns<br>   i|a<br>  th<br>  re<br>U<br>  kle<br>   rg<br>   M<br>  ro<br>  ro<br> f<br>   ve|mp<br>  e<br>   “<br>SI<br>  d<br>   et<br>   U<br>  bl<br>  ss<br> or<br>   rsi|le r<br>   CLIP<br>   lacel<br>ON<br>   the<br>    task<br>   DG p<br>  em.  <br>  -mo<br>  dive<br>   ty pr|le r<br>   CLIP<br>   lacel<br>ON<br>   the<br>    task<br>   DG p<br>  em.  <br>  -mo<br>  dive<br>   ty pr|etr<br>    a<br>   ik<br>    mu<br>     u<br>    ro<br>Fi<br>  da<br>  rs<br>    e|ie<br>    li<br>   e”<br>    lt<br>     si<br>    b<br>rs<br>  l r<br>  if<br>    se|v<br>    gn<br>    a<br>    i<br>     n<br>    le<br>t,<br>   ec<br>  ed<br>    rv|al <br>    m<br>    n<br>    mo<br>     g i<br>    m<br> w<br>   a<br>   r<br>    in|fa<br>    e<br>    d t<br>    d<br>      m<br>     d<br> e<br>   ll. <br>   et<br>    g|il<br>    nt<br>     h<br>    al<br>      a<br>     o<br>  in<br> S<br>   ri<br>     lo|ur<br>    ; t<br>     e<br>     u<br>      ge<br>     wn<br>  tr<br>ec<br>   ev<br>     ss|e <br>     he<br>      fo<br>     ns<br>      s r<br>      in<br>  od<br>on<br>   al.<br>      t|mod<br>      CLI<br>      wer<br>     uper<br>       etrie<br>      to t<br>  uced<br>d, w<br>  Fin<br>      o yie|mod<br>      CLI<br>      wer<br>     uper<br>       etrie<br>      to t<br>  uced<br>d, w<br>  Fin<br>      o yie|es<br>      P<br>       “s<br>     vi<br>       v<br>       hr<br>   a<br> e<br>al<br>       ld|. <br>       em<br>       ilv<br>     se<br>       ed<br>       ee<br>    p<br>  de<br>ly,<br>        p|T<br> <br>       e<br>     d<br>        f<br>        s<br>    ai<br>  s<br> <br>        ro<br>|ar<br>       be<br>       rb<br>      do<br>        ro<br>        m<br>    re<br>  ig<br> we<br>        m<br>|ge<br>       dd<br>       us<br>      m<br>        m<br>        all<br>    d<br>  ne<br>  tr<br>        is<br>|t <br>       in<br>       h<br>      a<br>         a<br>        e<br>     k-<br>  d<br>  a<br>        in|co<br>       g<br>       ”.<br>      in<br>          n<br>        r s<br>     m<br>   an<br>  in<br>        g|nc<br>        sp<br>       g<br>          on<br>         ub<br>     ea<br>    u<br>  ed<br>         ac|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|epts of “clean room” and “paddle” ar<br>        ace is not aligned for the action “playin<br>       eneralization problem, which fnetunes<br>          -task-specifc, unlabeled source datase<br>         -problems and proposed novel solution<br>     ns clustering approach to build an inde<br>    nsupervised heuristic to select good labe<br>   the student CLIP model on the retrieve<br>         curacy improvements across 20 divers|
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGEMENTS
+
+
+DISTRIBUTION STATEMENT A. Approved for public release. Distribution is unlimited.
+
+
+This material is based upon work supported by the Under Secretary of Defense for Research and
+Engineering under Air Force Contract No. FA8702-15-D-0001. Any opinions, findings, conclusions
+or recommendations expressed in this material are those of the author(s) and do not necessarily reflect
+the views of the Under Secretary of Defense for Research and Engineering.
+
+
+R EFERENCES
+
+
+David Acuna, Guojun Zhang, Marc T Law, and Sanja Fidler. f-domain adversarial learning: Theory
+
+and algorithms. In _International Conference on Machine Learning_, pages 66–75. PMLR, 2021.
+
+
+Sara Beery, Grant Van Horn, and Pietro Perona. Recognition in terra incognita. In _Proceedings of the_
+
+_European conference on computer vision (ECCV)_, pages 456–473, 2018.
+
+
+Abhijit Bendale and Terrance Boult. Towards open world recognition. In _Proceedings of the IEEE_
+
+_conference on computer vision and pattern recognition_, pages 1893–1902, 2015.
+
+
+Andreas Blattmann, Robin Rombach, Kaan Oktay, Jonas Müller, and Björn Ommer. Retrieval
+augmented diffusion models. _Advances in Neural Information Processing Systems_, 35:15309–
+15324, 2022.
+
+
+Lukas Bossard, Matthieu Guillaumin, and Luc Van Gool. Food-101 – mining discriminative compo
+nents with random forests. In _European Conference on Computer Vision_, 2014.
+
+
+Terrance E Boult, Steve Cruz, Akshay Raj Dhamija, Manuel Gunther, James Henrydoss, and Wal
+ter J Scheirer. Learning and the unknown: Surveying steps toward open world recognition. In
+_Proceedings of the AAAI conference on artificial intelligence_, volume 33, pages 9801–9807, 2019.
+
+
+Kaidi Cao, Maria Brbic, and Jure Leskovec. Open-world semi-supervised learning. In _International_
+
+_Conference on Learning Representations (ICLR)_, 2022.
+
+
+Junbum Cha, Kyungjae Lee, Sungrae Park, and Sanghyuk Chun. Domain generalization by mutual
+information regularization with pre-trained models. In _European Conference on Computer Vision_,
+pages 440–457. Springer, 2022.
+
+
+Soravit Changpinyo, Piyush Sharma, Nan Ding, and Radu Soricut. Conceptual 12M: Pushing
+
+web-scale image-text pre-training to recognize long-tail visual concepts. In _CVPR_, 2021.
+
+
+Xinlei Chen and Abhinav Gupta. Webly supervised learning of convolutional networks. In _Proceed-_
+
+_ings of the IEEE international conference on computer vision_, pages 1431–1439, 2015.
+
+
+Junhyeong Cho, Gilhyun Nam, Sungyeon Kim, Hunmin Yang, and Suha Kwak. Promptstyler:
+
+Prompt-driven style generation for source-free domain generalization. In _Proceedings_ _of_ _the_
+_IEEE/CVF International Conference on Computer Vision_, pages 15702–15712, 2023.
+
+
+Mircea Cimpoi, Subhransu Maji, Iasonas Kokkinos, Sammy Mohamed, and Andrea Vedaldi. De
+scribing textures in the wild. _CoRR_, abs/1311.3618, 2013. URL [http://arxiv.org/abs/](http://arxiv.org/abs/1311.3618)
+[1311.3618.](http://arxiv.org/abs/1311.3618)
+
+
+Cody Coleman, Christopher Yeh, Stephen Mussmann, Baharan Mirzasoleiman, Peter Bailis, Percy
+
+Liang, Jure Leskovec, and Matei Zaharia. Selection via proxy: Efficient data selection for deep
+learning. _arXiv preprint arXiv:1906.11829_, 2019.
+
+
+Matthijs Douze, Alexandr Guzhva, Chengqi Deng, Jeff Johnson, Gergely Szilvasy, Pierre-Emmanuel
+
+Mazaré, Maria Lomeli, Lucas Hosseini, and Hervé Jégou. The faiss library. _arXiv_ _preprint_
+_arXiv:2401.08281_, 2024.
+
+
+Pan Du, Suyun Zhao, Zisen Sheng, Cuiping Li, and Hong Chen. Semi-supervised learning via
+
+weight-aware distillation under class distribution mismatch. In _Proceedings_ _of_ _the_ _IEEE/CVF_
+_International Conference on Computer Vision_, pages 16410–16420, 2023.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Samir Yitzhak Gadre, Gabriel Ilharco, Alex Fang, Jonathan Hayase, Georgios Smyrnis, Thao Nguyen,
+
+Ryan Marten, Mitchell Wortsman, Dhruba Ghosh, Jieyu Zhang, et al. Datacomp: In search of the
+next generation of multimodal datasets. _arXiv preprint arXiv:2304.14108_, 2023.
+
+
+Chengcheng Guo, Bo Zhao, and Yanbing Bai. Deepcore: A comprehensive library for coreset selec
+tion in deep learning. In _International Conference on Database and Expert Systems Applications_,
+pages 181–195. Springer, 2022.
+
+
+Shir Gur, Natalia Neverova, Chris Stauffer, Ser-Nam Lim, Douwe Kiela, and Austin Reiter. Cross
+modal retrieval augmentation for multi-modal classification. In _Findings of the Association for_
+_Computational Linguistics:_ _EMNLP 2021_, pages 111–123, 2021.
+
+
+Sivan Harary, Eli Schwartz, Assaf Arbelle, Peter Staar, Shady Abu-Hussein, Elad Amrani, Roei
+
+Herzig, Amit Alfassy, Raja Giryes, Hilde Kuehne, et al. Unsupervised domain generalization
+by learning a bridge across domains. In _Proceedings of the IEEE/CVF Conference on Computer_
+_Vision and Pattern Recognition_, pages 5280–5290, 2022.
+
+
+Patrick Helber, Benjamin Bischke, Andreas Dengel, and Damian Borth. Eurosat: A novel dataset
+
+and deep learning benchmark for land use and land cover classification. _IEEE Journal of Selected_
+_Topics in Applied Earth Observations and Remote Sensing_, 12(7):2217–2226, 2019.
+
+
+Dan Hendrycks, Steven Basart, Norman Mu, Saurav Kadavath, Frank Wang, Evan Dorundo, Rahul
+
+Desai, Tyler Zhu, Samyak Parajuli, Mike Guo, et al. The many faces of robustness: A critical
+analysis of out-of-distribution generalization. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _International_
+_Conference on Computer Vision_, pages 8340–8349, 2021a.
+
+
+Dan Hendrycks, Kevin Zhao, Steven Basart, Jacob Steinhardt, and Dawn Song. Natural adver
+sarial examples. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition_, pages 15262–15271, 2021b.
+
+
+Gabriel Ilharco, Mitchell Wortsman, Ross Wightman, Cade Gordon, Nicholas Carlini, Rohan Taori,
+
+Achal Dave, Vaishaal Shankar, Hongseok Namkoong, John Miller, Hannaneh Hajishirzi, Ali
+Farhadi, and Ludwig Schmidt. Openclip, July 2021. URL [https://doi.org/10.5281/](https://doi.org/10.5281/zenodo.5143773)
+[zenodo.5143773.](https://doi.org/10.5281/zenodo.5143773) If you use this software, please cite it as below.
+
+
+Ahmet Iscen, Mathilde Caron, Alireza Fathi, and Cordelia Schmid. Retrieval-enhanced contrastive
+
+vision-text models. _arXiv preprint arXiv:2306.07196_, 2023.
+
+
+Chao Jia, Yinfei Yang, Ye Xia, Yi-Ting Chen, Zarana Parekh, Hieu Pham, Quoc Le, Yun-Hsuan
+
+Sung, Zhen Li, and Tom Duerig. Scaling up visual and vision-language representation learning
+with noisy text supervision. In _International conference on machine learning_, pages 4904–4916.
+PMLR, 2021.
+
+
+Baoshuo Kan, Teng Wang, Wenpeng Lu, Xiantong Zhen, Weili Guan, and Feng Zheng. Knowledge
+aware prompt tuning for generalizable vision-language models. In _Proceedings of the IEEE/CVF_
+_International Conference on Computer Vision_, pages 15670–15680, 2023.
+
+
+Muhammad Uzair Khattak, Hanoona Rasheed, Muhammad Maaz, Salman Khan, and Fahad Shahbaz
+
+Khan. Maple: Multi-modal prompt learning. In _Proceedings of the IEEE/CVF Conference on_
+_Computer Vision and Pattern Recognition_, pages 19113–19122, 2023.
+
+
+Prannay Khosla, Piotr Teterwak, Chen Wang, Aaron Sarna, Yonglong Tian, Phillip Isola, Aaron
+
+Maschinot, Ce Liu, and Dilip Krishnan. Supervised contrastive learning. _Advances_ _in_ _neural_
+_information processing systems_, 33:18661–18673, 2020.
+
+
+Krishnateja Killamsetty, Xujiang Zhao, Feng Chen, and Rishabh Iyer. Retrieve: Coreset selection for
+
+efficient and robust semi-supervised learning. _Advances in Neural Information Processing Systems_,
+34:14488–14501, 2021.
+
+
+Sungnyun Kim, Sangmin Bae, and Se-Young Yun. Coreset sampling from open-set for fine-grained
+
+self-supervised learning. In _Proceedings of the IEEE/CVF Conference on Computer Vision and_
+_Pattern Recognition_, pages 7537–7547, 2023.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Jonathan Krause, Michael Stark, Jia Deng, and Li Fei-Fei. 3d object representations for fine-grained
+
+categorization. In _Proceedings of the IEEE international conference on computer vision workshops_,
+pages 554–561, 2013.
+
+
+Da Li, Yongxin Yang, Yi-Zhe Song, and Timothy M Hospedales. Deeper, broader and artier domain
+
+generalization. In _Proceedings of the IEEE international conference on computer vision_, pages
+5542–5550, 2017a.
+
+
+Fei-Fei Li, Marco Andreeto, Marc’Aurelio Ranzato, and Pietro Perona. Caltech 101, Apr 2022a.
+
+
+Junnan Li, Caiming Xiong, and Steven CH Hoi. Mopro: Webly supervised learning with momentum
+
+prototypes. _arXiv preprint arXiv:2009.07995_, 2020.
+
+
+Junnan Li, Dongxu Li, Caiming Xiong, and Steven Hoi. Blip: Bootstrapping language-image pre
+training for unified vision-language understanding and generation. In _International Conference on_
+_Machine Learning_, pages 12888–12900. PMLR, 2022b.
+
+
+Shengqiao Li. Concise formulas for the area and volume of a hyperspherical cap. _Asian Journal of_
+
+_Mathematics & Statistics_, 4(1):66–70, 2010.
+
+
+Wen Li, Limin Wang, Wei Li, Eirikur Agustsson, and Luc Van Gool. Webvision database: Visual
+
+learning and understanding from web data. _arXiv preprint arXiv:1708.02862_, 2017b.
+
+
+Victor Weixin Liang, Yuhui Zhang, Yongchan Kwon, Serena Yeung, and James Y Zou. Mind the
+
+gap: Understanding the modality gap in multi-modal contrastive representation learning. _Advances_
+_in Neural Information Processing Systems_, 35:17612–17625, 2022.
+
+
+Christopher Liao, Theodoros Tsiligkaridis, and Brian Kulis. Descriptor and word soups: Overcoming
+
+the parameter efficiency accuracy tradeoff for out-of-distribution few-shot learning. _arXiv preprint_
+_arXiv:2311.13612_, 2023.
+
+
+Haotian Liu, Kilho Son, Jianwei Yang, Ce Liu, Jianfeng Gao, Yong Jae Lee, and Chunyuan Li.
+
+Learning customized visual models with retrieval-augmented knowledge. In _Proceedings of the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pages 15148–15158, 2023.
+
+
+Alexander Long, Wei Yin, Thalaiyasingam Ajanthan, Vu Nguyen, Pulak Purkait, Ravi Garg, Alan
+
+Blair, Chunhua Shen, and Anton van den Hengel. Retrieval augmented classification for long-tail
+visual recognition. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition_, pages 6959–6969, 2022.
+
+
+Subhransu Maji, Esa Rahtu, Juho Kannala, Matthew B. Blaschko, and Andrea Vedaldi. Fine-grained
+
+visual classification of aircraft. _CoRR_, abs/1306.5151, 2013. URL [http://arxiv.org/abs/](http://arxiv.org/abs/1306.5151)
+[1306.5151.](http://arxiv.org/abs/1306.5151)
+
+
+Sachit Menon and Carl Vondrick. Visual classification via description from large language models.
+
+_arXiv preprint arXiv:2210.07183_, 2022.
+
+
+Seonwoo Min, Nokyung Park, Siwon Kim, Seunghyun Park, and Jinkyu Kim. Grounding visual
+
+representations with texts for domain generalization. In _European Conference on Computer Vision_,
+pages 37–53. Springer, 2022.
+
+
+Yifei Ming and Yixuan Li. Understanding retrieval-augmented task adaptation for vision-language
+
+models. _arXiv preprint arXiv:2405.01468_, 2024.
+
+
+Krikamol Muandet, David Balduzzi, and Bernhard Schölkopf. Domain generalization via invariant
+
+feature representation. In _International conference on machine learning_, pages 10–18. PMLR,
+2013.
+
+
+Vaasudev Narayanan, Aniket Anand Deshmukh, Urun Dogan, and Vineeth N Balasubramanian. On
+
+challenges in unsupervised domain generalization. In _NeurIPS 2021 Workshop on Pre-registration_
+_in Machine Learning_, pages 42–58. PMLR, 2022.
+
+
+Maria-Elena Nilsback and Andrew Zisserman. Automated flower classification over a large number
+
+of classes. In _2008 Sixth Indian Conference on Computer Vision, Graphics and Image Processing_,
+pages 722–729, 2008. doi: 10.1109/ICVGIP.2008.47.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Zachary Novack, Julian McAuley, Zachary Chase Lipton, and Saurabh Garg. Chils: Zero-shot image
+
+classification with hierarchical label sets. In _International Conference on Machine Learning_, pages
+26342–26362. PMLR, 2023.
+
+
+Changdae Oh, Junhyuk So, Hoyoon Byun, YongTaek Lim, Minchul Shin, Jong-June Jeon, and
+
+Kyungwoo Song. Geodesic multi-modal mixup for robust fine-tuning. _Advances_ _in_ _Neural_
+_Information Processing Systems_, 36, 2024.
+
+
+Pau Panareda Busto and Juergen Gall. Open set domain adaptation. In _Proceedings of the IEEE_
+
+_international conference on computer vision_, pages 754–763, 2017.
+
+
+Omkar M Parkhi, Andrea Vedaldi, Andrew Zisserman, and CV Jawahar. Cats and dogs. In _2012_
+
+_IEEE conference on computer vision and pattern recognition_, pages 3498–3505. IEEE, 2012.
+
+
+Xingchao Peng, Qinxun Bai, Xide Xia, Zijun Huang, Kate Saenko, and Bo Wang. Moment matching
+
+for multi-source domain adaptation. In _Proceedings_ _of_ _the_ _IEEE_ _International_ _Conference_ _on_
+_Computer Vision_, pages 1406–1415, 2019.
+
+
+Sarah Pratt, Ian Covert, Rosanne Liu, and Ali Farhadi. What does a platypus look like? gener
+ating customized prompts for zero-shot image classification. In _Proceedings of the IEEE/CVF_
+_International Conference on Computer Vision_, pages 15691–15701, 2023.
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever.
+Learning transferable visual models from natural language supervision, 2021.
+
+
+Milos Radovanovic, Alexandros Nanopoulos, and Mirjana Ivanovic. Hubs in space: Popular nearest
+
+neighbors in high-dimensional data. _Journal of Machine Learning Research_, 11(sept):2487–2531,
+2010.
+
+
+Benjamin Recht, Rebecca Roelofs, Ludwig Schmidt, and Vaishaal Shankar. Do imagenet classifiers
+
+generalize to imagenet? _CoRR_, abs/1902.10811, 2019. URL [http://arxiv.org/abs/](http://arxiv.org/abs/1902.10811)
+[1902.10811.](http://arxiv.org/abs/1902.10811)
+
+
+Karsten Roth, Jae Myung Kim, A Koepke, Oriol Vinyals, Cordelia Schmid, and Zeynep Akata.
+
+Waffling around for performance: Visual classification with random words and broad concepts.
+_arXiv preprint arXiv:2306.07282_, 2023.
+
+
+Olga Russakovsky, Jia Deng, Hao Su, Jonathan Krause, Sanjeev Satheesh, Sean Ma, Zhiheng Huang,
+
+Andrej Karpathy, Aditya Khosla, Michael Bernstein, Alexander C. Berg, and Li Fei-Fei. ImageNet
+Large Scale Visual Recognition Challenge. _International Journal of Computer Vision (IJCV)_, 115
+(3):211–252, 2015. doi: 10.1007/s11263-015-0816-y.
+
+
+Kuniaki Saito, Donghyun Kim, Stan Sclaroff, Trevor Darrell, and Kate Saenko. Semi-supervised
+
+domain adaptation via minimax entropy. In _Proceedings of the IEEE/CVF international conference_
+_on computer vision_, pages 8050–8058, 2019.
+
+
+Kuniaki Saito, Donghyun Kim, and Kate Saenko. Openmatch: Open-set consistency regularization
+
+for semi-supervised learning with outliers. _arXiv preprint arXiv:2105.14148_, 2021.
+
+
+Christoph Schuhmann, Romain Beaumont, Richard Vencu, Cade Gordon, Ross Wightman, Mehdi
+
+Cherti, Theo Coombes, Aarush Katta, Clayton Mullis, Mitchell Wortsman, et al. Laion-5b: An
+open large-scale dataset for training next generation image-text models. _Advances_ _in_ _Neural_
+_Information Processing Systems_, 35:25278–25294, 2022.
+
+
+Ozan Sener and Silvio Savarese. Active learning for convolutional neural networks: A core-set
+
+approach. _arXiv preprint arXiv:1708.00489_, 2017.
+
+
+Peiyang Shi, Michael C Welle, Mårten Björkman, and Danica Kragic. Towards understanding the
+
+modality gap in clip. In _ICLR 2023 Workshop on Multimodal Representation Learning:_ _Perks and_
+_Pitfalls_, 2023.
+
+
+Yang Shu, Xingzhuo Guo, Jialong Wu, Ximei Wang, Jianmin Wang, and Mingsheng Long. Clipood:
+
+Generalizing clip to out-of-distributions, 2023.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+Hwanjun Song, Minseok Kim, Dongmin Park, Yooju Shin, and Jae-Gil Lee. Learning from noisy
+
+labels with deep neural networks: A survey. _IEEE Transactions on Neural Networks and Learning_
+_Systems_, 2022.
+
+
+Khurram Soomro, Amir Roshan Zamir, and Mubarak Shah. UCF101: A dataset of 101 human
+
+actions classes from videos in the wild. _CoRR_, abs/1212.0402, 2012. URL [http://arxiv.](http://arxiv.org/abs/1212.0402)
+[org/abs/1212.0402.](http://arxiv.org/abs/1212.0402)
+
+
+Krishna Srinivasan, Karthik Raman, Jiecao Chen, Michael Bendersky, and Marc Najork. Wit:
+
+Wikipedia-based image text dataset for multimodal multilingual machine learning. In _Proceedings_
+_of the 44th International ACM SIGIR Conference on Research and Development in Information_
+_Retrieval_, SIGIR ’21, page 2443–2449, New York, NY, USA, 2021. Association for Computing
+Machinery. ISBN 9781450380379. doi: 10.1145/3404835.3463257. URL [https://doi.org/](https://doi.org/10.1145/3404835.3463257)
+[10.1145/3404835.3463257.](https://doi.org/10.1145/3404835.3463257)
+
+
+Baochen Sun, Jiashi Feng, and Kate Saenko. Return of frustratingly easy domain adaptation. In
+
+_Proceedings of the AAAI conference on artificial intelligence_, volume 30, 2016.
+
+
+Ximeng Sun, Pengchuan Zhang, Peizhao Zhang, Hardik Shah, Kate Saenko, and Xide Xia. Dime-fm:
+
+Distilling multimodal and efficient foundation models. _arXiv preprint arXiv:2303.18232_, 2023.
+
+
+Zeren Sun, Yazhou Yao, Xiu-Shen Wei, Yongshun Zhang, Fumin Shen, Jianxin Wu, Jian Zhang, and
+
+Heng Tao Shen. Webly supervised fine-grained recognition: Benchmark datasets and an approach.
+In _Proceedings of the IEEE/CVF international conference on computer vision_, pages 10602–10611,
+2021.
+
+
+Bart Thomee, David A. Shamma, Gerald Friedland, Benjamin Elizalde, Karl Ni, Douglas Poland,
+
+Damian Borth, and Li-Jia Li. YFCC100M: The new data in multimedia research. _Communications_
+_of_ _the_ _ACM_, 59(2):64–73, 2016. URL [http://cacm.acm.org/magazines/2016/2/](http://cacm.acm.org/magazines/2016/2/197425-yfcc100m/fulltext)
+[197425-yfcc100m/fulltext.](http://cacm.acm.org/magazines/2016/2/197425-yfcc100m/fulltext)
+
+
+Antonio Torralba and Alexei A Efros. Unbiased look at dataset bias. In _CVPR 2011_, pages 1521–1528.
+
+IEEE, 2011.
+
+
+Vishaal Udandarao, Ankush Gupta, and Samuel Albanie. Sus-x: Training-free name-only transfer of
+
+vision-language models. In _Proceedings of the IEEE/CVF International Conference on Computer_
+_Vision_, pages 2725–2736, 2023.
+
+
+Hemanth Venkateswara, Jose Eusebio, Shayok Chakraborty, and Sethuraman Panchanathan. Deep
+
+hashing network for unsupervised domain adaptation. In _Proceedings of the IEEE Conference on_
+_Computer Vision and Pattern Recognition_, pages 5018–5027, 2017.
+
+
+Roman Vershynin. _High-dimensional probability:_ _An introduction with applications in data science_,
+
+volume 47. Cambridge university press, 2018.
+
+
+Haohan Wang, Songwei Ge, Eric P. Xing, and Zachary C. Lipton. Learning robust global
+representations by penalizing local predictive power. _CoRR_, abs/1905.13549, 2019. URL
+[http://arxiv.org/abs/1905.13549.](http://arxiv.org/abs/1905.13549)
+
+
+Max Welling. Herding dynamical weights to learn. In _Proceedings of the 26th annual international_
+
+_conference on machine learning_, pages 1121–1128, 2009.
+
+
+Jianxiong Xiao, James Hays, Krista A. Ehinger, Aude Oliva, and Antonio Torralba. Sun database:
+
+Large-scale scene recognition from abbey to zoo. In _2010 IEEE Computer Society Conference_
+_on Computer Vision and Pattern Recognition_, pages 3485–3492, 2010. doi: 10.1109/CVPR.2010.
+5539970.
+
+
+Xufeng Yao, Yang Bai, Xinyun Zhang, Yuechen Zhang, Qi Sun, Ran Chen, Ruiyu Li, and Bei Yu.
+
+Pcl: Proxy-based contrastive learning for domain generalization. In _Proceedings of the IEEE/CVF_
+_Conference on Computer Vision and Pattern Recognition_, pages 7097–7107, 2022.
+
+
+Jiahui Yu, Zirui Wang, Vijay Vasudevan, Legg Yeung, Mojtaba Seyedhosseini, and Yonghui Wu.
+
+Coca: Contrastive captioners are image-text foundation models, 2022.
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+Xingxuan Zhang, Linjun Zhou, Renzhe Xu, Peng Cui, Zheyan Shen, and Haoxin Liu. Towards
+
+unsupervised domain generalization. In _Proceedings of the IEEE/CVF Conference on Computer_
+_Vision and Pattern Recognition_, pages 4910–4920, 2022.
+
+
+Kaiyang Zhou, Jingkang Yang, Chen Change Loy, and Ziwei Liu. Learning to prompt
+for vision-language models. _International_ _Journal_ _of_ _Computer_ _Vision_, 130(9):2337–2348,
+jul 2022. doi: 10.1007/s11263-022-01653-1. URL [https://doi.org/10.1007%](https://doi.org/10.1007%2Fs11263-022-01653-1)
+[2Fs11263-022-01653-1.](https://doi.org/10.1007%2Fs11263-022-01653-1)
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+L IMITATIONS
+
+
+Even though we do not explicitly assume any relationships between the source and target data, _our_
+_work may not be applicable to problems where the target visual concepts are either not present in_
+_the source dataset or completely misaligned with corresponding language concepts_, see Figure 10.
+Possible examples include synthetic aperture radar images, images of tissue samples, or medical
+scans. Additionally, our method may not improve results on datasets where the zero-shot accuracy is
+already saturated. For example, the VLCS dataset contains 5 classes: bird, car, chair, dog, and person.
+Our method does not achieve any meaningful improvement over the ZS baseline on these simple
+classification tasks.
+
+
+A P ROOFS
+
+
+A.1 P ROOF OF T HEOREM 1
+
+
+_Step 1._ For ease of notation, use **c** to denote closest centroid to **p**, and use **q** to denote the closest
+point to **p** :
+
+
+
+**q** := arg min
+**x** _i_ _∼{_ **x** 1 _,...,_ **x** _n_ _}_
+
+
+
+_∥_ **x** _i_ _−_ **p** _∥_ 2 (8)
+
+
+
+First, we need to solve for the CDF of the probability distribution over the cosine similarity between
+**p** and **q** .
+
+
+Pr[ _⟨_ **p** _,_ **q** _⟩≥_ _s_ ] = 1 _−_ Pr[ _⟨_ **p** _,_ **q** _⟩_ _< s_ ]
+
+
+
+= 1 _−_ Π _[n]_ **x** _i_ [Pr[] _[⟨]_ **[p]** _[,]_ **[ x]** _[i]_ _[⟩]_ _[< s]_ []]
+
+
+
+(9)
+
+
+
+= 1 _−_ Π _[n]_ **x** _i_ [(1] _[ −]_ [Pr[] _[⟨]_ **[p]** _[,]_ **[ x]** _[i]_ _[⟩≥]_ _[s]_ [])]
+
+
+For ease of analysis, we assumed that Vor( **c** ) is a strict subset of the hemisphere centered at **c**, so
+we only need to consider _s <_ 0 . This corresponds to _θ_ _< π/_ 2, where _θ_ denotes the angle between
+**p** and **q** . Since the **x** _i_ s are independently uniformly distributed over _S_ _[d]_, Pr[ _⟨_ **p** _,_ **x** _i_ _⟩≥_ _s_ ] in Eq. 9
+corresponds to the ratio of the surface area of a spherical cap with angle _θ_ = cos _[−]_ [1] ( _s_ ) to the entire
+surface area of the sphere. This ratio is given in Li (2010) Li (2010):
+
+
+
+:= _ρ_ (cos( _θ_ )) (10)
+�
+
+
+
+Pr[ _⟨_ **p** _,_ **x** _i_ _⟩≥_ cos _θ_ ] = [1]
+
+2 _[I]_ [sin] [2] _[ θ]_
+
+
+
+� _d −_ 2 1 _,_ [1] 2
+
+
+
+where _I_ _∈_ [0 _,_ 1) is the regularized incomplete beta function. We will use _ρ ∈_ [0 _,_ 0 _._ 5) to denote the surface area of a spherical cap as a function of the cosine similarity as a fraction of the surface area of _S_ _[d]_ .
+
+
+Given **c**, Pick _s_ _[′]_ to be the closest point on the boundary to the Voronoi cell to **c**, i.e. cosine of half the angle to the closest centroid:
+
+
+
+_s_ _[′]_ := cos
+
+
+
+1
+max (11)
+� 2 [cos] _[−]_ [1] **c** _i_ _∈{_ **c** 1 _,...,_ **c** _k_ _}\_ **c** _[⟨]_ **[c]** _[,]_ **[ c]** _[i]_ _[⟩]_ �
+
+
+
+Note that _s_ _[′]_ is chosen such that the the spherical cap with _θ_ = cos _[−]_ [1] ( _s_ _[′]_ ) is the largest possible
+spherical cap centered at **c** that is still fully contained within Vor( **c** ).
+
+
+The probability in Eq. 1 can then be decomposed as:
+
+
+
+Pr[ **q** _∈_ Vor( **c** )] = Pr[ _⟨_ **p** _,_ **q** _⟩≥_ _s_ _[′]_ ] Pr[ **q** _∈_ Vor( **c** ) _| ⟨_ **p** _,_ **q** _⟩≥_ _s_ _[′]_ ]
+� �� �
+_g_ **c** ( **p** )
++ Pr[ _⟨_ **p** _,_ **q** _⟩_ _< s_ _[′]_ ] Pr[ **q** _∈_ Vor( **c** ) _| ⟨_ **p** _,_ **q** _⟩_ _< s_ _[′]_ ]
+� �� �
+
+_ϵ_
+
+
+
+(12)
+
+
+
+In the above equation, we hope that _n_ is large enough and _k_ is small enough such that the second
+term is small, and the theorem is only meaningful in this regime. Intuitively, a large _n_ leads to a
+exponentially diminishing probability that **q** is far away from **p**, see Eq. 9; and a relatively small
+_k_ ensures that Pr[ _⟨_ **p** _,_ **q** _⟩≥_ _s_ _[′]_ ] is large. Let’s denote _ϵ_ := Pr[ _⟨_ **p** _,_ **q** _⟩_ _<_ _s_ _[′]_ ], such that the second
+term in Eq. 12 can be bounded by 0 and _ϵ_ . This simplifies the analysis, since we now only need to
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+worry about what happens inside the spherical cap with angle cos _[−]_ [1] ( _s_ _[′]_ ) around **p** . By construction,
+Pr[ **q** _∈_ Vor( **c** ) _| ⟨_ **c** _,_ **q** _⟩≥_ _s_ _[′]_ ] = 1, so _g_ **c** ( **c** ) = Pr[ _⟨_ **p** _,_ **q** _⟩≥_ _s_ _[′]_ ] = _ρ_ ( _s_ _[′]_ ) . This is property 1 of
+Theorem 1.
+
+
+_Step_ _2._ The proof of property 3 of Theorem 1 (monotonicity of _g_ **c** ) can be proven from
+the convexity of Voronoi cells. _g_ **c** from Eq. 12 can be written as an integral over a spherical cap of
+probability density multiplied by an indicator function of whether that part of the spherical cap is still
+within the Voronoi cell. We can establish monotonicity of each indicator function by simply noticing
+that a ray originating from a point strictly within a convex set can only cross the boundary of that
+
+convex set once.
+
+
+Let _C_ _[θ]_ ( **p** ) denote the spherical cap in _S_ _[d]_ centered around **p** with _θ_ = cos _[−]_ [1] ( _s_ _[′]_ ). Then,
+
+
+_̸_
+
+
+
+_g_ **c** ( **p** ) = (1 _−_ _ϵ_ )
+
+
+_̸_
+
+
+
+� **v** _∈C_ _[θ]_ ( **p** )
+
+
+_̸_
+
+
+
+Pr[ **v** = **q** _|_ **q** _∈C_ _[θ]_ ( **p** )] **1** [ **v** _∈_ Vor( **c** )] _d_ **v** (13)
+
+
+_̸_
+
+
+
+where Pr[ **v** = **q** ] denotes the probability density function that **v** is the closest sample to **p** (out of the
+_n_ samples). **1** is the indicator function. When **p** = **c**, all the indicator functions in Eq. 13 are equal
+to 1. All indicator functions are non-increasing in all directions from within the Voronoi cell in the
+following sense:
+
+
+**1** [proj _S_ _d_ ( _a_ **u** + **v** ) _∈_ Vor( **c** )] _≤_ **1** [proj _S_ _d_ ( _b_ **u** + **v** ) _∈_ Vor( **c** )] _,_ _∀a > b >_ 0 _,_ **u** _∈_ R _[d]_ _,_ **v** _∈_ Vor( **c** )
+(14)
+Eq. 14 follows from the convexity of Vor( **c** ), and property 3 of Theorem 1 follows from the
+combination of Eq. 13 and 14.
+
+
+_Step_ _3._ Finally, we conclude by showing property 2 of Theorem 1. This property states
+that Pr[ **q** _∈_ Vor( **c** ( **b** ))] _≤_ 0 _._ 5 for all points **b** on the boundary of Vor( **c** ) . This is easy to see. We
+assumed that Vor( **c** ) is a strict subset of a hemisphere. For any point **b**, it is obviously possible
+to construct a hemisphere _C_ _[π/]_ [2] such that all of Vor( **c** ) is contained within _C_ _[π/]_ [2] and **b** is on the
+boundary of _C_ _[π/]_ [2] . Clearly, the function Pr[ **q** _∈C_ _[π/]_ [2] ] is symmetric around the boundary of the
+hemisphere _C_ _[π/]_ [2], so Pr[ **q** _∈_ Vor( **c** ( **b** ))] _≤_ Pr[ **q** _∈C_ _[π/]_ [2] ] = 0 _._ 5, since Vor( **c** ( **b** )) _⊆C_ _[π/]_ [2] .
+
+_̸_
+
+
+
+Figure 11: Diagram for proof of Theorem 1.
+
+
+A.2 P ROOF OF T HEOREM 2
+
+
+Firstly, we want to derive the probability that the closest point to **p** lies in _B_ _r_ ( **p** ):
+
+
+Pr[ **q** ( **p** ) _∈B_ _r_ ( **p** )] = 1 _−_ Pr[ **q** ( **p** ) _̸ ∈B_ _r_ ( **p** )]
+
+
+_̸_
+
+
+
+= 1 _−_ Pr[ **x** _i_ _̸_ _∈B_ _r_ ( **p** )] _[n]_
+
+= 1 _−_ (1 _−_ Pr[ **x** _i_ _∈B_ _r_ ( **p** )]) _[n]_
+
+
+18
+
+
+
+_̸_ (15)
+
+
+Published as a conference paper at ICLR 2025
+
+
+Equation 15 can be considered a CDF with respect to the radius. Let’s derive the PDF w.r.t. the radius
+by differentiating:
+
+Pr[ **q** ( **p** ) _∈S_ _r_ ( **p** )] = _[d]_
+
+_dr_ [Pr[] **[q]** [(] **[p]** [)] _[ ∈B]_ _[r]_ [(] **[p]** [)]]
+
+
+
+= _dr_ _[d]_ [[1] _[ −]_ [(1] _[ −]_ [Pr[] **[x]** _[i]_ _[∈B]_ _[r]_ [(] **[p]** [)])] _[n]_ []]
+
+= _−_ _[d]_ _[∈B]_ _[r]_ [(] **[p]** [)])] _[n]_
+
+_dr_ [(1] _[ −]_ [Pr[] **[x]** _[i]_
+
+
+
+(16)
+
+
+
+
+_[d]_
+= _n_ (1 _−_ Pr[ **x** _i_ _∈B_ _r_ ( **p** )]) _[n][−]_ [1] _[∈B]_ _[r]_ [(] **[p]** [)]]
+
+_dr_ [Pr[] **[x]** _[i]_
+
+
+Let _K_ = (2 _π_ ) _[−][d/]_ [2] . Let Pr[ **x** _i_ _∈B_ _r_ ( **p** )] denote the probability that a single point drawn from
+_N_ ( **0** _,_ **I** _d_ ) resides in the R _[d]_ ball of radius _r_ centered at **p** . _S_ _r_ ( **p** ) denotes the R _[d]_ sphere of radius _r_
+around **p** (the boundary of _B_ _r_ ( **p** )).
+
+
+
+_d_ **v**
+�
+
+
+
+Pr[ **x** _i_ _∈B_ _r_ ( **p** )] =
+
+
+=
+
+
+_d_
+
+_[∈B]_ _[r]_ [(] **[p]** [)] =]
+_dr_ [Pr[] **[x]** _[i]_
+
+
+
+� **v** _∈B_ _r_ ( **p** )
+
+
+
+� **v** _∈S_ _r_ ( **p** )
+
+
+
+_K_ exp
+
+
+
+_−_ [1]
+� 2 _[∥]_ **[v]** _[∥]_ 2 [2]
+
+
+
+� _r_ _[′]_ _r_ =0 _[′]_ = _r_
+
+
+
+� **v** _∈S_ _r_ ( **p** )
+
+
+
+_d_ **v** _dr_ _[′]_
+�
+
+
+
+_K_ exp
+
+
+
+_−_ [1]
+� 2 _[∥]_ **[v]** _[∥]_ 2 [2]
+
+
+
+(17)
+
+
+
+_d_ **v**
+�
+
+
+
+_K_ exp
+
+
+
+_−_ [1]
+� 2 _[∥]_ **[v]** _[∥]_ 2 [2]
+
+
+
+Substitute Eq. 17 into 16 to get the probability density that the closest sample to **p** lies in _S_ _r_ ( **p** ) .
+Note that the fact that **q** ( **p** ) is the closest point to **p** does not change the marginal distribution w.r.t. _r_,
+so Pr[ **x** _i_ = **x** _|_ **x** _i_ _∈S_ _r_ ( **p** )] = Pr[ **q** ( **p** ) = **x** _|_ **q** ( **p** ) _∈S_ _r_ ( **p** )].
+
+
+
+
+_[∀]_ **[x]** _[ ∈S]_ _[r]_ [(] **[p]** [)] (18)
+2 [1] _[∥]_ **[v]** _[∥]_ 2 [2] � _d_ **v** _[,]_
+
+
+
+_K_ exp � _−_ [1] 2 _[∥]_ **[x]** _[∥]_ 2 [2] �
+
+� **v** _∈S_ _[K]_ [ exp] � _−_ 2 [1] _[∥]_ **[v]**
+
+
+
+_K_ exp
+Pr[ **q** ( **p** ) = **x** _|_ **q** ( **p** ) _∈S_ _r_ ( **p** )] =
+
+
+
+_−_ [1]
+� 2
+
+
+
+**v** _∈S_ _r_ ( **p** ) _[K]_ [ exp]
+
+
+
+_−_ [1]
+� 2
+
+
+
+When we substitute, the integrals cancel out:
+
+
+Pr[ **q** ( **p** ) = **x** ] = Pr[ **q** ( **p** ) = **x** _|_ **q** ( **p** ) _∈S_ _r_ ( **p** )]Pr[ **q** ( **p** ) _∈S_ _r_ ( **p** )]
+
+
+
+_,_ _r_ := _∥_ **x** _−_ **p** _∥_ 2 _,_ _∀_ **x** _∈_ R _[d]_
+�
+
+(19)
+
+
+
+= _n_ (1 _−_ Pr[ **x** _i_ _∈B_ _r_ ( **p** )]) _[n][−]_ [1] (2 _π_ ) _[−][d/]_ [2] exp
+
+
+A.3 P ROOF OF C OROLLARY 2
+
+
+_Part 1._ This part is straightforward.
+
+
+
+_−_ [1]
+� 2 _[∥]_ **[x]** _[∥]_ 2 [2]
+
+
+
+Pr[ _∥_ **q** ( **p** ) _−_ **p** _∥_ _> r_ ] = (1 _−_ Pr[ **x** _i_ _∈B_ _r_ ( **p** )]) _[n]_
+
+
+
+_n_ (20)
+
+_−_ [1]
+� 2 [(] _[∥]_ **[p]** _[∥]_ [+] _[ r]_ [)] [2] ���
+
+
+
+_<_
+
+
+
+1 _−_ _V_ _r_ _K_ exp
+� �
+
+
+
+where _V_ _r_ = Γ( _d/π_ _[d/]_ 2+1) [2] [is the volume of a ball of radius] _[ r]_ [ in][ R] _[d]_ [.] _[K]_ [= (2] _[π]_ [)] _[−][d/]_ [2] [.] [The upper bound in]
+Eq. 20 comes from lower bounding the probability density of **x** _i_ _∼N_ ( **0** _,_ **I** _d_ ) within _B_ _r_ ( **p** ) with the
+smallest value.
+
+
+_Part 2._ WLOG assume **p** lies along the first coordinate axis; let the scalar value of this coordinate be
+_p_ := _∥_ **p** _∥_ for simplicity. Let’s introduce a constant _k_ _∈_ (0 _,_ 1) . Consider the probability that the first
+coordinate of the _n_ samples is greater than _p_ _[k]_ . This is the probability that the max of _n_ independent
+samples _{x_ 1 _, ..., x_ _n_ _} ∼N_ (0 _,_ 1) is bigger than _p_ _[k]_ . This is a standard result using a Chernoff-derived
+tail bound and a union bound (Vershynin, 2018):
+
+
+
+2 ln _[n]_
+� _δ_
+
+
+19
+
+
+
+_≥_ 1 _−_ _δ,_ _δ_ _∈_ (0 _,_ 1) (21)
+�
+
+
+
+Pr
+
+
+
+max( _x_ 1 _, ..., x_ _n_ ) _≤_
+�
+
+
+Published as a conference paper at ICLR 2025
+
+
+Using our value of _p_ _[k]_ for the bound, we get:
+
+
+
+_≥_ 1 _−_ _ne_ _[−][p]_ [2] _[k]_ _[/]_ [2] (22)
+
+
+
+Pr
+
+
+
+�max( _x_ 1 _, ..., x_ _n_ ) _≤_ _p_ _[k]_ [�]
+
+
+
+Equation 22 implies that Pr[ **q** ( **p** )[0] _> p_ _[k]_ ] _→_ 0 as _p →∞_, for _k_ _∈_ (0 _,_ 1), where **q** ( **p** )[0] denotes the
+first coordinate of **q** . Using another union bound, we can easily show that as _p →∞_, the probability
+that **q** ( **p** ) resides within a hypercube with side lengths 2 _p_ _[k]_ goes to 1, exponentially. Concretely, let
+_∥· ∥_ _∞_ denote the infinity norm, then:
+
+
+
+_≥_ 1 _−_ _nde_ _[−][p]_ [2] _[k]_ _[/]_ [2] (23)
+
+
+
+Pr
+
+
+
+�max( _∥_ **x** 1 _∥_ _∞_ _, ..., ∥_ **x** _n_ _∥_ _∞_ ) _≤_ _p_ _[k]_ [�]
+
+
+
+Now, we only need to consider the probability mass within this hypercube. We consider the approximation of the ball _B_ _∥_ **x** _−_ **p** _∥_ ( **p** ) with the half-space _H_ **x** [0] := _{_ **x** _[′]_ _∈_ R _[d]_ _|_ **x** _[′]_ [0] _≥_ **x** [0] _}_ . Considering
+only points that lie within the hypercube with side lengths 2 _p_ _[k]_, the difference in between the union
+and intersection of _B_ _∥_ **x** _−_ **p** _∥_ ( **p** ) and _H_ **x** [0] goes to zero. This is because the discrepancy between the
+two sets is a spherical cap with max height _h_ = ~~�~~ ( _p −_ _p_ _[k]_ ) [2] + ( _d −_ 1) _p_ [2] _[k]_ _−_ ( _p −_ _p_ _[k]_ ) . This occurs
+
+at the corner of the hypercube. As _p_ _→∞_, _h_ _→_ 0, for _k_ _<_ [1] 2 [.] [This limit can be easily seen by]
+
+writing _h_ as a fraction:
+
+
+
+
+[2] _[ −]_ _[b]_ [2] = ( _d −_ 1) _p_ [2] _[k]_
+
+
+
+_h_ = _[a]_ [2] _[ −]_ _[b]_ [2]
+
+
+
+
+
+
+
+_,_ _a_ := ~~�~~ ( _p −_ _p_ _[k]_ ) [2] + ( _d −_ 1) _p_ [2] _[k]_ _, b_ := _p −_ _p_ _[k]_
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+cluster. Queries that fall into this difference region do not retrieve the correct nearest neighbor. This
+difference region grows as a query moves farther away from the gallery distribution. We illustrate
+this intuition in Figure 13. For this figure, we generate 10,000 2D Gaussian samples and cluster them
+into 20 clusters. The Voronoi cells of the 20 clusters is plotted in solid black lines. The Voronoi cells
+formed by the 10,000 samples are also plotted and color-coded by cluster. When a query belongs a
+Voronoi cell that is different from the Voronoi cell of the closest sample, nearest neighbor retrieval
+fails. Clearly, the approximation of the union of Voronoi cells of samples by the Voronoi regions of
+the centroids becomes worse with increasing distance from the origin. This results in lower retrieval
+
+accuracy.
+
+
+B E XPERIMENTAL D ETAILS AND A DDITIONAL R ESULTS
+
+
+**Domain abbreviations** Office Home domains: A - art; C - clipart; P - product; R - real. Terra
+Incognita domain names are anonymous location identifiers for camera traps. DomainNet domains:
+C - clipart; I - infograph; P - painting; Q - quickdraw; R - real; S - sketch. PACS domains: A - art; C cartoon; P - photo; S - sketch. VLCS domain names are dataset names.
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 13: Alternative intuition to Theorem 2 in Section A.4. We generate 10,000 2D Gaussian
+samples and assign them to 20 clusters. The Voronoi cells of the 20 clusters is plotted in solid black
+lines. The Voronoi cells formed by the 10,000 samples are also plotted and color-coded by cluster.
+When a query belongs a Voronoi cell that is different from the Voronoi cell of the closest sample,
+retrieval fails. Clearly, the approximation of the union of Voronoi cells of samples by the Voronoi
+regions of the centroids becomes worse with increasing distance from the origin.
+
+
+11 datasets ImageNet
+
+
+**Open-AI CLIP ViT-B/16**
+
+
+Table 4: Ablations experiments part 1.
+
+
+**Hyperparameters** The finetuning parameters are displayed in Table 9. The training set construction
+parameters _n_ neighbors, _m_, and _k_ 1 are dataset-specific and listed in Table 10. Moreover, the number of
+training iterations _N_ and query/prompt template also varies with the dataset, as listed in Table 10.
+
+
+**Ablation study** An ablation study on the training set construction parameters _n_ neighbors, _m_, _k_ 1 and
+_n_ probe are included in Figure 15. We perform these experiments for ImageNet, DomainNet, and
+Office Home. When varying the values of _n_ neighbors and _m_, we scale the value of _k_ 1 by the same
+amount. Note that changing the values of these hyperparameters changes the size of the training
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+DomainNet OfficeHome
+
+
+**Open-AI CLIP ViT-B/16**
+
+
+Table 5: Ablation experiments part 2.
+
+
+ImageNet Caltech Pets Cars Flowers Food Aircraft SUN DTD EuroSAT UCF **Mean**
+
+
+**Open-AI CLIP ViT-B/16**
+
+
+Table 6: Additional ablation experiments comparing different training losses (top) and different
+samples selection strategies (bottom). These experiments use waffleCLIP augmentation instead of
+the adaptive augmentation.
+
+
+dataset. For example, scaling _k_ 1 by 2 scales the number of training samples by the same amount. The
+main take-away from Figure 15 is that increasing the number of samples in the training data improves
+the target accuracy, but only up to a point. The target accuracy saturates at some point, and it is not
+beneficial to increase _n_ neighbors, _m_, or _k_ 1 further.
+
+
+Tables 4 and 5 perform ablation experiments that justifies paired k-means, adaptive label augmentation,
+and the diversity preserving loss. we place a check mark next to components being used in the
+corresponding row. The baseline for paired k-means is k-means clustering of image features only.
+The baseline for adaptive label augmentation is waffleCLIP. The baseline for the diversity preserving
+loss ( _λ_ = 0 _._ 2) is vanilla cross entropy.
+
+
+Table 6 performs ablation experiments that compare our loss function against existing loss functions.
+In this table, soft pseudo labels refer to using the logits of the teacher prediction as the label. We tuned
+the teacher’s temperature parameter. Contrastive loss refers to finetuning with _L_ CE + _L_ contrastive, where
+the first loss is the cross entropy loss with hard labels, and the second loss is the supervised contrastive
+loss (Khosla et al., 2020). _L_ contrastive is calculated from the image encoder outputs. Training a model
+using both CE and a contrastive loss in this manner is commonly used in domain generalization, e.g.
+(Yao et al., 2022). Table 6 also performs ablation experiments justifying our sample selection method
+in step 3 of Algorithm 2. Our clustering-based sample selection achieves better results than random
+selection or skipping sample selection.
+
+
+**Additional Notes** We do not verify the check-sums of the downloaded images, instead we filter out
+retrieved images where the cosine similarity between the image embedding and query text embedding
+is very low ( _<_ 0.25). The size of the retrieved datasets is listed in Table 10, and we emphasize again
+that our framework achieves impressive improvements in accuracy with a small number of retrieved
+image samples ( _<_ 100K).
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Hardware and Computational Cost** We ran experiments on a hybrid computing cluster with A40,
+A100 and L40S GPUs. All experiments require only one GPU at a time. ViT-B/16 experiments
+require a GPU with 40 GB of memory; ViT-B/14 experiments require a GPU with 80 GB of memory.
+The paired k-means algorithm was run once on a 20M subset of LAION. This took one hour. Adding
+all of LAION-2B to the index takes approximately one day. The 4-bit indices require approximately
+850 GB of disk space. For Algorithm 2, using ImageNet-1K as an example, we augment each of
+the 1000 class names 16 times, for a total of 16,000 queries. The retrieval step took 30 seconds in
+total. For each query, we retrieve the 64 nearest neighbors, but this is not any slower than retrieving
+only one nearest neighbor when using FAISS Douze et al. (2024) for approximate nearest neighbors
+search. Upon retrieval, the 64 nearest neighbors are already ranked by similarity to the query. The
+implementation of step 2 only compares the rank of each image relative to the queries that retrieved it.
+This finished in 55 seconds for the ImageNet-1K target task. Clustering (step 3) then took 9 minutes
+and 20 seconds on one CPU, but could be easily sped up using a GPU implementation of k-means.
+Finally, downloading the 96,000 selected images took 158 seconds.
+
+
+DomainNet Terra Incognita
+
+
+C I P Q R S **Mean** 100 38 43 46 **Mean**
+
+
+**Open-AI CLIP ViT-B/16**
+
+
+**Open-AI CLIP ViT-L/14**
+
+
+Table 7: Terra Incognita and DomainNet results.
+
+
+PACS VLCS
+
+
+A C P S **Mean** Caltech Labelme SUN VOC **Mean**
+
+
+**Open-AI CLIP ViT-B/16**
+
+
+**Open-AI CLIP ViT-L/14**
+
+
+Table 8: Comparison of our MUDG method with ZS baselines and PromptStyler on PACS and VLCS.
+Average of three trials. Dataset construction and model training is performed once and evaluated on
+all domains. _†_ denotes author reported numbers; all other results are our reproductions.
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 14: Radial plot of comparisons of the baselines with the pretrained ViT L/14 weights.
+
+
+C D ETAILED D ESCRIPTION AND M OTIVATION OF A LGORITHM 2
+
+
+Algorithm 2 consists of a three-stage pipeline presented in Figure 4 (top) used to build a pseudolabeled subset of the source data.
+
+
+**Assumptions and notation.** We are given an unlabeled source dataset _X_ _s_ (e.g. LAION-2B English,
+with text labels discarded). _X_ _s_ must be indexed in a joint image-text embedding space by a pair of
+CLIP encoders _f_ index _,_ text and _f_ index _,_ image . Both are frozen. We are also given label tokens for the target
+classification task, formatted as “a photo of a _⟨_ class name _⟩_ ”, and denoted as _{_ **t** 1 _, ...,_ **t** _c_ _}_ where _c_ is
+the number of classes. The goal is to optimize a “student” CLIP model _f_ student to classify images from
+the given classes. Note that _f_ student and _f_ index can be the same or different models, and we experiment
+with both possibilities.
+
+
+C.1 S TEP 1: D IVERSIFIED R ETRIEVAL
+
+
+_Goal:_ Retrieve a diverse set of image data for training.
+
+
+The simplest way to build a dataset from the list of class names is to calculate the text feature for
+each class and retrieve the nearest neighbors from _X_ _s_ . This is straightforward, but the results are
+not promising as shown in the left of Figure 16. The retrieved images are not identical, but contain
+very little variation. For instance, images of wallets only contain one possible orientation; images of
+couches only contain stock photos of a perfect couch. Figure 19 (the line with blue x) shows that
+when trained on these images, the model severely overfits to the retrieved dataset. To diversify the
+dataset, we augment the query text tokens using the adaptive label augmentation scheme in Section
+3.2 of the main paper. From inspecting Figure 16 right, our augmentation seems to capture a broad
+range of visual variation within each class. We also demonstrate this diversity using t-SNE plots in
+Figure 17.
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+70.0
+
+
+69.5
+
+
+69.0
+
+
+68.5
+
+
+68.0
+
+
+67.5
+
+
+67.0
+
+
+60.5
+
+
+60.0
+
+
+59.5
+
+
+59.0
+
+
+58.5
+
+
+58.0
+
+
+57.5
+
+
+85.5
+
+
+85.0
+
+
+84.5
+
+
+84.0
+
+
+83.5
+
+
+83.0
+
+
+82.5
+
+
+82.0
+
+
+
+024 8 16 32 64
+number of neighbors n
+
+
+024 8 16 32 64
+number of neighbors n
+
+
+024 8 16 32 64
+number of neighbors n neighbors
+
+
+
+0 1 2 4 8 16
+number of augmentations m
+
+
+0 1 2 4 8 16
+number of augmentations m
+
+
+0 4 8 16 32 64
+number of augmentations m
+
+
+
+04 16 32 48 96
+number of clusters k
+
+
+04 16 32 48 96
+number of clusters k
+
+
+0 48 96 192 384
+number of clusters k 1
+
+
+
+1 2 4 8
+number of probes per query n probe
+
+
+1 2 4 8
+number of probes per query n probe
+
+
+1 2 4 8
+number of probes per query n probe
+
+
+
+70.0
+
+
+69.5
+
+
+69.0
+
+
+68.5
+
+
+68.0
+
+
+67.5
+
+
+67.0
+
+
+60.5
+
+
+60.0
+
+
+59.5
+
+
+59.0
+
+
+58.5
+
+
+58.0
+
+
+57.5
+
+
+85.5
+
+
+85.0
+
+
+84.5
+
+
+84.0
+
+
+83.5
+
+
+83.0
+
+
+82.5
+
+
+82.0
+
+
+
+70.0
+
+
+69.5
+
+
+69.0
+
+
+68.5
+
+
+68.0
+
+
+67.5
+
+
+67.0
+
+
+60.5
+
+
+60.0
+
+
+59.5
+
+
+59.0
+
+
+58.5
+
+
+58.0
+
+
+57.5
+
+
+85.5
+
+
+85.0
+
+
+84.5
+
+
+84.0
+
+
+83.5
+
+
+83.0
+
+
+82.5
+
+
+82.0
+
+
+
+70.40
+
+
+70.35
+
+
+70.30
+
+
+70.25
+
+
+70.20
+
+
+61.6
+
+
+61.5
+
+
+61.4
+
+
+61.3
+
+
+61.2
+
+
+85.65
+
+
+85.60
+
+
+85.55
+
+
+85.50
+
+
+85.45
+
+
+85.40
+
+
+85.35
+
+
+
+Figure 15: Ablation experiments for varying values of _n_ neighbors, _m_, _k_ 1, and _n_ probe . Reference
+Algorithm 2 in the main paper and Table 10 in the Appendix for default values. Top row: ImageNet;
+middle row: DomainNet; bottom row: Office Home. Increasing either _n_ neighbors, _m_ or _k_ 1 improves
+the target accuracy by retrieving a larger training set, but these plots show that the accuracy saturates
+at a certain value. Generally, increasing _n_ probe also improves the target accuracy.
+
+|Query:<br>“a photo of a …” Simple nearest neighbor retrieval|Col2|Diversifiedretrievalusingaugmentedtextqueries|
+|---|---|---|
+|giant panda<br>wallet<br>combine<br>harvester<br>crate<br>Chihuahua<br>rugby ball<br>couch<br>cannon<br>matchstick|||
+
+
+
+Figure 16: Qualitative results for step 1: diversified retrieval. Left: nearest neighbors to text query in
+LAION-2B. Right: images retrieved using diversified text features. Images retrieved using diverse
+queries cover a broader spectrum of appearances in the wild.
+
+
+25
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Paired k-means Parameters**
+
+
+_n_ number of samples in LAION-2B-en
+_k_ 131072
+
+number of iterations 10
+
+
+**Adaptive Label Augmentation Parameters**
+
+
+_M_ 4227
+
+unordered ImageNet descriptors
+_{A_ 1 _, ..., A_ _M_ _}_
+from Menon and Vondrick (2022)
+_k_ 2 16
+_m_ dataset dependent
+
+
+**Finetuning Parameters**
+
+ViT-B/16 ViT-L/14
+
+
+Finetune last 3 layers of text and vision encoders
+batch size 128 64
+learning rate 0.00064 0.00016
+weight decay 1e-5
+number of iterations ( _N_ ) dataset dependent
+learning rate decay none
+softmax temperature 25
+optimizer SGD momentum=0.9
+label smoothing 0
+EMA weight averaging _β_ 0.995
+text prompt length 3
+text prompt initialization “a photo of”
+text prompt learning rate multiplier 10 _×_
+_λ_ 0.2
+
+
+**Parameters for Baselines**
+
+
+WaffleCLIP ensemble size 8
+
+
+Table 9: Training hyperparameters.
+
+
+t-SNE giant panda t-SNE wallet t-SNE combine harvester t-SNE crate
+
+
+
+
+
+Figure 17: t-SNE plots of image features in the indexing model’s embedding space, showing the
+benefits of steps 1 and 3. Simple nearest neighbor retrieval (blue circle) covers only a small portion
+of the image distribution for each label. Diversified retrieval (orange dot) covers a broader portion of
+the image distribution, but contains semantically-redundant samples. After the clustering step (green
+diamond), the selected image samples are evenly spaced across the entire distribution, and thus the
+best representation for each label.
+
+
+C.2 S TEP 2: R ANK P SEUDO - LABELING
+
+
+_Goal:_ Mitigate hubness effect.
+
+
+If each image sample is only retrieved by queries from one label, then pseudo-labeling is trivial.
+However, there is a large amount of overlap between retrievals from different labels, especially for
+datasets with a large number of classes or fine-grained concepts. For each image that is retrieved
+
+
+26
+
+
+Published as a conference paper at ICLR 2025
+
+
+Actual training
+Dataset _n_ neighbors _m_ _k_ 1 _N_ dataset size Query template
+
+
+ImageNet 64 16 96 300 96K a photo of a {}.
+Caltech 64 64 384 100 38K a photo of a {}.
+Pets 64 64 384 200 12K a photo of a {}
+, a type of pet.
+Cars 64 16 96 1000 18K a photo of a {}.
+Flowers 64 64 384 200 31K a photo of a {}
+, a type of flower.
+Food 64 64 384 100 34K a photo of a {}
+, a type of food.
+Aircraft 64 64 384 1000 26K a photo of a {}
+, a type of aircraft.
+SUN 64 16 96 300 38K a photo of a {}.
+DTD 64 64 384 200 18K a photo of a {} texture.
+EuroSAT 64 64 384 200 3K a photo of a {}
+, from a satellite.
+UCF 64 64 384 200 37K a photo of a person
+doing {}.
+ImageNet-V2 64 16 96 200 96K a photo of a {}.
+ImageNet-Sketch 64 16 96 200 96K a photo of a {}.
+ImageNet-A 64 16 96 200 19K a photo of a {}.
+ImageNet-R 64 16 96 200 19K a photo of a {}.
+DomainNet 64 16 96 200 33K a photo of a {}.
+Office Home 64 64 384 200 25K a photo of a {}.
+PACS 64 64 384 100 3K a photo of a {}.
+VLCS 64 64 384 50 2K a photo of a {}.
+Terra Incognita 64 64 384 100 3K a photo of a {}
+, from a camera trap.
+
+
+Table 10: Dataset-specific hyperparameters, reference Algorithm 2 in the main paper. _n_ neighbors is
+number of nearest neighbors to be retrieved; _m_ is number of text augmentations; _k_ 1 is number of
+k-means clusters; _N_ is number of training iterations.
+
+
+Augmentation _A_ Loss (Eq. 6)
+
+
+a photo of a {}, which may have multiple settings (low, medium, high). 0
+a photo of a {}, which often has a design or logo. 0
+a photo of a {}, which has people often in close proximity. 0
+a photo of a {}, which is a gradually increasing or decreasing diameter. 0
+a photo of a {}, which has usually rectangular or square in shape. 0
+
+... ...
+
+a photo of a {}, which is a piece of clothing. 16
+a photo of a {}, which is a piece of armor. 16
+a photo of a {}, which is a pie dish. 16
+a photo of a {}, which is a phone receiver with a cord. 16
+a photo of a {}, which is a pen with a decorative band or ring. 16
+
+
+Table 11: Qualitative results for our adaptive text augmentation on ImageNet. Losses are calculated
+based on Equation 6. _k_ 2 = 16. The loss value is an integer in range [0 _, k_ 2 ].
+
+
+by multiple queries, we can assign it either (1) the label of the closest text feature as measured
+by their cosine similarity, or (2) the label of the text feature to which it is ranked the highest. We
+choose the latter option (detailed concretely in Algorithm 2) to address the well-known hubness effect
+(Radovanovic et al., 2010). In simple terms, hubs are samples in the dataset which tend to be closer
+to other samples in a high-dimensional embedding space, regardless of relevance. Specific to our
+application, a “hub” text feature is one that is close to a disproportionately large number of image
+samples, resulting in a large number of image samples being assigned the hub label. In other words,
+
+
+27
+
+
+Published as a conference paper at ICLR 2025
+
+
+Base Classification Problem
+
+Good Augmented Classification Problem
+
+Bad Augmented Classification Problem
+
+
+Figure 18: t-SNE visualization corresponding to Figure 3 in the introduction. We randomly select 100
+ImageNet class names and compute the text features corresponding to the "a photo of a {}" prompt
+(referred to as the base classification problem). Additionally, we use a bad augmentation selected
+from Table 11 with a loss of 16, and a good augmentation with a loss of 0. The features are aggregated
+and visualized in this figure. The augmentation with higher loss does not preserve the variance of the
+classifier prototypes, likely reducing the ZS accuracy and diminishing its effectiveness.
+
+
+ImageNet-1K ViT B/16, m = 16, n = 64
+
+
+
+70.0
+
+
+69.5
+
+
+69.0
+
+
+68.5
+
+
+68.0
+
+
+67.5
+
+
+67.0
+
+
+
+
+
+0 200 400 600 800
+Training iterations
+
+
+Figure 19: Target accuracy vs. training iterations for the datasets corresponding to Figure 17 (colors
+match). This confirms our intuition that both the diversified retrieval and clustering steps are necessary.
+_n_ here refers to _n_ neighbors .
+
+
+
+0.15
+
+
+0.10
+
+
+0.05
+
+
+0.00
+
+
+0.05
+
+
+
+Precision Improvement
+
+
+
+Recall Improvement
+
+
+
+300
+
+
+200
+
+
+100
+
+
+
+Terra Incognita, m = 16, n = 64
+
+
+
+0.1
+
+
+0.0
+
+
+0.1
+
+
+
+0
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|||||||||
+||||rank<br>cosin|pseud<br>e sim|o-lab<br> ilarity|eled<br> pseu|do-la|
+|||||||||
+|||||||||
+|||||||||
+
+
+
+Figure 20: Hubness effect and the value of pseudo-labeling based on rank (step 2). The x-axis
+labels are the label names for Terra Incognita. The label “empty” is a hub because about 50 more
+images were labeled as empty when cosine similarity is used instead of rank (left bar plot). The
+right two bar plots show the precision and recall improvement _of rank labeling over cosine similarity_
+_labeling_, after clustering and training. Rank labeling improves precision for images labeled as empty
+while improving the recall for most animal images. _This is desireable_ : The cost of mislabeling an
+animal image as empty is much greater than the cost of mislabeling an empty image. _n_ here refers to
+
+_n_ neighbors .
+
+
+the pseudo-label is biased towards any hubs in the label space when cosine similarity is used directly.
+However, when we use rank to assign labels, the hub label cannot be overused because closeness to
+the hub is determined by rank relative to other image samples.
+
+
+28
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 21: A selection of images from the 50 that were labeled as “empty” by cosine similarity but as
+one of the animals by rank.
+
+
+
+38.0
+
+
+37.5
+
+
+
+
+
+37.0
+
+
+36.5
+
+
+36.0
+
+
+35.5
+
+|Terra Inc|cognita V|ViT B/16|6, m = 16|6, n = 16|
+|---|---|---|---|---|
+|~~rank~~|~~ seudo-l~~|~~ beled~~|||
+|<br>cosin<br>ZS b|~~ p~~<br>e similari<br> aseline|<br> ty pseudo|-labeled||
+||||||
+||||||
+||||||
+||||||
+||||||
+
+
+
+0 20 40 60 80 100
+Training iterations
+
+
+Figure 22: Target accuracy vs. training iterations for the two datasets constructed for Figure 20 left.
+Colors match. This confirms our intuition that rank labeling improves overall target accuracy in
+addition to the good precision-recall properties in Figure 20 right. _n_ here refers to _n_ neighbors .
+
+
+Not all datasets have hubs, but we found that the Terra Incognita dataset illustrates the effect perfectly.
+This dataset contains camera trap images of different animals, and the labels are the animal names
+along with “empty” for empty images. As a case study, we retrieve images from LAION-2B using
+step 1 and the query: “a photo of a _⟨_ class name _⟩_, from a camera trap.”. We then compare pseudolabeling using cosine similarity versus using rank. The left bar plot in Figure 20 shows that cosine
+similarity pseudo-labeling assigns some images the “empty” label, which are labeled as one of the
+animals when using rank. Figure 21 displays examples of these images. For this dataset, “empty”
+likely functions as a hub, since many camera-trap images are mostly empty, especially if the animal
+is small. We verify in the two right bar plots of Figure 20 that using rank pseudo-labeling improves
+the recall of most animal images at the expense of decreasing the recall of empty images. This is
+a favorable trade-off for this application. We further verify in Figure 22 that rank pseudo-labeling
+improves the overall accuracy as well, compared to cosine similarity labeling.
+
+
+16
+
+
+12
+
+
+8
+
+
+4
+
+
+
+0
+
+
+
+0 200 400 600 800 1000
+ImageNet-1K labels sorted by increasing samples
+
+
+
+simple nearest neighbors retrieval
+
+diversified retrieval (y-axis scaled by 16)
+
+diversified retrieval + clustering
+
+
+Figure 23: Label distribution of datasets constructed before and after clustering (step 3). For this
+figure, _m_ = _n_ neighbors = _k_ 1 = 16.
+
+
+C.3 S TEP 3: C LUSTERING
+
+
+_Goal:_ Select representative samples and balance the label distribution.
+
+
+29
+
+
+Published as a conference paper at ICLR 2025
+
+
+Referring back to Figure 19, note that the dataset resulting from diversified retrieval (in orange)
+actually lowers target accuracy on ImageNet when used to train the student CLIP model, despite
+containing a large number of samples ( _O_ ( _mcn_ neighbors ) ). This stems from two problems: (1) Some
+images are semantic-duplicates as evident by the small clusters of orange dots in Figure 17, e.g.
+pictures of the same object in different orientations. (2) The dataset is imbalanced as shown by the
+orange distribution over labels in Figure 23. This is simply caused by asymmetries in the retrieval
+and download process (e.g. dead links, linked image changed since dataset creation, etc.). As a result,
+the training process overfits to dominant semantic-duplicate images and the pseudo-label distribution;
+both are artifacts of the dataset construction process.
+
+
+To address both of the above issues, we first use k-means clustering to cluster the image features in
+the embedding space of the indexing model into _k_ 1 _<< mcn_ neighbors clusters, then randomly select an
+image from each cluster. If _k_ 1 is chosen conservatively, semantic duplicates fall into a single cluster,
+and only one can be selected for the final training set. Additionally, each label should have _k_ 1 training
+samples. Figure 23 illustrates the final balanced label distribution in green, and Figure 19 shows the
+corresponding target accuracy improvements in matching colors. For reference, ImageNet-1K has
+_c_ = 1000 labels, and we found _m_ = 16, _n_ neighbors = 64 and _k_ 1 = 48 to yield good results.
+
+
+30
+
+

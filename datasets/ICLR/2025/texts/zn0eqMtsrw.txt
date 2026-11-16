@@ -1,0 +1,3796 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# GUD: G ENERATION WITH U NIFIED D IFFUSION
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Diffusion generative models transform noise into data by inverting a process that
+progressively adds noise to data samples. Inspired by concepts from the renormalization group in physics, which analyzes systems across different scales, we
+revisit diffusion models by exploring three key design aspects: 1) the choice of
+representation in which the diffusion process operates (e.g. pixel-, PCA-, Fourier-,
+or wavelet-basis), 2) the prior distribution that data is transformed into during diffusion (e.g. Gaussian with covariance Σ), and most importantly 3) the scheduling of noise levels applied separately to different parts of the data, captured by
+a component-wise noise schedule. Incorporating the flexibility in these choices,
+we develop a unified framework for diffusion generative models with greatly enhanced design freedom. In particular, we introduce soft-conditioning models that
+smoothly interpolate between standard diffusion models and autoregressive models (in any basis), conceptually bridging these two approaches. Our framework
+opens up a wide design space which may lead to more efficient training and data
+generation, and paves the way to novel architectures integrating different generative approaches and generation tasks.
+
+
+1 I NTRODUCTION
+
+
+Diffusion-based generative models, first introduced in Sohl-Dickstein et al. (2015), have seen great
+successes in recent years since the works of Song & Ermon (2019); Ho et al. (2020). In these models, data are transformed into noise following a diffusion process, and a transformation simulating
+the reverse process is learned which is then used to map noise into generated samples. In physics,
+the theory of renormalization group (RG) flows has been a basic tool in the study of a wide range
+of physical phenomena, including phase transitions and fundamental physics, both in theoretical as
+well as numerical approaches. In short, an RG flow prescribes a way of erasing the high-frequency
+information of a physical theory, while retaining the information relevant for the long-wavelength
+physics. As such, there are clear analogs between score-based generative models and RG flows, at
+least at a conceptual level. Indeed, it has been known for a long time that RG flows in quantum
+field theories can also be described as a diffusive process (Zinn-Justin, 2002; Gaite, 2001; Cotler
+& Rezchikov, 2023; Berman et al., 2023). In both cases, information gets erased along the flow
+and many different initial distributions get mapped into the same final distribution – a feature often referred to as “universality” in the physics literature. In the diffusion context, the “universal”
+distribution is given by the chosen noise distribution, independent of the data distribution.
+
+
+However, there are salient differences between the ways diffusion models and RG erase information.
+First, the **basis** : the diffusive RG process is diagonal in the frequency-basis while the standard
+diffusion models typically diffuse diagonally in the pixel-basis. Second, the **prior distribution** : the
+endpoint of RG is a scale-invariant distribution, often with the same second-order statistics as the
+distribution one starts with at the beginning of the RG flow. The standard diffusion models on the
+other hand indiscriminately map all data distributions to that of white noise. Third, the **component-**
+**wise** **noising** **schedule** : RG flows erase information sequentially from high to low frequencies,
+while the original diffusion model has the same noise schedule for all pixels. In our chosen basis,
+we allow each component to have its own noising schedule. Given a choice of diagonal basis and
+prior distribution, this third aspect provides our model with its novel flexibility, which in particular
+enables us to continuously interpolate between autoregressive generation and standard diffusion
+models. These considerations lead us to the framework of generative unified diffusion (GUD)
+models which incorporate the freedom in design choices in the above three aspects.
+
+
+1
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Autoregressive models, such as next-token prediction models, play an increasingly dominant role
+in modern-day machine-learning applications such as LLMs, and seem to be distinct from diffusion
+models at first glance. In autoregressive models, tokens are generated one at a time, conditional on
+previously generated ones, while diffusion models generate information in all components simultaneously. We will show that the two can in fact be unified in our framework, which in particular
+allows for _soft-conditioning_ generative processes. Intuitively, this means that we can condition on
+partial information from other components as long as that information has already been generated
+in the diffusion process.
+
+
+To probe the impact of the different choices, in particular of different soft-conditioning schedules,
+and to provide a setup for numerically exploring these choices, we perform numerical experiments
+with a noising-state-conditioned model in §5.
+
+
+2 R ELATED W ORK
+
+
+**Prior** **Distribution.** The choice of the noise distribution was first discussed in (Song & Ermon,
+2020), in which the Technique 1 involves choosing a given isotropic variance for the prior normal distribution. Non-isotropic noise was explored in (Voleti et al., 2022), however without a
+component-wise schedule. In this work we explain and demonstrate via numerical experiments that
+variance-matching noise should be accompanied by a suitably chosen component-wise schedule in
+order to achieve a hierarchical structure of the generative model, which is to some extent inherent in
+the standard diffusion model with an isotropic noise distribution.
+
+
+**Basis.** The idea that diffusion models can incorporate the multi-scale nature of the dataset has inspired various models with non-standard choices of data representation, including Guth et al. (2022);
+Ryu & Ye (2022); Ho et al. (2022). In these works, the generation is sharply autoregressive between
+different hierarchies of generation (between different resolutions, for instance). Our model accommodates these data representations as special examples, and moreover allows for soft-conditioning
+between different hierarchies. Particularly relevant work is the Blurring Diffusion Models (Hoogeboom & Salimans, 2024), following earlier work (Rissanen et al., 2023), where the authors proposed
+diffusion models in the frequency basis. In (Hoogeboom & Salimans, 2024), §4.2, the authors briefly
+pointed out that these are special cases of a diagonalizable linear SDE without further exploring the
+general cases.
+
+
+**Component-Wise** **Noising** **Schedule.** In (Lee et al., 2023) it was pointed out that autoregressive
+generation in the diffusion model framework by noising/denoising a group of degrees of freedom
+at a time, though the authors did not discuss how to choose such groups or the possibility to softcondition different degrees of freedom. Explicitly sequential diffusion has been explored in (Ruhe
+et al., 2024) for sequences of image frames. The possibility of interpolating between the standard
+diffusion models and token-wise autoregressive models has also been recently explored in Chen
+et al. (2024) in the context of causal sequence generation, in which the authors work with a chosen
+token-wise noising schedule and capture the information of the (partially noised) previous tokens in
+latent variables, on which the denoising process depends. As opposed to these work which focus
+on causal sequences, our work considers arbitrary hierarchies of generation, with the flexibility to
+tune how sharply autoregressive the generative process is. In particular, as we demonstrate in experiments, it is possible to integrate multi-scale and spatially sequential generation processes in our
+framework. More generally, finding an optimal component-wise noising schedule, corresponding to
+a path between the prior and target distribution, remains an open question. In (Das et al., 2023), a
+path inspired by the shortest distance path between Gaussian distributions was proposed for image
+generation tasks. We discuss desirable quantative features a good component-wise noising schedule
+should possess, based on ideas from the physics of RG flows decribed in §3.2, and provide concrete
+examples of schedule improvements in our numerical experiments in §5.
+
+
+**Latent** **Space** **Diffusion.** In practice, for applications with high-dimensional data, the diffusion
+generation often takes place in a lower-dimensional latent space (Rombach et al., 2021; Sinha et al.,
+2021; Vahdat et al., 2021). The freedom to choose the basis proposed in our work is not to be
+understood as replacing latent space diffusion. Rather, our framework can straightforwardly be used
+in the latent space, leading to a latent GUD model.
+
+
+2
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+3 P RELIMINARIES
+
+
+3.1 S TOCHASTIC D IFFERENTIAL E QUATIONS
+
+
+In continuous time, the general diffusion setup can be described by the following Itˆo stochastic
+differential equation (SDE):
+
+d _**ϕ**_ = **f** ( _**ϕ**_ _, t_ ) d _t_ + **G** ( _**ϕ**_ _, t_ ) d **w** _,_ (1)
+
+where d **w** represents a white noise Wiener process. We use _**ϕ**_ _∈_ R _[d]_ to denote a vector. In the
+above, we have **f** ( _·, t_ ) : R _[d]_ _→_ R _[d]_ and **G** ( _·, t_ ) : R _[d]_ _→_ R _[d][×][d]_ . The reverse-time SDE is given by
+(Anderson, 1982)
+
+
+
+where _ϕ_ _i_ denotes the component of _**ϕ**_ in a given basis.
+
+
+3.2 R ENORMALIZATION G ROUP (RG) F LOWS
+
+
+As mentioned in the introduction, the renormalization group refers to a collection of methods in
+physics that aim to progressively remove the high-frequency degrees of freedom while retaining
+the relevant low-frequency ones. In other words, one aims to remove the irrelevant details of the
+physical system without altering the physics at the larger scale one is interested in. By doing so, one
+hopes to be able to robustly calculate the universal macroscopic features of the physical systems.
+
+
+There are many ways physicists have proposed to achieve this goal, starting with the seminal work of
+Kadanoff (1966) and Wilson (1971a;b). How to improve the understanding and the implementation
+of RG flows, including efforts involving machine learning methods, remains an active topic of investigation in physics.Here we consider the exact RG (ERG) formalism, a non-perturbative method
+pioneered by Polchinski (1984) for quantum field theories. In this RG method, one implements
+Wilson’s idea of RG by specifying a _cutoff kernel K_ _k_ (Λ) := _K_ ( _k_ [2] _/_ Λ [2] ) for a given _cutoff scale_ for
+each frequency _k_, with the property that _K_ _k_ (Λ) _→_ 1 when _k_ _≪_ Λ and _K_ _k_ (Λ) _→_ 0 when _k_ _≫_ Λ.
+With this, one erases information on frequencies much larger than Λ. One example of such cutoff
+kernels is the sigmoid function.
+
+
+Given a physical theory and a choice of cutoff kernel, one can define physical probability distributions _p_ Λ [ _**ϕ**_ ] that satisfy a differential equation which is an infinite-dimensional version of the
+Fokker-Planck equation 3, where the role of diffusion time is played by _t_ = _−_ log(Λ _/_ Λ 0 ) for some
+reference scale Λ 0 .
+
+
+3.3 S TANDARD D IFFUSION M ODELS
+
+
+In diffusion-based generative models, a forward diffusion process that gradually transforms data
+samples into noise following a particularly simple SDE is inverted to transform noise into images.
+A commonly used forward SDE is the finite-variance [1] SDE (Song et al., 2021) defined as:
+
+
+d _**ϕ**_ = _−_ [1] 2 _[β]_ [(] _[t]_ [)] _**[ϕ]**_ [ d] _[t]_ [ +] � _β_ ( _t_ ) d **w** _,_ (4)
+
+
+where the initial vector _**ϕ**_ (0) _∈_ R _[d]_ represents the data sample and d **w** denotes the standard Wiener
+process. The function _β_ : [0 _, T_ ] _→_ R + which determines the SDE is the predefined noise schedule.
+
+
+1 This is referred to as the “variance-preserving” (VP) diffusion in some literature. We will reserve the term
+to cases when the variance is actually strictly constant throughout the diffusion process, which we will discuss
+in §4.4.
+
+
+3
+
+
+
+d _**ϕ**_ =
+
+
+
+� **f** ( _**ϕ**_ _, t_ ) _−∇·_ ( **GG** _[T]_ )( _**ϕ**_ _, t_ ) _−_ **GG** _[T]_ _∇_ _**ϕ**_ log _p_ _t_ ( _**ϕ**_ )� d _t_ + **G** ( _**ϕ**_ _, t_ )d **¯w** (2)
+
+
+
+where **¯w** is the inverse Wiener process.
+
+
+The probability density _p_ ( _**ϕ**_ _, t_ ) corresponding to the SDE equation 1 solves the following FokkerPlanck equation (or Kolmogorov’s forward equation) (Oksendal, 1992)
+
+
+
+_G_ _ik_ _G_ _jk_ _p_ ( _**ϕ**_ ( _t_ ))
+
+�
+
+
+
+_d_
+�
+
+_j_ =1
+
+
+
+_d_
+�
+� _k_ =1
+
+
+
+_∂_
+_∂t_ _[p]_ [(] _**[ϕ]**_ [(] _[t]_ [)) =] _[ −]_
+
+
+
+_d_
+�
+
+
+_i_ =1
+
+
+
+_∂_
+
+_∂ϕ_ _i_
+
+
+
+( _f_ _i_ ( _**ϕ**_ _, t_ ) _p_ ( _**ϕ**_ ( _t_ ))) + [1]
+
+2
+
+
+
+_d_
+�
+
+
+_i_ =1
+
+
+
+_∂_ [2]
+
+
+_∂ϕ_ _i_ _∂ϕ_ _j_
+
+
+
+_,_ (3)
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+The reverse-time SDE follows from specializing equation 2 and reads
+
+
+
+where the _**λ**_ = ( _λ_ 1 _, . . ., λ_ _d_ ) : [0 _, T_ ] _→_ R + [is] [the] [weighting] [vector.] [In] [our] [experiments,] [we] [let]
+
+_λ_ _i_ ( _t_ ) = _σ_ _i_ [2] [(] _[t]_ [)][,] [with] [the] [aim] [to] [scale] [the] [loss] [to] [be] [an] [order-one] [quantity] [and] [generalizing] [the]
+
+
+
+~~�~~ _β_ ( _t_ )d ¯ **w** _,_ (5)
+
+
+
+d _**ϕ**_ =
+
+
+
+� _−_ [1] 2 _[β]_ [(] _[t]_ [)] _**[ϕ]**_ _[ −]_ _[β]_ [(] _[t]_ [)] _[∇]_ _**[ϕ]**_ [ log] _[ p]_ _[t]_ [(] _**[ϕ]**_ [)] � d _t_ +
+
+
+
+where d ¯ **w** is a reverse-time Wiener process, and _∇_ _**ϕ**_ log _p_ _t_ ( _**ϕ**_ ) is the score function of the marginal
+distribution at time _t_ . The task for machine learning is thus to approximate the score function, which
+can be achieved by denoising score matching (Vincent, 2011) with the objective function
+
+
+
+_L_ DSM = E _t,_ _**ϕ**_ (0) _,ϵ_
+
+
+
+2 [�]
+
+� _λ_ ( _t_ )�� _s_ _θ_ ( _**ϕ**_ ( _t_ ) _, t_ ) _−∇_ _**ϕ**_ ( _t_ ) log _p_ _t_ ( _**ϕ**_ ( _t_ ) _|_ _**ϕ**_ (0))�� _,_ (6)
+
+
+
+where _ϵ_ _∼N_ (0 _,_ **I** ) is Gaussian white noise, _**ϕ**_ ( _t_ ) = _α_ ( _t_ ) _**ϕ**_ (0) + _σ_ ( _t_ ) _ϵ_ is the noised data at time
+_t_, _λ_ : [0 _, T_ ] _→_ R + is a weighting function, and _α_ ( _t_ ) _, σ_ ( _t_ ), and _β_ ( _t_ ) are functions capturing the
+equivalent information about the noising schedule. They are defined in equation 14 by specializing
+_β_ _i_ = _β_ etc. Importantly, the choice of SDE (4) leads to an Ornstein-Uhlenbeck (OU) process and
+the conditional score _∇_ _**ϕ**_ ( _t_ ) log _p_ _t_ ( _**ϕ**_ ( _t_ ) _|_ _**ϕ**_ (0)) can be computed analytically (Song et al., 2021).
+
+
+4 M ETHODS
+
+
+4.1 D IAGONALIZABLE O RNSTEIN U HLENBECK P ROCESS
+
+
+Returning to the general diffusion SDE (1), we now consider the special case in which **f** = _**F ϕ**_
+and _**F**_ is _**ϕ**_ -independent . This guarantees that the SDE describes a Ornstein-Uhlenbeck process
+admitting analytical solutions for the conditional distribution _p_ _t_ ( _**ϕ**_ ( _t_ ) _|_ _**ϕ**_ (0)) required for denoising
+score matching. Moreover, we consider a choice of _simultaneously diagonalizable_ **F** and **G** :
+
+
+_**F**_ = _M_ _[−]_ [1] _**F**_ [˜] _M,_ _**G**_ = _M_ _[−]_ [1] ~~[�]~~ _**β**_ (7)
+
+
+with some constant matrix _M_ and diagonal _**β**_ = diag( _β_ _i_ ) and _**F**_ [˜] = diag( _F_ [˜] _i_ ).
+
+
+In terms of the parameterization _**χ**_ := _M_ _**ϕ**_, the SDE equation 2 is equivalent to _d_ decoupled SDEs
+of the form
+
+d _χ_ _i_ = _F_ [˜] _i_ ( _t_ ) _χ_ _i_ d _t_ + � _β_ _i_ ( _t_ ) dw (8)
+
+
+with the reverse SDE given by
+
+
+
+d _χ_ _i_ =
+
+
+
+_F_ ˜ _i_ ( _t_ ) _χ_ _i_ _−_ _β_ _i_ ( _t_ ) _∇_ _χ_ _i_ log _p_ _t_ ( _χ_ ) d _t_ +
+� �
+
+
+
+~~�~~ _β_ _i_ ( _t_ )d¯w _._ (9)
+
+
+
+The choice of the transformation matrix _M_ is a choice of data representation in which the diagonal
+score-based diffusion based on the SDE equation 8 and equation 9 can be efficiently performed.
+
+
+In particular, as the Wiener process is invariant under orthogonal transformations, it is convenient to
+view the change of basis (given by _M_ ) as the composition of an orthogonal ( _U_ ) and a scaling ( _S_ )
+transformation: _M_ = _S_ _[−]_ [1] _U_ . In terms of the original _**ϕ**_ variables, the forward SDE then reads
+
+
+
+~~�~~ _**β**_ _[′]_ dw _[′]_ (10)
+
+
+
+d _**ϕ**_ = _F_ _**ϕ**_ _dt_ + _U_ _[−]_ [1] _S_
+
+
+
+� _**β**_ dw = _U_ _[−]_ [1] _**F**_ [˜] _U_ _**ϕ**_ _dt_ +
+
+
+
+where _[√]_ _**β**_ _[′]_ = _U_ _[−]_ [1] _[√]_ _**β**_ _U_ and dw _[′]_ = ~~�~~ Σ prior dw is a Wiener process with covariance matrix
+
+Σ prior = _U_ _[−]_ [1] _S_ [2] _U_ .
+
+
+The choice of _M_, particularly the orthogonal part _U_, captures the freedom in our unified framework
+to choose the **basis** in which the diffusion process is diagonal. Moreover, the scaling _S_ then determines the choice of the noise ( **prior** ) distribution _p_ prior = _N_ (0 _,_ Σ prior ), which the forward process
+approaches at late times. Finally, note that _β_ _i_ ( _t_ ) are a priori independent functions of _t_ for each
+component _i_ . The choice of _β_ _i_ ( _t_ ) thus captures the choice of a **component-wise noising schedule** .
+
+
+Due to the diagonal property of the SDE, the denoising score matching loss function equation 6 for
+learning the Stein score _∇_ _χ_ _i_ log _p_ _t_ ( _χ_ ) can be straightforwardly generalized to the GUD models:
+
+
+
+2
+
+_λ_ _i_ ( _t_ ) _s_ _i,θ_ ( _**χ**_ ( _t_ ) _, t_ ) _−∇_ _χ_ _i_ ( _t_ ) log _p_ _t_ ( _**χ**_ ( _t_ ) _|_ _**χ**_ (0)) (11)
+
+��� ���
+
+
+
+_L_ GUD = E _t,_ _**χ**_ (0) _,ϵ_
+
+
+
+�
+
+_i_ =1 _,...,d_
+
+
+
+where the _**λ**_ = ( _λ_ 1 _, . . ., λ_ _d_ ) : [0 _, T_ ] _→_ R _[d]_
+
+
+
+_i_ [2] [(] _[t]_ [)][,] [with] [the] [aim] [to] [scale] [the] [loss] [to] [be] [an] [order-one] [quantity] [and] [generalizing] [the]
+
+
+
+4
+
+
+**216**
+
+**217**
+
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+**222**
+
+**223**
+
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+**228**
+
+**229**
+
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+**234**
+
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+**240**
+
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+**245**
+
+**246**
+
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+**251**
+
+**252**
+
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+**257**
+
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+**263**
+
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+**268**
+
+**269**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+common weighting factor _λ_ ( _t_ ) = _σ_ [2] ( _t_ ) in the standard diffusion loss (6) (Song & Ermon, 2019).
+The SDE (9) with the learned score, when discretized, leads to a hierarchical generative model with
+model density
+
+
+
+This highlights the fact that the freedom in component-wise noising schedules in the GUD model is
+fundamentally larger than the freedom in the noising schedule in standard diffusion models, which
+is given by different choices of the function _γ_ ( _t_ ) with _γ_ _i_ ( _t_ ) = _γ_ _j_ ( _t_ ) = _γ_ ( _t_ ). In this case, all choices
+of _γ_ ( _t_ ) trace out the same diagonal path (as long as the boundary values _γ_ (0), _γ_ ( _T_ ) are held fixed)
+and merely amount to different time parameterizations (Kingma et al., 2023). In contrast, different
+component-wise schedules generically correspond to genuinely different paths, as illustrated in the
+schematic Figure 1 where the continuous line corresponds to the standard diffusion schedule (with
+any time parametrization) and the dashed lines represent other possible component-wise schedules.
+
+
+5
+
+
+
+_T −_ 1
+�
+�� _ℓ_ =0
+
+
+
+�
+
+
+
+_T_ [))]
+
+
+
+_p_ ˜( _**χ**_ (0)) =
+
+
+
+_T_
+�
+� [�]
+
+_k_ =1
+
+
+
+_d_ _[d]_ _**χ**_ ( _[k]_
+
+
+
+_T_ [)]
+
+
+
+_p_ ( _**χ**_ ( _[ℓ]_
+
+
+
+
+_[ℓ]_ _[ℓ]_ [+1]
+
+_T_ [)] _[|]_ _**[χ]**_ [(] _T_
+
+
+
+_p_ ˜( _**χ**_ (1)) (12)
+
+
+
+_ℓ_ =0
+
+
+
+where _T_ is the number of steps in the discretization, and the prior distribution is given by the noise
+distribution _p_ ˜( _**χ**_ (1)) = _N_ (0 _,_ **I** ).
+
+
+4.2 F INITE -V ARIANCE D IFFUSION AND THE S IGNAL TO N OISE R ATIO
+
+
+In the coordinate given by _**χ**_, we now further specialize equation 8 to the following finite-variance
+diffusion process: with _**F**_ [˜] ( _t_ ) = _−_ [1] 2 _**[β]**_ [(] _[t]_ [)][, the corresponding SDE reads]
+
+_dχ_ _i_ = _−_ [1] ~~�~~ _β_ _i_ ( _t_ ) _d_ w _._ (13)
+
+2 _[β]_ _[i]_ [(] _[t]_ [)] _[χ]_ _[i]_ _[dt]_ [ +]
+
+Integrating the above gives _χ_ _i_ ( _t_ ) = _α_ _i_ ( _t_ ) _χ_ _i_ (0) + _σ_ _i_ ( _t_ ) _ϵ_, where _ϵ ∼N_ (0 _,_ 1) and
+
+
+
+_,_ and _σ_ _i_ ( _t_ ) [2] = 1 _−_ _α_ _i_ ( _t_ ) [2] _._ (14)
+�
+
+
+
+_−_ [1]
+� 2
+
+
+
+_α_ _i_ ( _t_ ) = exp
+
+
+
+2
+
+
+
+� 0 _t_
+
+
+
+_β_ _i_ ( _s_ ) d _s_
+0
+
+
+
+It follows that the variance
+
+Var( _χ_ _i_ ( _t_ )) = _α_ _i_ ( _t_ ) [2] (Σ [(] _**[χ]**_ [)] (0)) _ii_ + _σ_ _i_ ( _t_ ) [2] (15)
+
+interpolates between 1 and the data variance (Σ [(] _**[χ]**_ [)] (0)) _ii_, and is in particular finite at all stages of
+diffusion. In the above, we have used the following notation for the data covariance matrix
+
+
+
+(Σ [(] _**[χ]**_ [)] (0)) _ij_ := E _p_ data ( _**χ**_ (0))
+
+
+
+�( _χ_ _i_ (0) _−_ _χ_ _i_ (0))( _χ_ _j_ (0) _−_ _χ_ _j_ (0))� _,_ where _χ_ _i_ (0) := E _p_ data ( _**χ**_ 0 ) [ _χ_ 0 _,i_ ] _,_
+
+
+
+An important quantity signifying the stage of the diffusion process (for each component) is the time
+evolution of the ratio between the signal and the noise, captured by the _signal-to-noise ratio_,
+
+
+
+= (Σ [(] _**[χ]**_ [)] (0)) _ii_
+�
+
+
+
+_α_ [2]
+
+
+
+(16)
+_i_ [2] [(] _[t]_ [)] _[,]_
+
+
+
+SNR _i_ ( _t_ ) := E
+
+
+
+2
+( _α_ _i_ ( _t_ ) _χ_ _i_ (0))
+� _σ_ _i_ ( _t_ ) [2]
+
+
+
+_α_ _i_ [2] [(] _[t]_ [)]
+
+_σ_ [2] _[t]_
+
+
+
+where the expectation is with respect to the data and the noise distribution, and we have assumed
+that the data mean vanishes (which can always be made to be the case by subtracting the mean).
+Note that this is different from the signal-to-noise ratio quoted in some diffusion model contexts,
+
+snr _i_ ( _t_ ) := _α_ _i_ [2] [(] _[t]_ [)] _[/σ]_ _i_ [2] [(] _[t]_ [) =] _[ e]_ _[−][γ]_ _[i]_ [(] _[t]_ [)] _[,]_ (17)
+
+as this version does not take into account the magnitude of the signal in the data. As they depend
+only on the schedule, we note that the functions _β_ _i_, _α_ _i_, _σ_ _i_ and _γ_ _i_ all contain the same information.
+
+
+
+_i_ [2] [(] _[t]_ [)] _[/σ]_ _i_ [2]
+
+
+
+snr _i_ ( _t_ ) := _α_ _i_ [2]
+
+
+
+At a given time _t_ _∈_ [0 _, T_ ] in the diffusion process, the information
+of _**γ**_ ( _t_ ) = ( _γ_ 1 _, . . ., γ_ _d_ )( _t_ ) _∈_ R _[d]_ is what we call the _noising_ _state_,
+indicating the extent to which information in the data has been replaced by noise at that time. As a function of _t_, the evolution of
+the noising state traces out a path connecting the data distribution
+_p_ data, corresponding to
+
+_**α**_ ( _**γ**_ ) = ( _α_ 1 _, . . ., α_ _d_ ) = (1 _, . . .,_ 1) _,_
+and the prior distribution _p_ prior, corresponding to _**α**_ = (0 _, . . .,_ 0),
+where _α_ _i_ = sigmoid( _−γ_ _i_ ) [1] _[/]_ [2] as in equation 17. The different paths
+correspond to different Ornstein-Uhlenbeck processes, as defined in
+equation 13, with different diffusion dynamics.
+
+
+
+Figure 1: Different noising
+schedules _**γ**_ ( _t_ ).
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281** _̸_
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+4.3 U NIFICATION VIA S OFT -C ONDITIONING
+
+
+_̸_
+
+
+
+The above form of SNR clarifies an implicit hierarchical structure of the standard diffusion models:
+even when _γ_ _i_ ( _t_ ) = _γ_ ( _t_ ) is identical for all components _i_, the components with larger amplitudes
+have larger signal-to-noise ratio SNR _i_ ( _t_ ) = (Σ [(] _**[χ]**_ [)] (0)) _ii_ _e_ _[−][γ]_ [(] _[t]_ [)], and are in this sense less “noised”
+throughout the diffusion process. As a result, the generation process equation 12 and in particular the
+modeling of the probability _p_ ( _**χ**_ ( _T_ _[ℓ]_ [)] _[|]_ _**[χ]**_ [(] _[ℓ]_ [+1] _T_ [))][ conditional on the previous state is implicitly a process]
+
+of generating the less important features (with smaller amplitude) conditional on the more important
+features (with larger amplitude) that have already been partially generated. It is clear that by making
+more general choices of component-dependent noising schedules _γ_ _i_ ( _t_ ) one can tune the degree of
+this _s_ oft-conditioning property, as we will explore in the experiments below. In the extreme case
+when the support of _β_ _i_ ( _t_ ) and _β_ _i̸_ = _j_ ( _t_ ), namely the “active time” for the _i_ th resp. _j_ th component,
+do not overlap, we arrive at autoregressive generation, in which one feature/token (or one group of
+features/tokens) is generated at each time, conditional on those that have been generated already. See
+Figure 6 for the visualization of a specific example. In this way, the freedom to choose a componentdependent noising schedule in our GUD model enables us to interpolate between standard diffusion
+and autoregressive generation.
+
+
+4.4 W HITENING
+
+
+A particularly interesting choice for the matrix _M_ = _S_ _[−]_ [1] _U_ is the orthogonal transformation _U_
+that diagonalizes the data covariance matrix Σ [(] _**[ϕ]**_ [)] (0), and the diagonal matrix _S_ _[−]_ [1] that performs
+a _whitening_ transformation. In other words, we choose _S_ and _U_ such that the data covariance
+matrix matches Σ [(] _**[ϕ]**_ [)] (0) = _U_ _[−]_ [1] _S_ [2] _U_ . Note that _M_ is then precisely the familiar PCA transformation followed by a whitening transformation which makes the variance uniform. In the context
+of diffusive generation, such a basis has the following appealing features. First, the softness of
+the soft-conditioning, manifested via the evolution of the signal-to-noise ratio equation 16, is now
+completely controlled by the component-wise schedule _γ_ _i_ ( _t_ ), which can make the design process
+of the diffusion modeled more streamlined and uniform across different applications with different
+datasets. Second, with such a choice the covariance matrix actually remains constant throughout
+the diffusion process as the data covariance Σ [(] _**[χ]**_ [)] (0) = **I** is now the same as the noise covariance,
+and the finite-diffusion equation 13 is _variance_ _preserving_ in the strict sense. In other words, the
+conditional number of the covariance matrix is always one and the generative process does not need
+to alter the second-order statistics. We expect this property to be beneficial in some situations for
+learning and discretization.
+
+
+4.5 N OISING -S TATE C ONDITIONAL N ETWORK A RCHITECTURE
+
+
+For the score network architecture, we follow the approach of predicting the noise _ϵ_ given a noised
+image (Ho et al., 2020), trained via denoising score matching (Vincent, 2011). In standard diffusion
+models, this score network is typically conditioned on the time variable or an equivalent object such
+as _γ_ ( _t_ ) (Kingma et al., 2023). The introduction of a component-wise schedule in our framework
+suggests generalizing this by conditioning the model on the more informative component-wise noising state, represented by the component-wise noise state _**γ**_ ( _t_ ) = ( _γ_ 1 _, . . ., γ_ _d_ )( _t_ ). Since this is a
+vector of the same dimension as the data and not a scalar, a modification of the network architecture
+is required. We have implemented this by incorporating cross-attention between the data and the
+noising state, further details can be found in section A of the appendix.
+
+
+Since any choice of the noising schedule _γ_ _i_ ( _t_ ) = _γ_ ( _t_ ) in standard diffusion models can be thought
+of as just a reparametrization of time (Kingma et al., 2023) (cf. §4.2), the diffusion time _t_ itself
+suffices as a feature for the network to indicate the noising state. For our GUD models, this is true
+only for a fixed schedule choice. By conditioning directly on _**γ**_ instead of _t_, our score network is
+directly conditioned on the instantaneous noising state, and not on the totality of its path, namely the
+schedule _**γ**_ ( _t_ ). This enables us to train a single network for a range of schedules, as we will do in
+the experiments described in the next section. The set of values _**γ**_ _∈_ R _[d]_ used during training bound
+a region, visualized schematically by the shaded area in Fig. 1. This is implicitly the region of the
+values of _**γ**_ _∈_ R _[d]_ where the score function has been learned. This suggests the possibility of using
+any particular path within the shaded region for generation, which might differ from the path used
+
+
+6
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+for training (indicated by the dashed lines in Fig. 1). This feature of the GUD model may facilitate
+the numerical optimization of component-wise schedules in future work.
+
+
+In our experiments, we also use a minimally modified version of the NSCN++ architecture from
+Song et al. (2021) with no cross-attention. We found that it is sufficiently expressive as long as we
+consider a low-dimensional family of schedules. We attribute that to the fact that in this case not all
+information encoded in _**γ**_ is needed to determine the noising state.
+
+
+5 E XPERIMENTS
+
+
+We will now showcase the flexibility of the GUD model with some examples, and conduct preliminary investigations into the effects of these different design choices on the behavior of diffusion
+models and their resulting sampling quality. An overview of the experiments, highlighting the relevant design choices, is given in the following table.
+
+|Col1|§51<br>.|§52<br>.|§53<br>.|
+|---|---|---|---|
+|basis|pixel, PCA, FFT|column|wavelet_ ⊗_column|
+
+
+|basis|pixel, PCA, FFT|column|wavelet ⊗column|
+|---|---|---|---|
+|prior|isotropic Gaussian and<br>isot<br>variance-matching Gaussian|ropic Gaussian|isotropic Gaussian|
+|noising schedule|varying softness<br>va<br>and ordering variables|rying softness|varying softness|
+|other applications|im|age extension||
+
+
+
+5.1 S OFT -C ONDITIONING S CHEDULES
+
+
+
+Figure 2: For eight of the PCA components _χ_ _i_ of CIFAR-10, we visualize the OU noise level _σ_ _i_ ( _t_ ), the
+corresponding noising path _γ_ _i_ ( _t_ ) = logit( _σ_ _i_ [2] [(] _[t]_ [))] [for] [the] [linear] [schedule] [of] [equation] [18,] [and] [the] [correspond-]
+
+ing signal-to-noise ratio, for the following four choices. Blue dashed lines indicate chosen minimal noising/reconstruction levels. From left to right: (a) Standard diffusion. (b) Hierarchy-less generation with _**γ**_ chosen such that log SNR _i_ ( _t_ ) = log SNR _j_ ( _t_ ). (c) With whitened data, and with _**γ**_ chosen such that log SNR _i_ ( _t_ )
+is identical to the column (a). (d) Hierarchy-less generation with whitened data.
+
+
+First, we investigate the effect of choosing different bases, priors, and schedules by conducting
+experiments on the unconditional generation of CIFAR-10 images. We choose the simplest example
+of a linear noise schedules _γ_ _i_ ( _t_ ) (cf. equation 18). We can then change the time weighting with
+a non-linear time reparametrization _γ_ _i_ ( _s_ ( _t_ )), where _s_ monotonously increasing function preserving
+the interval [0 _, T_ ]. In the first setup, we choose the basis, given by the orthogonal transformation _U_
+described in §4.1, to be the PCA basis. For the prior, we choose our noise distributions to be either
+isotropic Gaussian or Gaussian with covariance matching that of the data. As explained in §4.1, the
+latter is equivalent to whitening the data (in the PCA basis) and using isotropic Gaussian noise. We
+will therefore refer to the two choices of priors as _whitened_ and _unwhitened_ .
+
+
+7
+
+
+
+unwhitened, a=1
+
+
+1.0
+
+
+0.5
+
+
+0.0
+
+
+15
+
+
+0
+
+
+-15
+
+
+20
+
+
+0
+
+
+0.0 0.5 1.0
+
+Time t
+
+
+
+unwhitened, a=0
+
+
+0.0 0.5 1.0
+
+Time t
+
+
+
+whitened, a=1
+
+
+0.0 0.5 1.0
+
+Time t
+
+
+
+whitened, a=0
+
+
+0.0 0.5 1.0
+
+Time t
+
+
+
+denoise
+
+
+noise
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+In the second setup, we use the Fourier basis and consider a two-parameter family of componentwise noising schedules, where we vary the precise ordering of the different Fourier components
+(given by the “ordering variables”) as well as the softness parameter of the soft-conditioning schedule.
+
+
+**Linear** **component-wise** **schedules.** We define our schedules with the linear functions with the
+same slope for different components _i_
+
+
+_γ_ _i_ ( _t_ ) = _γ_ min _,i_ + _t_ ∆ _γ,_ with _t ∈_ [0 _, T_ ] = [0 _,_ 1] _._ (18)
+
+
+To determine the values for _γ_ min _,i_ and _γ_ max _,i_ = _γ_ min _,i_ + ∆ _γ_, we have the following two considerations. First, the endpoints must guarantee sufficient noising and denoising for each _i_ . Secondly,
+the relative offset of the linear functions between components determines the ordering and level of
+autoregressiveness or softness of the generative process. Examples of linear schedules are visualized
+in Figure 2.
+
+
+Denoting the variance of the component _χ_ _i_ by Σ _i_ := (Σ [(] _**[χ]**_ [)] (0)) _ii_, the signal-to-noise ratio becomes
+log SNR _i_ ( _t_ ) = _−γ_ _i_ ( _t_ )+log Σ _i_ as discussed in §4.2. We thus define the minimal levels of denoising
+and noising that we require at initial and final times, respectively:
+
+
+
+The larger _a_ is, i.e. the smaller the softness 1 _/a_, the more autoregressive the schedule becomes.
+Conversely, in the limit of extreme softness (small _a_ ) the hierarchical nature of the generative model
+disappears. The parameters of our linear schedules are thus the ordering variables _l_ _i_, the parameter
+_a_, and the SNR endpoints given by ˜ _γ_ denoise, ˜ _γ_ noise .
+
+
+**Softness in PCA space.** In the first experiment, we apply the above linear schedule in the whitened
+and unwhitened PCA bases. We choose the ordering variable to be given by _l_ _i_ = _−_ log Σ _i_, which
+allows for the trajectory of the signal-to-noise ratio of the standard diffusion model to be reproduced
+at _a_ = 1, also when the prior has been changed to have the same covariance as the data (see Fig. 2
+(c)). We trained a single score network for the (inverse) softness parameter in the range _a ∈_ [0 _._ 4 _,_ 1 _._ 6]
+
+
+8
+
+
+
+log SNR _i_ ( _t_ = 0) and _γ_ ˜ noise = _−_ max
+_i_ _i_
+
+
+
+_γ_ ˜ denoise = _−_ min
+
+
+
+log SNR _i_ ( _t_ = 1) _._ (19)
+_i_
+
+
+
+Fixing these values defines a constraint on the schedule. Moreover, to employ the inverse process as
+a generative model, the distribution at the final time must also be sufficiently close to the prior normal
+distribution from which we draw initial samples. We therefore also require _σ_ _i_ ( _t_ = 1) _≥_ _σ_ min,
+translating to ˜ _γ_ noise _≥_ logit( _σ_ min [2] [)] _[ −]_ [min] _[i]_ [ log Σ] _[i]_ [.]
+
+
+
+To parameterize the hierarchical structure of the
+generative process, we associate an ordering variable _l_ _i_ to each component that determines the hierarchy between them. Like many (natural) image
+datasets, CIFAR-10 is an example of what might
+be called frequency-based datasets, by which we
+mean datasets with a natural meaning of locality,
+whose covariance is approximately diagonalized
+in the Fourier basis and whose variance is generally decreasing with increasing frequencies (Tolhurst et al., 1992; Field, 1987). For these datasets,
+the hierarchical structure can naturally be specified in terms of the related notions of variance,
+frequencies, and resolution, as familiar from image processing. We choose our ordering variable
+_l_ _i_ to capture this notion of hierarchy.
+
+
+
+Figure 3: Dependence of model quality in terms of
+negative log-likelihood (left) and FID (right) on the
+softness parameter for the linear schedule in §5.1.
+The schedule is defined in PCA components and results are shown both for unwhitened and whitened
+data scaling (i.e. white and data-matching priors).
+Training on CIFAR-10 using a single score-network
+for each choice of scaling. Standard diffusion corresponds to _a_ = 1 in the unwhitened case.
+
+
+
+
+
+3.2
+
+
+3.1
+
+
+
+NLL (bits/dim)
+
+
+0.75 1.00 1.25
+
+Inverse softness a
+
+
+
+7
+
+
+6
+
+
+
+FID
+
+
+0.75 1.00 1.25
+
+Inverse softness a
+
+
+
+To parametrize the level of autoregressiveness of
+the soft-conditioning linear schedule, we introduce a parameter _a_ _>_ 0 by which we multiply the _l_ _i_ .
+Together they determine the slope and the offset in the following way. Letting _l_ max = max _i_ _l_ _i_ and
+_l_ min = min _i_ _l_ _i_, we set
+
+
+
+_γ_ min _,i_ = _γ_ ˜ denoise + log Σ _i_ + _a_ ( _l_ _i_ _−_ _l_ max )
+
+˜ ˜ (20)
+∆ _γ_ = _γ_ noise _−_ _γ_ denoise + _a_ ( _l_ max _−_ _l_ min )
+
+
+Under review as a conference paper at ICLR 2025
+
+
+(a) (c)
+
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+by randomly sampling _a_ at each training step. Figure 3 shows the negative log-likelihood (NLL) and
+FID evaluated for different values of _a_ . Interestingly, the unwhitened configuration performs better
+when measured by NLL, but worse in terms of FID, with the standard diffusion setup ( _a_ = 1)
+appearing close to optimal. See section B of the appendix for further experimental details.
+
+
+**Ordering variables.** We also perform experiments in the Fourier (FFT) basis, for which the RG
+physics reviewed in §3.2 naturally suggests an ordering of noising based on the frequency _|k_ _i_ _|_ .
+To test the dependence of the quality of the model on ordering parameters, we consider ordering
+variables _l_ _i_ = (1 _−_ _r_ )( _−_ log Σ _i_ ) + _r_ ( _|k_ _i_ _|_ + _δ_ ) _/κ_, parametrized by _r_ _∈_ [0 _,_ 1] and interpolating
+between _l_ _i_ = _−_ log Σ _i_ as in the PCA experiments and the frequencies _|k_ _i_ _|_ . The slope and offset
+parameters, _κ_ and _δ_, are chosen such that the range of _l_ _i_ are the same at _r_ = 1 as at _r_ = 0. We
+trained a score network for a range of values of _r_ in addition to the softness parameter _a_ _[−]_ [1] on
+CIFAR-10, with evaluation results shown in Figure 5. We find the optimal performance in terms of
+NLL is located slightly away but close to standard diffusion. In this experiment, we choose the prior
+to be the isotropic Gaussian (i.e. unwhitened).
+
+
+5.2 S EQUENTIAL G ENERATION IN R EAL S PACE
+
+
+While the previous experiment explores the GUD model in the context of multi-scale hierarchical
+generation, it can equally be applied to perform sequential generation in pixel space, as we will now
+demonstrate with a soft-conditioning column-wise generation model. Grouping the components
+according to their column in the pixel space of size _L × L_, we index the schedules according to
+the columns labeled by _i_ = 1 _, . . . L_ . In the experiments we use component-wise linear schedules
+equation 21 similar to the ones described in §5.1, with the parameter _b_ controlling the degree of
+softness/autoregressivity. Besides the soft-conditioning schedules in §5.1, this example also serves
+as a demonstration of how GUD model is capable of interpolating between standard diffusion and
+autoregressive generation.
+
+
+**Training** **on** **PCAM** **dataset.** We trained separate score networks at _b_ = 0 _._ 3 and _b_ = 0 _._ 5 on
+the PCAM dataset (Veeling et al., 2018), downscaled to 32 _×_ 32 pixels, obtaining negative loglikelihoods of 3 _._ 90 and 3 _._ 94 bits _/_ dim, respectively.
+
+
+9
+
+
+
+(b)
+
+
+
+(d)
+
+
+
+Figure 4: Diffusion forward process for a single image of CIFAR-10: (a) standard diffusion, (b) variancematching Gaussian noise with same SNR as standard diffusion, (c) column-wise sequential schedule of §5.2
+with _b_ = 0 _._ 5, (d) combination of Haar wavelet and column-sequential schedule of §5.3 with _a_ = 0 _._ 5, and with
+variance-matching Gaussian noise.
+
+
+
+b = 0.7
+
+
+0 1
+
+Time t
+
+
+
+b = 0.4
+
+
+0 1
+
+Time t
+
+
+
+50
+
+
+0
+
+1
+
+
+0
+
+
+
+zoomed in region
+
+
+0.2
+
+
+0.0
+
+0.9 1.0 1.1
+
+
+
+0.2
+
+
+0.0
+
+
+0.2
+
+
+
+3.2
+
+
+3.1
+
+
+
+0.75 1.00 1.25
+
+Inverse softness a
+
+
+Figure 5: The model quality with a two-parameter
+family of schedules controlling the softness and the ordering parameters. The right figure is the region in
+the box on the left and the same color map is shared.
+The black dots indicate the parameters corresponding
+to standard diffusion models.
+
+
+
+Figure 6: An illustration of column-wise schedule
+of §5.2 for 5 columns and different softness parameter _b_ _[−]_ [1] . The larger _b_, the more autoregressive the
+model is, as the overlap of the “active” times with
+noising rate _β_ _i_ _>_ 0 decreases, and similarly for the
+suppression factors _α_ _i_ .
+
+
+Under review as a conference paper at ICLR 2025
+
+
+_̸_
+
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+_̸_
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+crop & repeat
+
+_̸_
+
+
+
+denoise extend with noise
+
+_̸_
+
+
+Figure 7: Left: Images generated with the column-wise schedule and a score network trained on square data.
+Right: Visualization of the soft column-wise generation applied to image extension. The yellow part of the
+image has already been generated and is hence “frozen” and the blue region corresponds to the part of the
+image that is yet to be generated. The middle part with green color is the active region where _β_ _i_ _̸_ = 0.
+
+
+**Image extension.** The column-wise schedule can be employed to extend images in the following
+iterative way. We use the schedule with the property that the SDE is frozen, i.e. _β_ _i_ _≈_ 0, except
+for a subset of columns, corresponding to a range of _i_ and colored in green hues in the right panel
+of Figure 5.2, that are being actively noised or denoised. After the active region sweeps from left
+to right through the whole square, the process can be repeated by sliding the constant-sized score
+network to the right to generate an extension of the image. The locality property of the image makes
+it possible to generate a new column depending only on a subset of its left-side neighbors which fit
+into the truncated input of the constant-sized score network. The left panel of Figure 5.2 shows
+three examples of image strips generated in this manner, using the score network trained on 32 _×_ 32
+images at _b_ = 0 _._ 5. More details can be found in section C of the appendix.
+
+
+5.3 H AAR WAVELETS
+
+
+To further showcase the versatility of our unified framework, we integrate Haar wavelet decomposition with a column-wise noise schedule among the wavelet components at each hierarchical level.
+This extends the wavelet-conditioned score matching of Guth et al. (2022) by including a parameter
+allowing for soft-conditioning, and incorporating column-wise sequential noising at each level.
+
+
+Concretely, we use two parameters _a_ and _b_ to parametrize the (inverse) softness among the different
+levels of wavelet components and the columns within each level, respectively, parametrizing a linear
+schedule equation 22 similar to the one in §5.1.
+
+
+We trained a score network for _a_ _∈_ [0 _._ 3 _,_ 0 _._ 7] and _b_ _∈_ [0 _._ 3 _,_ 0 _._ 7] on CIFAR-10 for 300k steps and
+using _N_ = 3 hierarchical levels, with the linear schedule given in equation 22. See Figure 4(d) for
+a visualization of this schedule. Similar to the results in §5.1, the model quality again depends on
+the softness parameters, with the lowest NLL value reached being 3 _._ 17 bits _/_ dim.
+
+
+6 C ONCLUSIONS
+
+
+In this work, we proposed the GUD framework, which naturally integrates novel design freedoms in
+diffusion-based generation. Notably, the framework eliminates the rigid boundary between diffusive
+and autoregressive generation methods and instead offers a continuous interpolation between the
+two. This flexibility paves the way for a broad range of potential applications.
+
+
+First, our experiments indicate that choices in all three aspects we investigate in the present work –
+the diagonal basis, the prior distribution, and the component-wise schedule – do have an influence
+on the final quality of the model. As a result, there is potentially vast room to improve the quality of
+diffusion models. In future work, we will address the question of the optimization of these design
+choices.
+
+
+Second, the flexibility of our framework enables seamless integration of various approaches to generative models. For instance, we illustrated in §5.3 the possibility to combine hierarchical generation
+(in the wavelet basis) with sequential generation, and in §5.2 how our framework can readily be used
+to extend images. Similarly, the inpainting, coloring, upscaling, and conditional generation tasks can
+all be realized and generalized within the GUD framework, via an appropriate choice of basis and
+component-wise schedules.
+
+
+While the scope of our numerical experimentations and our ability to optimize important hyperparameters has been limited by the compute resources available to us, we believe our theoretical
+framework has the potential to lead to more efficient diffusion models, a wide range of applications,
+and novel architecture designs.
+
+
+10
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+R EFERENCES
+
+
+Brian D. O. Anderson. Reverse-time diffusion equation models. _Stochastic_ _Processes_ _and_ _their_
+
+_Applications_, 12(3):313–326, May 1982. ISSN 0304-4149. doi: 10.1016/0304-4149(82)90051-5.
+
+
+David S Berman, Marc S Klinger, and Alexander G Stapleton. Bayesian renormalization. _Machine_
+
+_Learning:_ _Science and Technology_, 4(4):045011, 2023.
+
+
+Boyuan Chen, Diego Marti Monso, Yilun Du, Max Simchowitz, Russ Tedrake, and Vincent Sitz
+mann. Diffusion Forcing: Next-token Prediction Meets Full-Sequence Diffusion, July 2024.
+
+
+Jordan Cotler and Semon Rezchikov. Renormalizing diffusion models, 2023. URL [https://](https://arxiv.org/abs/2308.12355)
+
+[arxiv.org/abs/2308.12355.](https://arxiv.org/abs/2308.12355)
+
+
+Ayan Das, Stathi Fotiadis, Anil Batra, Farhang Nabiei, FengTing Liao, Sattar Vakili, Da shan Shiu,
+
+and Alberto Bernacchia. Image generation with shortest path diffusion. _ArXiv_, abs/2306.00501,
+2023. [URL https://api.semanticscholar.org/CorpusID:258999755.](https://api.semanticscholar.org/CorpusID:258999755)
+
+
+David J. Field. Relations between the statistics of natural images and the response properties of
+
+cortical cells. _J. Opt. Soc. Am. A_, 4(12):2379–2394, Dec 1987. doi: 10.1364/JOSAA.4.002379.
+
+
+Jos´e Gaite. The exact renormalization group in astrophysics. _International_ _Journal_ _of_ _Modern_
+
+_Physics A_ [, 16(11):2041–2046, 2001. doi: 10.1142/S0217751X01004670. URL https://doi.](https://doi.org/10.1142/S0217751X01004670)
+[org/10.1142/S0217751X01004670.](https://doi.org/10.1142/S0217751X01004670)
+
+
+Florentin Guth, Simon Coste, Valentin De Bortoli, and Stephane Mallat. Wavelet Score-Based
+Generative Modeling, August 2022.
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. In
+H. Larochelle, M. Ranzato, R. Hadsell, M.F. Balcan, and H. Lin (eds.), _Advances_ _in_ _Neu-_
+_ral_ _Information_ _Processing_ _Systems_, volume 33, pp. 6840–6851. Curran Associates, Inc.,
+2020. URL [https://proceedings.neurips.cc/paper_files/paper/2020/](https://proceedings.neurips.cc/paper_files/paper/2020/file/4c5bcfec8584af0d967f1ab10179ca4b-Paper.pdf)
+[file/4c5bcfec8584af0d967f1ab10179ca4b-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2020/file/4c5bcfec8584af0d967f1ab10179ca4b-Paper.pdf)
+
+
+Jonathan Ho, Chitwan Saharia, William Chan, David J. Fleet, Mohammad Norouzi, and Tim Sali
+mans. Cascaded diffusion models for high fidelity image generation. _J. Mach. Learn. Res._, 23(1),
+January 2022. ISSN 1532-4435.
+
+
+Emiel Hoogeboom and Tim Salimans. Blurring diffusion models, 2024. [URL https://arxiv.](https://arxiv.org/abs/2209.05557)
+
+[org/abs/2209.05557.](https://arxiv.org/abs/2209.05557)
+
+
+Leo P. Kadanoff. Scaling laws for ising models near _T_ _c_ . _Physics Physique Fizika_, 2:263–272, Jun
+
+1966. doi: 10.1103/PhysicsPhysiqueFizika.2.263. URL [https://link.aps.org/doi/](https://link.aps.org/doi/10.1103/PhysicsPhysiqueFizika.2.263)
+[10.1103/PhysicsPhysiqueFizika.2.263.](https://link.aps.org/doi/10.1103/PhysicsPhysiqueFizika.2.263)
+
+
+Patrick Kidger. _On Neural Differential Equations_ . PhD thesis, University of Oxford, 2021.
+
+
+Diederik P. Kingma, Tim Salimans, Ben Poole, and Jonathan Ho. Variational Diffusion Models,
+
+April 2023.
+
+
+Sangyun Lee, Gayoung Lee, Hyunsu Kim, Junho Kim, and Youngjung Uh. Sequential data gener
+ation with groupwise diffusion process. _CoRR_, abs/2310.01400, 2023. doi: 10.48550/ARXIV.
+2310.01400. [URL https://doi.org/10.48550/arXiv.2310.01400.](https://doi.org/10.48550/arXiv.2310.01400)
+
+
+Alex Nichol and Prafulla Dhariwal. Improved Denoising Diffusion Probabilistic Models.
+(arXiv:2102.09672). doi: 10.48550/arXiv.2102.09672. URL [http://arxiv.org/abs/](http://arxiv.org/abs/2102.09672)
+[2102.09672.](http://arxiv.org/abs/2102.09672)
+
+
+Bernt Oksendal. _Stochastic_ _Differential_ _Equations_ _(3rd_ _Ed.):_ _An_ _Introduction_ _with_ _Applications_ .
+
+Springer-Verlag, Berlin, Heidelberg, 1992. ISBN 3387533354.
+
+
+Joseph Polchinski. Renormalization and Effective Lagrangians. _Nucl. Phys. B_, 231:269–295, 1984.
+
+doi: 10.1016/0550-3213(84)90287-6.
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Severi Rissanen, Markus Heinonen, and Arno Solin. Generative modelling with inverse heat dis
+sipation. In _The_ _Eleventh_ _International_ _Conference_ _on_ _Learning_ _Representations,_ _ICLR_ _2023,_
+_Kigali, Rwanda, May 1-5, 2023_ . OpenReview.net, 2023. [URL https://openreview.net/](https://openreview.net/pdf?id=4PJUBT9f2Ol)
+[pdf?id=4PJUBT9f2Ol.](https://openreview.net/pdf?id=4PJUBT9f2Ol)
+
+
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bj¨orn Ommer. High
+resolution image synthesis with latent diffusion models. _CoRR_, abs/2112.10752, 2021. URL
+[https://arxiv.org/abs/2112.10752.](https://arxiv.org/abs/2112.10752)
+
+
+David Ruhe, Jonathan Heek, Tim Salimans, and Emiel Hoogeboom. Rolling diffusion models. In
+
+Ruslan Salakhutdinov, Zico Kolter, Katherine Heller, Adrian Weller, Nuria Oliver, Jonathan Scarlett, and Felix Berkenkamp (eds.), _Proceedings of the 41st International Conference on Machine_
+_Learning_, volume 235 of _Proceedings of Machine Learning Research_, pp. 42818–42835. PMLR,
+21–27 Jul 2024. [URL https://proceedings.mlr.press/v235/ruhe24a.html.](https://proceedings.mlr.press/v235/ruhe24a.html)
+
+
+Dohoon Ryu and Jong Chul Ye. Pyramidal denoising diffusion probabilistic models, 2022. URL
+
+[https://arxiv.org/abs/2208.01864.](https://arxiv.org/abs/2208.01864)
+
+
+Abhishek Sinha, Jiaming Song, Chenlin Meng, and Stefano Ermon. D2C: diffusion-denoising
+models for few-shot conditional generation. _CoRR_, abs/2106.06819, 2021. URL [https:](https://arxiv.org/abs/2106.06819)
+[//arxiv.org/abs/2106.06819.](https://arxiv.org/abs/2106.06819)
+
+
+Jascha Sohl-Dickstein, Eric Weiss, Niru Maheswaranathan, and Surya Ganguli. Deep unsupervised
+
+learning using nonequilibrium thermodynamics. In Francis Bach and David Blei (eds.), _Pro-_
+_ceedings of the 32nd International Conference on Machine Learning_, volume 37 of _Proceedings_
+_of_ _Machine_ _Learning_ _Research_, pp. 2256–2265, Lille, France, 07–09 Jul 2015. PMLR. URL
+[https://proceedings.mlr.press/v37/sohl-dickstein15.html.](https://proceedings.mlr.press/v37/sohl-dickstein15.html)
+
+
+Yang Song and Stefano Ermon. Generative modeling by estimating gradients of the data distribution.
+
+_CoRR_, abs/1907.05600, 2019. [URL http://arxiv.org/abs/1907.05600.](http://arxiv.org/abs/1907.05600)
+
+
+Yang Song and Stefano Ermon. Improved Techniques for Training Score-Based Generative Models,
+
+October 2020. [URL http://arxiv.org/abs/2006.09011.](http://arxiv.org/abs/2006.09011) arXiv:2006.09011.
+
+
+Yang Song, Jascha Sohl-Dickstein, Diederik P. Kingma, Abhishek Kumar, Stefano Ermon, and Ben
+
+Poole. Score-Based Generative Modeling through Stochastic Differential Equations, 2021. URL
+[http://arxiv.org/abs/2011.13456.](http://arxiv.org/abs/2011.13456)
+
+
+D. J. Tolhurst, Y. Tadmor, and Tang Chao. Amplitude spectra of natural images. _Ophthalmic_
+_and Physiological Optics_, 12(2):229–232, 1992. doi: https://doi.org/10.1111/j.1475-1313.1992.
+tb00296.x.
+
+
+Arash Vahdat, Karsten Kreis, and Jan Kautz. Score-based generative modeling in latent space, 2021.
+
+[URL https://arxiv.org/abs/2106.05931.](https://arxiv.org/abs/2106.05931)
+
+
+Bastiaan S Veeling, Jasper Linmans, Jim Winkens, Taco Cohen, and Max Welling. Rotation equiv
+ariant CNNs for digital pathology, June 2018.
+
+
+Pascal Vincent. A Connection Between Score Matching and Denoising Autoencoders. _Neural_
+_Computation_, 23(7):1661–1674, July 2011. ISSN 0899-7667. doi: 10.1162/NECO ~~a~~ ~~0~~ 0142.
+
+
+Vikram Voleti, Christopher Pal, and Adam Oberman. Score-based Denoising Diffusion with Non
+Isotropic Gaussian Noise Models, November 2022. [URL http://arxiv.org/abs/2210.](http://arxiv.org/abs/2210.12254)
+[12254.](http://arxiv.org/abs/2210.12254) arXiv:2210.12254.
+
+
+Kenneth G. Wilson. Renormalization group and critical phenomena. i. renormalization group and the
+
+kadanoff scaling picture. _Phys. Rev. B_, 4:3174–3183, Nov 1971a. doi: 10.1103/PhysRevB.4.3174.
+[URL https://link.aps.org/doi/10.1103/PhysRevB.4.3174.](https://link.aps.org/doi/10.1103/PhysRevB.4.3174)
+
+
+Kenneth G. Wilson. Renormalization group and critical phenomena. ii. phase-space cell analysis of
+
+critical behavior. _Phys. Rev. B_, 4:3184–3205, Nov 1971b. doi: 10.1103/PhysRevB.4.3184. URL
+[https://link.aps.org/doi/10.1103/PhysRevB.4.3184.](https://link.aps.org/doi/10.1103/PhysRevB.4.3184)
+
+
+Jean Zinn-Justin. Quantum field theory and critical phenomena. _Int._ _Ser._ _Monogr._ _Phys._, 113:1–
+
+1054, 2002.
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+A N OISING STATE CONDITIONAL SCORE NETWORK ARCHITECTURE
+
+
+Inspired by techniques in conditional generation tasks (Rombach et al., 2021), we introduced a crossattention mechanism between the intermediate embeddings of the image and the component-wise
+noising state _**γ**_, allowing the network to effectively modulate its predictions based on the noising
+state at each stage of the diffusion process. Otherwise, we follow a U-Net architecture similar to
+Song et al. (2021),
+
+
+To incorporate additional information on the structure of the data, we first concatenate the noising
+state _**γ**_ with position labels specific to the application and the choice of basis. For instance, for the
+PCA example in §5.1 this is the negative logarithm of the variance of each component, which is
+also used as the ordering variable. For the experiment in Fourier space, we used the FFT frequency
+label _|k|_ . In §5.2-5.3 we used a sequence of integers which increments by one for each subsequent
+column and adjacent group of Haar wavelet components, respectively. The concatenated inputs are
+then processed through MLP-Mixer layers to facilitate learned embeddings of _**γ**_ . Along the depth
+of the U-Net, a single dense layer is used to reduce the spatial extent to that of the coarse images at
+that level, before they are input into the cross-attention.
+
+
+B E XPERIMENTAL D ETAILS
+
+
+**PCA** **and** **Fourier** **bases.** In our experiments we make use of datasets of colored images, which
+have pixel and color channel indices. Among our choices of basis is the Fourier basis. The Fourier
+transform (specifically the fast Fourier transform) is applied independently in each color channel.
+To have an analogous PCA basis, we have decided to perform the same orthogonal transformation
+– the one corresponding the PCA basis of the color-averaged data – in each color channel. It could
+be interesting to investigate further choices, including the PCA transformation that mixes the color
+channels.
+
+
+**Linear schedules for sequential generation and wavelet basis.** In what follows we first record
+the component-wise noising schedule used in sequential generation experiments described in §5.2.
+With the parameter _b_ controlling the varying degree of softness/autoregressivity, we define the following scheule
+
+
+
+**Training.** Unless specified otherwise, training was done with a batch size of 128 using the Adam
+optimizer with a learning rate of 5 _×_ 10 _[−]_ [4] . The validation parameters used to evaluate sample quality
+are exponentially moving averages updated at a rate of 0 _._ 999. The diffusion times for denoising
+score matching are sampled uniformly in [0 _,_ 1], and schedule parameters (where applicable) were
+drawn uniformly from the specified range for each training batch of samples.
+
+
+The score networks for both CIFAR-10 and PCAM were trained for 300k training steps on NVIDIA
+A100 and H100s.
+
+
+13
+
+
+
+� _,_ with _t_ _i_ = _b_ _L_ _[L]_ _−_ _[ −]_ 1 _[i]_ _[.]_ (21)
+
+
+
+_γ_ _i_ ( _t_ ) = clip _γ_ min _,γ_ max
+
+
+
+_γ_ min + ( _t −_ _t_ _i_ ) _[γ]_ [max] _[ −]_ _[γ]_ [min]
+� 1 _−_ _b_
+
+
+
+The clipping, defined by the clipping function clip _y,z_ ( _x_ ) := max( _y,_ min( _z, x_ )), has the effect of
+freezing the columns when the designated noising ( _γ_ max ) or reconstruction level ( _γ_ min ) is reached.
+
+
+Next we record the component-wise noising schedule used in experiments with the wavelet basis,
+described in §5.3. Suppose there are _N_ hierarchical levels of wavelet decompositions, labeled by
+_i_ = 1 _, . . ., N_, and there are _L_ _i_ columns in the _i_ -th level, indexed by _j_ = 1 _, . . ., L_ _i_, we define the
+offsets
+
+
+
+
+_[−]_ _[i]_
+_c_ _i_ = _a_ _[N]_
+
+
+
+_L_ _i_ _−_ 1 _[.]_
+
+
+
+
+_[−]_ _[i]_
+
+_[N]_ _[c]_ _[ij]_ [=] _[ bL]_ _[i]_ _[ −]_ _[j]_
+
+_N_ _−_ 1 _[,]_ _L_ 1
+
+
+
+With this, we specify the linear schedule for _a, b ∈_ [0 _,_ 1] to be
+
+
+
+_,_ (22)
+�
+
+
+
+_γ_ _ij_ ( _t_ ) = clip _γ_ min _,γ_ max
+
+
+_c_ _i_
+where _t_ _i_ = clip 0 _,_ 1 ( _t −_ 1 _−a_ [)] _[.]_
+
+
+
+_γ_ min + ( _γ_ max _−_ _γ_ min ) _[t]_ _[i]_ _[ −]_ _[c]_ _[i][j]_
+� 1 _−_ _b_
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+**Dataset processing.** We have used a uniformly dequantized version of the dataset, both for training and evaluation, by first adding uniform noise to each quantized pixel value and then rescaling it
+to [ _−_ 1 _,_ 1]. We have additionally removed the empirical mean of the dataset, computed on all training data. Otherwise, the mean would have to be taken into account when defining the magnitudesensitive SNR, instead of just the variances as discussed in §4.2, and dividing by the mean when
+“whitening” could lead to extremely large values when the variance of a component is much smaller
+than its mean.
+
+
+**Scores representations.** The scores in different data representations, e.g. the original data _**ϕ**_ and
+the chosen components _**χ**_ in the notation of §4.1, are related by
+
+
+_∇_ _**χ**_ log _p_ _t_ ( _**χ**_ ) = _SU_ _[†]_ _∇_ _**ϕ**_ log _p_ _t_ ( _**ϕ**_ ) _,_ (23)
+
+
+and we can always go back-and-forth between the scores in both basis.
+
+
+As we base our architecture on the commonly used convolutional U-net architecture as in (Song
+et al., 2021), which implicitly assumes the locality and approximately shift-symmetric properties,
+we let the inputs and outputs of the score network to be always represented in the original image
+space and not the chosen PCA, Fourier, or other basis.
+
+
+**Evaluation** **and** **sampling.** Evaluation of the negative log-likelihood was done using the ODE
+corresponding to the reverse SDE equation 9. Specifically, the SDE of equation 13, i.e.
+
+_dχ_ _i_ = _−_ [1] � _β_ _i_ ( _t_ ) dw (24)
+
+2 _[β]_ _[i]_ [(] _[t]_ [)] _[χ]_ _[i]_ [d] _[t]_ [ +]
+
+
+has a corresponding deterministic ODE that produces the same marginal probabilities, given by
+
+_dχ_ _i_ = _−_ [1] _[.]_ (25)
+
+2 _[β]_ _[i]_ [(] _[t]_ [)(] _[χ]_ _[i]_ [ +] _[ ∇]_ _[χ]_ _[i]_ [ log] _[ p]_ _[t]_ [(] _**[χ]**_ [)) d] _[t]_
+
+
+We use the above ODE to compute the log-likelihoods of the data under the trained models, with the
+score above replaced by its learned approximation (for more details we refer to Song et al. (2021)).
+We used 6144 samples in each computation, averaging over 3 different slices of the Hessian in
+Hutchinson’s trace estimator for each sample. For the integrator, we used Tsitouras’ 5/4 method as
+implemented in Kidger (2021) with adaptive step size and both relative and absolute tolerance of
+1 _×_ 10 _[−]_ [4] . To generate samples for the FID evaluations we use the Euler–Maruyama method with
+1000 steps, discretizing the SDE form of the reverse process.
+
+
+C R EPEATED C OLUMN -W ISE G ENERATION
+
+
+The real-space sequential column of §5.2 generates images conditional on the left part of the image
+that has already been denoised, after an initial stage in which the first columns get denoised. This
+immediately suggests an application in reconstructing an image that is only partially available. Figure 8 shows how partially noised images can be reconstructed by filling in the right hand side of the
+image. Different choices of random key then generate slightly different completions.
+
+
+14
+
+
+
+˜
+Except for the scan over _a_ shown in Figure 3, in all experiments we fix _γ_ denoise = _−_ 7 and
+_γ_ ˜ noise = max[3 _,_ logit( _σ_ min [2] [)] _[ −]_ [min] _[i]_ [ log Σ] _[i]_ []] [with] _[σ]_ [min] [=] [0] _[.]_ [99][.] [For] [these,] [we] [use] [our] [score] [net-]
+
+work architecture with cross attention between image and _**γ**_ as described in section A.
+
+
+˜
+For the NLL and FID scan of Figure 3, we obtained better training results with _γ_ denoise = _−_ 3 and
+using a minimally modified version of the NSCN++ architecture of Song et al. (2021). Using the
+positional embedding of this architecture, the diffusion time _t_ is mapped to an embedding vector of a
+fixed dimension. We use the same embedding starting with [1] � _Ni_ _[γ]_ _[i]_ [ as a proxy for the time, since it]
+
+
+
+fixed dimension. We use the same embedding starting with _N_ [1] � _Ni_ _[γ]_ _[i]_ [ as a proxy for the time, since it]
+
+is a monotonous function of _t_, and concatenate in addition with a ResNet embedding of _**γ**_ . The rest
+of the model architecture is unmodified. In addition, we define a non-linear time parametrization
+via _s_ ( _t_ ) = _t_ _[α]_ +(1 _t_ _[α]_ _−t_ ) _[α]_ [such] [that] [the] [schedule] [becomes] _**[γ]**_ [(] _[s]_ [(] _[t]_ [))][.] [Although] [we] [have] [not] [tested] [the]
+choices of _α_ exhaustively, we obtain a qualitatively similar shape as the cosine schedule of Nichol
+& Dhariwal for _α_ = 0 _._ 5. We used this value for training and sampling to obtain the results in Figure
+3.
+
+
+
+_N_
+
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+The linear column-wise schedule in equation 21 is defined such that by integrating the diffusion
+process by a time ∆ _t_ = _b/_ ( _L −_ 1), the “noising front” is effectively moved by one pixel. In other
+words, in the forward process, a particular column after this time has reached the same SNR its left
+neighbor had at the previous time. Starting from an image at noising time _t >_ 0, we can generate in
+principal infinitely long strips of texture. First, we denoise using the learned score from _t_ to _t_ + _k_ ∆ _t_
+with _k_ _<_ _L_ a positive integer. Then, we cut off the first _k_ columns and store them for the final
+image. Next, we append _k_ columns of noise drawn from the prior to the right of the image. As
+long as the softness parameter _b_ was chosen sufficiently large given the particular _k_, this effectively
+restores the image to the noising state at the original time _t_ . This process can thus be repeated, and
+by concatenating the previously generated left-side columns, a connected rectangular stripe of image
+is constructed. As an example, in Figure 5.2 we show the results with _b_ = 0 _._ 5 and _k_ = 9. Finally,
+note that this procedure only works if the training data is approximately translationally invariant.
+
+
+Figure 8: Reconstruction of images from the test set (left column) partially noised to _t_ = 0 _._ 5 (second column)
+using a sequential schedule in real space as described in §5.2. The different reconstructions shown on the right
+differ by random key used.
+
+
+D H AAR WAVELETS
+
+
+The 2D Haar wavelet transform decomposes an image _X_ _∈_ R _[N]_ _[×][N]_ _[×][C]_ into low- and high-frequency
+components across multiple scales. We apply the same wavelet transform to each color channel
+_c_ = 1 _, . . ., C_ (for us _C_ = 3) separately. Therefore, to ease the notation we will suppress the color
+index in what follows. The wavelet transform at level _n_ is defined recursively as follows:
+
+
+**1.** **Row Transformation** Apply the 1D Haar transform along the rows:
+
+
+
+2 [(] _[n]_ _i_ +1 _[−]_ [1)] _,k_ � _,_
+
+2 [(] _[n]_ _i_ +1 _[−]_ [1)] _,k_ � _,_
+
+
+
+_L_ [(] _[n]_ [)]
+
+
+
+2
+
+
+
+
+_[n]_ 1
+
+_i,k_ [=] ~~_√_~~
+
+
+[(] _[n]_ [)] 1
+
+_i,k_ [=] ~~_√_~~
+
+
+
+_H_ [(] _[n]_ [)]
+
+
+
+2
+
+
+
+_X_ [(] _[n][−]_ [1)]
+� 2 _i,k_
+
+_X_ [(] _[n][−]_ [1)]
+� 2 _i,k_
+
+
+
+2 [(] _[n]_ _i,k_ _[−]_ [1)] + _X_ 2 [(] _[n]_ _i_ +1 _[−]_ [1)] _,k_
+
+
+[(] _[n][−]_ [1)] _−_ _X_ [(] _[n][−]_ [1)]
+
+2 _i,k_ 2 _i_ +1 _,k_
+
+
+
+where _i_ = 0 _, . . .,_ 2 _[N]_ _[n]_ _[−]_ [1][ and] _[ k]_ [= 0] _[, . . ., N]_ _[−]_ [1][.]
+
+
+**2.** **Column Transforms** Apply the 1D Haar transform along the columns to the results of the row
+transformation:
+
+
+
+_LL_ [(] _[n]_ [)]
+
+
+
+2
+
+
+
+
+_[n]_ 1
+
+_i,j_ [=] ~~_√_~~
+
+_i,j_ [(] _[n]_ [)] [=] ~~_√_~~ 1
+
+_i,j_ [(] _[n]_ [)] [=] ~~_√_~~ 1
+
+_i,j_ [(] _[n]_ [)] [=] ~~_√_~~ 1
+
+
+
+_i,_ 2 _j_ +1
+
+
+
+_LH_ [(] _[n]_ [)]
+
+
+
+2
+
+
+
+_,_
+�
+
+
+_,_
+�
+
+
+
+
+[(] _i,_ _[n]_ 2 [)] _j_ [+] _[ L]_ [(] _i,_ _[n]_ 2 [)]
+
+
+[(] _i,_ _[n]_ 2 [)] _j_ _[−]_ _[L]_ [(] _i,_ _[n]_ 2 [)]
+
+
+
+_i,_ 2 _j_ +1
+
+
+
+(26)
+
+
+
+_HL_ [(] _[n]_ [)]
+
+
+
+2
+
+
+
+_i,_ 2 _j_ +1
+
+
+
+_HH_ [(] _[n]_ [)]
+
+
+
+2
+
+
+
+_,_
+�
+
+
+_,_
+�
+
+
+
+� _L_ [(] _i,_ _[n]_ 2 [)] _j_
+
+� _L_ [(] _i,_ _[n]_ 2 [)] _j_
+
+� _H_ _i,_ [(] _[n]_ 2 [)] _j_
+
+� _H_ _i,_ [(] _[n]_ 2 [)] _j_
+
+
+
+_i,_ [(] _[n]_ 2 [)] _j_ [+] _[ H]_ _i,_ [(] _[n]_ 2 [)] _j_
+
+
+_i,_ [(] _[n]_ 2 [)] _j_ _[−]_ _[H]_ _i,_ [(] _[n]_ 2 [)] _j_
+
+
+
+_i,_ 2 _j_ +1
+
+
+
+where _j_ = 0 _, . . .,_ 2 _[N]_ _[n]_ _[−]_ [1][.]
+
+
+
+15
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**3.** **High-Frequency** **Component:** Stack the high-frequency sub-bands into a single highfrequency array at level _n_ :
+
+
+
+As suggested by one of the reviewers, we have conducted an exploratory numerical experiment for
+the CelebA-HQ dataset (resized to 256 _×_ 256) to investigate the effect and applicability of the GUD
+framework to larger-sized datasets. We have trained a score-conditioned network, based on the
+NSCN++ architecture and enhanced with a ResNet embedding of _**γ**_ and for the linear _**γ**_ schedule
+described in section 5.1, parametrized by a single parameter _a_ controlling the autoregressiveness, as
+defined in equation 20. Here we define the components in terms of the Fourier (FFT) basis.
+
+
+While a rigorous numerical investigation is beyond our resource- and time-constraints, we have
+made notable qualitative observations. We observed that training was improved if we use a prior
+that matches the power spectrum of the data. Figure 9 shows samples generated for a fixed random
+key and using the range of autoregressiveness parameters _a_ _∈_ [0 _._ 7 _,_ 1 _._ 4] that we trained the score
+network for. The top row of the image shows samples generated using the deterministic inverse
+ODE flow, while the bottom row uses the inverse SDE. We observe samples generated with lower
+values of _a_, i.e. less autoregressive schedules, to be softer and have more residual noise. In contrast,
+larger _a_ appear to lead to sharper images with more artifacts. In the case of the ODE, the features
+of the generated faces appear more stable over choices of _a_, whereas there are visible changes in the
+case of the SDE.
+
+
+Figure 9: Samples generated at a fixed, selected random key with the inverse ODE (top row) and SDE (bottom
+row) flow, using a single _**γ**_ -conditional score network for a range of levels of autoregressiveness _a ∈_ [0 _._ 7 _,_ 1 _._ 3].
+
+
+16
+
+
+
+_HF_ [(] _[n]_ [)] = concat
+
+
+
+_LH_ [(] _[n]_ [)] _,_ _HL_ [(] _[n]_ [)] _,_ _HH_ [(] _[n]_ [)] [�]
+�
+
+
+
+_._ (27)
+
+
+
+**4.** **Recursive** **Decomposition** The low-frequency component _LL_ [(] _[n]_ [)] becomes the input for the
+next level:
+
+_X_ [(] _[n]_ [)] = _LL_ [(] _[n]_ [)] _._ (28)
+
+
+
+At each level, the transform produces one array of low-frequency components _LL_ [(] _[n]_ [)] and one array
+of high-frequency components _HF_ [(] _[n]_ [)] . This process can be recursively applied up to a desired depth
+_N_, resulting in a hierarchical decomposition of the image.
+
+
+After level _N_, the original image is represented by one lowest-frequency array and _N_ higherfrequency arrays.
+
+
+For example, for level 3 one obtains three high-frequency arrays _HF_ [(1)], _HF_ [(2)], _HF_ [(3)], and one
+coarse array _LL_ [(3)] . To accommodate images with multiple color channels _C_, the transform is
+applied independently to each channel, and the resulting components are concatenated along the
+channel dimension. The factors of _√_ 2 make sure that the transform is an orthogonal transformation,
+
+whose inverse can be computed analogously.
+
+
+E O THER E XPERIMENTS
+
+

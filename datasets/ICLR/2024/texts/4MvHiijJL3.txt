@@ -1,0 +1,2752 @@
+Under review as a conference paper at ICLR 2024
+
+# M ODEL E XPLANATION D ISPARITIES AS A F AIRNESS D IAGNOSTIC
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Recent works on fairness in machine learning have focused on quantifying and
+eliminating bias against protected subgroups, and extended these results to more
+complex subgroups beyond simple discrete classes, known as “rich subgroups.”
+Orthogonally, recent works in model interpretability develop local feature importance methods that, given a classifier _h_ and test point _x_, attribute influence for the
+prediction _h_ ( _x_ ) to the individual features of _x_ . This raises a natural question: _Do_
+_local feature importance methods attribute different feature importance values on_
+_average in protected subgroups versus the whole population, and can we detect_
+_these_ _disparities_ _efficiently?_ In this paper, we formally introduce the notion of
+feature importance disparity ( FID ) in the context of rich subgroups, which could
+be used as a potential indicator of bias in the model or data generation process. We
+design an oracle-efficient algorithm to identify large FID subgroups and conduct
+a thorough empirical analysis auditing for these subgroups across 4 datasets and
+4 common feature importance methods of broad interest to the machine learning
+community. Our algorithm finds (feature, subgroup) pairs that: (i) have subgroup
+feature importance that is often an order of magnitude different than the importance on the whole dataset (ii) generalize out of sample, and (iii) yield interesting
+discussions about potential bias inherent in these common datasets.
+
+
+1 I NTRODUCTION
+
+
+Machine learning is rapidly becoming a more important yet more opaque part of our lives and decision
+making – with increasingly high stakes use cases such as recidivism analysis Angwin et al. (2016),
+loan granting and terms Dastile et al. (2020) and child protective services Keddell (2019). One of the
+hopes of wide-scale ML deployment has been that those algorithms might be free of our human biases
+and imperfections. This hope was, unfortunately, naive. Over the last decade, an interdisciplinary
+body of research has shown that machine learning algorithms can be deeply biased in both subtle and
+direct ways Barocas et al. (2019), and has focused on developing countless techniques to produce
+fairer models Caton & Haas (2023). One of the primary causes of model bias is bias inherent in the
+training data, rather than an explicitly biased training procedure. This issue is particularly concerning
+in light of modern machine learning, where an initial "foundation model", like GPT-3 Brown et al.
+(2020) or CLIP Radford et al. (2021), is trained on a large corpus of text or image data and released
+publicly, which an algorithm designer then fine tunes using a much smaller dataset tailored for a
+specific use case. Social bias present in the foundation model’s training data then have the potential to
+propagate into the myriad use cases built on top of it Swinger et al. (2019); Liang et al. (2021). While
+the threat posed by these foundation models is new, the recognition that bias in the training data could
+propagate into unfair decisions made by a classifier is not; in a 2015 in a New York Times interview
+Miller (2015), Cynthia Dwork, widely regarded as pioneer in the field of algorithmic bias, describes
+the problem as such: _Suppose we have a minority group in which bright students are steered toward_
+_studying math, and suppose that in the majority group bright students are steered instead toward_
+_finance._ _An easy way to find good students is to look for students studying finance, and if the minority_
+_is small, this simple classification scheme could find most of the bright students._ _But not only is it_
+_unfair to the bright students in the minority group, it is also low utility._
+
+
+Unpacking this example further, the feature is-finance-major is predictive in finding bright
+students in the population at large, but not in the minority group. Meanwhile, the feature
+is-math-major is highly predictive in the minority group, but not at all in the majority group.
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+While it is clear in this simple example that the differing impact of these features causes the downstream classifier to become biased, understanding how to attribute credit for a given prediction
+
+
+ˆ
+_y_ = _θ_ ( _x_ _test_ ) across all features in _x_ _test_ is a difficult task in practical machine learning settings.
+Approaches that have garnered substantial attention include local model agnostic methods like LIME
+Ribeiro et al. (2016), SHAP Lundberg & Lee (2017), model-specific saliency maps Simonyan et al.
+(2013), and example-based counterfactual explanations Molnar (2022).
+
+
+As we later discuss in Section 5, disparities in feature importance do not necessarily imply that a
+subgroup has fairness disparity as measured by conventional metrics like equalized odds or calibration,
+although we show in Subsection 4.3 that this is empirically often the case. Nor does finding a
+subgroup with high feature disparity come with a pre-defined “fix”– the disparity could be caused
+by many factors including (i) true underlying differences between subgroups, or (ii) differences in
+measurement of the features or outcome variables across subgroups. Since the specific “fixes” are
+highly context dependent, our method should be viewed as a tool for _generating hypotheses_ about
+potential sources of bias, which can then be addressed by other means. For example, in Figure 4 we
+find that the feature arrested-but-with-no-charges is highly important when predicting
+two-year-recidivism on the population as a whole, but carries almost no importance on a
+subgroup which is largely defined by Native-American males. This could motivate further research
+into if this subgroup is policed in a different way than the population as a whole. Alternatively, a
+technical solution may be to train a separate model for this subgroup.
+
+
+While this information is clearly useful to motivate further investigations into bias, in realistic settings
+finding these feature subgroup disparities is not easy: it is known that while a classifier may look fair
+when comparing a given fairness metric across a handful of sensitive subgroups, when the notion of
+a sensitive subgroup is generalized to encompass combinations and interactions between sensitive
+features (known as _rich subgroups_ Kearns et al. (2019)), large disparities can emerge. Even for simple
+definitions of rich subgroup such as conjunctions of binary features, the number of subgroups is
+exponential in the number of sensitive attributes. In real settings with many (possibly interrelated)
+sensitive features, auditing for feature importance disparities across all rich subgroups is a daunting
+task. These new methods raise an obvious question in light of the prior discussion, although one
+that to the best of our knowledge has not been thoroughly studied: **When** **applied** **to** **classifiers**
+**and datasets where bias is a concern, do these feature importance notions uncover substantial**
+**differences** **in** **feature** **importance** **across** **protected** **groups,** **and** **when** **our** **protected** **groups**
+**correspond to rich subgroups can they be efficiently detected?**
+
+
+Figure 1: A toy example: On the Student dataset, the average SHAP explanatory values are substantially different for the feature Absences on the rich subgroup _g_ _[∗]_ circled in the figure, which is
+defined as a function of the sensitive features Daily Alcohol Consumption and Health.
+
+
+1.1 R ESULTS
+
+
+Our most important contribution is formalizing the notion of _feature importance disparity_ ( FID )
+in the context of feature importance notions developed in recent years, and with respect to rich
+subgroups (Definition 1). We categorize a feature importance notion as _separable_ or not, based on
+whether it can be expressed as a sum over points in the subgroup (Definition 2) and define a variant of
+FID, the _average feature importance disparity_ ( AVG-SEPFID, Definition 3). Our main theoretical
+contribution is Theorem 1 in Section 3, which says informally that although the problem of finding
+the maximal FID subgroup is NP-hard in the worst case (Appendix E), given access to an oracle for
+_cost-sensitive classification_ with respect to the rich subgroup class _G_, (Definition 4), Algorithm 1
+efficiently learns the subgroup with maximal FID for any separable feature importance notion.
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Algorithm 1 is inspired by prior work Kearns et al. (2018); Agarwal et al. (2018); Hebert-Johnson
+et al. (2018) that takes a constrained optimization and solves the equivalent problem of computing
+the Nash equilibrium of a two-player, zero-sum game given by the Lagrangian. In Algorithm 1, we
+compute the equilibrium of the game by having both the min and max players implement _no-regret_
+strategies – which we show can be done efficiently given access to a CSC oracle for _G_ . This oracle is
+implemented via simple regression heuristic (Algorithm 2 in Appendix D), which our experimental
+results show works well in practice. We also show that a heuristic optimization approach works for
+finding high FID subgroups for a linear regression model (detailed in Appendix F).
+
+
+In Section 4, we conduct a thorough empirical evaluation of our methods, auditing for large FID
+subgroups on the Student Cortez & Silva (2008), COMPAS Angwin et al. (2016), Bank Moro et al.
+(2014), and Folktables Ding et al. datasets, using LIME, SHAP, saliency maps, and linear regression
+coefficient as feature importance notions. Our experiments establish that:
+
+
+    - Across all (dataset, importance notion) pairs, we can find subgroups defined as functions of
+sensitive features that have large FID with respect to a given feature (Table 1, Figures 2, 3).
+
+
+    - Inspecting the coefficients defining the subgroups, we find interesting examples where a
+subgroup, defined by a few sensitive features like race and gender, has a large FID with
+respect to a given feature, highlighting potential bias in the data (Figures 4,5).
+
+
+    - Our FID ’s generalize out of sample and our method for controlling subgroup size is effective.
+(Figures 7, 8)
+
+
+We also compared the maximal FID found for a rich subgroup to the FID found when we restrict
+our subgroup class to subgroups defined by a single sensitive attribute (marginal subgroups). In about
+half of the cases, the rich subgroup achieves a higher FID out of sample, justifying the use of rich
+subgroups (Appendix I). Taken together, our theoretical and empirical results highlight our methods
+as an important addition to the toolkit for detecting bias in tabular datasets with sensitive features.
+
+
+1.2 R ELATED W ORK
+
+
+There is substantial work investigating bias in the context of machine learning models and their
+training data Barocas et al. (2019); Caton & Haas (2023). We are motivated at a high level by existing
+work on dataset bias Kamiran & Calders (2012); Tommasi et al. (2017); Li & Vasconcelos (2019),
+however, to the best of our knowledge, this is the first work investigating the disparity in feature
+importance values in the context of rich subgroups as a fairness diagnostic. For more related work,
+see Appendix A.
+
+
+**Anomalous Subgroup Discovery** . In terms of approach, two closely related works are Dai et al.
+(2022) and Balagopalan et al. (2022) which link fairness concerns on sensitive subgroups with model
+explanation quality, as measured by properties like stability and fidelity. Our work differs in that we
+are focused on the magnitude of explanation disparities themselves rather than their “quality,” and
+that we extend our results to the rich subgroup setting. Our algorithm for searching an exponentially
+large subgroup space is a novel and necessary addition to work in this space. Another area of research
+looks to prove that a chosen score function satisfies the linear time subset scanning property Neill
+(2012) which can then be leveraged to search the subgroup space for classifier bias Zhang & Neill
+(2016); Boxer et al. (2023) in linear time. While it is hard to say with absolute certainty that this
+approach would not be useful it is not immediately apparent how we would force a subset scanning
+method to optimize over _rich subgroups_ .
+
+
+**Rich Subgroups and Multicalibration** . At a technical level, the most closely related papers are
+Kearns et al. (2018); Hebert-Johnson et al. (2018) which introduce the notion of the rich subgroup
+class _G_ over sensitive features in the context of learning classifiers that are with respect to equalized
+odds or calibration. Our Algorithm 1 fits into the paradigm of “oracle-efficient" algorithms for solving
+constrained optimization problems introduced in Agarwal et al. (2018) and developed in the context
+of rich subgroups in Kearns et al. (2018; 2019); Hebert-Johnson et al. (2018). There has been much
+recent interest in learning multicalibrated predictors because of connections to uncertainty estimation
+and omnipredictors Hu et al. (2023); Gopalan et al. (2022); Jung et al. (2021). None of these works
+consider feature importance disparities.
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Feature Importance Notions** . For the field of interpretable or explainable machine learning, we
+refer to Molnar (2022) for a survey of methods. The most relevant works are methods that can be
+used to investigate the importance of a feature _f_ _j_ in a given subset of the dataset. Local explanation
+methods assign a feature importance for every point ( _x, y_ ) and define a notion of importance in a
+subgroup by summing or average over the points in the subgroup as we do in Definitions 2, 3.
+
+
+2 P RELIMINARIES
+
+
+Let _X_ _[n]_ represent our dataset, consisting of _n_ individuals defined by the tuple (( _x, x_ _[′]_ ) _, y_ ) where
+_x ∈X_ _sense_ is the vector of protected features, _x_ _[′]_ _∈X_ _safe_ is the vector of unprotected features, and
+_y_ _∈Y_ denotes the label. With _X_ = ( _x, x_ _[′]_ ) _∈X_ = _X_ _sense_ _× X_ _safe_ _⊂_ R _[d]_ denoting a joint feature,
+the data points ( _X, y_ ) are drawn i.i.d. from a distribution _R_ . Let _h_ : _X_ _→Y_ denote a classifier or
+regressor that predicts _y_ from _X_ . We define a _rich subgroup class_ _G_ = _{g_ _α_ _}_ _α∈_ Ω as a collection of
+functions _g_ : _X_ _sens_ _→_ [0 _,_ 1], where _g_ ( _x_ _[′]_ ) denotes the membership of point _X_ = ( _x, x_ _[′]_ ) in group _g_ .
+Note that this is the same subgroup definition as in Kearns et al. (2018), but without the constraint
+that _g_ ( _x_ _[′]_ ) _∈{_ 0 _,_ 1 _}_, which supports varying degrees of group membership. E.g. a biracial person may
+be _._ 5 a member of one racial group and _._ 5 a member of another. Let _f_ _j_ _, j_ _∈_ [ _d_ ] denote the _j_ _[th]_ feature
+in _X_ _⊂_ R _[d]_ . Then for a classifier _h_ and subgroup _g_ _∈G_, let _F_ be a feature importance notion where
+_F_ ( _f_ _j_ _, g, h_ ) denote the _importance_ _h_ _attributes to feature_ _j_ _in the subgroup_ _g_, and _F_ ( _f_ _j_ _, X_ _[n]_ _, h_ ) be
+the importance _h_ attributes to _f_ _j_ on the entire dataset. We will provide more specific instantiations of
+_F_ shortly, but we state our definition of FID in the greatest possible generality below.
+
+
+**Definition 1.** _(Feature Importance Disparity)._ _Given a classifier_ _h_ _, a subgroup defined by_ _g_ _∈_ _G_ _,_
+_and a feature_ _f_ _j_ _∈_ [ _d_ ] _, then given a feature subgroup importance notion_ _F_ ( _·_ ) _, the feature importance_
+_disparity relative to g is defined as:_
+
+
+_FID_ ( _f_ _j_ _, g, h_ ) = E _X∼R_ _|F_ ( _f_ _j_ _, g, h_ ) _−_ _F_ ( _f_ _j_ _, X_ _[n]_ _, h_ ) _|_
+
+
+We will suppress _h_ and write FID( _j, g_ ) unless it is necessary to clarify what classifier we are
+describing. Now, given _h_ and _X_ _[n]_, our goal is to find the feature subgroup pair ( _j_ _[∗]_ _, g_ _[∗]_ ) _∈_ [ _d_ ] _× G_
+that maximizes FID( _j, g_ ), or ( _j_ _[∗]_ _, g_ _[∗]_ ) = argmax _g∈G,j∈_ [ _d_ ] FID( _j, g_ ).
+
+
+We now get more concrete about our feature importance notion _F_ ( _·_ ) . First, we define the class of
+_separable_ feature importance notions:
+
+
+**Definition 2.** _(Locally Separable)._ _A feature importance notion_ _F_ ( _·_ ) _is locally separable if it can be_
+_decomposed as a point wise sum of local model explanation values F_ _[′]_ _:_
+
+
+
+_F_ ( _f_ _j_ _, X_ _[n]_ _, h_ ) =
+
+
+
+�
+
+
+_X∈X_ _[n]_
+
+
+
+_F_ _[′]_ ( _f_ _j_ _, X, h_ )
+
+
+
+It follows that for separable notions, _F_ ( _f_ _j_ _, g, h_ ) = [�] _X∈X_ _[n]_ _[ g]_ [(] _[X]_ [)] _[F]_ _[ ′]_ [(] _[f]_ _[j]_ _[, X, h]_ [)] [.] [Given a local model]
+
+explanation _F_ _[′]_, we can define a more specific form of FID, the _average feature importance disparity_
+( AVG-SEPFID ), which compares the average feature importance within a subgroup to the average
+importance on the dataset.
+
+
+
+**Definition 3.** _(Average Case Locally Separable_ _FID_ _)._ _For a_ _g_ _∈G_ _, let_ _|g|_ =
+
+
+_local model explanation F_ _[′]_ ( _·_ ) _, we define the corresponding:_
+
+
+
+�
+
+
+_X∈X_ _[n]_
+
+
+
+_g_ ( _X_ ) _._ _Given a_
+
+
+
+_AVG-SEPFID_ ( _f_ _j_ _, g, h_ ) = E _X_ _n_ _∼R_ _n_ _|_ [1]
+
+_|g|_
+
+
+
+�
+
+
+_X∈X_ _[n]_
+
+
+
+�
+
+
+_X∈X_ _[n]_
+
+
+
+_g_ ( _X_ ) _F_ _[′]_ ( _f_ _j_ _, X, h_ ) _−_ [1]
+
+_n_
+
+
+
+_F_ _[′]_ ( _f_ _j_ _, X, h_ ) _|_
+
+
+
+Note that AVG-SEPFID is not equivalent to a separable FID, since we divide by _|g|_, impacting every
+term in the summation. In Section 3, we show that we can optimize for AVG-SEPFID by optimizing
+a version of the FID problem with size constraints, which we can do efficiently via Algorithm 1.
+
+
+This notion of _separability_ is crucial to understanding the remainder of the paper. In Section 3, we
+show that for any _separable_ FID, Algorithm 1 is an (oracle) efficient way to compute the largest
+FID subgroup of a specified size in polynomial time. By “oracle efficient,” we follow Agarwal et al.
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(2018); Kearns et al. (2018) where we mean access to an optimization oracle that can solve (possibly
+NP-hard) problems. While this sounds like a strong assumption, in practice we can take advantage of
+modern optimization algorithms that can solve hard non-convex optimization problems (e.g. training
+neural networks). This framework has led to the development of many practical algorithms with a
+strong theoretical grounding Agarwal et al. (2018); Kearns et al. (2018; 2019); Hebert-Johnson et al.
+(2018), and as shown in Section 4 works well in practice here as well. The type of oracle we need is
+called a Cost Sensitive Classification (CSC) oracle, which we define in Appendix D.
+
+
+3 O PTIMIZING FOR AVG-SEPFID
+
+
+In this section, we show how to (oracle) efficiently compute the rich subgroup that maximizes the
+AVG-SEPFID . Rather than optimize AVG-SEPFID directly, our Algorithm 1 solves an optimization
+problem that maximizes the FID subject to a group size constraint:
+
+
+max
+
+_g∈G_ _[|][F]_ [(] _[f]_ _[j]_ _[, g, h]_ [)] _[ −]_ _[F]_ [(] _[f]_ _[j]_ _[, X]_ _[n]_ _[, h]_ [)] _[|]_
+
+
+
+s.t. Φ _L_ ( _g_ ) _≡_ _α_ _L_ _−_ [1]
+
+_n_
+
+
+
+�
+
+
+_X∈X_ _[n]_
+
+
+
+�
+
+
+_X∈X_ _[n]_
+
+
+
+_g_ ( _X_ ) _≤_ 0 _,_ Φ _U_ ( _g_ ) _≡_ [1]
+
+_n_
+
+
+
+(1)
+_g_ ( _X_ ) _−_ _α_ _U_ _≤_ 0 _,_
+
+
+
+where Φ _L_ and Φ _U_ are "size violation" functions given a subgroup function _g_ . We denote the optimal
+solution to Equation 1 by _g_ [ _[∗]_ _α_ _L_ _,α_ _U_ ] [.] [We focus on optimizing the constrained] [ FID] [ since the following]
+
+primitive also allows us to efficiently optimize AVG-SEPFID:
+
+
+
+1. Discretize [0 _,_ 1] into intervals ( _[i][−]_ _n_ [1] _[,]_ _[i]_
+
+
+
+_n_ []] _i_ _[n]_
+
+
+
+( _[i][−]_ [1]
+
+
+
+
+_[n]_ _i_ =1 [.] [Given feature] _[ f]_ _[j]_ [, compute] _[ g]_ _[∗]_
+
+
+
+
+_[−]_ _n_ [1] _[,]_ _n_ _[i]_
+
+
+
+_n_ _[i]_ []] [ for] _[ i]_ [ = 1] _[...n]_ [.]
+
+
+
+2. Outputting _g_ _k_ _∗_ _,_ where _k_ _[∗]_ = argmax _k_ _nk_ _[|][F]_ [(] _[f]_ _[j]_ _[, g]_ _[k]_ _[, h]_ [)] _[|]_ [approximately] [maximizes] [the]
+
+AVG-SEPFID given an appropriately large number of intervals _n_ .
+
+
+
+Our proof for this is available in Appendix C. We now state our main theorem, which shows that we
+can solve the constrained FID problem in Equation 1 with polynomially many calls to CSC _G_ .
+
+
+**Algorithm 1** Iterative Constrained Optimization
+
+
+1: **Input:** Dataset _X_ _[n]_ _, |X_ _[n]_ _|_ = _n_, hypothesis _h_, feature of interest _f_ _j_, separable feature importance
+function _F_, size constraints _α_ _L_ and _α_ _U_, size violation indicators Φ _L_ and Φ _U_, size penalty bound
+_B_, CSC oracle for _G_, _CSC_ _G_ ( _c_ [0] _, c_ [1] ), accuracy _ν_ .
+2: **Initialize:**
+3: Feature importance vector **C** = ( _F_ ( _f_ _j_ _, X_ _i_ _, h_ )) _[n]_ _i_ =1
+4: Gradient weight parameter _θ_ 1 = (0 _,_ 0)
+5: Learning rate _η_ = 2 _nν_ [2] _B_
+6: **for** _t_ = 1 _,_ 2 _, ..._ **do**
+7: _λ_ _t,_ 0 = _B_ 1+ _exexpp_ ( _θ_ ( _t_ _θ_ _,t,_ 0 ) 1 ) [,] _[ λ]_ _[t,]_ [1] [=] _[ B]_ 1+ _exexpp_ ( _θ_ ( _t_ _θ_ _,t,_ 1 ) 0 ) _▷_ Exponentiated Gradient weights
+
+
+
+8: _c_ [1]
+
+
+
+
+[1] _t_ [= (] **[C]** _[i]_ _[−]_ _[λ]_ _[t,]_ [0] [+] _[ λ]_ _[t,]_ [1] [)] _[n]_ _i_
+
+
+
+_t_ _[t,]_ _[t,]_ _i_ =1
+
+9: _g_ _t_ = _CSC_ _G_ ( **0** _, c_ [1] _t_ [)]
+
+
+
+9: _g_ _t_ = _CSC_ _G_ ( **0** _, c_ [1] _t_ [)] _▷_ Subgroup with maximal disparity computed via CSC oracle
+
+10: _p_ ˆ _[t]_ [=] [1] � _t_ _[′]_ _[g]_ _[t]_ _[′]_ _[, λ]_ _t_ _[′]_ [= (] _[B]_ [Φ] _[L]_ [(ˆ] _[p]_ _[t]_ [)] _[, B]_ [Φ] _[U]_ [(ˆ] _[p]_ _[t]_ [))] _[, L]_ [ =] _[ L]_ [(ˆ] _[p]_ _[t]_ _[, λ]_ _t_ _[′]_ [)]
+
+
+
+
+_[t]_ _G_ [)] _[, B]_ [Φ] _[U]_ [(ˆ] _[p]_ _[t]_
+
+
+
+
+_[t]_ _G_ [=] [1] _t_
+
+_[t]_ _λ_ [=] [1] _t_
+
+
+
+_t_
+� _t_ _[′]_ =1 [(] _[λ]_ _[t]_ _[′]_ _[,]_ [0] _[, λ]_ _[t]_ _[′]_ _[,]_ [1] [)][,] _g_ _t_ _[′]_
+
+
+
+
+_[t]_ _G_ _[, λ]_ _[′]_
+
+
+
+
+_[t]_ _G_ [))] _[, L]_ [ =] _[ L]_ [(ˆ] _[p]_ _[t]_
+
+
+
+� _tt_ _[′]_ =1 _[g]_ _[t]_ _[′]_ _[, λ]_ _[′]_
+
+
+
+
+_[′]_ _t_ [= (] _[B]_ [Φ] _[L]_ [(ˆ] _[p]_ _[t]_
+
+
+
+
+_[′]_ _t_ [)]
+
+
+
+
+_[t]_ _λ_ 0 [+] _[p]_ [ˆ] _[t]_
+
+
+
+11: _p_ ˆ _[t]_
+
+
+
+_t_
+
+[1]
+
+_t_
+
+
+
+_t_ _[′]_ [=] _[ CSC]_ _[G]_ [(] **[0]** _[,]_ [ (] **[C]** _[i]_ _[−]_ _[p]_ [ˆ] _[t]_
+
+
+
+
+_[t]_ _λ_ 1 [)] _i_ _[n]_
+
+
+
+
+_[n]_ _i_ =1 [)][,] _L_ = _L_ ( _g_ _t_ _[′]_
+
+
+
+
+_[t]_ _λ_ [)]
+
+
+
+_t_ _[′]_ _[,]_ [ ˆ] _[p]_ _[t]_
+
+
+
+12: _v_ _t_ = max � _|L_ (ˆ _p_ _[t]_ _G_ _[,]_ [ ˆ] _[p]_ _λ_ _[t]_ [)] _[ −]_ _[L][|][,][ |][L][ −]_ _[L]_ [(ˆ] _[p]_ _[t]_ _G_ _[,]_ [ ˆ] _[p]_ _λ_ _[t]_ [)] _[|]_ � _▷_ Check termination condition
+
+13: **if** _v_ _t_ _≤_ _v_ **then**
+14: Return _p_ ˆ _[t]_ _[,]_ [ ˆ] _[p]_ _λ_ _[t]_
+
+
+
+
+_[t]_ _G_ _[,]_ [ ˆ] _[p]_ _[t]_
+
+
+
+
+_[t]_ _λ_ [)] _[|]_
+
+
+
+12: _v_ _t_ = max
+
+
+
+� _|L_ (ˆ _p_ _[t]_
+
+
+
+
+_[t]_ _G_ _[,]_ [ ˆ] _[p]_ _λ_ _[t]_
+
+
+
+
+_[t]_ _λ_ [)] _[ −]_ _[L][|][,][ |][L][ −]_ _[L]_ [(ˆ] _[p]_ _[t]_
+
+
+
+
+_[t]_ _G_ _[,]_ [ ˆ] _[p]_ _[t]_
+
+
+
+_G_ _[,]_ _λ_
+
+15: **end if**
+16: Set _θ_ _t_ +1 = _θ_ _t_ + _η_ ( _α_ _L_ _−|g_ _t_ _|, |g_ _t_ _| −_ _α_ _U_ ) _▷_ Exponentiated Gradient update
+17: **end for**
+
+
+
+**Theorem 1.** _Let_ _F_ _be a separable_ _FID_ _notion, fix a classifier_ _h_ _, subgroup class_ _G_ _, and oracle_ _CSC_ _G_ _._
+_Then choosing accuracy constant_ _ν_ _and bound constant_ _B_ _and fixing a feature of interest_ _f_ _j_ _, we will_
+
+_run Algorithm 1 twice; once with_ _FID_ _given by_ _F_ _, and once with_ _FID_ _given by_ _−F_ _._ _Let_ _p_ ˆ _[T]_ _G_ _[be the]_
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_distribution returned after_ _T_ = _O_ ( [4] _[n]_ _ν_ [2][2] _[B]_ [2] ) _iterations by Algorithm 1 that achieves the larger value of_
+
+E[ _FID_ ( _j, g_ )] _._ _Then:_
+
+
+
+_FID_ ( _j, g_ _[∗]_
+
+
+
+_j_ _[∗]_ [)] _[ −]_ [E] _g∼p_ ˆ _[T]_
+
+
+
+
+_[T]_ _G_ [[] _[FID]_ [(] _[j, g]_ [)]] _[ ≤]_ _[ν]_
+
+
+
+_|_ Φ _L_ ( _g_ ) _|, |_ Φ _U_ ( _g_ ) _| ≤_ [1 + 2] _[ν]_
+
+_B_
+
+
+
+(2)
+
+
+
+We defer the proof of Theorem 1 to Appendix B. In summary, rather than optimizing over _g_ _∈G_, we
+optimize over distributions ∆( _G_ ) . This allows us to cast the optimization problem in Equation 1 as a
+linear program so we can form the Lagrangian _L_, which is the sum of the feature importance values
+and the size constraint functions weighted by the dual variables _λ_, and apply strong duality. We can
+then cast the constrained optimization as computing the Nash equilibrium of a two-player zero-sum
+game, and apply the classical result of Freund & Schapire (1996) which says that if both players
+implement _no-regret_ strategies, then we converge to the Nash equilibrium at a rate given by the
+average regret of both players converging to zero. Algorithm 1 implements the no-regret algorithm
+exponentiated gradient descent Kivinen & Warmuth (1997) for the max player, who optimizes _λ_,
+and best-response via a CSC solve for the min player, who aims to maximize subgroup disparity to
+optimize the rich subgroup distribution.
+
+
+We note that rather than computing the group _g_ that maximizes FID( _j, g_ ) subject to the size constraint,
+our algorithm outputs a distribution over groups _p_ ˆ _[T]_ _G_ [that satisfies this process] _[ on average]_ [ over the]
+
+groups. In theory, this seems like a drawback for interpretability. However, in practice we simply
+take the groups _g_ _t_ found at each round and output the ones that are in the appropriate size range,
+and have largest FID values. The results in Section 4 validate that this heuristic choice is able to
+find groups that are both feasible and have large FID values. This method also generalizes out of
+sample showing that the FID is not artificially inflated by multiple testing (Appendix J). Moreover,
+our method provides a menu of potential groups ( _g_ _t_ ) _[T]_ _t_ =1 [that can be quickly evaluated for large] [ FID] [,]
+
+which can be a useful feature to find interesting biases not present in the maximal subgroup.
+
+
+4 E XPERIMENTS
+
+
+Here we report the results of our extensive empirical investigation, showing that across 16 different
+dataset/ FID -notion pairings, our methods return interesting subgroups defined as a function of
+sensitive features that exhibit orders of magnitude AVG-SEPFID values that are valid out of sample.
+Specifically we show the following:
+
+
+    - Our approach works in finding subgroups defined by sensitive characteristics with high
+AVG-SEPFID across all datasets and FID notions studied (Figure 2).
+
+    - Examining the distribution of AVG-SEPFID values across the maximal subgroup for each
+feature, we see that they are large for a few features but tail off for the majority of features
+(Figure 3).
+
+    - These (subgroup, feature) pairs raise interesting questions about feature importance disparities in common datasets used in the fairness literature (Figure 4 and Appendix H).
+
+    - The discovered subgroups express disparities in fairness metrics and conversely, rich subgroups with large fairness disparities have high AVG-SEPFID features (Tables 2,3).
+
+
+We also found that in half of the settings studied, AVG-SEPFID over the rich subgroup class is
+higher than over the marginal subgroup class, with some dataset method pairs (such as (Student,
+SHAP)) witnessing very large gaps (Appendix I). Algorithm 1 solves the constrained FID problem
+consistently to produce appropriately sized subgroups with sizes and AVG-SEPFID values that
+generalize to the test set across all separable FID notions studied (Appendix J) and that are consistent
+across choices of hypothesis class of _h_ (Appendix K). Our algorithms converged in a reasonable time
+to a (locally) optimal subgroup _g_ that maximizes the constrained FID (Appendix M, N).
+
+
+4.1 E XPERIMENTAL D ETAILS
+
+
+**Datasets** : We used four popular datasets for the experiments: StudentCortez & Silva (2008), COMPAS Angwin et al. (2016), Bank Moro et al. (2014), and Folktables Ding et al.. For each test, we used
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+COMPAS twice, once predicting two-year recidivism and once predicting decile risk score (labeled
+COMPAS R and COMPAS D respectively in the results). For each dataset, we specified "sensitive"
+features which are features generally covered by equal protection or privacy laws (e.g. race, gender,
+age, health data). Appendix G.3 contains more details.
+
+
+**Computing** **the** **AVG-SEPFID** : We study 3 separable notions of FID based on local model explanations Local-Interpretable, Model-Agnostic (LIME) Ribeiro et al. (2016), Shapley Additive
+Explanations (SHAP) Lundberg & Lee (2017), and the vanilla gradient approach we label GRAD
+Simonyan et al. (2013). For every method and dataset, we optimize the constrained FID over _α_
+ranges ( _α_ _L_ _, α_ _U_ ) = { [.01,.05], [.05,.1], [.1,.15], [.15,.2], [.2,.25] }. These small ranges allowed us to
+reasonably compare the FID values, reported in Table 1. Additionally, these ranges span subgroup
+sizes that may be of particular interest in fairness research and dataset auditing work. All values of
+AVG-SEPFID reported in the results are _out of sample_ ; i.e. the AVG-SEPFID values are computed
+on a test set that was not used to optimize the subgroups. Datasets were split into 80 _−_ 20 train-test
+split except for Student which was split 50 _−_ 50 due to its small size. Across all datasets, when
+the FID was LIME or SHAP, we set _h_ to be a random forest, when it was GRAD we used logistic
+regression as it requires a classifier whose outputs are differentiable in the inputs. The exact choice
+of classifier does not have any notable impact on the outcomes as discussed in Appendix K. Due to
+computation constraints, GRAD was only tested on the COMPAS R dataset. We defer the details in
+how we implemented the importance notions and Algorithm 1 to Appendix G.
+
+
+**Linear** **Feature** **Importance** **Disparity** : In addition to the 3 separable notions of FID, we also
+studied an approach for a non-separable notion of importance. Linear regression (labeled LR in
+results) is a popular model that is inherently interpretable; the coefficients of a weighted least squares
+(WLS) solution represent the importance of each feature. We can thus define another variant of
+FID, the linear feature importance disparity ( LIN-FID ), as the difference in the WLS coefficient of
+feature _f_ _j_ on subgroup _g_ and on the dataset _X_ _[n]_ . As LIN-FID is differentiable with respect to _g_,
+we are able to find a locally optimal _g_ with high LIN-FID using a non-convex optimizer; we used
+ADAM. For details and proofs, see Appendix F.
+
+
+4.2 E XPERIMENTAL R ESULTS
+
+
+Table 1 summarizes the results of the experiments, which are visualized in Figure 2 on a log-ratio
+scale for better cross-notion comparison. Across each dataset and importance notion, our methods
+were able to find subgroups with high FID, often differing by orders of magnitude. For example, on
+Folktables with LIME as the importance notion, there is a subgroup on which age is on average 225
+times more important than it is for the whole population. Table 1 also provides the defining features,
+listed as the sensitive features which have the largest coefficients in _g_ .
+
+
+Figure 2: Summary of the highest FID s found for each (dataset, method). This is displayed as
+�� _log_ 10 ( _R_ )�� where _R_ is the ratio of average importance per data point in _g_ _∗_ to the average importance
+on _X_ for separable notions, or the ratio of coefficients for LIN-FID . This scale allows comparison
+across different importance notions. The feature associated with each _g_ _[∗]_ is written above the bar.
+
+
+A natural follow up question that arises from this experiment is what does the distribution of FID s
+look like for a given dataset? Figure 3 shows a distribution of the 10 features on the Bank dataset
+with the highest FID values. As we can see, there are a few features where large FID subgroups
+can be found, but it tails off significantly. This pattern is replicated across all datasets and feature
+importance notions. This is a positive result for practical uses, as an analyst or domain expert can
+focus on a handful of features that perform drastically differently when auditing a dataset for fairness
+
+concerns.
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 1: Summary of the subgroup with highest AVG-SEPFID for each experiment along with the
+corresponding feature, subgroup size, and defining features. Experiments were run across multiple
+( _α_ _L_ _, α_ _U_ ) ranges with the highest AVG-SEPFID found being displayed. _µ_ ( _F_ ) is the average feature
+
+importance value on the specified group.
+
+
+Dataset Notion Feature _f_ _j_ _µ_ ( _F_ ( _f_ _j_ _, X_ )) _µ_ ( _F_ ( _f_ _j_ _, g_ )) _|g|_ Defining Features
+
+
+Student LIME Failures _−._ 006 _−._ 011 _._ 01 Alcohol Use, Urban Home
+SHAP Absences _−._ 15 _−_ 2 _._ 1 _._ 02 Parent Status, Urban Home
+LR Father WFH 21 _._ 7 _−_ 4 _._ 0 _._ 03 Alcohol Use, Health
+COMPAS R LIME Age _._ 0009 _−._ 14 _._ 05 Native-American
+SHAP Age _._ 012 _._ 41 _._ 04 Asian-American
+LR Native American _._ 5 1 _._ 17 _._ 04 Asian/Hispanic-American
+GRAD Arrest, No Charge _._ 07 _._ 16 _._ 05 Asian/Native-American
+COMPAS D LIME Age _−._ 0003 _−._ 06 _._ 02 Native/Black-American
+SHAP Age _._ 06 2 _._ 35 _._ 07 Black/Asian-American
+LR Caucasian 6 _._ 7 10 _._ 7 _._ 04 Native-American
+Bank LIME # of Employees _−._ 003 _._ 03 _._ 03 Marital Status
+SHAP Euribor Rate _−._ 004 _._ 016 _._ 03 Marital Status
+LR Illiterate _−._ 07 _−._ 0045 _._ 01 Age, Marital Status
+Folktables LIME Age _−._ 0007 _−._ 11 _._ 21 Marital Status
+SHAP Education _._ 023 _._ 15 _._ 03 Asian-American
+LR Self-Employed _−._ 26 _−._ 06 _._ 02 White-American
+
+
+Figure 3: Distribution of AVG-SEPFID on the top features from the BANK dataset using LIME. We
+see a sharp drop off in AVG-SEPFID. This pattern is replicated in all datasets and notions.
+
+
+In Figure 4, we highlight a (feature, subgroup, method) pair on the COMPAS R dataset representative of the kinds of bias this work could expose. In our classification model explained using
+GRAD, the feature arrested-but-with-no-charges is highly important when predicting
+two-year-recidivism on _X_ . However, it carries almost no importance on _g_ _[∗]_ which is largely
+defined by Native-American males. In every dataset and feature importance notion, we found similar
+examples exposing some form of potential bias, see Appendix H for more examples. These examples,
+in conjunction with the results reported in Table 1, highlight the usefulness of our method in finding
+subgroups where a concerned analyst or domain expert could dig deeper to determine how biases
+might be manifesting themselves in the data and how to correct for them.
+
+
+4.3 F AIRNESS M ETRICS
+
+
+While large AVG-SEPFID values with respect to a given feature and importance notion do not imply
+disparities in common fairness metrics, which are not typically defined in terms of a specific reference
+feature, it is natural to ask if these notions are correlated: do subgroups with large AVG-SEPFID
+have large disparities in fairness metrics, and do subgroups that have large disparities in fairness
+metrics have particularly large AVG-SEPFID values for some feature?
+
+
+We examine the first question in Table 2. We find that these high AVG-SEPFID subgroups tend to
+have significant disparities in these traditional fairness metrics. Although the metrics are not always
+_worse_ on _g_, this reinforces the intuition that subgroups with high AVG-SEPFID require greater
+scrutiny. In Table 3 we study the reverse question, where we used the GerryFair code of Kearns
+et al. (2018) to find rich subgroups that maximally violate FPR disparity, and then compute the
+AVG-SEPFID on those subgroups. We find that they also have features with high AVG-SEPFID,
+albeit not as large as those found by Algorithm 1, which explicitly optimizes for AVG-SEPFID .
+These two results highlight the usefulness of our method in identifying potentially high risk subgroups.
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 4: Exploring a key subgroup/feature pair for COMPAS R using GRAD. The first graph
+compares _F_ ( _f_ _j_ _, X_ ) and _F_ ( _f_ _j_ _, g_ _[∗]_ ). The second graph shows the 5 largest coefficients of _g_ _[∗]_ .
+
+
+Table 2: Observing fairness metrics of high AVG-SEPFID subgroups. COMPAS D and Student were
+excluded since they use non-binary _y_, making classification metrics less comparable. We measured
+the three fairness types outlined by Barocas et al. (2019): _P_ ( _Y_ [ˆ] = 1), true/false positive rates, and
+expected calibration error. Each _<metric>_ ∆ corresponds to the metric on _g_ minus the metric on _X_ .
+
+
+Dataset Notion _F_ Defining Features of _g_ _Y_ ˆ ∆ _TPR_ ∆ _FPR_ ∆ _ECE_ ∆
+
+COMPAS R LIME Age Native-American _−._ 16 _−._ 18 _._ 02 _._ 24
+SHAP Age Asian-American _._ 37 _._ 35 _._ 02 _−._ 12
+GRAD Arrest, No Charge Asian/Native-American _−._ 19 _−._ 22 _._ 03 _._ 24
+Bank LIME # of Employees Marital Status _._ 11 _._ 06 _._ 05 _−._ 15
+SHAP Euribor Rate Marital Status _._ 11 _._ 06 _._ 05 _−._ 17
+Folktables LIME Age Marital Status _−._ 15 _−._ 11 _−._ 04 _._ 19
+SHAP Education Asian-American _._ 17 _._ 16 _._ 01 _−._ 09
+
+
+Table 3: Comparing top features and respective AVG-SEPFID of _g_ found via our method
+( AVG-SEPFID _F ID_ ) and found by Kearns et al. (2018) ( AVG-SEPFID _gerry_ ). As in Table 2, COMPAS D and Student were excluded.
+
+
+Dataset Notion _F_ _F ID_ AVG-SEPFID _F ID_ _F_ _gerry_ AVG-SEPFID _gerry_
+
+COMPAS R LIME Age _._ 14 Age _._ 04
+SHAP Age _._ 4 Age _._ 06
+GRAD Arrest, No Charge _._ 09 Male _._ 03
+Bank LIME # of Employees _._ 03 # of Employees _._ 008
+SHAP Euribor Rate _._ 016 Emp Var Rate _._ 004
+Folktables LIME Age _._ 11 Age _._ 05
+SHAP Education _._ 13 Age _._ 05
+
+
+5 L IMITATIONS
+
+
+Importantly, we eschew any broader claims that large FID _necessarily_ implies a mathematical
+conclusion about the _fairness_ of the underlying classification model in all cases. It is known that even
+the most popular and natural fairness metrics are impossible to satisfy simultaneously, and so we
+would run up against the problem of determining what it means for a model to be _fair_ Chouldechova
+(2017); Kleinberg et al. (2017). By detecting anomalous subgroups with respect to feature importance,
+our approach can signal to a domain expert that perhaps there are issues such as feature collection or
+measurement bias. This will facilitate the next steps of testing the resulting hypotheses, and ultimately
+intervening to address disparities and improve fairness outcomes. Concerns about the stability and
+robustness of the most widely used feature importance notions, including the ones we study, have
+been raised Dai et al. (2022); Agarwal et al. (2022a); Alvarez-Melis & Jaakkola (2018); Bansal et al.
+(2020); Dimanov et al. (2020); Slack et al. (2020) and these notions are often at odds with each other,
+so none can be considered definitive Krishna et al. (2022). Regardless of these limitations, these
+notions are used widely in practice today, and are still useful as a diagnostic tool as we propose here
+in order to uncover potentially interesting biases. Lastly, our methods, like nearly all prior works
+on fairness, require tabular datasets that have defined the sensitive features apriori, a process more
+difficult in text or image datasets where bias is still a concern Buolamwini & Gebru (2018); Bolukbasi
+et al. (2016). Overall, the methods developed here represent a part of the algorithmic toolkit that
+domain experts may use in rooting out bias.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+6 R EPRODUCIBILITY
+
+
+Specific details for the experiments such as the hyperparameters used are available in Appendix G.
+The source code used for these experiments is provided in the supplementary material. Specifically, run_separable.py and run_linear.py are the scripts where the importance notion
+(Appendix G.2), dataset (Appendix G.3), and other parameters are specified before running. The
+experiments/ directory contains scripts used for the comparison of rich and marginal subgroups
+as seen in Appendix I and for the fairness comparison experiments in Subsection 4.3.
+
+
+7 E THICAL R EVIEW
+
+
+There were no substantial ethical issues that came up during this research process. The datasets
+used are all publicly available, de-identified, and have frequently been used in fair machine learning
+research. There was no component of this research that sought to re-identify the data or use it in any
+fashion other than to test our methodology.
+
+
+R EFERENCES
+
+
+Alekh Agarwal, Alina Beygelzimer, Miroslav Dudik, John Langford, and Hanna Wallach. A
+reductions approach to fair classification. In Jennifer Dy and Andreas Krause (eds.), _Proceedings_
+_of the 35th International Conference on Machine Learning_, volume 80 of _Proceedings of Machine_
+_Learning Research_, pp. 60–69. PMLR, 10–15 Jul 2018. URL [https://proceedings.mlr.](https://proceedings.mlr.press/v80/agarwal18a.html)
+[press/v80/agarwal18a.html.](https://proceedings.mlr.press/v80/agarwal18a.html)
+
+
+Chirag Agarwal, Nari Johnson, Martin Pawelczyk, Satyapriya Krishna, Eshika Saxena, Marinka
+
+Zitnik, and Himabindu Lakkaraju. Rethinking stability for attribution-based explanations, 2022a.
+
+
+Chirag Agarwal, Satyapriya Krishna, Eshika Saxena, Martin Pawelczyk, Nari Johnson, Isha Puri,
+
+Marinka Zitnik, and Himabindu Lakkaraju. Openxai: Towards a transparent evaluation of model
+explanations. In S. Koyejo, S. Mohamed, A. Agarwal, D. Belgrave, K. Cho, and A. Oh (eds.),
+_Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 35, pp. 15784–15799. Curran
+Associates, Inc., 2022b. URL [https://proceedings.neurips.cc/paper_files/](https://proceedings.neurips.cc/paper_files/paper/2022/file/65398a0eba88c9b4a1c38ae405b125ef-Paper-Datasets_and_Benchmarks.pdf)
+[paper/2022/file/65398a0eba88c9b4a1c38ae405b125ef-Paper-Datasets_](https://proceedings.neurips.cc/paper_files/paper/2022/file/65398a0eba88c9b4a1c38ae405b125ef-Paper-Datasets_and_Benchmarks.pdf)
+[and_Benchmarks.pdf.](https://proceedings.neurips.cc/paper_files/paper/2022/file/65398a0eba88c9b4a1c38ae405b125ef-Paper-Datasets_and_Benchmarks.pdf)
+
+
+David Alvarez-Melis and Tommi S. Jaakkola. On the robustness of interpretability methods, 2018.
+
+
+Julia Angwin, Jeff Larson, Surya Mattu, and Lauren Kirchner. Machine bias:
+There’s software used across the country to predict future criminals. and it’s biased against blacks., 2016. URL [https://www.propublica.org/article/](https://www.propublica.org/article/machine-bias-risk-assessments-in-criminal-sentencing)
+[machine-bias-risk-assessments-in-criminal-sentencing](https://www.propublica.org/article/machine-bias-risk-assessments-in-criminal-sentencing) . [accessed:
+15.11.2020].
+
+
+David Baehrens, Timon Schroeter, Stefan Harmeling, Motoaki Kawanabe, Katja Hansen, and Klaus
+Robert Müller. How to explain individual classification decisions. _Journal of Machine Learning Re-_
+_search_, 11(61):1803–1831, 2010. URL [http://jmlr.org/papers/v11/baehrens10a.](http://jmlr.org/papers/v11/baehrens10a.html)
+
+[html.](http://jmlr.org/papers/v11/baehrens10a.html)
+
+
+Aparna Balagopalan, Haoran Zhang, Kimia Hamidieh, Thomas Hartvigsen, Frank Rudzicz, and
+
+Marzyeh Ghassemi. The road to explainability is paved with bias: Measuring the fairness of
+explanations. In _Proceedings_ _of_ _the_ _2022_ _ACM_ _Conference_ _on_ _Fairness,_ _Accountability,_ _and_
+_Transparency_, FAccT ’22, pp. 1194–1206, New York, NY, USA, 2022. Association for Computing
+
+Machinery. ISBN 9781450393522. doi: 10.1145/3531146.3533179. URL [https://doi.org/](https://doi.org/10.1145/3531146.3533179)
+[10.1145/3531146.3533179.](https://doi.org/10.1145/3531146.3533179)
+
+
+Naman Bansal, Chirag Agarwal, and Anh Nguyen. Sam: The sensitivity of attribution methods to
+
+hyperparameters, 2020.
+
+
+Solon Barocas, Moritz Hardt, and Arvind Narayanan. _Fairness and Machine Learning:_ _Limitations_
+
+_and Opportunities_ . fairmlbook.org, 2019. [http://www.fairmlbook.org.](http://www.fairmlbook.org)
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Tom Begley, Tobias Schwedes, Christopher Frye, and Ilya Feige. Explainability for fair machine
+
+learning. _CoRR_, abs/2010.07389, 2020. [URL https://arxiv.org/abs/2010.07389.](https://arxiv.org/abs/2010.07389)
+
+
+Tolga Bolukbasi, Kai-Wei Chang, James Zou, Venkatesh Saligrama, and Adam Kalai. Man is to
+
+computer programmer as woman is to homemaker? debiasing word embeddings. In _Proceedings_
+_of the 30th International Conference on Neural Information Processing Systems_, NIPS’16, pp.
+4356–4364, Red Hook, NY, USA, 2016. Curran Associates Inc. ISBN 9781510838819.
+
+
+Kate S. Boxer, Edward McFowland III au2, and Daniel B. Neill. Auditing predictive models for
+
+intersectional biases, 2023.
+
+
+Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhari
+wal, Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda Askell, Sandhini Agarwal, Ariel Herbert-Voss, Gretchen Krueger, Tom Henighan, Rewon Child, Aditya Ramesh,
+Daniel Ziegler, Jeffrey Wu, Clemens Winter, Chris Hesse, Mark Chen, Eric Sigler, Mateusz Litwin, Scott Gray, Benjamin Chess, Jack Clark, Christopher Berner, Sam McCandlish, Alec Radford, Ilya Sutskever, and Dario Amodei. Language models are few-shot
+learners. In H. Larochelle, M. Ranzato, R. Hadsell, M.F. Balcan, and H. Lin (eds.), _Ad-_
+_vances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 33, pp. 1877–1901. Curran Associates, Inc., 2020. URL [https://proceedings.neurips.cc/paper_files/paper/](https://proceedings.neurips.cc/paper_files/paper/2020/file/1457c0d6bfcb4967418bfb8ac142f64a-Paper.pdf)
+[2020/file/1457c0d6bfcb4967418bfb8ac142f64a-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2020/file/1457c0d6bfcb4967418bfb8ac142f64a-Paper.pdf)
+
+
+Joy Buolamwini and Timnit Gebru. Gender shades: Intersectional accuracy disparities in commercial
+
+gender classification. In Sorelle A. Friedler and Christo Wilson (eds.), _Proceedings_ _of_ _the_ _1st_
+_Conference on Fairness, Accountability and Transparency_, volume 81 of _Proceedings of Machine_
+_Learning Research_, pp. 77–91. PMLR, 23–24 Feb 2018. URL [https://proceedings.mlr.](https://proceedings.mlr.press/v81/buolamwini18a.html)
+[press/v81/buolamwini18a.html.](https://proceedings.mlr.press/v81/buolamwini18a.html)
+
+
+US Census Bureau. 2014-2018 acs pums data dictionary, 2020. URL [https:](https://www2.census.gov/programs-surveys/acs/tech_docs/pums/data_dict/PUMS_Data_Dictionary_2014-2018.pdf)
+[//www2.census.gov/programs-surveys/acs/tech_docs/pums/data_dict/](https://www2.census.gov/programs-surveys/acs/tech_docs/pums/data_dict/PUMS_Data_Dictionary_2014-2018.pdf)
+
+[PUMS_Data_Dictionary_2014-2018.pdf.](https://www2.census.gov/programs-surveys/acs/tech_docs/pums/data_dict/PUMS_Data_Dictionary_2014-2018.pdf)
+
+
+Simon Caton and Christian Haas. Fairness in machine learning: A survey. _ACM Comput. Surv._,
+
+aug 2023. ISSN 0360-0300. doi: 10.1145/3616865. URL [https://doi.org/10.1145/](https://doi.org/10.1145/3616865)
+[3616865.](https://doi.org/10.1145/3616865) Just Accepted.
+
+
+Alexandra Chouldechova. Fair prediction with disparate impact: A study of bias in recidivism
+
+prediction instruments. _Big_ _Data_, 5(2):153–163, 2017. doi: 10.1089/big.2016.0047. URL
+[https://doi.org/10.1089/big.2016.0047.](https://doi.org/10.1089/big.2016.0047) PMID: 28632438.
+
+
+Paula Cortez and Alice Silva. Using data mining to predict secondary school student performance.
+
+In _Proceedings of 5th FUture BUsiness TEChnology Conference_, pp. 5–12, 2008. URL [http:](http://www3.dsi.uminho.pt/pcortez/student.pdf)
+[//www3.dsi.uminho.pt/pcortez/student.pdf.](http://www3.dsi.uminho.pt/pcortez/student.pdf)
+
+
+Jessica Dai, Sohini Upadhyay, Ulrich Aivodji, Stephen H. Bach, and Himabindu Lakkaraju. Fairness
+
+via explanation quality. In _Proceedings of the 2022 AAAI/ACM Conference on AI, Ethics, and_
+_Society_ . ACM, jul 2022. doi: 10.1145/3514094.3534159. URL [https://doi.org/10.](https://doi.org/10.1145%2F3514094.3534159)
+[1145%2F3514094.3534159.](https://doi.org/10.1145%2F3514094.3534159)
+
+
+Xolani Dastile, Turgay Celik, and Moshe Potsane. Statistical and machine learning models in
+
+credit scoring: A systematic literature survey. _Applied_ _Soft_ _Computing_, 91:106263, 2020.
+ISSN 1568-4946. doi: https://doi.org/10.1016/j.asoc.2020.106263. URL [https://www.](https://www.sciencedirect.com/science/article/pii/S1568494620302039)
+[sciencedirect.com/science/article/pii/S1568494620302039.](https://www.sciencedirect.com/science/article/pii/S1568494620302039)
+
+
+B. Dimanov, Umang Bhatt, Mateja Jamnik, and Adrian Weller. You shouldn’t trust me: Learning
+
+models which conceal unfairness from multiple explanation methods. In _SafeAI@AAAI_, 2020.
+[URL https://api.semanticscholar.org/CorpusID:211838210.](https://api.semanticscholar.org/CorpusID:211838210)
+
+
+Frances Ding, Moritz Hardt, John Miller, and Ludwig Schmidt. Retiring adult: New datasets for fair
+
+machine learning. _Advances in Neural Information Processing Systems 34 (NeurIPS 2021)_ . URL
+[https://par.nsf.gov/biblio/10341458.](https://par.nsf.gov/biblio/10341458)
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Cynthia Dwork, Moritz Hardt, Toniann Pitassi, Omer Reingold, and Richard Zemel. Fairness through
+
+awareness. In _Proceedings of the 3rd Innovations in Theoretical Computer Science Conference_,
+ITCS ’12, pp. 214–226, New York, NY, USA, 2012. Association for Computing Machinery.
+ISBN 9781450311151. doi: 10.1145/2090236.2090255. URL [https://doi.org/10.1145/](https://doi.org/10.1145/2090236.2090255)
+[2090236.2090255.](https://doi.org/10.1145/2090236.2090255)
+
+
+Yoav Freund and Robert E. Schapire. Game theory, on-line prediction and boosting. In _Proceedings_
+
+_of the Ninth Annual Conference on Computational Learning Theory_, COLT ’96, pp. 325–332,
+New York, NY, USA, 1996. Association for Computing Machinery. ISBN 0897918118. doi:
+10.1145/238061.238163. [URL https://doi.org/10.1145/238061.238163.](https://doi.org/10.1145/238061.238163)
+
+
+Parikshit Gopalan, Adam Tauman Kalai, Omer Reingold, Vatsal Sharan, and Udi Wieder. Om
+nipredictors. In Mark Braverman (ed.), _13th_ _Innovations_ _in_ _Theoretical_ _Computer_ _Science_
+_Conference_ _(ITCS_ _2022)_, volume 215 of _Leibniz_ _International_ _Proceedings_ _in_ _Informatics_
+_(LIPIcs)_, pp. 79:1–79:21, Dagstuhl, Germany, 2022. Schloss Dagstuhl – Leibniz-Zentrum für
+
+Informatik. ISBN 978-3-95977-217-4. doi: 10.4230/LIPIcs.ITCS.2022.79. URL [https:](https://drops.dagstuhl.de/opus/volltexte/2022/15675)
+[//drops.dagstuhl.de/opus/volltexte/2022/15675.](https://drops.dagstuhl.de/opus/volltexte/2022/15675)
+
+
+Przemyslaw A. Grabowicz, Nicholas Perello, and Aarshee Mishra. Marrying fairness and ex
+plainability in supervised learning. In _2022 ACM Conference on Fairness, Accountability, and_
+_Transparency_ . ACM, jun 2022. doi: 10.1145/3531146.3533236. URL [https://doi.org/10.](https://doi.org/10.1145%2F3531146.3533236)
+[1145%2F3531146.3533236.](https://doi.org/10.1145%2F3531146.3533236)
+
+
+Moritz Hardt, Eric Price, and Nathan Srebro. Equality of opportunity in supervised learning. In _Pro-_
+
+_ceedings of the 30th International Conference on Neural Information Processing Systems_, NIPS’16,
+pp. 3323–3331, Red Hook, NY, USA, 2016. Curran Associates Inc. ISBN 9781510838819.
+
+
+Ursula Hebert-Johnson, Michael Kim, Omer Reingold, and Guy Rothblum. Multicalibration: Cal
+ibration for the (Computationally-identifiable) masses. In Jennifer Dy and Andreas Krause
+(eds.), _Proceedings_ _of_ _the_ _35th_ _International_ _Conference_ _on_ _Machine_ _Learning_, volume 80 of
+_Proceedings_ _of_ _Machine_ _Learning_ _Research_, pp. 1939–1948. PMLR, 10–15 Jul 2018. URL
+[https://proceedings.mlr.press/v80/hebert-johnson18a.html.](https://proceedings.mlr.press/v80/hebert-johnson18a.html)
+
+
+Lunjia Hu, Inbal Rachel Livni Navon, Omer Reingold, and Chutong Yang. Omnipredictors for
+
+constrained optimization. In Andreas Krause, Emma Brunskill, Kyunghyun Cho, Barbara Engelhardt, Sivan Sabato, and Jonathan Scarlett (eds.), _Proceedings of the 40th International Conference_
+_on Machine Learning_, volume 202 of _Proceedings of Machine Learning Research_, pp. 13497–
+13527. PMLR, 23–29 Jul 2023. URL [https://proceedings.mlr.press/v202/hu23b.](https://proceedings.mlr.press/v202/hu23b.html)
+
+[html.](https://proceedings.mlr.press/v202/hu23b.html)
+
+
+E. Ingram, F. Gursoy, and I. A. Kakadiaris. Accuracy, fairness, and interpretability of machine
+
+learning criminal recidivism models. In _2022 IEEE/ACM International Conference on Big Data_
+_Computing,_ _Applications_ _and_ _Technologies_ _(BDCAT)_, pp. 233–241, Los Alamitos, CA, USA,
+dec 2022. IEEE Computer Society. doi: 10.1109/BDCAT56447.2022.00040. URL [https:](https://doi.ieeecomputersociety.org/10.1109/BDCAT56447.2022.00040)
+[//doi.ieeecomputersociety.org/10.1109/BDCAT56447.2022.00040.](https://doi.ieeecomputersociety.org/10.1109/BDCAT56447.2022.00040)
+
+
+Matthew Joseph, Michael Kearns, Jamie Morgenstern, Seth Neel, and Aaron Roth. Meritocratic
+
+fairness for infinite and contextual bandits. In _Proceedings of the 2018 AAAI/ACM Conference_
+_on_ _AI,_ _Ethics,_ _and_ _Society_, AIES ’18, pp. 158–163, New York, NY, USA, 2018. Association
+for Computing Machinery. ISBN 9781450360128. doi: 10.1145/3278721.3278764. URL
+[https://doi.org/10.1145/3278721.3278764.](https://doi.org/10.1145/3278721.3278764)
+
+
+Christopher Jung, Changhwa Lee, Mallesh Pai, Aaron Roth, and Rakesh Vohra. Moment multicali
+bration for uncertainty estimation. In Mikhail Belkin and Samory Kpotufe (eds.), _Proceedings of_
+_Thirty Fourth Conference on Learning Theory_, volume 134 of _Proceedings of Machine Learning_
+_Research_, pp. 2634–2678. PMLR, 15–19 Aug 2021. URL [https://proceedings.mlr.](https://proceedings.mlr.press/v134/jung21a.html)
+[press/v134/jung21a.html.](https://proceedings.mlr.press/v134/jung21a.html)
+
+
+Faisal Kamiran and Toon Calders. Data preprocessing techniques for classification without discrim
+ination. _Knowledge_ _and_ _information_ _systems_, 33(1):1–33, 2012. doi: https://doi.org/10.1007/
+s10115-011-0463-8.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Michael Kearns, Seth Neel, Aaron Roth, and Zhiwei Steven Wu. Preventing fairness gerrymandering:
+
+Auditing and learning for subgroup fairness. In Jennifer Dy and Andreas Krause (eds.), _Proceedings_
+_of the 35th International Conference on Machine Learning_, volume 80 of _Proceedings of Machine_
+_Learning Research_, pp. 2564–2572. PMLR, 10–15 Jul 2018. URL [https://proceedings.](https://proceedings.mlr.press/v80/kearns18a.html)
+[mlr.press/v80/kearns18a.html.](https://proceedings.mlr.press/v80/kearns18a.html)
+
+
+Michael Kearns, Seth Neel, Aaron Roth, and Zhiwei Steven Wu. An empirical study of rich subgroup
+
+fairness for machine learning. In _Proceedings of the Conference on Fairness, Accountability, and_
+_Transparency_, FAT* ’19, pp. 100–109, New York, NY, USA, 2019. Association for Computing
+
+Machinery. ISBN 9781450361255. doi: 10.1145/3287560.3287592. URL [https://doi.org/](https://doi.org/10.1145/3287560.3287592)
+[10.1145/3287560.3287592.](https://doi.org/10.1145/3287560.3287592)
+
+
+Emily Keddell. Algorithmic justice in child protection: Statistical fairness, social justice and
+
+the implications for practice. _Social_ _Sciences_, 8(10), 2019. ISSN 2076-0760. doi: 10.3390/
+socsci8100281. [URL https://www.mdpi.com/2076-0760/8/10/281.](https://www.mdpi.com/2076-0760/8/10/281)
+
+
+Jürgen Kindler. A simple proof of sion’s minimax theorem. _Am. Math. Mon._, 112(4):356–358, 2005.
+
+[URL http://www.jstor.org/stable/30037472.](http://www.jstor.org/stable/30037472)
+
+
+Diederik P. Kingma and Jimmy Ba. Adam: A method for stochastic optimization. In Yoshua
+
+Bengio and Yann LeCun (eds.), _3rd International Conference on Learning Representations, ICLR_
+_2015, San Diego, CA, USA, May 7-9, 2015, Conference Track Proceedings_, 2015. URL [http:](http://arxiv.org/abs/1412.6980)
+[//arxiv.org/abs/1412.6980.](http://arxiv.org/abs/1412.6980)
+
+
+Jyrki Kivinen and Manfred K. Warmuth. Exponentiated gradient versus gradient descent for linear
+
+predictors. _Inf._ _Comput._, 132(1):1–63, 1997. doi: 10.1006/inco.1996.2612. URL [https:](https://doi.org/10.1006/inco.1996.2612)
+[//doi.org/10.1006/inco.1996.2612.](https://doi.org/10.1006/inco.1996.2612)
+
+
+Jon Kleinberg, Sendhil Mullainathan, and Manish Raghavan. Inherent Trade-Offs in the Fair
+Determination of Risk Scores. In Christos H. Papadimitriou (ed.), _8th Innovations in Theoretical_
+_Computer_ _Science_ _Conference_ _(ITCS_ _2017)_, volume 67 of _Leibniz_ _International_ _Proceedings_
+_in Informatics (LIPIcs)_, pp. 43:1–43:23, Dagstuhl, Germany, 2017. Schloss Dagstuhl–LeibnizZentrum fuer Informatik. ISBN 978-3-95977-029-3. doi: 10.4230/LIPIcs.ITCS.2017.43. URL
+[http://drops.dagstuhl.de/opus/volltexte/2017/8156.](http://drops.dagstuhl.de/opus/volltexte/2017/8156)
+
+
+Satyapriya Krishna, Tessa Han, Alex Gu, Javin Pombra, Shahin Jabbari, Steven Wu, and Himabindu
+
+Lakkaraju. The disagreement problem in explainable machine learning: A practitioner’s perspective.
+_CoRR_, abs/2202.01602, 2022. [URL https://arxiv.org/abs/2202.01602.](https://arxiv.org/abs/2202.01602)
+
+
+Matt J Kusner, Joshua Loftus, Chris Russell, and Ricardo Silva. Counterfactual fairness. In
+I. Guyon, U. Von Luxburg, S. Bengio, H. Wallach, R. Fergus, S. Vishwanathan, and R. Garnett (eds.), _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 30. Curran Associates, Inc., 2017. URL [https://proceedings.neurips.cc/paper_files/paper/](https://proceedings.neurips.cc/paper_files/paper/2017/file/a486cd07e4ac3d270571622f4f316ec5-Paper.pdf)
+[2017/file/a486cd07e4ac3d270571622f4f316ec5-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2017/file/a486cd07e4ac3d270571622f4f316ec5-Paper.pdf)
+
+
+Yi Li and Nuno Vasconcelos. Repair: Removing representation bias by dataset resampling. In _2019_
+
+_IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_, pp. 9564–9573,
+2019. doi: 10.1109/CVPR.2019.00980.
+
+
+Paul Pu Liang, Chiyu Wu, Louis-Philippe Morency, and Ruslan Salakhutdinov. Towards under
+standing and mitigating social biases in language models. In Marina Meila and Tong Zhang
+(eds.), _Proceedings of the 38th International Conference on Machine Learning_, volume 139 of
+_Proceedings_ _of_ _Machine_ _Learning_ _Research_, pp. 6565–6576. PMLR, 18–24 Jul 2021. URL
+[https://proceedings.mlr.press/v139/liang21a.html.](https://proceedings.mlr.press/v139/liang21a.html)
+
+
+Jiachang Liu, Chudi Zhong, Margo Seltzer, and Cynthia Rudin. Fast sparse classification for
+
+generalized linear and additive models. In Gustau Camps-Valls, Francisco J. R. Ruiz, and Isabel
+Valera (eds.), _Proceedings_ _of_ _The_ _25th_ _International_ _Conference_ _on_ _Artificial_ _Intelligence_ _and_
+_Statistics_, volume 151 of _Proceedings of Machine Learning Research_, pp. 9304–9333. PMLR,
+28–30 Mar 2022. [URL https://proceedings.mlr.press/v151/liu22f.html.](https://proceedings.mlr.press/v151/liu22f.html)
+
+
+Scott M Lundberg. Explaining quantitative measures of fairness. In _Fair & Responsible AI Workshop@_
+
+_CHI2020_, 2020.
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Scott M. Lundberg and Su-In Lee. A unified approach to interpreting model predictions. In _Proceed-_
+
+_ings of the 31st International Conference on Neural Information Processing Systems_, NIPS’17, pp.
+4768–4777, Red Hook, NY, USA, 2017. Curran Associates Inc. ISBN 9781510860964.
+
+
+Claire Miller. Algorithms and bias: Q. and a. with cynthia dwork, Aug 2015.
+
+
+Christoph Molnar. _Interpretable_ _Machine_ _Learning_ . 2 edition, 2022. URL [https://](https://christophm.github.io/interpretable-ml-book)
+[christophm.github.io/interpretable-ml-book.](https://christophm.github.io/interpretable-ml-book)
+
+
+Sérgio Moro, Paulo Cortez, and Paulo Rita. A data-driven approach to predict the success of
+
+bank telemarketing. _Decision Support Systems_, 62:22–31, 2014. ISSN 0167-9236. doi: https://
+doi.org/10.1016/j.dss.2014.03.001. URL [https://www.sciencedirect.com/science/](https://www.sciencedirect.com/science/article/pii/S016792361400061X)
+[article/pii/S016792361400061X.](https://www.sciencedirect.com/science/article/pii/S016792361400061X)
+
+
+Daniel B. Neill. Fast Subset Scan for Spatial Pattern Detection. _Journal of the Royal Statistical_
+
+_Society_ _Series_ _B:_ _Statistical_ _Methodology_, 74(2):337–360, 01 2012. ISSN 1369-7412. doi:
+10.1111/j.1467-9868.2011.01014.x. URL [https://doi.org/10.1111/j.1467-9868.](https://doi.org/10.1111/j.1467-9868.2011.01014.x)
+[2011.01014.x.](https://doi.org/10.1111/j.1467-9868.2011.01014.x)
+
+
+Geoff Pleiss, Manish Raghavan, Felix Wu, Jon Kleinberg, and Kilian Q Weinberger. On fairness and
+
+calibration. In I. Guyon, U. Von Luxburg, S. Bengio, H. Wallach, R. Fergus, S. Vishwanathan, and
+R. Garnett (eds.), _Advances in Neural Information Processing Systems_, volume 30. Curran Associates, Inc., 2017. URL [https://proceedings.neurips.cc/paper_files/paper/](https://proceedings.neurips.cc/paper_files/paper/2017/file/b8b9c74ac526fffbeb2d39ab038d1cd7-Paper.pdf)
+[2017/file/b8b9c74ac526fffbeb2d39ab038d1cd7-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2017/file/b8b9c74ac526fffbeb2d39ab038d1cd7-Paper.pdf)
+
+
+J. R. Quinlan. Induction of decision trees. _Machine Learning_, 1(1):81–106, 1986. doi: 10.1007/
+
+BF00116251. [URL https://doi.org/10.1007/BF00116251.](https://doi.org/10.1007/BF00116251)
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen Krueger, and Ilya Sutskever.
+Learning transferable visual models from natural language supervision. In Marina Meila and Tong
+Zhang (eds.), _Proceedings of the 38th International Conference on Machine Learning_, volume
+139 of _Proceedings of Machine Learning Research_, pp. 8748–8763. PMLR, 18–24 Jul 2021. URL
+[https://proceedings.mlr.press/v139/radford21a.html.](https://proceedings.mlr.press/v139/radford21a.html)
+
+
+Marco Tulio Ribeiro, Sameer Singh, and Carlos Guestrin. "why should i trust you?": Explaining the
+
+predictions of any classifier. In _Proceedings of the 22nd ACM SIGKDD International Conference_
+_on Knowledge Discovery and Data Mining_, KDD ’16, pp. 1135–1144, New York, NY, USA, 2016.
+Association for Computing Machinery. ISBN 9781450342322. doi: 10.1145/2939672.2939778.
+[URL https://doi.org/10.1145/2939672.2939778.](https://doi.org/10.1145/2939672.2939778)
+
+
+Karen Simonyan, Andrea Vedaldi, and Andrew Zisserman. Deep inside convolutional networks: Visu
+alising image classification models and saliency maps. _CoRR_, abs/1312.6034, 2013. URL [http:](http://dblp.uni-trier.de/db/journals/corr/corr1312.html#SimonyanVZ13)
+[//dblp.uni-trier.de/db/journals/corr/corr1312.html#SimonyanVZ13.](http://dblp.uni-trier.de/db/journals/corr/corr1312.html#SimonyanVZ13)
+
+
+Dylan Slack, Sophie Hilgard, Emily Jia, Sameer Singh, and Himabindu Lakkaraju. Fooling lime
+
+and shap: Adversarial attacks on post hoc explanation methods. In _Proceedings of the AAAI/ACM_
+_Conference_ _on_ _AI,_ _Ethics,_ _and_ _Society_, AIES ’20, pp. 180–186, New York, NY, USA, 2020.
+Association for Computing Machinery. ISBN 9781450371100. doi: 10.1145/3375627.3375830.
+[URL https://doi.org/10.1145/3375627.3375830.](https://doi.org/10.1145/3375627.3375830)
+
+
+Mukund Sundararajan, Ankur Taly, and Qiqi Yan. Axiomatic attribution for deep networks. In Doina
+
+Precup and Yee Whye Teh (eds.), _Proceedings of the 34th International Conference on Machine_
+_Learning_, volume 70 of _Proceedings_ _of_ _Machine_ _Learning_ _Research_, pp. 3319–3328. PMLR,
+06–11 Aug 2017. URL [https://proceedings.mlr.press/v70/sundararajan17a.](https://proceedings.mlr.press/v70/sundararajan17a.html)
+[html.](https://proceedings.mlr.press/v70/sundararajan17a.html)
+
+
+Nathaniel Swinger, Maria De-Arteaga, Neil Thomas Heffernan IV, Mark DM Leiserson, and
+
+Adam Tauman Kalai. What are the biases in my word embedding? In _Proceedings_ _of_
+_the_ _2019_ _AAAI/ACM_ _Conference_ _on_ _AI,_ _Ethics,_ _and_ _Society_, AIES ’19, pp. 305–311, New
+York, NY, USA, 2019. Association for Computing Machinery. ISBN 9781450363242. doi:
+10.1145/3306618.3314270. [URL https://doi.org/10.1145/3306618.3314270.](https://doi.org/10.1145/3306618.3314270)
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Tatiana Tommasi, Novi Patricia, Barbara Caputo, and Tinne Tuytelaars. A deeper look at dataset bias.
+
+In _Domain adaptation in computer vision applications_, pp. 37–55. Springer, 2017.
+
+
+Zhe Zhang and Daniel B. Neill. Identifying significant predictive bias in classifiers.
+_ArXiv_, abs/1611.08292, 2016. URL [https://api.semanticscholar.org/CorpusID:](https://api.semanticscholar.org/CorpusID:2256765)
+
+[2256765.](https://api.semanticscholar.org/CorpusID:2256765)
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A A DDITIONAL R ELATED W ORK
+
+
+**Fairness in Machine Learning** . Much of the work in fairness in machine learning typically concerns
+the implementation of a new fairness notion in a given learning setting; either an individual fairness
+notion Dwork et al. (2012); Joseph et al. (2018), one based on equalizing a statistical rate across
+protected subgroups Hardt et al. (2016); Pleiss et al. (2017), or one based on an underlying causal
+model Kusner et al. (2017). With a given notion of fairness in hand, approaches to learning fair
+classifiers can be typically classified as “in-processing", or trying to simultaneously learn a classifier
+and satisfy a fairness constraint, “post-processing" which takes a learned classifier and post-processes
+it to satisfy a fairness definition Hardt et al. (2016), or most closely related to the motivation behind
+this paper, pre-processing the data to remove bias. Existing work on dataset bias serve as high level
+motivation for our work.
+
+
+**Feature Importance Notions** . The local explanation methods mentioned in Section 1.2 include
+model-agnostic methods like LIME or SHAP Ribeiro et al. (2016); Lundberg & Lee (2017), methods
+like saliency maps Simonyan et al. (2013); Sundararajan et al. (2017); Baehrens et al. (2010) that
+require _h_ to be differentiable in _x_, or model-specific methods that depend on the classifier. In addition
+to these explanation methods, there are also global methods that attempt to explain the entire model
+behavior and so can be run on the entire subgroup. Our LIN-FID method as described in Appendix F
+is a global method that relies on training an inherently interpretable model (linear regression) on the
+subgroup and inspecting its coefficients. Other inherently interpretable models that could be used
+to define a notion of subgroup importance include decision trees Quinlan (1986) and generalized
+additive models Liu et al. (2022).
+
+
+**Fairness and Interpretability** . Although no existing work examines the role of feature importance
+notions in detecting disparities in rich subgroups, there is a small amount of existing work examining
+explainability in the context of fairness. The recent Grabowicz et al. (2022) formalizes induced
+discrimination as a function of the SHAP values assigned to sensitive features, and proposes a method
+to learn classifiers where the protected attributes have low influence. Begley et al. (2020) applies a
+similar approach, attributing a models overall unfairness to its individual features using the Shapley
+value, and proposing an intervention to improve fairness. Ingram et al. (2022) examines machine
+learning models to predict recidivism, and empirically shows tradeoffs between model accuracy,
+fairness, and interpretability.
+
+
+Additionally, Lundberg (2020) decomposes feature attribution explanations and fairness metrics into
+additive components and observes the relationship between the fairness metrics and input features.
+Our work does not try to decompose fairness metrics into additive components and also focuses
+on non-additive feature explanations. Furthermore, our consideration of rich subgroups is a novel
+addition to the space.
+
+
+B P ROOF OF T HEOREM 1
+
+
+
+We start by showing that for the unconstrained problem, computing the subgroup _g_ _j_ _[∗]_ [that maximizes]
+
+FID( _f_ _j_ _, g, h_ ) over _G_ can be computed in two calls to CSC _G_ when _F_ is separable.
+**Lemma 1.** _If_ _F_ _is separable and_ _CSC_ _G_ _is a CSC oracle for_ _G_ _, then for any feature_ _f_ _j_ _,_ _g_ _j_ _[∗]_ _[can be]_
+
+_computed with two oracle calls._
+
+
+_Proof._ By definition _g_ _j_ _[∗]_ [=] [argmax] _g∈G_ [FID][(] _[j, g]_ [)] [=] [argmax] _g∈G_ _[|][F]_ [(] _[f]_ _[j]_ _[, X]_ _[n]_ _[, h]_ [)] _[−]_ _[F]_ [(] _[f]_ _[j]_ _[, g, h]_ [)] _[|]_ [=]
+
+argmax _g∈{g_ + _,g_ _−_ _}_ FID( _j, g_ ), where _g_ [+] = argmax _g∈G_ _F_ ( _f_ _j_ _, g, h_ ) _, g_ _[−]_ = argmin _g∈G_ _F_ ( _f_ _j_ _, g, h_ ) . By
+the definition of separability, we can write
+
+
+
+_n_
+�
+
+
+_i_ =1
+
+
+
+_g_ ( _X_ _i_ ) _F_ _[′]_ ( _f_ _j_ _, X_ _i_ _, h_ )
+
+
+
+_F_ ( _f_ _j_ _, g_ ( _X_ _[n]_ ) _, h_ ) =
+
+
+
+�
+
+_X∈g_ ( _X_ _[n]_ )
+
+
+
+_F_ _[′]_ ( _f_ _j_ _, X, h_ ) =
+
+
+
+Then letting _c_ [0] _k_
+
+
+
+Then letting _c_ [0] _k_ = 0 and _c_ [1] _k_ = _−F_ _[′]_ ( _f_ _j_ _, X_ _k_ _, h_ ) for _k_ = 1 _, . . . n_, we see that _g_ [+] =
+
+CSC _g_ (( _c_ [0] _k_ _[, c]_ [1] _k_ [))] _[, g]_ _[−]_ [=][ CSC] _[g]_ [((] _[c]_ [0] _k_ _[,][ −][c]_ [1] _k_ [))][.] [This establishes the claim.]
+
+
+
+
+[0] _k_ _[, c]_ [1] _k_
+
+
+
+
+[1] _k_ [))] _[, g]_ _[−]_ [=][ CSC] _[g]_ [((] _[c]_ [0] _k_
+
+
+
+
+[0] _k_ _[,][ −][c]_ [1] _k_
+
+
+
+
+[1] _k_ [))][.] [This establishes the claim.]
+
+
+
+Theorem 1: Let _F_ be a separable notion, fix a classifier _h_, subgroup class _G_, and oracle CSC _G_ .
+Then fixing a feature of interest _f_ _j_, we will run Algorithm 1 twice; once with FID given by _F_, and
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+_[T]_ _G_ [be the distribution returned after] _[ T]_ [=] _[ O]_ [(] [4] _[n]_ _ν_ [2][2] _[B]_ [2]
+
+
+
+once with FID given by _−F_ . Let _p_ ˆ _[T]_
+
+
+
+once with FID given by _−F_ . Let _p_ ˆ _[T]_ _G_ [be the distribution returned after] _[ T]_ [=] _[ O]_ [(] _[n]_ _ν_ [2] ) iterations by
+
+Algorithm 1 that achieves the larger value of E[FID( _j, g_ )]. Then:
+
+
+
+FID( _j, g_ _[∗]_
+
+
+
+_j_ _[∗]_ [)] _[ −]_ [E] _g∼p_ ˆ _[T]_
+
+
+
+
+_[T]_ _G_ [[][FID][(] _[j, g]_ [)]] _[ ≤]_ _[ν]_
+
+
+
+_|_ Φ _L_ ( _g_ ) _|, |_ Φ _U_ ( _g_ ) _| ≤_ [1 + 2] _[ν]_
+
+_B_
+
+
+
+(3)
+
+
+
+_Proof._ We start by transforming our constrained optimization into optimizing a min _−_ max objective.
+The min player, referred to as the _subgroup player_ will be solving a CSC problem over the class _G_
+at each iteration, while the max player, called the _dual player_, will be adjusting the dual weights _λ_
+on the two constraints using the exponentiated gradient algorithm Kivinen & Warmuth (1997). By
+Lemma 2 Freund & Schapire (1996), we know that if each player implements a _no-regret_ strategy,
+then the error of subgroup found after _T_ rounds is sub-optimal by at most the average cumulative
+regret of both players. The regret bound for the exponentiated gradient descent ensures this occurs in
+_poly(n)_ rounds.
+
+
+As in Kearns et al. (2018); Agarwal et al. (2018), we first relax Equation 1 to optimize over all
+_distributions_ over subgroups, and we enforce that our constraints hold in expectation over this
+distribution. Our new optimization problem becomes:
+
+
+
+_n_
+�
+
+
+_i_ =1
+
+
+
+_p_ _g_ min _∈_ ∆( _G_ ) E _g∼p_ _g_ [
+
+
+
+_g_ ( _x_ _i_ ) _F_ _[′]_ ( _f_ _j_ _, x_ _i_ _, h_ )]
+
+
+
+s.t. E _g∼p_ _g_ [Φ _L_ ( _g_ )] _≤_ 0
+
+E _g∼p_ _g_ [Φ _U_ ( _g_ )] _≤_ 0
+
+
+
+(4)
+
+
+
+We note that while _|G|_ may be infinite, the number of distinct labelings of _X_ by elements of _G_ is
+finite; we denote the number of these by _|G_ ( _X_ ) _|_ . Then since Equation 4 is a finite linear program in
+_|G_ ( _X_ ) _|_ variables, it satisfies strong duality, and we can write:
+
+
+( _p_ _[∗]_ _g_ _[, λ]_ _[∗]_ [) =][ argmin] _p_ _g_ _∈_ ∆( _G_ ) [argmax] _λ∈_ Λ [E] _[g][∼][p]_ _g_ [[] _[L]_ [(] _[g, λ]_ [)] =][ argmin] _p_ _g_ _∈_ ∆( _G_ ) [argmax] _λ∈_ Λ _[L]_ [(] _[p]_ _[g]_ _[, λ]_ [)]
+
+
+
+with _L_ ( _g, λ_ ) =
+
+
+
+�
+
+
+_x∈X_
+
+
+
+_g_ ( _x_ ) _F_ ( _f_ _j_ _, x, h_ ) + _λ_ _L_ Φ _L_ + _λ_ _U_ Φ _U_ _,_ _L_ ( _p_ _g_ _, λ_ ) = E _g∼p_ _g_ [ _L_ ( _g, λ_ )]
+
+
+
+As in Kearns et al. (2018) Λ = _{λ ∈_ R [2] _| ∥λ∥_ 1 _≤_ _B}_ is chosen to make the domain compact, and
+does not change the optimal parameters as long as _B_ is sufficiently large, i.e. _∥λ_ _[∗]_ _∥_ 1 _≤_ _B_ . In practice,
+this is a hyperparameter of Algorithm 1, similar to Agarwal et al. (2018); Kearns et al. (2018). Then
+we follow the development in Agarwal et al. (2018); Kearns et al. (2018) to show that we can compute
+( _p_ _[∗]_ _g_ _[, λ]_ _[∗]_ [)] [ efficiently by implementing] _[ no-regret]_ [ strategies for the subgroup player (] _[p]_ _[g]_ [) and the dual]
+
+player ( _λ_ ).
+
+
+Formally, since E _g∼p_ _g_ [ _L_ ( _g,_ Λ)] is bi-linear in _p_ _g_ _, λ_, and Λ _,_ ∆( _G_ ) are convex and compact, by Sion’s
+minimax theorem Kindler (2005):
+
+
+
+
+[max] _λ∈_ Λ _[L]_ [(] _[p]_ _[g]_ _[, λ]_ [) = max] _λ∈_ Λ
+
+
+
+min
+_p_ _g_ _∈_ ∆( _G_ ) [max] _λ∈_ Λ
+
+
+
+min (5)
+_λ∈_ Λ _p_ _g_ _∈_ ∆( _G_ ) _[L]_ [(] _[p]_ _[g]_ _[, λ]_ [) =][ OPT]
+
+
+
+Then by Theorem 4.5 in Kearns et al. (2018), we know that if ( _p_ _[∗]_ _g_ _[, λ]_ _[∗]_ [)] [ is a] _[ ν]_ [-approximate min-max]
+
+solution to Equation 5 in the sense that
+
+
+
+if: _L_ ( _p_ _[∗]_
+
+
+
+
+_[∗]_ _g_ _[, λ]_ _[∗]_ [)] _[ ≤]_ _p∈_ min ∆( _G_ ) _[L]_ [(] _[p, λ]_ _[∗]_ [) +] _[ ν, L]_ [(] _[p]_ _[g]_ _[, λ]_ [)] _[ ≥]_ [max] _λ∈_ Λ
+
+
+
+
+[max]
+
+_λ∈_ Λ _[L]_ [(] _[p]_ _[∗]_ _[, λ]_ [)] _[,]_
+
+
+
+
+_[∗]_ _g_ _[, h]_ [)] _[ ≤]_ _[OPT]_ [+ 2] _[ν,]_ _|_ Φ _L_ ( _g_ ) _|, |_ Φ _U_ ( _g_ ) _| ≤_ [1 + 2] _[ν]_
+
+
+
+(6)
+
+
+
+then: _F_ ( _f_ _j_ _, p_ _[∗]_
+
+
+
+_B_
+
+
+
+So in order to compute an approximately optimal subgroup distribution _p_ _[∗]_ _g_ [, it suffices to compute]
+
+an approximate min-max solution of Equation 5. In order to do that we rely on the classic result of
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Freund & Schapire (1996) that states that if the subgroup player best responds, and if the dual player
+achieves low regret, then as the average regret converges to zero, so does the sub-optimality of the
+average strategies found so far.
+
+
+
+**Lemma 2** (Freund & Schapire (1996)) **.** _Let_ _p_ _[λ]_ 1
+
+
+
+**Lemma 2** (Freund & Schapire (1996)) **.** _Let_ _p_ _[λ]_ 1 _[, . . . p]_ _[λ]_ _T_ _[be a sequence of distributions over]_ [ Λ] _[, played by]_
+
+_the dual player, and let_ _g_ [1] _, . . . g_ _[T]_ _be the subgroup players best responses against these distributions_
+
+_T_ _T_
+
+_respectively._ _Let_ _λ_ [ˆ] _T_ = [1] � _[p]_ _t_ _[λ]_ _[,]_ [ ˆ] _[p]_ _[g]_ [=] [1] � _[g]_ _[t]_ _[.]_ _[Then if]_
+
+
+
+_T_
+
+
+
+_T_
+
+
+
+� _Tt_ =1 _[p]_ _t_ _[λ]_
+
+
+
+
+_[λ]_ _t_ _[,]_ [ ˆ] _[p]_ _[g]_ [=] _T_ [1]
+
+
+
+� _Tt_ =1 _[g]_ _[t]_ _[.]_ _[Then if]_
+
+
+
+_T_
+�
+
+
+_t_ =1
+
+
+
+_λ_
+
+_t_ [[] _[L]_ [(] _[g]_ _[t]_ _[, λ]_ [)]] _[ −]_ [min]
+
+
+
+E _λ∼p_ _λ_
+
+
+
+_λ∈_ Λ
+
+
+
+_T_
+�[ _L_ ( _g_ _t_ _, λ_ )] _≤_ _νT,_
+
+
+_t_ =1
+
+
+
+_Then_ ( _λ_ [ˆ] _T_ _,_ ˆ _p_ _g_ ) _is a ν-approximate minimax equilibrium of the game._
+
+
+
+To establish Theorem 1, we need to show (i) that we can efficiently implement the subgroup players
+best response using CSC _G_ and (ii) we need to translate the regret bound for the dual players best
+response into a statement about optimality, using Lemma 2. Establishing ( _i_ ) is immediate, since at
+each round _t_, if _λ_ _t,_ 0 = E _p_ _λ_ [[] _[λ]_ _[L]_ []] _[, λ]_ _[t,]_ [1] [=][ E] _[p]_ _[λ]_ [[] _[λ]_ _[U]_ []][, then the best response problem is:]
+
+
+
+
+_[λ]_ _t_ [[] _[λ]_ _[U]_ []][, then the best response problem is:]
+
+
+
+_λt_ [[] _[λ]_ _[L]_ []] _[, λ]_ _[t,]_ [1] [=][ E] _[p]_ _[λ]_ _t_
+
+
+
+argmin _p_ _g_ _∈_ ∆( _G_ ) E _g∼p_ _g_ [ �
+
+_x∈X_
+
+
+
+_g_ ( _x_ ) _F_ ( _f_ _j_ _, x, h_ ) + _λ_ _t,_ 0 Φ _L_ + _λ_ _t,_ 1 Φ _U_ ]
+
+
+
+Which can further be simplified to:
+
+
+argmin _g∈G_
+
+
+
+�
+
+
+_x∈X_
+
+
+
+_g_ ( _x_ )( _F_ ( _f_ _j_ _, x, h_ ) _−_ _λ_ _L_ + _λ_ _U_ ) (7)
+
+
+
+This can be computed with a single call of CSC _G_, as desired. To establish (ii), the no-regret algorithm
+for the dual player’s distributions, we note that at each round the dual player is playing online linear
+optimization over 2 dimensions. Algorithm 1 implements the exponentiated gradient algorithm
+Kivinen & Warmuth (1997), which has the following guarantee proven in Theorem 1 of Agarwal et al.
+(2018), which follows easily from the regret bound of exponentiated gradient Kivinen & Warmuth
+(1997), and Lemma 2:
+
+
+
+**Lemma 3** (Agarwal et al. (2018)) **.** _Setting_ _η_ = 2 _nν_ [2] _B_ _[, Algorithm 1 returns]_ _[p]_ [ˆ] _[T]_ _λ_ _[that is a]_ _[ ν]_ _[-approximate]_
+_min-max point in at most O_ ( [4] _[n]_ _ν_ [2][2] _[B]_ [2] ) _iterations._
+
+
+Combining this result with Equation 5 completes the proof.
+
+
+C P ROOF OF AVG-SEPFID P RIMITIVE
+
+
+In Section 3, we presented our approach that optimizing for FID constrained across a range of
+subgroup sizes will allow us to efficiently optimize for AVG-SEPFID . We provide a more complete
+proof of that claim here:
+
+
+Let _g_ _[∗]_ be the subgroup that maximizes AVG-SEPFID . Without loss of generality, _g_ _[∗]_ =
+argmax _g∈G_ _n_ 1 _|g|_ � _g_ ( _x_ ) _F_ _′_ ( _f_ _j_ _, X, h_ ) (we drop the absolute value because we can also set _F_ _′_ =
+
+
+
+1
+_n|g|_
+
+
+
+argmax _g∈G_ _n|g|_ � _g_ ( _x_ ) _F_ _′_ ( _f_ _j_ _, X, h_ ) (we drop the absolute value because we can also set _F_ _′_ =
+
+_−F_ ). Then it is necessarily true, that _g_ _[∗]_ also solves the constrained optimization problem
+argmax _g∈G_ _n_ 1 � _g_ ( _x_ ) _F_ _′_ ( _f_ _j_ _, X, h_ ) such that _|g|_ = _|g_ _∗_ _|_, where we have dropped the normalizing
+
+
+
+1
+
+_n_
+
+
+
+argmax _g∈G_ _n_ � _g_ ( _x_ ) _F_ _′_ ( _f_ _j_ _, X, h_ ) such that _|g|_ = _|g_ _∗_ _|_, where we have dropped the normalizing
+
+term _|g_ 1 _|_ [in the objective function, and so we are maximizing the constrained][ FID][.]
+
+
+
+Now consider an interval _I_ = [ _|g_ _[∗]_ _|_ _−_ _α, |g_ _[∗]_ _|_ + _α_ ], and suppose we solve _g_ _I_ _[∗]_
+
+
+
+an = _g_ _−_ _α,_ _g_ _α_, suppose we _g_ _I_ =
+
+argmax _g∈G_ _n_ 1 � _g_ ( _x_ ) _F_ _′_ ( _f_ _j_ _, X, h_ ) such that _g_ _∈_ _I_ . Then since _g_ _[∗]_ _∈_ _I_, we know that
+
+
+
+1
+
+_n_
+
+
+
+argmax _g∈G_ _n_ � _g_ ( _x_ ) _F_ _′_ ( _f_ _j_ _, X, h_ ) such that _g_ _∈_ _I_ . Then since _g_ _[∗]_ _∈_ _I_, we know that
+
+_n_ 1 � _g_ _∗_ _F_ _′_ ( _f_ _j_ _, X, h_ ) _≤_ _n_ 1 � _g_ _I∗_ [(] _[x]_ [)] _[F]_ _[ ′]_ [(] _[f]_ _[j]_ _[, X, h]_ [)][.] [This implies that:]
+
+
+
+� _g_ _∗_ _F_ _′_ ( _f_ _j_ _, X, h_ ) _≤_ _n_ 1
+
+
+
+� _g_ _I∗_ [(] _[x]_ [)] _[F]_ _[ ′]_ [(] _[f]_ _[j]_ _[, X, h]_ [)][.] [This implies that:]
+
+
+
+18
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+1
+_I_ _[∗]_ [)] _[ ≥]_
+_|g_ _I_ _[∗]_
+
+
+
+AVG-SEPFID( _g_ _I_ _[∗]_
+
+
+
+_I_ _[∗]_ _[|]_
+
+
+
+1
+
+_n_
+
+
+
+� _g_ _[∗]_ ( _x_ ) _F_ _[′]_ ( _f_ _j_ _, X, h_ )
+
+
+
+1
+= AVG-SEPFID( _g_ _[∗]_ ) + (
+_|g_ _I_ _[∗]_ _[|]_
+
+
+
+1 1
+
+_I_ _[∗]_ _[|]_ [ +] _[ α]_ _[−]_ _|g_ _I_ _[∗]_ _[|]_
+
+
+
+_I_ _[∗]_ _[|]_ [)][FID][(] _[g]_ _[∗]_ [)]
+
+
+
+_α_
+= AVG-SEPFID( _g_ _[∗]_ ) _−_
+_|g_ _[∗]_ _|_ ( _|g_ _[∗]_ _|_ + _α_ ) _[·]_ [ FID][(] _[g]_ _[∗]_ [)]
+
+
+Given the above derivation, as _α →_ 0, we have AVG-SEPFID( _g_ _I_ _[∗]_ [)] _[ →]_ [AVG-SEPFID][(] _[g]_ _[∗]_ [)][.]
+
+
+Hence we can compute a subgroup _g_ that approximately optimizes the AVG-SEPFID if we find
+an appropriately small interval _I_ aroudn _|g_ _[∗]_ _|_ . Since the discretization in Section 3 covers the unit
+interval, we are guaranteed for sufficiently large _n_ to find such an interval.
+
+
+D C OST S ENSITIVE C LASSIFIER, CSC _G_
+
+
+
+**Definition 4.** _(Cost Sensitive Classification) A Cost Sensitive Classification (CSC) problem for a_
+_hypothesis class_ _G_ _is given by a set of_ _n_ _tuples_ _{_ ( _X_ _i_ _, c_ [0] _i_ _[, c]_ [1] _i_ [)] _[}]_ _[n]_ _i_ =1 _[, where]_ _[ c]_ [0] _i_ _[and]_ _[ c]_ [1] _i_ _[are the costs of]_
+
+_assigning labels_ 0 _and_ 1 _to_ _X_ _i_ _respectively._ _A CSC oracle finds the classifier_ ˆ _g_ _∈G_ _that minimizes_
+_the total cost across all points:_
+
+
+
+
+[0] _i_ _[, c]_ [1] _i_
+
+
+
+
+_[n]_ _i_ =1 _[, where]_ _[ c]_ [0] _i_
+
+
+
+
+[1] _i_ [)] _[}]_ _[n]_ _i_
+
+
+
+
+[0] _i_ _[and]_ _[ c]_ [1] _i_
+
+
+
+_g_ ˆ = argmin
+
+_g∈G_
+
+
+
+�
+
+
+_i_
+
+
+
+_g_ ( _X_ _i_ ) _c_ [1] _i_
+�
+
+
+
+
+[1] _i_ [+ (1] _[ −]_ _[g]_ [(] _[X]_ _[i]_ [))] _[c]_ [0] _i_
+
+
+
+_i_
+
+
+
+(8)
+�
+
+
+
+**Algorithm 2** CSC _G_
+
+
+**Input:** Dataset _X_ _⊂_ R _[d]_ _[sens]_ _×_ R _[d]_ _[safe]_, costs ( _c_ [0] _, c_ [1] ) _∈_ R _[n]_
+Let _X_ _sens_ consist of the sensitive attributes _x_ of each ( _x, x_ _[′]_ ) _∈_ _X_ .
+Train linear regressor _r_ 0 : R _[d]_ _[sens]_ _→_ R on dataset ( _X_ _sens_ _, c_ [0] ) _▷_ learn to predict the cost _c_ [0]
+Train linear regressor _r_ 1 : R _[d]_ _[sens]_ _→_ R on dataset ( _X_ _sens_ _, c_ [1] ) _▷_ learn to predict the cost _c_ [1]
+Define _g_ (( _x, x_ _[′]_ )) := **1** _{_ ( _r_ 0 _−_ _r_ 1 )( _x_ ) _>_ 0 _}_ _▷_ predict 0 if the estimated _c_ 0 _< c_ 1
+Return _g_
+
+
+E NP-C OMPLETENESS
+
+
+We will show below that the fully general version of this problem (allowing any poly-time _F_ ) is NP
+complete. First, we will define a decision variant of the problem:
+
+
+_δ_ _X,F,h,A_ = max
+
+_g∈G,f_ _j_ [(] _[|][F]_ [(] _[f]_ _[j]_ _[, g, h]_ [)] _[ −]_ _[F]_ [(] _[f]_ _[j]_ _[, X, h]_ [)] _[|]_ [)] _[ ≥]_ _[A]_
+
+
+Note that a solution to the original problem trivially solves the decision variant. First, we will show
+the decision variant is in NP, then we will show it is NP hard via reduction to the max-cut problem.
+
+
+**Lemma 4.** _The decision version of this problem is in NP._
+
+
+_Proof._ Our witness will be the subset _g_ and feature _f_ _j_ such that
+
+
+( _|F_ ( _f_ _j_ _, g, h_ ) _−_ _F_ ( _f_ _j_ _, X, h_ ) _|_ ) _≥_ _A_
+
+
+Given these 2, evaluation of the absolute value is polytime given that _F_ is polytime, so the solution
+can be verified in polytime.
+
+
+**Lemma 5.** _The decision version of this problem is NP hard._
+
+
+19
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_Proof._ We will define our variables to reduce our problem to maxcut( _Q, k_ ) . Given a graph defined
+with _V,_ _E_ as the vertex and edge sets of _Q_ (with edges defined as pairs of vertices), we will define
+our _F_, _X_, _G_, _A_, and _h_ as follows:
+
+
+_X_ = _V_
+
+_h_ = constant classifier, maps every value to 1
+_G_ = _P_ ( _V_ ) i.e. all possible subsets of vertices
+_F_ ( _f_ _j_ _, g, h_ ) = _|x ∈_ _E_ : _x_ [0] _∈_ _g, x_ [1] _∈_ _g_ _[c]_ _|_
+–i.e. _F_ ( _j, g, h_ ) returns the number of
+
+edges cut by a particular subset, ignoring
+
+its first and third argument.
+
+(this is trivially computable in polynomial
+
+time by iterating over the set of edges).
+
+_A_ = _k_
+
+
+Note that _F_ ( _f_ _j_ _, X, h_ ) = 0 by definition, and that _F_ _≥_ 0 . Therefore, _|F_ ( _f_ _j_ _, g, h_ ) _−_ _F_ ( _f_ _j_ _, X, h_ ) _|_ =
+_F_ ( _f_ _j_ _, g, h_ ), and we see that ( _|F_ ( _f_ _j_ _, g, h_ ) _−_ _F_ ( _f_ _j_ _, X, h_ ) _|_ ) _≥_ _A_ if and only if _g_ is a subset on _Q_
+that cuts at least _A_ = _k_ edges. Therefore an algorithm solving the decision variant of the feature
+importance problem also solves maxcut.
+
+
+F L INEAR F EATURE I MPORTANCE D ISPARITY
+
+
+The _non-separable_ FID notion considered in this paper corresponds to training a model that is
+inherently interpretable on only the data in the subgroup _g_, and comparing the influence of feature
+_j_ to the influence when trained on the dataset as a whole. Since all of the points in the subgroup
+can interact to produce the interpretable model, this notions typically are not separable. Below we
+formalize this in the case of linear regression, which is the non-separable notion we investigate in the
+experiments.
+
+**Definition** **5.** _(Linear_ _Feature_ _Importance_ _Disparity)._ _Given_ _a_ _subgroup_ _g_ _,_ _let_ _θ_ _g_ =
+inf _θ∈_ R _d_ E ( _X,y_ ) _∼R_ [ _g_ ( _X_ )( _θ_ _[′]_ _X_ _−_ _y_ ) [2] ] _,_ _and_ _θ_ _R_ = inf _θ∈_ R _d_ E ( _X,y_ ) _∼R_ [( _θ_ _[′]_ _X_ _−_ _y_ ) [2] ] _._ _Then if_ _e_ _j_ _is the_
+_j_ _[th]_ _basis vector in_ R _[d]_ _, we define the_ linear feature importance disparity _(LIN-FID) by_
+
+
+_LIN-FID_ ( _j, g_ ) = _|_ ( _θ_ _g_ _−_ _θ_ _R_ ) _· e_ _j_ _|_
+
+
+LIN-FID( _j, g_ ) is defined as the difference between the coefficient for feature _j_ when training the
+model on the subgroup _g_, versus training the model on points from _R_ . Expanding Definition 5 using
+the standard weighted least squares estimator (WLS), the feature importance for a given feature _f_ _j_
+and subgroup _g_ ( _X_ ) is:
+
+
+
+_F_ _lin_ ( _j, g_ ) =
+
+
+
+�( _Xg_ ( _X_ ) _X_ _[T]_ ) _[−]_ [1] ( _X_ _[T]_ _g_ ( _X_ ) _Y_ )� _· e_ _j_ _,_ (9)
+
+
+
+Where _g_ ( _X_ ) is a diagonal matrix of the output of the subgroup function. The coefficients of the linear
+regression model on the dataset _X_ can be computed using the results from ordinary least squares
+(OLS): ( _XX_ _[T]_ ) _[−]_ [1] ( _X_ _[T]_ _Y_ ) _· e_ _j_ .
+
+
+We compute argmax _g∈G_ LIN-FID = argmax _g∈G_ _|F_ _lin_ ( _j, X_ _[n]_ ) _−_ _F_ _lin_ ( _j, g_ ) _|_ by finding the minimum
+and maximum values of _F_ _lin_ ( _j, g_ ) and choosing the one with the larger difference. For the experiments in Section 4, we use logistic regression as the hypothesis class for _g_ because it is non-linear
+enough to capture complex relationships in the data, but maintains interpretability in the form of
+its coefficients, and importantly because Equation 9 is then differentiable in the parameters _θ_ of
+_g_ ( _X_ ) = _σ_ ( _X_ _· θ_ ) _, σ_ ( _x_ ) = 1+1 _e_ _[−][x]_ [.] [Since Equation 9 is differentiable in] _[ θ]_ [, we can use non-convex]
+optimizers like SGD or ADAM to maximize Equation 9 over _θ_ .
+
+
+While this is an appealing notion due to its simplicity, it is not relevant unless the matrix _Xg_ ( _X_ ) _X_ _[T]_
+is of full rank. We ensure this first by lower bounding the size of _g_ via a size penalty term _P_ _size_ =
+max( _α_ _L_ _−|g_ ( _X_ _train_ ) _|,_ 0) + max( _|g_ ( _X_ _train_ ) _| −_ _α_ _U_ _,_ 0), which allows us to provide _α_ constraints
+
+
+20
+
+
+Under review as a conference paper at ICLR 2024
+
+
+in the same manner as in the separable approach. We also add a small _l_ 2 regularization term _ϵI_ to
+_X_ _[T]_ _g_ ( _X_ ) _X_ . This forces the matrix to be invertible, avoiding issues with extremely small subgroups.
+Incorporating these regularization terms, Equation 9 becomes:
+
+
+
+_F_ _lin_ ( _j, g_ ) = _λ_ _s_ _·_
+
+
+
+�( _Xσ_ ( _X_ _· θ_ _L_ _[T]_
+
+
+
+_L_ _[T]_ [)] _[X]_ _[T]_ [+] _[ ϵI]_ [)] _[−]_ [1] [(] _[X]_ _[T]_ _[ σ]_ [(] _[X]_ _[·][ θ]_ _L_ _[T]_
+
+
+
+_L_ [)] _[Y]_ [ )] _[ ·][ e]_ _[j]_
+
+
+
+� + _λ_ _c_ _· P_ _size_ (10)
+
+
+
+We note that LIN-FID is a similar notion to that of LIME Ribeiro et al. (2016), but LIME estimates
+a local effect around each point which is then summed to get the effect in the subgroup, and so it is
+_separable_ . It is also the case that _F_ _lin_ is non-convex as shown below:
+
+**Lemma 6.** _F_ _lin_ _as defined in Equation 9 is non-convex._
+
+
+_Proof._ We will prove this by contradiction. Assume _F_ _lin_ is convex, which means the Hessian is
+positive semi-definite everywhere. First we will fix ( _Xg_ ( _X_ ) _X_ _[T]_ )) _[−]_ [1] to be the identity matrix, which
+we can do without loss of generality by scaling _g_ by a constant. This scaling will not affect the
+convexity of _F_ _lin_ .
+
+
+Now, we have the simpler form of _F_ _lin_ = ( _X_ _[T]_ _g_ ( _X_ ) _Y_ ) _· e_ _j_ . We then can compute the values of the
+Hessian:
+
+
+_∂F_ [2]
+
+_∂_ [2] _g_ = ( _X_ _[T]_ _g_ _[′′]_ ( _X_ ) _Y_ ) _· e_ _j_
+
+
+Consider the case where _X_ _[T]_ is a 2 _×_ 2 matrix with rows 1 _,_ 0 and 0 _, −_ 1 and _Y_ is a vector of ones.
+If _g_ weights the second column (i.e. feature) greater than the first, then the output Hessian will be
+positive semi-definite. But if _g_ weights the first column greater than the first, then it will be negative
+semi-definite. Since the Hessian is not positive semi-definite everywhere, _F_ _lin_ must be non-convex
+over the space of _g_ .
+
+
+This means the stationary point we converge to via gradient descent may only be locally optimal. In
+Section 4, we optimize Equation 10 using the ADAM optimizer Kingma & Ba (2015). Additional
+details about implementation and parameter selection are in Appendix G. Despite only locally optimal
+guarantees, we were still able to find (feature, subgroup) pairs with high LIN-FID for all datasets.
+
+
+G E XPERIMENTAL D ETAILS
+
+
+G.1 A LGORITHMIC D ETAILS
+
+
+
+**Separable** **Case** . In order to implement Algorithm 1 over a range of [ _α_ _L_ _, α_ _U_ ] values, we need
+to specify our dual norm _B_, learning rate _η_, number of iterations used _T_, rich subgroup class _G_,
+and the associated oracle CSC _G_ . We note that for each feature _f_ _j_, Algorithm 1 is run twice; one
+corresponding to maximizing FID( _f_ _j_ _, g, h_ ) and the other minimizing it. Note that in both cases
+our problem is a minimization, but when maximizing we simply negate all of the point wise feature
+importance values _F_ ( _f_ _j_ _, x_ _i_ _, h_ ) _→−F_ ( _f_ _j_ _, x_ _i_ _, h_ ) . In all experiments our subgroup class _G_ consists
+of linear threshold functions over the sensitive features: _G_ = _{θ_ _∈_ R _[d]_ _[sens]_ : _θ_ (( _x, x_ _[′]_ )) = **1** _{θ_ _[′]_ _x >_ 0 _}_ .
+We implement CSC _G_ as in Agarwal et al. (2018); Kearns et al. (2018) via linear regression, see
+Algorithm 2 in Appendix D. To ensure the dual player’s response is strong enough to enforce desired
+size constraints, we empirically found that setting the hyperparameter _B_ = 10 [4] _· µ_ ( _f_ _j_ ) worked well
+on all datasets, where _µ_ ( _f_ _j_ ) is the average absolute importance value for feature _j_ over _X_ . We set
+the learning rate for exponentiated gradient descent to _η_ = 10 _[−]_ [5] . Empirical testing showed that _η · B_
+should be on the order of _µ_ ( _f_ _j_ ) or smaller to ensure proper convergence. We found that setting the
+error tolerance hyperparameter _ν_ = _._ 05 _· µ_ ( _f_ _j_ ) _· n · α_ _L_ worked well in ensuring good results with
+decent convergence time across all datasets and values of _α_ . For all datasets and methods we ran
+for at most _T_ = 5000 iterations, which we observe empirically was large enough for FID values
+to stabilize and for _T_ [1] � _Tt_ =1 _[|][g]_ _[t]_ _[|]_ _[∈]_ [[] _[α]_ _[L]_ _[, α]_ _[U]_ []] [,] [with] [the] [method] [typically] [converging] [in] _[T]_ [=] [3000]
+
+iterations or less. See Appendix M for a sample of convergence plots.
+
+
+**Non-Separable Case** . For the non-separable approach, datasets were once again split into train and
+test sets. For Student, it was split 50-50, while COMPAS, Bank, and Folktables were split 80-20
+
+
+21
+
+
+Under review as a conference paper at ICLR 2024
+
+
+train/test. The 50-50 split for Student was chosen so that a linear regression model would be properly
+fit on a small _g_ ( _X_ _test_ ) . The parameter vector _θ_ for a logistic regression classifier was randomly
+initialized with a PyTorch random seed of 0 for reproducability. We used an ADAM Kingma & Ba
+(2015) optimizer with a learning rate of _._ 05 as our heuristic solver for the loss function.
+
+
+To enforce subgroup size constraints, _λ_ _s_ _P_ _size_ must be on a significantly larger order than _λ_ _c_ _F_ _lin_ ( _j, g_ ) .
+Empirical testing found that values of _λ_ _s_ = 10 [5] and _λ_ _c_ = 10 _[−]_ [1] returned appropriate subgroup sizes
+and also ensured smooth convergence. The optimizer ran until it converged upon a minimized
+linear regression coefficient, subject to the size constraints. Experimentally, this took at most 1000
+iterations, see Appendix N for a sample of convergence plots. After solving twice for the minimum
+and maximum _F_ _lin_ ( _j, g_ ) values and our subgroup function _g_ is chosen, we fit the linear regression on
+both _X_ _test_ and _g_ ( _X_ _test_ ) to get the final FID.
+
+
+G.2 FID N OTIONS
+
+
+**LIME** : A random forest model _h_ was trained on dataset _X_ _[n]_ . Then each data point along with the
+[corresponding probability outputs from the classifier were input into the LIME Tabular Explainer](https://lime-ml.readthedocs.io/en/latest/lime.html)
+Python module. This returned the corresponding LIME explanation values.
+
+
+**SHAP** [: This was done with the same method as LIME, except using the SHAP Explainer Python](https://shap.readthedocs.io/en/latest/)
+module.
+
+
+**Vanilla Gradient** : Labeled as _GRAD_ in charts, the vanilla gradient importance notion was computed
+[using the Gradient method from the OpenXAI library Agarwal et al. (2022b).](https://open-xai.github.io/) This notion only works
+on differentiable classifiers so in this case, _h_ is a logistic regression classifier. We found there was no
+substantial difference between the choice of random forest or logistic regression for _h_ when tested on
+other importance notions (see Section J). Due to constraints on computation time, this method was
+only tested on the COMPAS dataset (using Two Year Recidivism as the target variable).
+
+
+**Linear Regression** : For the linear regression notion, the subgroup _g_ was chosen to be in the logistic
+regression hypothesis class. For a given subgroup _g_ ( _X_ ), the weighted least squares (WLS) solution
+is found whose linear coefficients _θ_ _g_ then define the feature importance value _e_ _j_ _· θ_ _g_ .
+
+
+For details on the consistency of these importance notions, see Appendix O.
+
+
+G.3 D ATASETS
+
+
+These four datasets were selected on the basis of three criterion: (i) they all use features which could
+be considered _sensitive_ to make predictions about individuals in a context where bias in a significant
+concern (ii) they are heavily used datasets in research on interpretability and fairness, and as such
+issues of bias in the datasets should be of importance to the community, and (iii) they trace out a
+range of number of datapoints and number of features and sensitive features, which we summarise in
+Table 4. For each dataset, we specified features that were "sensitive." That is, when searching for
+subgroups with high FID, we only considered rich subgroups defined by features generally covered
+by equal protection or privacy laws (e.g. race, gender, age, health data).
+
+
+**Student** : This dataset aims to predict student performance in a Portugese grade school using
+demographic and familial data. For the purposes of this experiment, the target variable was math
+grades at the end of the academic year. Student was by far the smallest of the four datasets with
+395 data points. The sensitive features in Student are gender, parental status, address
+(urban or rural), daily alcohol consumption, weekly alcohol consumption, and
+health . Age typically would be considered sensitive but since in the context of school, age is
+primarily an indicator of class year, this was not included as a sensitive feature. The categorical
+features address, Mother’s Job, Father’s Job, and Legal Guardian were one hot
+encoded.
+
+
+**COMPAS** : This dataset uses a pre-trial defendant’s personal background and past criminal record to
+predict risk of committing new crimes. To improve generalizability, we removed any criminal charge
+features that appeared fewer than 10 times. Binary counting features (e.g. 25-45 yrs old or 5+
+misdemeanors ) were dropped in favor of using the continuous feature equivalents. Additionally,
+the categorical variable Race was one-hot encoded. This brought the total number of features to 95.
+The sensitive features in COMPAS are age, gender, and race (Caucasian, African-American,
+
+
+22
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Asian, Hispanic, Native American, and Other). For COMPAS, we ran all methodologies twice, once
+using the binary variable, Two Year Recidivism, as the target variable and once using the
+continuous variable Decile Score . Two Year Recidivism is what the model is intended
+to predict and is labeled as _COMPAS R_ in the results. Meanwhile, Decile Score is what the
+COMPAS system uses in practice to make recommendations to judges and is labeled as _COMPAS D_
+in the results.
+
+
+**Bank** : This dataset looks at whether a potential client signed up for a bank account after being
+contacted by marketing personnel. The sensitive features in Bank are age and marital status
+(married, single, or divorced). The age feature in Bank is a binary variable representing whether the
+individual is above the age of 25.
+
+
+**Folktables** : This dataset is derived from US Census Data. Folktables covers a variety of tasks,
+but we used the ACSIncome task, which predicts whether an individual makes more than $50k per
+year. The ACSIncome task is meant to mirror the popular Adult dataset, but with modifications to
+address sampling issues. For this paper, we used data from the state of Michigan in 2018. To reduce
+sparseness of the dataset, the Place of Birth feature was dropped and the Occupation
+features were consolidated into categories of work as specified in the official Census dictionary
+Bureau (2020), (e.g. people who work for the US Army, Air Force, Navy, etc. were all consolidated
+into Occupation=Military ). The sensitive features in Folktables are age, sex, marital
+status (married, widowed, divorced, separated, never married/under 15 yrs old), and race
+(Caucasian, African-American, Asian, Native Hawaiian, Native American singular tribe, Native
+American general, Other, and 2+ races).
+
+
+Table 4: Summary of Datasets
+
+
+Dataset Data Points # of Features # of Sensitive Features
+
+
+Student 395 32 6
+
+COMPAS 6172 95 8
+
+Bank 30488 57 4
+
+Folktables Income 50008 52 16
+
+
+23
+
+
+Under review as a conference paper at ICLR 2024
+
+
+H M ORE D ISCUSSION OF H IGH FID S UBGROUPS
+
+
+(a) Student: Predicting grade outcomes (b) COMPAS: Predicting 2-year recidivism
+
+
+(c) COMPAS: Predicting decile risk score (d) Bank: Predicting whether bank deposit is made
+
+
+(e) Folktables: Predicting income >$50k
+
+
+Figure 5: Exploration of key subgroup/feature pairs found for each dataset. The first graph shows the
+change in feature importance from whole dataset to subgroup. The second graph shows the main
+coefficients that define the subgroup.
+
+
+In Figure 5, we highlight selections of an interesting (feature, subgroup, method) pair for each
+dataset. Figure 5a shows that on the Student dataset the feature absences which is of near zero
+importance on the dataset as a whole, is very negatively correlated with student performance on a
+subgroup whose top 2 features indicate whether a student’s parents are together, and if they live
+in an rural neighborhood. Figure 5b shows that on the COMPAS dataset with method GRAD,
+the feature arrested-but-with-no-charges is typically highly important when predicting
+two-year-recidivism . However, it carries significantly less importance on a subgroup that is
+largely defined as Native American males. When predicting the decile risk score on COMPAS, LIME
+indicates that age is not important on the dataset as a whole; however, for non-Native American,
+female minorities, older age can be used to explain a lower Decile Score . On the Bank dataset
+using LIN-FID, we see that a linear regression trained on points from a subgroup defined by older,
+single individuals, puts more importance on job=housemaid when predicting likelihood in signing
+up for an account. Finally on Folktables, we see that LIN-FID assigns much lower weight to the
+job=military feature among a subgroup that is mainly white and divorced people than in the
+overall dataset when predicting income. These interesting examples, in conjunction with the results
+reported in Table 1, highlight the usefulness of our method in finding subgroups where a concerned
+analyst/domain expert could dig deeper to determine how biases might be manifesting themselves in
+the data and if/how to correct for them.
+
+
+I C OMPARISON OF FID V ALUES ON R ICH VS . M ARGINAL S UBGROUPS
+
+
+To better justify the use of rich subgroups, we performed the same analysis but only searching over
+the marginal subgroup space. For each dataset and importance notion pair, we established the finite
+list of marginal subgroups defined by a single sensitive characteristic and computed the feature
+importance values on each of these subgroups. In Figure 6, we compare the maximal AVG-SEPFID
+
+
+24
+
+
+Under review as a conference paper at ICLR 2024
+
+
+rich subgroups shown in Figure 2 to the maximal AVG-SEPFID marginal subgroup for the same
+feature. In about half of the cases, the AVG-SEPFID of the marginal subgroup was similar to
+the rich subgroup. In the other cases, expanding our subgroup classes to include rich subgroups
+defined by linear functions of the sensitive attributes enabled us to find a subgroup that had a higher
+AVG-SEPFID . For example, in Figure 6b, we can see that on the COMPAS R dataset using GRAD
+as the importance notion, Arrested, No Charges had a rich subgroup with AVG-SEPFID
+that was 4 times less than on the full dataset. However, we were unable to find any subgroup in the
+marginal space where the importance of the feature was nearly as different. In some cases in Figure
+6, the marginal subgroup performs slightly better than the rich subgroup. This happens when using
+rich subgroups does not offer any substantial advantage over marginal subgroups, and the empirical
+error tolerance in Algorithm 1 stopped the convergence early.
+
+
+(a) Student (b) COMPAS R
+
+
+(c) COMPAS D (d) Bank (e) Folktables
+
+
+Figure 6: Comparison of the maximal FID rich subgroups from Figure 2 to the maximal FID
+marginal subgroup on the same feature. This is displayed as _|log_ 10 ( _R_ ) _|_ where _R_ is the ratio of
+average importance per data point for separable notions and the ratio of coefficients for the linear
+coefficient notion. The feature associated with the subgroups is written above each bar.
+
+
+J S TATISTICAL V ALIDITY OF R ESULTS : G ENERALIZATION OF FID AND _|g|_
+
+
+When confirming the validity of our findings, there are two potential concerns: (1) Are the subgroup
+sizes found in-sample approximately the same on the test set and (2) do the FID ’s found on the
+training set generalize out of sample? Taken together, (1) and (2) are sufficient to guarantee our
+maximal AVG-SEPFID values generalize out of sample.
+
+
+In Figure 7, we can see that when we take the maximal subgroup found for each feature _f_ _j_, _g_ _j_ _[∗]_ [,]
+
+and compute it’s size _|g_ _j_ _[∗]_ _[|]_ [on] [the] [test] [set,] [for] [both] [the] [separable] [and] [non-separable] [methods] [it]
+
+almost always fell within the specified [ _α_ _L_ _, α_ _U_ ] range; the average difference in _|g_ _j_ _[∗]_ [(] _[X]_ _[train]_ [)] _[|]_ [ and]
+
+_|g_ _j_ _[∗]_ [(] _[X]_ _[test]_ [)] _[|]_ [ was less than] _[ .]_ [005] [ on all notions of feature importance and all datasets except for Student,]
+
+which was closer to _._ 025 due to its smaller size. A few rare subgroups were significantly outside the
+desired _α_ range, which was typically due to the degenerate case of the feature importance values all
+being 0 for the feature in question. Additional plots for all (dataset, notion) pairs are in Appendix L.
+
+
+
+In Figure 8, we compare AVG-SEPFID( _f_ _j_ _, g_ _j_ _[∗]_
+
+
+
+In Figure 8, we compare AVG-SEPFID( _f_ _j_ _, g_ _j_ _[∗]_ _[, X]_ _[train]_ [)] [to] [AVG-SEPFID][(] _[f]_ _[j]_ _[, g]_ _j_ _[∗]_ _[, X]_ _[test]_ [)] [,] [or]
+
+LIN-FID in the case of the linear regression notion, to see how FID generalizes. The separable notions all generalized very well, producing very similar AVG-SEPFID values for in and out
+of sample tests. The non-separable method still generalized, although not nearly as robustly, with
+
+
+
+_j_ _[∗]_ _[, X]_ _[train]_ [)] [to] [AVG-SEPFID][(] _[f]_ _[j]_ _[, g]_ _j_ _[∗]_
+
+
+
+25
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) (b) (c) (d)
+
+
+
+Figure 7: Generalizability of _|g|_ on the Folktables dataset. (a) Size outputs from Algorithm 1 for
+all features and separable notions and (b) from optimizing Equation 10 for LIN-FID show that our
+size constraints hold in-sample. (c) Plots the corresponding values of _|g_ _j_ _[∗]_ [(] _[X]_ _[train]_ [)] _[|]_ [ vs] _[ |][g]_ _j_ _[∗]_ [(] _[X]_ _[test]_ [)] _[|]_ [ for]
+
+separable notions and (d) for LIN-FID, showing that the subgroup size generalizes out of sample.
+
+
+(a) LIME (b) SHAP (c) GRAD (d) Linear Regression
+
+
+Figure 8: Out of sample generalization of the methods. Each dot represents a feature, plotting FID on
+_X_ _test_ vs on _X_ _train_ . All are computed on the Folktables dataset except (c) is computed on COMPAS
+R. The diagonal line represents perfect generalization and the Pearson correlation coefficient is
+displayed in figure. The non-separable approach suffers from the instability of the WLS method.
+
+
+outlier values occurring. This was due to ill-conditioned design matrices for small subgroups leading
+to instability in fitting the least squares estimator. In Appendix O, we investigate the robustness of
+the feature importance notions, evaluated on the entire dataset. We find that the coefficients of linear
+regression are not as stable, indicating the lack of generalization in Figure 8 could be due to the
+feature importance notion itself lacking robustness, rather than an over-fit selection of _g_ _j_ _[∗]_ [.]
+
+
+K C HOICE OF H YPOTHESIS C LASS
+
+
+One ablation study we explored was the choice of classification model _h_ . While the main experiments
+used a random forest model, we also explored using a logistic regression model. The logistic
+regression model was implemented with the default sklearn hyperparameters. We found that the
+results are roughly consistent with each other no matter the choice of _h_ . In Table 5 and Table 6, we see
+that the features with the highest AVG-SEPFID, their subgroup sizes, and the AVG-SEPFID values
+are consistent between the choice of hypothesis class. We then looked further into the features that
+were used to define these subgroups. In Figure 9, we see that the subgroups with high AVG-SEPFID
+for the feature Age were both defined by young, non-Asians.
+
+
+Similarly consistent results were found across all feature importance notions and datasets. As a result,
+all of the results presented in the main section of the paper used random forest as the hypothesis class.
+
+
+L S UBGROUP S IZES O UTCOMES
+
+
+In Figure 10 we chart the subgroup sizes, _|g_ ( _X_ _test_ ) _|_, outputted by the algorithms across all dataset
+and importance notion combinations. As a whole, the final subgroup sizes were generally within the
+specified _α_ range. Occasionally, there were subgroups which were significantly outside the expected
+range. Usually this was due to most of the importance values, _F_ ( _f_ _j_ _, X, h_ ), being zero for a given
+feature.
+
+
+26
+
+
+Under review as a conference paper at ICLR 2024
+
+|h = Random Forest|h = Logistic Regression|
+|---|---|
+|Feature<br>Size<br>AVG-SEPFID|Feature<br>Size<br>AVG-SEPFID|
+|Age<br>_._05_ −._1<br>_._144<br>Priors Count<br>_._01_−._05<br>_._089<br>Juv Other Count<br>_._01_−._05<br>_._055<br>Other Features<br>-<br>_< ._025|Age<br>_._05_ −._1<br>_._21<br>Priors count<br>_._01_−._05<br>_._092<br>Juv Other Count<br>_._01_−._05<br>_._055<br>Other Features<br>-<br>_< ._025|
+
+
+
+Table 5: Comparing results between using random forest and logistic regression as the hypothesis
+class for classifier _h_ using LIME as the importance notion on the COMPAS R dataset. Here we
+display the features with the highest AVG-SEPFID, the subgroup size _|g|_, and the AVG-SEPFID .
+We can see that the choice of hypothesis class _h_ does not substantially affect the output. We used
+random forest for all of our main experiments.
+
+|h = Random Forest|h = Logistic Regression|
+|---|---|
+|Feature<br>Size<br>AVG-SEPFID|Feature<br>Size<br>AVG-SEPFID|
+|Age<br>_._01_−._05<br>_._4<br>Priors Count<br>_._01_−._05<br>_._11<br>Other Features<br>-<br>_< ._05|Age<br>_._01_−._05<br>_._21<br>Priors count<br>_._01_−._05<br>_._14<br>Other Features<br>-<br>_< ._05|
+
+
+
+Table 6: Same as Table 5 except using SHAP as the importance notion. With SHAP, there were fewer
+features with significant AVG-SEPFID before dropping off but in both cases, the choice of _h_ did not
+significantly affect the outcome.
+
+
+(a) _h_ = Random Forest, _f_ _j_ _[∗]_ = Age (b) _h_ = Logistic Regression, _f_ _j_ _[∗]_ = Age
+
+
+Figure 9: Comparing the choice of hypothesis class of _h_ . Here we show the defining coefficients for
+the highest AVG-SEPFID subgroup found on the COMPAS R dataset using LIME as the feature
+importance notion. For the feature Age, we find that young and non-Asian were the two most defining
+coefficients for _g_ _[∗]_ no matter which choice of _h_ .
+
+
+27
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+In Figure 11 we compare _|g_ _[∗]_
+
+
+
+In Figure 11 we compare _|g_ _j_ _[∗]_ [(] _[X]_ _[train]_ [)] _[|]_ [ and] _[ |][g]_ _j_ _[∗]_ [(] _[X]_ _[test]_ [)] _[|]_ [, outputted by the algorithms across all dataset]
+
+and importance notion combinations. As we can see, the subgroup sizes were very consistent between
+the train and test set meaning _|g|_ generalized very well. The average difference was only somewhat
+large on the Student dataset, due to the fact that it is a smaller dataset.
+
+
+
+_j_ _[∗]_ [(] _[X]_ _[train]_ [)] _[|]_ [ and] _[ |][g]_ _j_ _[∗]_
+
+
+
+Figure 10: Final subgroup sizes of _g_ ( _X_ _test_ ) compared with _α_ range. These almost always fall within
+the correct size range. Student has the largest errors, mostly due to the fact that the dataset itself is
+small.
+
+
+28
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) Student, LIME (b) Student, SHAP (c) Student, LR (d) COMPAS R, LIME
+
+
+(e) COMPAS R, SHAP (f) COMPAS R, LR (g) COMPAS R, GRAD (h) COMPAS D, LIME
+
+
+(i) COMPAS D, SHAP (j) COMPAS D, LR (k) Bank, LIME (l) Bank, SHAP
+
+
+(m) Bank, LR (n) Folk, LIME (o) Folk, SHAP (p) Folk, LR
+
+
+
+Figure 11: Comparing _|g_ _[∗]_
+
+
+
+_j_ _[∗]_ [(] _[X]_ _[train]_ [)] _[|]_ [ and] _[ |][g]_ _j_ _[∗]_
+
+
+
+Figure 11: Comparing _|g_ _j_ _[∗]_ [(] _[X]_ _[train]_ [)] _[|]_ [ and] _[ |][g]_ _j_ _[∗]_ [(] _[X]_ _[test]_ [)] _[|]_ [.] [We can see that the size of the subgroup was]
+
+consistent between the train and test set.
+
+
+
+M A LGORITHM 1 O PTIMIZATION C ONVERGENCE
+
+
+
+Here are additional graphs showing examples of the convergence of Algorithm 1. Data was tracked
+every 10 iterations, recording the Lagrangian values (to compute the error _v_ _t_ = _max_ ( _|L_ (ˆ _p_ _[t]_ _G_ _[,]_ [ ˆ] _[p]_ _λ_ _[t]_ [)] _[ −]_
+
+_L|, |L_ _−_ _L_ (ˆ _p_ _[t]_ _G_ _[,]_ [ ˆ] _[p]_ _λ_ _[t]_ [)] _[|]_ [)] [), the subgroup size, and] [ AVG-SEPFID] [ value, graphed respectively in Figure 12.]
+
+We can see AVG-SEPFID value moving upward, except when the subgroup size is outside the _α_
+range, and the Lagrangian error converging upon the set error bound _v_ before terminating.
+
+
+While Theorem 1 states that convergence time may grow quadratically, in practice we found that
+computation time was not a significant concern. The time for convergence varied slightly based on
+dataset but for the most part, convergence for a given feature was achieved in a handful of iterations
+that took a few seconds to compute. Features which took several thousand iterations could take
+around 30 minutes to compute on larger datasets.
+
+
+29
+
+
+
+
+_[t]_ _G_ _[,]_ [ ˆ] _[p]_ _[t]_
+
+
+
+
+_[t]_ _G_ _[,]_ [ ˆ] _[p]_ _[t]_
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 12: Plots detailing the convergence of Algorithm 1. The top plot shows the error convergence,
+i.e. the max difference in Lagrangian values between our solution and the min/max-players’ solution.
+The other two plots display the subgroup size and AVG-SEPFID of the solution. Convergence almost
+always happened in fewer than 5000 iterations, allaying concerns about theoretical run time.
+
+
+30
+
+
+Under review as a conference paper at ICLR 2024
+
+
+N N ON -S EPARABLE O PTIMIZATION C ONVERGENCE
+
+
+Here are additional graphs showing the convergence in the non-separable approach. Using the loss
+function that rewards minimizing the linear regression coefficient (or maximizing it) and having a
+size within the alpha constraints, we typically reach convergence after a few hundred iterations. In
+Figure 13, we can see in the respective upper graphs that the subgroup size converges to the specified
+_α_ range and stays there. Meanwhile, in the lower graph, we see the LIN-FID attempt to maximize
+but oscillates as the appropriate size is found.
+
+
+Convergence using this method was almost always achieved in under 1000 iterations. Running this
+for all features took around 2 hours to compute on the largest datasets. The optimization was run
+using GPU computing on NVIDIA Tesla V100s.
+
+
+Figure 13: Plots of subgroup size and linear regression coefficient of _g_ over the training iterations of
+the Adam optimizer. For each dataset, the feature with the highest LIN-FID was displayed.
+
+
+31
+
+
+Under review as a conference paper at ICLR 2024
+
+
+O I MPORTANCE N OTION C ONSISTENCY
+
+
+To see how consistent importance notion methods were, we plotted the values of _F_ ( _f_ _j_ _, X_ _test_ _, h_ )
+against _F_ ( _f_ _j_ _, X_ _train_ _, h_ ) with each point representing a feature _f_ _j_ of the COMPAS dataset. The closer
+these points track the diagonal line, the more consistent a method is in providing the importance values.
+As we can see in Figure 14, LIME and GRAD are extremely consistent. Linear regression is less
+consistent, due to instability in fitting the least squares estimator on ill-conditioned design matrices.
+SHAP is also inconsistent in its feature importance attribution, however the AVG-SEPFID still
+generalized well as seen in Figure 8. This could mean that while SHAP is inconsistent from dataset to
+dataset, it is consistent relative to itself. i.e. if _F_ ( _j, X_ _train_ ) _> F_ ( _j, X_ _test_ ) then _F_ ( _j, g_ ( _X_ _train_ )) _>_
+_F_ ( _f, X_ _test_ ) meaning the AVG-SEPFID value would remain the same.
+
+
+These inconsistencies seem to be inherent in some of these explainability methods as noted in other
+research Krishna et al. (2022); Dai et al. (2022); Agarwal et al. (2022a); Alvarez-Melis & Jaakkola
+(2018); Bansal et al. (2020). Exploring these generalization properties would be an exciting future
+direction for this work.
+
+
+Figure 14: Consistencies of importance notions. Each point represents a feature, the x-value
+is _F_ ( _j, X_ _test_ ), and y-value is _F_ ( _j, X_ _train_ ) . The closer the points are to the diagonal, the more
+consistent the notion is.
+
+
+32
+
+

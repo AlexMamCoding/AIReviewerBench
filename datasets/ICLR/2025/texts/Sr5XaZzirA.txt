@@ -1,0 +1,4431 @@
+Published as a conference paper at ICLR 2025
+
+## F AST T RAINING OF S INUSOIDAL N EURAL F IELDS VIA S CALING I NITIALIZATION
+
+
+**Taesun Yeom** _[∗]_ **,** **Sangyoon Lee** _[∗]_ **&** **Jaeho Lee** _[†]_
+Pohang University of Science and Technology (POSTECH)
+_{_ tsyeom,sangyoon.lee,jaeho.lee _}_ @postech.ac.kr
+
+
+A BSTRACT
+
+
+Neural fields are an emerging paradigm that represent data as continuous functions
+parameterized by neural networks. Despite many advantages, neural fields often
+have a high training cost, which prevents a broader adoption. In this paper, we
+focus on a popular family of neural fields, called sinusoidal neural fields (SNFs),
+and study how it should be initialized to maximize the training speed. We find
+that the standard initialization scheme for SNFs—designed based on the signal
+propagation principle—is suboptimal. In particular, we show that by simply multiplying each weight (except for the last layer) by a constant, we can accelerate
+SNF training by 10 _×_ . This method, coined _weight scaling_, consistently provides
+a significant speedup over various data domains, allowing the SNFs to train faster
+than more recently proposed architectures. To understand why the weight scaling
+works well, we conduct extensive theoretical and empirical analyses which reveal
+that the weight scaling not only resolves the spectral bias quite effectively but also
+enjoys a well-conditioned optimization trajectory.
+
+
+1 I NTRODUCTION
+
+
+Neural field (NF) is a special family of neural networks designed to represent a single datum (Xie
+et al., 2022). Precisely, NFs parametrize each datum with the weights of a neural net which is
+trained to fit the mapping from spatiotemporal coordinates to corresponding signal values. Thanks
+to their versatility and low memory footprint, NFs have been rapidly adopted in various domains,
+including high-dimensional computer vision and graphics (Sitzmann et al., 2019; Mildenhall et al.,
+2020; Poole et al., 2023), physics-informed machine learning (Wang et al., 2021; Serrano et al.,
+2023), robotics (Simeonov et al., 2022), and non-Euclidean signal processing (Rebain et al., 2024).
+
+
+For neural fields, the _training_ _speed_ is of vital importance. Representing each datum as an NF
+requires tedious training of a neural network, which can take up to several hours of GPU-based
+training (Mildenhall et al., 2020). This computational burden becomes a critical obstacle toward
+adoption to tasks that involve large-scale data, such as NF-based inference or generation (Ma et al.,
+2024; Papa et al., 2024). To address this issue, many research have been taken to accelerate NF
+training, including fast-trainable NF architectures (Sitzmann et al., 2020b; M¨uller et al., 2022), metalearning (Sitzmann et al., 2020a; Chen & Wang, 2022), and data transformations (Seo et al., 2024).
+
+
+Despite such efforts, a critical aspect of NF training remains understudied: How should we _initialize_
+NFs for the fastest training? While the importance of a good initialization has been much contemplated in classic deep learning literature (Glorot & Bengio, 2010; Zhang et al., 2019), such understandings do not immediately answer our question, for many reasons. First, conventional works
+mostly focus on how initialization affects the signal propagation properties of deep networks with
+hundreds of layers, while most NFs use shallow models with only a few layers (Mildenhall et al.,
+2020). Second, conventional works aim to maximize the model quality at convergence, while in
+NFs it is often more important how fast the network achieves certain fidelity criterion (M¨uller et al.,
+2022). Lastly, NFs put great emphasis on how the model performs on seen inputs ( _i.e.,_ training loss)
+and leaves how well it interpolates between coordinates ( _i.e._, generalizability) as a secondary issue,
+while conventional neural networks care exclusively on the test performance.
+
+
+_∗_ Equal contribution.
+
+_†_ Corresponding author.
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+−𝑘 𝑘
+
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+
+
+
+
+
+### Pr ! [(] −𝛼 ⋅𝑘 𝛼 ⋅𝑘
+
+
+### )
+
+
+|Xavier Uniform MFN Sinc NF|Col2|
+|---|---|
+|Xavier Uniform<br>ReLU + P.E.<br>FFN<br>SIREN<br>MFN<br>GaussNet<br>WIRE<br>NFSL<br>Sinc NF<br>Weight Scaling (Ours)||
+|||
+
+
+
+0 50 100 150 200 250
+
+steps
+
+
+Figure 1. **A** **simple** **weight** **scaling** **accelerates** **training.** The proposed weight scaling scales up the initial
+weights of an SNF by the factor of _α_, except for the last layer (left panel). The weight scaled SNF significantly
+speeds up training across a variety of methods (right panel: train PSNR curve for a single Kodak image).
+
+
+To fill this gap, in this paper, we investigate how the initialization affects the training efficiency of
+neural fields. In particular, we focus on initializing _sinusoidal_ _neural_ _field_ (SNF), _i.e._, multilayer
+perceptrons with sinusoidal activation functions (Sitzmann et al., 2020b). SNF is one of the most
+widely used NFs, due to its versatility and parameter-efficiency; the architecture works as a strong
+baseline in a wide range of data modalities (Grattarola & Vandergheynst, 2022; Kim et al., 2024;
+Rußwurm et al., 2024) and is used as an indispensable building block of many state-of-the-art neural
+field frameworks (Guo et al., 2023; Schwarz et al., 2023; Pal et al., 2024).
+
+
+**Contribution.** We first discover that the current practice of SNF initialization is highly suboptimal
+in terms of the training speed (Sitzmann et al., 2020b). Precisely, we find that one can accelerate
+the training speed of SNFs by up to 10 _×_, simply by scaling up the initial weights of all layers by
+a well-chosen factor. This extremely simple tuning, coined _weight scaling_ (WS), provides a much
+greater speedup than the conventional SNF tuning strategy, _i.e._, scaling up the frequency multiplier
+of the activation functions (called _ω_ 0 in Sitzmann et al. (2020b)). Furthermore, this speedup can
+be achieved without any degradation in the generalization capabilities of the model, if we keep the
+scaling factor at a moderate level. Interestingly, experiments suggest that the optimal scaling factor,
+which strikes the balance between speedup and generalization, mainly depends on the physical scale
+of the NF workload ( _e.g._, data resolution and model size) and remains similar over different data.
+
+
+To demystify why the weight scaling accelerates the SNF training, we conduct an in-depth analysis.
+In particular, we focus on understanding how the effects of WS on SNFs are similar yet different
+from ReLU nets, where the so-called _lazy training_ phenomenon takes place (Chizat et al., 2019)—
+weight-scaled ReLU nets behave similarly to kernels, enjoying exponential convergence in theory
+for shallow nets but failing to achieve good accuracy at practical scales due to ill-conditioned trajectories. Our theoretical and empirical analyses highlight several key differences that sinusoidal
+activations bring, such as: (1) Weight-scaled SNFs also preserve activation distributions over layers, facilitating the gradient propagation when training a deep model (Proposition 1). (2) Weight
+scaling increases not only the frequency of each basis, but also increases the relative magnitude of
+higher-order harmonics, which helps fit the high-frequency components abundant in natural signals
+(Lemma 3 and Section 4.2). (3) Weight-scaled SNFs enjoy even better-conditioned trajectories than
+the unscaled models, as captured by the eigenspectrum analysis (Section 4.3).
+
+
+In a sense, our study constitutes a call for rethinking the role of the initialization for neural fields, by
+demonstrating how dramatically suboptimal the current schemes can be in key performance metrics
+for NFs. We hope that our work will further inspire more sophisticated initialization algorithms.
+
+
+2 R ELATED WORK
+
+
+**Training efficiency of neural fields.** There are two prevailing strategies to accelerate NF training.
+The first approach is to adopt advanced NF architectures (Fathony et al., 2021; Dou et al., 2023),
+which mitigate the spectral bias of neural nets that hinders fitting high-frequency signals (Rahaman
+et al., 2019; Basri et al., 2019; Xu et al., 2020; Cao et al., 2021; Choraria et al., 2022). Popular
+examples include utilizing specially designed positional encodings (Tancik et al., 2020; M¨uller et al.,
+2022) or activation functions (Sitzmann et al., 2020b; Ramasinghe & Lucey, 2022; Liu et al., 2024;
+Saratchandran et al., 2024c). Another strategy is to amortize the training cost via meta-learning, _e.g.,_
+by training a fast-trainable initialization (Sitzmann et al., 2020a; Tancik et al., 2021) or constructing
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+an auxiliary model that predicts NF parameters from the datum (Chen & Wang, 2022). This work
+aims to accelerate NF training through a better initialization. Unlike meta-learned initializations,
+however, our aim is to understand how the initialization (its scale, specifically) can facilitate training
+by analyzing how it affects optimization dynamics, without meta-learning involved.
+
+
+**Neural** **network** **initialization.** Early works on network initialization focus on preserving signals
+through layers via principled weight scaling (Glorot & Bengio, 2010; He et al., 2015) or orthogonalization (Xiao et al., 2018). Recent studies explore its impact on the implicit bias of SGD (Vardi,
+2023), where initialization scale determines whether training occurs in the _rich_ or _kernel_ regime (Jacot et al., 2018; Woodworth et al., 2020; Varre et al., 2023). While aligned with this line of research,
+we primarily investigate how initialization affects training speed, particularly in neural fields.
+
+
+**Initializing sinusoidal neural fields.** There is a limited number of works that study the initialization for SNFs. Sitzmann et al. (2020b) proposes an initialization scheme for SNF, designed in the
+signal propagation perspective. Tancik et al. (2021) develops a meta-learning algorithm to learn
+initializations for SNFs. Lee et al. (2021) extends the algorithm for sparse networks. Most related to
+our work, Saratchandran et al. (2024b) proposes an initialization scheme that aims to facilitate the
+parameter-efficiency of SNFs. Different from this work, our work primarily focuses on the training
+efficiency, and achieves much faster training speed empirically.
+
+
+**Sinusoidal** **activation** **functions** **in** **ML.** Beyond their well-known use in NF literature (Sitzmann
+et al., 2020b; Ashkenazi & Treister, 2024), sinusoidal activation functions have also been studied in
+other domains. Examples include Fourier neural networks (Gashler & Ashmore, 2014), Bayesian
+neural networks and out-of-distribution detection (Meronen et al., 2021), low-rank learning (Ji et al.,
+2025), neural compression (Thrash et al., 2025), and generative models (Chan et al., 2021).
+
+
+3 N EURAL FIELD INITIALIZATION VIA WEIGHT SCALING
+
+
+In this section, we formally describe the weight scaling for a sinusoidal neural field initialization,
+and briefly discuss the theoretical and empirical properties of the method.
+
+
+3.1 N ETWORK SETUP AND NOTATIONS
+
+
+We begin by introducing the necessary notations and problem setup. A sinusoidal neural field is a
+multilayer perceptron (MLP) with sinusoidal activation functions (Sitzmann et al., 2020b). More
+concretely, suppose that we have an input _X_ _∈_ R _[d]_ [0] _[×][N]_, where _N_ is the number of _d_ 0 -dimensional
+coordinates. Then, an _l_ -layer SNF can be characterized recursively via:
+
+
+_f_ ( _X_ ; **W** ) = _W_ [(] _[l]_ [)] _Z_ [(] _[l][−]_ [1)] + _b_ [(] _[l]_ [)] _,_ _Z_ [(] _[i]_ [)] = _σ_ _i_ ( _W_ [(] _[i]_ [)] _Z_ [(] _[i][−]_ [1)] + _b_ [(] _[i]_ [)] ) _,_ _i ∈_ [ _l −_ 1] _,_ (1)
+
+
+parametrized by **W** = ( _W_ [(1)] _, b_ [(1)] _, . . ., W_ [(] _[l]_ [)] _, b_ [(] _[l]_ [)] ), where each _W_ [(] _[i]_ [)] _∈_ R _[d]_ _[i]_ _[×][d]_ _[i][−]_ [1] denotes the weight
+matrix, _b_ [(] _[i]_ [)] _∈_ R _[d]_ _[i]_ denotes the bias, and _Z_ [(] _[i]_ [)] _∈_ R _[d]_ _[i]_ _[×][N]_ denotes the activation of the _i_ th layer. Here,
+we let _Z_ [(0)] = _X_, and the activation function _σ_ _i_ : R _[d]_ _[i]_ _→_ R _[d]_ _[i]_ are the sinusoidal activations applied
+entrywise, with some frequency multiplier _ω_ . The standard practice is to use a different frequency
+multiplier for the first layer. Precisely, we apply the activation function _σ_ 1 ( _x_ ) = sin( _ω_ 0 _· x_ ) for the
+first layer, and _σ_ _i_ ( _x_ ) = sin( _ω_ _h_ _· x_ ) for all other layers, _i.e., i_ = 1 _̸_ .
+
+
+The SNF is trained using the gradient descent, with the mean-squared error (MSE) as a loss function.
+We assume that the input coordinates of the training data ( _i.e._, the column vectors of the input data)
+have been scaled to lie inside the hypercube [ _−_ 1 _,_ +1] _[d]_ [0], as in Sitzmann et al. (2020b).
+
+
+3.2 S TANDARD INITIALIZATION
+
+
+The standard initialization scheme for the sinusoidal neural fields independently draws each weight
+entry from a random distribution (Sitzmann et al., 2020b). Precisely, the weight matrices are initialized according to the scaled uniform distribution as
+
+
+
+_̸_
+
+
+_,_ _w_ _j,k_ [(] _[i]_ [)]
+�
+
+
+
+_̸_
+
+
+_√_
+
+
+
+_̸_
+
+
+_−_ [1]
+� _d_ 0
+
+
+
+_̸_
+
+
+_,_ _d_ [1] 0
+
+
+
+_̸_
+
+
+i.i.d.
+_∼_ Unif
+
+
+
+_̸_
+
+
+_−_
+
+�
+
+
+
+_̸_
+
+
+6
+_ω_ _h_ � _d_
+
+
+
+_̸_
+
+
+_√_
+
+
+
+_̸_
+
+
+� _d_ _i−_ 1
+
+
+
+_̸_
+
+
+_w_ [(1)]
+
+_j,k_
+
+
+
+_̸_
+
+
+i.i.d.
+_∼_ Unif
+
+
+
+_̸_
+
+
+6
+_ω_ _h_ ~~�~~ _d_
+
+
+
+_̸_
+
+
+~~�~~ _d_ _i−_ 1
+
+
+
+_̸_
+
+
+_,_
+
+
+
+_̸_
+
+
+�
+
+
+
+_̸_
+
+
+_,_ (2)
+
+
+
+_̸_
+
+
+where _w_ _j,k_ [(] _[i]_ [)] [denotes the][ (] _[j, k]_ [)][-th entry of the] _[ i]_ [th layer weight matrix] _[ W]_ [ (] _[i]_ [)] [.]
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+80
+
+
+40
+
+
+60
+
+
+30
+
+
+40
+
+
+20
+
+
+20
+
+
+10
+
+
+0
+
+1.0 1.5 2.0 2.5 3.0 3.5 4.0
+
+α
+
+
+(a) Weight scaling with various scaling factors
+
+
+
+0.3 1.0 10.0 40.0 80.0
+
+Acceleration
+
+
+(b) Tradeoff curve of WS vs. frequency tuning
+
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+
+
+
+Figure 2. **Scaling** **factors** **and** **the** **speed-generalization** **tradeoff.** (a) As we increase the scaling factor
+_α_, the training speed ( _◦_ ) tends to become faster while the interpolation performance ( _◦_ ) gets lower. Notably,
+however, there exists some range of _α_ where we enjoy acceleration with negligible degradation in test PSNR. (b)
+Comparing with the frequency tuning ( - ), the weight scaling ( _◦_ ) achieves a better tradeoff. Further experimental
+details about the tradeoff curve is provided in Appendix F.1.
+
+
+Importantly, the range of the uniform initialization (Eq. (2)) is determined based on the _distribution_
+_preserving_ principle, which aims to make the distribution of the activation _Z_ _i_ similar throughout all
+layers. In particular, Sitzmann et al. (2020b, Theorem 1.8) formally proves that the choice of the
+numerator ( _i.e.,_ _√_ 6) ensures the activation distribution to be constantly arcsin( _−_ 1 _,_ 1) throughout all
+
+hidden layers of the initialized sinusoidal neural field.
+
+
+**Frequency tuning.** A popular way to tune the initialization (Eq. (2)) for the given data is by modifying the frequency multiplier of the first layer _ω_ 0 . This method, which we call _frequency tuning_,
+affects the frequency spectrum of the initial SNF, enhancing the fitting of signals within certain frequency range. It is not typical to tune _ω_ _h_, as changing its value does not change the initial SNF; the
+effects are cancelled out by the scaling factors in the initialization scheme.
+
+
+3.3 I NITIALIZATION WITH WEIGHT SCALING
+
+
+In this paper, we develop a simple generalization of the standard initialization scheme. In particular,
+we consider _weight scaling_, which multiplies a certain scaling factor _α ≥_ 1 to the initialized weights
+in all layers except for the last layer. More concretely, the initialization scheme is
+
+
+
+_,_ _w_ _j,k_ [(] _[i]_ [)]
+�
+
+
+
+_√_
+
+
+
+_√_
+
+
+
+_−_ _[α]_
+� _d_ 0
+
+
+
+_,_ _d_ _[α]_ 0
+
+
+
+i.i.d.
+_∼_ Unif
+
+
+
+�
+
+
+
+_α_
+
+_−_
+
+
+
+_α_ 6
+
+_ω_ _h_ � _d_ _i_
+
+
+
+� _d_ _i−_ 1
+
+
+
+_w_ [(1)]
+
+_j,k_
+
+
+
+i.i.d.
+_∼_ Unif
+
+
+
+_α_
+
+_,_
+
+
+
+_α_ 6
+
+_ω_ _h_ ~~�~~ _d_ _i_
+
+
+
+~~�~~ _d_ _i−_ 1
+
+
+
+�
+
+
+
+_,_ (3)
+
+
+
+where we let _α_ = 1 for the last layer; this design is due to the fact that any scaling in the last layer
+weight leads to a direct scaling of the initial function _f_ _�→_ _αf_, which is known to be harmful for the
+generalizability, according to the theoretical work of Chizat et al. (2019). Empirically, we observe
+that this weight scaling is much more effective in speeding up the training than a recently proposed
+variant which scales up only the last layer of the NF (Saratchandran et al., 2024b); see Section 5.
+
+
+There are two notable characteristics of the weight-scaled initializations.
+
+
+**(1)** **Distribution** **preservation.** An attractive property of the proposed weight scaling is that, for
+SNFs, any _α ≥_ 1 also preserves the activation distribution over the layers. [1] In particular, we provide
+the following result, which shows that the activation distributions will still be an arcsin( _−_ 1 _,_ 1).
+**Proposition 1** (Informal; extension of Sitzmann et al. (2020b, Theorem 1.8)) **.** _Consider an l-layer_
+_SNF initialized with the weight scaling (Eq._ (3) _)._ _For any α ≥_ 1 _, we have, in an approximate sense,_
+
+_Z_ [(] _[i]_ [)] _∼_ arcsin( _−_ 1 _,_ 1) _,_ _∀i ∈{_ 2 _, . . ., l −_ 1 _}._ (4)
+
+
+The detailed statement of this proposition and the numerical derivation will be given in Appendix A.
+
+
+The proposition implies that we can tune the scaling factor _α_ within the range [1 _, ∞_ ) without any
+concerns regarding preserving the forward propagated signal. Thus, we can safely adopt the weight
+scaling for training a very deep sinusoidal neural field.
+
+
+1 This point has also been noted in Sitzmann et al. (2020b), but has not been discussed quantitatively for
+_α ≥_ 1. We make this point concrete via numerical analyses on the large _α_ case.
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+**(2) Speed vs.** **generalization.** Empirically, we observe that the weight scaling (Eq. (3)) allows us to
+explore for the “sweet spot” region, where we can enjoy the accelerated training, while not suffering
+from any degradation in the generalization performance on unseen coordinates.
+
+
+The Fig. 2 illustrates this phenomenon for the case of image regression, where we train an SNF to fit
+a downsampled image until some desired peak signal-to-noise ratio (PSNR) is met, and then use the
+model to interpolate between seen pixel coordinates. We observe that by increasing _α_ from 1, the
+loss on unseen coordinates increase, and the training speed increases as well. Notably, there exists
+some _α >_ 1 where the test PSNR remains similar while the training speed has strictly increased.
+
+
+3.4 T HE PARADIGM OF EFFICIENCY - ORIENTED INITIALIZATION
+
+
+The latter phenomenon motivates us to develop an alternative perspective on a goodness of a neural
+field initialization, which may replace or be used jointly with the distribution preservation principle.
+More specifically, we consider an optimization problem
+
+
+max subject to TestLoss( _α_ ) _−_ TestLoss(1) _≤_ _ε,_ (5)
+
+_α≥_ 1 [speed(] _[α]_ [)] _[/]_ [speed(1)]
+
+
+where speed( _α_ ) denotes the training speed ( _e.g.,_ a reciprocal of the number of steps required) of SNF
+when initialized with _α_ weight scaling, and TestLoss( _α_ ) denotes the loss on the unseen coordinates
+when trained from the initialization. Given this objective, the key questions we try to address are:
+
+
+- Why does the weight scaling accelerate the training of SNFs? _▷_ See Section 4
+
+- Is weight scaling generally applicable for other data modalities? _▷_ See Section 5.1
+
+- How can we select a good _α_, without expensive per-datum tuning? _▷_ See Section 5.2
+
+
+4 U NDERSTANDING THE EFFECTS OF THE WEIGHT SCALING
+
+
+We now take a closer look at the weight scaling to understand how it speeds up the training of
+sinusoidal neural fields. Before diving deeper into our analyses, we first discuss why a conventional
+understanding does not fully explain the phenomenon we observed for the case of SNF.
+
+
+**Comparison** **with** **lazy** **training.** At the first glance, it is tempting to argue that this phenomenon
+is connected to the “lazy training” (Chizat et al., 2019; Woodworth et al., 2020): Scaling the initial
+weights ( **W** _�→_ _α_ **W** ) amplifies the initial model functional ( _f_ _�→_ _α_ _[l]_ _f_ ) (Taheri et al., 2021), which in
+turn leads to the model to be linearized; then, one can show that the SGD converges at an exponential
+rate, _i.e.,_ the fast training, with the trained parameters being very close to the initial one. However,
+there is a significant gap between this theoretical understanding and our observations for the SNFs:
+
+
+- The proposed weight scaling does not amplify the initial functional, as sinusoidal activations are
+not positively homogeneous ( _i.e._, _σ_ ( _ax_ ) = _̸_ _a · σ_ ( _x_ ), even for positive _a, x_ ), unlike ReLU. In fact,
+WS keeps the last layer parameters unscaled, making it further from any functional amplification,
+and empirically works better than a direct amplification of functional (Saratchandran et al., 2024b).
+
+- At a practical scale, a na¨ıve scaling of initial weights for ReLU networks leads to both high training
+and test losses, due to a high condition number (Chizat et al., 2019, Appendix C). In contrast, the
+training loss of the WS remains very small even at the practical tasks.
+
+
+In light of these differences, we provide alternative theoretical and empirical analyses that can help
+explain why the WS accelerates training, unlike in ReLU nets. In particular, we reveal that:
+
+
+- WS on SNFs has two distinctive effects from ReLU nets, in terms of the initial functional and the
+layerwise learning rate; the former is the major contributor to the acceleration (Section 4.1).
+
+- At initialization, WS increases both (1) the frequency of each basis, and (2) the relative power of
+the high-frequency bases (Section 4.2).
+
+- WS also results in a better-conditioned optimization trajectory (Section 4.3).
+
+
+4.1 T WO EFFECTS OF WEIGHT SCALING ON SINUSOIDAL NETWORKS
+
+
+There are two major differences in how the weight scaling impacts SNF training compared to its
+effect on conventional neural networks with positive-homogeneous activation functions, _e.g.,_ ReLU.
+(1) _Initial functional_ : Larger weights lead to higher frequency (low-level) features in SNF, whereas
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+
+0
+
+1.0 1.5 2.0 2.5 3.0 3.5 4.0
+
+α
+
+
+(a) Weight scaling (as a whole)
+
+
+
+1.0 1.5 2.0 2.5 3.0 3.5 4.0
+
+α
+
+
+(b) Initial functional only
+
+
+
+1.0 1.5 2.0 2.5 3.0 3.5 4.0
+
+α
+
+
+(c) Early layer gradients only
+
+
+
+Figure 3. **Decoupling the effects of weight scaling on SNF.** We decouple the effect of weight scaling on how it
+amplifies the early layer gradients, from the effects of having a higher-frequency initial functional. We observe
+that the initial functional itself plays the key role, resulting in a much greater acceleration.
+
+
+
+in ReLU nets scaling up does not change the neuronal directions (more discussions in Section 4.2).
+(2) _Larger early layer gradients_ : Unlike ReLU nets, scaling up SNF weights has a disproportionate
+impact on the layerwise gradients; earlier layers receive larger gradients (see remarks below).
+
+
+Motivated by this insight, we compare which of these two elements play a dominant role in speeding
+up the SNF training by decoupling these elements (Fig. 3). In particular, we analyze how changing
+only the initial weights—with the layerwise learning rates that are scaled down to match the rates of
+unscaled SNF—affects the speed-generalization tradeoff; we also compare with the version where
+the initial function stays the same as default, but the learning rates on early layers are amplified.
+From the results, we observe that the effect of having a good initial functional, with rich highfrequency functions, play a dominant role on speeding up the SNF training. The disproportionate
+learning rate also provides a mild speedup, while requiring less sacrifice in the generalizability.
+
+
+**How are the early layer gradients amplified?** Essentially, this is also due to the lack of positivehomogeneity of the activation function. To see this, consider a toy two-layer neural net with width
+one _f_ ( _x_ ) = _w_ [(2)] _σ_ ( _w_ [(1)] _x_ ). The loss gradient for each layer weight is proportional to the layerwise
+gradients of the function, which is _∇_ **w** _f_ = � _w_ [(2)] _xσ_ _[′]_ ( _w_ [(1)] _x_ ) _, σ_ ( _w_ [(1)] _x_ )�. For ReLU activations,
+
+
+
+� _w_ [(2)] _xσ_ _[′]_ ( _w_ [(1)] _x_ ) _, σ_ ( _w_ [(1)] _x_ )
+
+
+
+gradients of the function, which is _∇_ **w** _f_ = � _w_ [(2)] _xσ_ _[′]_ ( _w_ [(1)] _x_ ) _, σ_ ( _w_ [(1)] _x_ )�. For ReLU activations,
+
+both entries of _∇_ **w** _f_ grow linearly as we increase the scale of both weights. For sin activations,
+on the other hand, the first entry scales linearly, but the scale of the second entry remains the same.
+Following a similar line of reasoning, we can show that the first layer of a depth- _l_ sinusoidal network
+has a gradient that scales as _α_ _[l]_, while the last layer gradient scales as 1. We provide a more detailed
+discussion on the _α_ -dependency of layerwise gradients in Appendix B.3.
+
+
+
+4.2 F REQUENCY SPECTRUM OF THE INITIAL FUNCTIONAL
+
+
+We have seen that the initial functional has a profound impact on the training speed, but how does
+the weight scaling affect the functional? The answer is easy for two-layer nets; the weight scaling
+amplifies the frequency of each hidden layer neuron, enabling the model to cover wider frequency
+range with hardly updating the _features_ generated by the first layer.
+
+
+How about for deeper networks? Our theoretical and empirical analyses reveal that, for deeper
+SNFs, the weight scaling also increases the _relative power_ of the higher-frequency bases. Thus, the
+weight-scaled networks may suffer less from the spectral bias, and can easily represent signals with
+large high-frequency components (Rahaman et al., 2019).
+
+
+**Theoretical** **analysis.** We now show theoretically that the weight scaling increases the relative
+power of the higher-frequency bases. For simplicity, consider again a three-layer bias-free SNF
+
+
+_f_ ( _x_ ; **W** ) = _W_ [(3)] sin( _W_ [(2)] sin( _W_ [(1)] _x_ )) _,_ (6)
+
+
+with sinusoidal activation functions. Then, it can be shown that the overall frequency spectrum of
+the function _f_ ( _·_ ; **W** ) can be re-expressed as the multiples of the first layer frequencies, via Fourier
+series expansion and the Jacobi-Anger identity (Y¨uce et al., 2022).
+
+
+**Lemma 2** (Corollary of Y¨uce et al. (2022)) **.** _The network Eq._ (6) _can be rewritten as_
+
+
+
+_f_ ( _x_ ; **W** ) = 2 _W_ [(3)] [�]
+
+
+
+_J_ _ℓ_ ( _W_ [(2)] ) sin( _ℓW_ [(1)] _x_ ) _,_ (7)
+
+
+
+_ℓ∈_ Z _odd_
+
+
+_where J_ _ℓ_ ( _·_ ) _denotes the Bessel function (of the first kind) with order ℓ._
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+Given the Bessel form (7), let us proceed to analyze the effect of weight scaling. By scaling the first
+layer weight, _i.e._, _W_ [(1)] _�→_ _αW_ [(1)], we are increasing the frequencies of each sinusoidal basis by the
+factor of _α_ . That is, each frequency basis becomes a higher-frequency sinusoid.
+
+
+Scaling the second layer weight, on the other hand, acts by affecting the magnitude of each sinusoidal basis, _i.e._, _J_ _ℓ_ ( _W_ [(2)] ). For this quantity, we can show that the rate that the Bessel function
+coefficients evolve as we consider a higher order harmonics ( _i.e._, larger _ℓ_ ) scales at the speed proportional to _α_ [2] . That is, the relative power of the higher-order harmonics becomes much greater as
+we consider larger scaling factor _α_ . To formalize this point, let us further simplify the model (6) to
+have width one. Then, we can prove the following sandwich bound:
+**Lemma 3** (Scaling of harmonics) **.** _For any nonzero W_ [(2)] _∈_ ( _−π/_ 2 _, π/_ 2) _, we have:_
+
+
+
+( _W_ [(2)] ) [2]
+
+
+
+
+_[ℓ]_ [+2] [(] _[W]_ [ (2)] [)] ( _W_ [(2)] ) [2]
+
+_<_
+_J_ _ℓ_ ( _W_ [(2)] ) (2 _ℓ_ + 1)(2 _ℓ_
+
+
+
+( _W_ [(2)] ) [2] _[J]_ _[ℓ]_ [+2] [(] _[W]_ [ (2)] [)]
+
+(2 _ℓ_ + 2)(2 _ℓ_ + 4) _[<]_ _J_ _ℓ_ ( _W_ [(2)] )
+
+
+
+(8)
+(2 _ℓ_ + 1)(2 _ℓ_ + 3) _[.]_
+
+
+
+In other words, replacing _W_ [(2)] _�→_ _α · W_ [(2)] increases the growth rate _J_ _ℓ_ +2 _/J_ _ℓ_ by _α_ [2] . We note
+that there exists a restriction in the range _W_ [(2)] which prevents us from considering very large _α_ .
+However, empirically, we observe that such amplification indeed takes place for the practical ranges
+of _α_ where the generalization performance remains similar.
+
+
+
+Summing up, the weight scaling has two effects on SNFs
+with more than two layers. First, the WS increases the frequencies of each sinusoidal basis by scaling the first layer
+weights. Second, the WS increases the relative weight of
+higher-frequency sinusoidal bases, by scaling the weight
+matrices of the intermediate layers.
+
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+
+
+
+**Empirical analysis.** To demonstrate that the increase of 5
+coefficients in the higher-order harmonics takes place in- 0
+deed, we conduct a spectral analysis of an initialized SNF 0 10 20 Index (smaller means lower frequency)30 40 50 60 70 80 90 100 110
+for natural image (Fig. 4). From the plot, we observe that
+
+Figure 4. **Spectrum** **of** **initialized** **SNFs.**
+
+the initialized SNFs with larger scaling factor _α_ has a 1D-FFT of an initialized 5-layer SNF, with
+richer higher frequency spectrum. Moreover, the decay
+
+various levels of weight scaling factors.
+
+rate of the higher-frequency components, as we consider
+increase the frequency level, is much smaller for larger _α_ ; as a consequence, weight-scaled SNFs
+tend to have non-zero coefficients for very high frequency ranges, enabling a faster fitting to the
+natural audio signals (gray) with rich high-frequency components. Another
+
+
+
+5
+
+
+
+0
+
+
+
+0 10 20 30 40 50 60 70 80 90 100 110
+Index (smaller means lower frequency)
+
+
+
+Figure 4. **Spectrum** **of** **initialized** **SNFs.**
+1D-FFT of an initialized 5-layer SNF, with
+various levels of weight scaling factors.
+
+
+
+4.3 O PTIMIZATION TRAJECTORIES OF WEIGHT - SCALED NETWORKS
+
+
+Now, we study the optimization properties of SNFs through the lens of the empirical neural tangent
+kernel (eNTK). We empirically analyze two properties of the eNTK eigenspectrum of the SNF,
+which are relevant to the training speed: (1) _condition number_, and (2) _kernel-task alignment_ .
+
+
+**Condition number.** Roughly, the condition number denotes the ratio _λ_ max _/λ_ min of the largest and
+the smallest eigenvalues of the eNTK; this quantity determines the exponent of the exponential convergence rates of the kernelized models, with larger condition number meaning the slower training
+(Chizat et al., 2019). In Fig. 5a, we plot how the condition numbers of the eNTK evolve during the
+training for SNFs, under weight scaling or frequency tuning; for numerical stability, we take an average of top-5 and bottom-5 eigenvalues and take their ratio. We observe that the weight-scaled SNFs
+tend to have a much smaller condition number at initialization, which becomes even smaller during
+training. On the other hand, the SNF with the standard initialization suffers from a high condition
+number, which gets even higher during training. More discussion can be found in Appendix C.3.
+
+
+We note that this behavior is in stark contrast with ReLU neural networks, where the weight scaling
+leads to a higher condition number, leading to a poor convergence (Chizat et al., 2019).
+
+
+**Kernel-task** **alignment.** The kernel-task alignment—also known as the _energy_ _concentration_ —is
+the cumulative sum of the (normalized) dot products
+
+
+
+_E_ ( _t_ ) =
+
+
+
+�
+
+
+
+( _ϕ_ _[⊤]_ _i_
+
+
+
+
+_[⊤]_ _i_ **[e]** [)] [2] _[/][∥]_ **[e]** _[∥]_ [2] 2
+
+
+
+2 (9)
+
+
+
+_i_ : _λ_ _i_ _/λ_ 0 _≥t_
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+(a) Condition number (b) Kernel-task alignment
+
+
+Figure 5. **Eigenanalyses with eNTK.** (a) Weight scaling improves the conditioning of the SNF optimization
+at all SGD steps, greatly reducing the condition number. (b) Weight-scaled SNF enjoys a better kernel-task
+alignment throughout the training; darker lines indicate later iterations.
+
+
+Table 1. **Weight scaling in various data domains.** We compare the training speed of the weight-scaled SNF
+against other baselines in various data domains. To evaluate the training speed, we train for a fixed number
+of steps and compare the training loss achieved. **Bold** denotes the best option, and underlined denotes the
+runner-up. We have experimented with five random seeds, and report the mean and the standard deviation.
+
+
+Image (PSNR) Occ. Field (IoU) Spherical (PSNR) Audio (PSNR)
+
+
+Activation KODAK DIV2K Lucy ERA5 Bach
+
+
+Xavier Uniform (Glorot & Bengio, 2010) Sinusoidal 0.46 _±_ 0.10 0.39 _±_ 0.10 0.0000 _±_ 0.0000 4.11 _±_ 0.66 7.77 _±_ 0.20
+ReLU + P.E. (Mildenhall et al., 2020) ReLU 18.60 _±_ 0.08 16.72 _±_ 0.08 0.9896 _±_ 0.0003 33.30 _±_ 0.54 24.98 _±_ 0.19
+FFN (Tancik et al., 2020) ReLU 20.52 _±_ 0.60 19.81 _±_ 0.48 0.9843 _±_ 0.0020 38.69 _±_ 0.27 16.66 _±_ 0.28
+SIREN init. (Sitzmann et al., 2020b) Sinusoidal 24.58 _±_ 0.05 22.86 _±_ 0.06 0.9925 _±_ 0.0001 38.72 _±_ 0.07 37.37 _±_ 3.11
+GaussNet (Ramasinghe & Lucey, 2022) Gaussian 21.94 _±_ 2.48 19.22 _±_ 0.14 0.9914 _±_ 0.0005 38.56 _±_ 0.51 27.47 _±_ 2.10
+MFN (Fathony et al., 2021) Wavelet 28.54 _±_ 0.12 26.42 _±_ 0.10 0.9847 _±_ 0.0003 36.89 _±_ 0.80 16.16 _±_ 0.05
+WIRE (Saragadam et al., 2023) Wavelet 28.94 _±_ 0.21 28.20 _±_ 0.13 0.9912 _±_ 0.0005 31.27 _±_ 0.53 16.83 _±_ 1.85
+NFSL (Saratchandran et al., 2024b) Sinusoidal 24.93 _±_ 0.07 23.39 _±_ 0.09 0.9925 _±_ 0.0001 38.92 _±_ 0.07 37.17 _±_ 2.88
+Sinc NF (Saratchandran et al., 2024c) Sinc 27.73 _±_ 0.27 26.42 _±_ 0.24 0.9936 _±_ 0.0002 36.15 _±_ 0.51 23.03 _±_ 0.40
+Weight scaling (ours) Sinusoidal **42.83** _±_ **0.35** **42.03** _±_ **0.41** **0.9941** _±_ **0.0002** **45.28** _±_ **0.03** **45.04** _±_ **3.23**
+
+
+where _ϕ_ _i_ denotes the _i_ -th eigenvector of the kernel and **e** = _Y_ _−_ _f_ ( _X_ ) denotes the vector of
+prediction errors in the pixels (Kopitkov & Indelman, 2020). This quantity measures how much of
+the residual signal is concentrated in the directions of large eigenvalues, which is theoretically easier
+to be expressed or optimized by kernel learning (Baratin et al., 2021; Y¨uce et al., 2022). In Fig. 5b,
+we compare the kernel-task alignments during the SNF training trajectories. We observe that the
+weight scaling gives a highly optimizable kernel throughout all stages of training.
+
+
+5 E XPERIMENTS
+
+
+In this section, we first address whether the weight scaling is effective in other data domains (Section 5.1); our answer is positive. Then, we discuss the factors that determine the optimal value of
+scaling factor _α_ for the given target task (Section 5.2); we find that the optimal value does not depend
+much on the nature of each datum, but rather relies on the structural properties of the workload.
+
+
+5.1 M AIN EXPERIMENTS
+
+
+We validate the effectiveness of WS in different data domains by comparing against various neural
+fields. To compare the training speed, we compare the training accuracy for equivalent steps. In particular, we consider the following tasks and baselines. Other details can be found in Appendix F.4.
+
+
+**Task:** **Image** **regression.** The network is trained to approximate the signal intensity _c_, for each
+given normalized 2D pixel coordinates ( _x, y_ ). For our experiments, we use Kodak (Kodak, 1999)
+and DIV2K (Agustsson & Timofte, 2017) datasets. Each image is resized to a resolution of 512 _×_ 512
+in grayscale, following Lindell et al. (2022); Seo et al. (2024). We report the training PSNR after a
+full-batch training for 150 iterations. For all NFs, we use five layers with width 512.
+
+
+**Task:** **Occupancy field.** The network is trained to approximate the occupancy field of a 3D shape,
+_i.e._, predict ‘1’ for occupied coordinates and ‘0’ for empty space. We use the voxel grid of size 512 _×_
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+512 _×_ 512 following Saragadam et al. (2023). For evaluation, we measure the training intersectionover-union (IoU) after 50 iterations on the ‘Lucy’ data from the ’Standard 3D Scanning Repository,’
+with the batch size 100k. We use NFs with five layers and width 256.
+
+
+**Task:** **Spherical data.** We use 10 randomly selected samples from the ERA5 dataset, which contains temperature values corresponding to a grid of latitude _ϕ_ and longitude _θ_, using the geographic
+coordinate system (GCS). Following Dupont et al. (2022), the network inputs are lifted to 3D coordinates, _i.e._, transforming ( _ϕ, θ_ ) to (cos( _ϕ_ ) _·_ cos( _θ_ ) _,_ cos( _ϕ_ ) _·_ sin( _θ_ ) _,_ sin( _ϕ_ )). We report the training
+PSNR after 5k iterations of full-batch training. For NFs, we use five layers with width 256.
+
+
+**Task:** **Audio** **data.** Audio is a 1D temporal signal, and the network is trained to approximate the
+amplitude of the audio at a given timestamp. We use the first 7 seconds of “Bach’s Cello Suite No.
+1,” following Sitzmann et al. (2020b). We report the training PSNR after 1k iterations of full-batch
+training. For NFs, we use five layers with width 256.
+
+
+**Baselines.** We compare the weight scaling against seven baselines; we have selected the versatile
+neural field methods, rather than highly specialized and heavy ones, such as Instant-NGP (M¨uller
+et al., 2022). More concretely, we use the following baselines: (1) _Xavier uniform_ : the method by
+(Glorot & Bengio, 2010) applied on SNF, (2) _SIREN init._ : SNF using the standard initialization of
+SIREN (Sitzmann et al., 2020b), (3) _NFSL_ : A recent initialization scheme motivated by scaling law
+(Saratchandran et al., 2024b). (4) _ReLU+P.E._ : ReLU nets with positional encodings (Mildenhall
+et al., 2020). (5) _FFN_ : Fourier feature networks (Tancik et al., 2020). (6) _MFN_ : multiplicative filter
+networks (Fathony et al., 2021). (7) _GaussNet_ : MLP with Gaussian activations (Ramasinghe &
+Lucey, 2022). (8) _WIRE_ : MLP with Gabor wavelet-based activations (Saragadam et al., 2023). (9)
+_Sinc NF_ : MLP with sinc ( _i.e.,_ sin( _ωx_ ) _/ωx_ ) activations (Saratchandran et al., 2024c). The baselines
+(1-3) use SNFs, while (4-9) uses other architectures with different activation functions.
+
+
+**Result.** Table 1 reports the comprehensive results across various data domains. We observe that
+the weight scaling significantly outperforms all baselines throughout all tasks considered. In Appendix F.8, we provide further qualitative results on various modalities, where we find that the
+weight scaling enhances capturing the high frequency details. These results support our hypothesis that the richer frequency spectrum provided by the weight scaling mitigates the spectral bias
+(Section 4.2), thereby enabling a faster training of neural fields.
+
+
+**Additional experiments.** We have also conducted experiments on the NF-based dataset construction tasks (Papa et al., 2024), novel view synthesis via neural radiance fields (NeRFs) (Mildenhall
+et al., 2020), and solving partial differential equations. We report the results and details for each
+experiment in Appendix F.5, Appendix F.6, and Appendix F.7 respectively.
+
+
+5.2 O N SELECTING THE OPTIMAL SCALING FACTOR
+
+
+Now, we consider the problem of selecting an appropriate scaling factor without having to carefully
+tune it for each given datum. In particular, we are interested in finding the right _α_ that maximizes the
+training speed yet incurs only negligible degradations in generalizability. More concretely, consider
+the task of Kodak image regression and seek to select the _α_ that approximately solves
+
+
+maximize speed( _α_ ) subject to TestPSNR( _α_ ) _≥_ 0 _._ 95 _·_ TestPSNR(1) _._ (10)
+
+_α_
+
+
+where (again) the speed is the reciprocal of the number of steps required until the model meets the
+desired level of training loss, which we set to be the PSNR 50dB. Note that this optimization is
+similar to what has been discussed in Section 3.4.
+
+
+In a nutshell, we observe in this subsection that this optimal scaling factor is largely driven by the
+structural properties of the optimization workload (such as model size and data resolution), and
+remains relatively constant over the data. This suggests that the strategy of tuning _α_ on a small
+number of data and transferring it to other data in the same datasets can be quite effective.
+
+
+**Structural** **properties.** In Fig. 6, we visualize how changing the data resolution (512 _×_ 512 by
+default), model width (512 by default), and model depth (4 by default) affects the value of optimal
+scaling factor. We observe that the higher data resolution and shallower model depth lead to a need
+for a higher scaling factor, with the width having very weak correlation. Commonly, we find that the
+resolution and depth are both intimately related to the frequency spectrum; higher resolution leads
+to a need for a higher frequency, and deeper networks can effectively utilize the relatively smaller
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+2.8
+
+
+2.6
+
+
+2.4
+
+
+2.2
+
+
+2.0
+
+
+1.8
+
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+|2.|3<br>2.37|2.33|2.|31|
+||||||
+
+
+400 600 800 1000
+
+# of Hidden Units
+
+
+(b) Model width
+
+
+
+|Col1|3.09|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+|||~~237~~||||
+|||~~.~~|2.02|||
+|||||1.75|1.60|
+
+
+3 4 5 6 7
+# of Hidden Layers
+
+
+(c) Model depth
+
+
+
+
+
+2.8
+
+
+2.6
+
+
+2.4
+
+
+2.2
+
+
+2.0
+
+
+1.8
+
+
+
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+
+
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||2|.56|
+|2.|22<br>2.37|2.4|3||
+|2.04|||||
+
+
+
+200 400 600 800 1000
+Sidelength of Image
+
+
+(a) Data resolution
+
+
+
+Figure 6. **Optimal scaling factor vs.** **structural properties of the optimization workload.** The data resolution, model width, and model depth have positive, no, and negative correlations with the optimal scaling factor.
+
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+
+
+150
+
+
+100
+
+
+50
+
+
+0
+
+
+
+
+
+1.0 1.5 2.0 2.5 3.0 3.5 4.0
+
+α
+
+
+(a) Acceleration
+
+
+
+1.0 1.5 2.0 2.5 3.0 3.5 4.0
+
+α
+
+
+(b) Generalization
+
+
+
+Figure 7. **Scaling factor vs.** **the first 8 Kodak images.** The behavior of each datum with respect to the scaling
+factor _α_ is quite similar, in both acceleration and generalization performances.
+
+
+scaling factors to represent high-frequency signals. In a similar context, we provide an analysis of
+the impact of the learning rate in Appendix E.3.
+
+
+**Data instances.** In Fig. 7, we observe that both curves are strikingly quite similar in shape, having
+saturation and inflection points at the similar scaling factor. This may be due to the fact that natural
+images tend to exhibit a similar frequency distribution.
+
+
+6 C ONCLUSION
+
+
+In this paper, we revisit the traditional initialization scheme of sinusoidal neural fields, and propose
+a new method called weight scaling (WS), which scales the initialized weights by a specific factor.
+In practice, WS significantly accelerates the training speed of SNF across various data modalities,
+even outperforming recent neural field methods. We have discovered that the difference between
+the traditional and WS initialization comes from both the change in the frequency spectrum of
+the initial functional and the change in the layerwise learning rates. Through extensive theoretical
+and empirical analyses, we have revealed that the WS positively impacts the learning dynamics by
+maintaining a well-conditioned optimization path throughout the training process.
+
+
+**Limitations** **and** **future** **directions.** The limitations of our work lie in the fact that the analysis
+has been conducted for only neural fields using sinusoidal activation functions, rather than general
+neural field architectures; how the WS affects on other architectures remains an open question (see
+Appendix E.2). Also, from a theoretical perspective, our analyses does not provide a definitive answer on the acceleration mechanisms, lacking an explicit convergence bound. As a final remark, our
+work is closely related to the _implicit bias of initialization scale_ (Azulay et al., 2021), which is an
+emerging topic in understanding the neural network training. However, there remains a significant
+gap between theory and practice in this area, as the current interpretation is limited to shallow and
+homogeneous (or linear) networks (Varre et al., 2023; Kunin et al., 2024). The next step is to understand the implicit bias in networks with general activation functions, where the scale of initialization
+is not necessarily equivalent to output scaling. Another research direction is to understand the effect of weight scaling in general neural field architectures (Appendix E.2), which can sometimes
+improve performance or have the opposite effect. We leave these for future work.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGMENTS
+
+
+This work was supported in part by the National Research Foundation of Korea (NRF) grant funded
+by the Korea government (MSIT) (No. RS-2023-00213710), in part by the Institute of Information
+& communications Technology Planning & Evaluation (IITP) grant funded by the Korea government (MSIT) (2022-0-00713), and in part by the NAVER-Intel Co-Lab; the work was conducted by
+POSTECH and reviewed by both NAVER and Intel.
+
+
+R EFERENCES
+
+
+Eirikur Agustsson and Radu Timofte. NTIRE 2017 challenge on single image super-resolution:
+
+Dataset and study. In _IEEE_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_ _(CVPR)_
+_Workshops_, 2017.
+
+
+Maor Ashkenazi and Eran Treister. Towards croppable implicit neural representations. In _Advances_
+
+_in Neural Information Processing Systems_, 2024.
+
+
+Shahar Azulay, Edward Moroshko, Mor Shpigel Nacson, Blake E Woodworth, Nathan Srebro, Amir
+
+Globerson, and Daniel Soudry. On the implicit bias of initialization shape: Beyond infinitesimal
+mirror descent. In _International Conference on Machine Learning_, 2021.
+
+
+Aristide Baratin, Thomas George, C´esar Laurent, R Devon Hjelm, Guillaume Lajoie, Pascal Vin
+cent, and Simon Lacoste-Julien. Implicit regularization via neural feature alignment. In _Interna-_
+_tional Conference on Artificial Intelligence and Statistics_, 2021.
+
+
+Ronen Basri, David Jacobs, Yoni Kasten, and Shira Kritchman. The convergence rate of neural
+
+networks for learned functions of different frequencies. In _Advances in Neural Information Pro-_
+_cessing Systems_, 2019.
+
+
+Ronen Basri, Meirav Galun, Amnon Geifman, David Jacobs, Yoni Kasten, and Shira Kritchman.
+
+Frequency bias in neural networks for input of non-uniform density. In _International Conference_
+_on Machine Learning_, 2020.
+
+
+Shannon R Bowling, Mohammad T Khasawneh, Sittichai Kaewkuekool, and Byung Rae Cho. A
+
+logistic approximation to the cumulative normal distribution. _Journal of Industrial Engineering_
+_and Management_, 2009.
+
+
+Yuan Cao, Zhiying Fang, Yue Wu, Ding-Xuan Zhou, and Quanquan Gu. Towards understanding the
+
+spectral bias of deep learning. In _Proceedings of the Thirtieth International Joint Conference on_
+_Artificial Intelligence_, 2021.
+
+
+Eric R Chan, Marco Monteiro, Petr Kellnhofer, Jiajun Wu, and Gordon Wetzstein. pi-GAN: Periodic
+
+implicit generative adversarial networks for 3d-aware image synthesis. In _Proceedings_ _of_ _the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, 2021.
+
+
+Yinbo Chen and Xiaolong Wang. Transformers as meta-learners for implicit neural representations.
+
+In _European Conference on Computer Vision_, 2022.
+
+
+Lenaic Chizat, Edouard Oyallon, and Francis Bach. On lazy training in differentiable programming.
+
+In _Advances in Neural Information Processing Systems_, 2019.
+
+
+Moulik Choraria, Leello Tadesse Dadi, Grigorios Chrysos, Julien Mairal, and Volkan Cevher. The
+
+spectral bias of polynomial neural networks. In _International Conference on Learning Represen-_
+_tations_, 2022.
+
+
+Yishun Dou, Zhong Zheng, Qiaoqiao Jin, and Bingbing Ni. Multiplicative fourier level of detail. In
+
+_Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, 2023.
+
+
+Emilien Dupont, Hrushikesh Loya, Milad Alizadeh, Adam Golinski, Yee Whye Teh, and Arnaud
+
+Doucet. COIN++: Neural compression across modalities. _Transactions_ _on_ _Machine_ _Learning_
+_Research_, 2022.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Rizal Fathony, Anit Kumar Sahu, Devin Willmott, and J Zico Kolter. Multiplicative filter networks.
+
+In _International Conference on Learning Representations_, 2021.
+
+
+Michael S Gashler and Stephen C Ashmore. Training deep fourier neural networks to fit time-series
+
+data. In _Intelligent Computing in Bioinformatics_, 2014.
+
+
+Behrooz Ghorbani, Shankar Krishnan, and Ying Xiao. An investigation into neural net optimization
+
+via Hessian eigenvalue density. In _International Conference on Machine Learning_, 2019.
+
+
+Xavier Glorot and Yoshua Bengio. Understanding the difficulty of training deep feedforward neural
+
+networks. In _International Conference on Artificial Intelligence and Statistics_, 2010.
+
+
+Daniele Grattarola and Pierre Vandergheynst. Generalised implicit neural representations. In _Ad-_
+
+_vances in Neural Information Processing Systems_, 2022.
+
+
+Zongyu Guo, Gergely Flamich, Jiajun He, Zhibo Chen, and Jos´e Miguel Hern´andez-Lobato. Com
+pression with Bayesian implicit neural representations. In _Advances in Neural Information Pro-_
+_cessing Systems_, 2023.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Delving deep into rectifiers: Surpassing
+
+human-level performance on ImageNet classification. In _Proceedings of the IEEE/CVF Interna-_
+_tional Conference on Computer Vision_, 2015.
+
+
+Roger A Horn and Charles R Johnson. _Matrix analysis_ . Cambridge University Press, 2012.
+
+
+Evangelos K. Ifantis and Panayiotis D. Siafarikas. Inequalities involving Bessel and modified Bessel
+
+functions. _Journal of mathematical analysis and applications_, 1990.
+
+
+Arthur Jacot, Franck Gabriel, and Cl´ement Hongler. Neural tangent kernel: Convergence and gen
+eralization in neural networks. In _Advances in Neural Information Processing Systems_, 2018.
+
+
+Yiping Ji, Hemanth Saratchandran, Cameron Gordon, Zeyu Zhang, and Simon Lucey. Efficient
+
+learning with sine-activated low-rank matrices. In _International Conference on Learning Repre-_
+_sentations_, 2025.
+
+
+Hyomin Kim, Yunhui Jang, Jaeho Lee, and Sungsoo Ahn. Hybrid neural representations for spheri
+cal data. In _International Conference on Machine Learning_, 2024.
+
+
+Diederik P Kingma. Adam: A method for stochastic optimization. In _International Conference on_
+
+_Learning Representations_, 2015.
+
+
+E. Kodak. Kodak dataset, 1999. [URL https://r0k.us/graphics/kodak/.](https://r0k.us/graphics/kodak/)
+
+
+Dmitry Kopitkov and Vadim Indelman. Neural spectrum alignment: Empirical study. In _Artificial_
+
+_Neural Networks and Machine Learning_, 2020.
+
+
+Daniel Kunin, Allan Ravent´os, Cl´ementine Domin´e, Feng Chen, David Klindt, Andrew Saxe, and
+
+Surya Ganguli. Get rich quick: Exact solutions reveal how unbalanced initializations promote
+rapid feature learning. _arXiv preprint arXiv:2406.06158_, 2024.
+
+
+Jaeho Lee, Jihoon Tack, Namhoon Lee, and Jinwoo Shin. Meta-learning sparse implicit neural
+
+representations. In _Advances in Neural Information Processing Systems_, 2021.
+
+
+David B. Lindell, Dave Van Veen, Jeong Joon Park, and Gordon Wetzstein. BACON: Band-limited
+
+coordinate networks for multiscale scene representation. In _Proceedings of the IEEE/CVF Con-_
+_ference on Computer Vision and Pattern Recognition_, 2022.
+
+
+Chaoyue Liu and Like Hui. Relu soothes the ntk condition number and accelerates optimization for
+
+wide neural networks. _arXiv preprint arXiv:2305.08813_, 2023.
+
+
+Zhen Liu, Hao Zhu, Qi Zhang, Jingde Fu, Weibing Deng, Zhan Ma, Yanwen Guo, and Xun Cao.
+
+FINER: Flexible spectral-bias tuning in implicit neural representation by variable-periodic activation functions. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern_
+_Recognition_, 2024.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Qi Ma, Danda Pani Paudel, Ender Konukoglu, and Luc Van Gool. Implicit-Zoo: A largescale dataset of neural implicit functions for 2D images and 3D scenes. _arXiv_ _preprint_
+_arXiv:2406.17438_, 2024.
+
+
+Harsh Mehta, Ashok Cutkosky, and Behnam Neyshabur. Extreme memorization via scale of initial
+ization. In _International Conference on Learning Representations_, 2021.
+
+
+Lassi Meronen, Martin Trapp, and Arno Solin. Periodic activation functions induce stationarity. In
+
+_Advances in Neural Information Processing Systems_, 2021.
+
+
+Ben Mildenhall, Pratul P Srinivasan, Matthew Tancik, Jonathan T Barron, Ravi Ramamoorthi, and
+
+Ren Ng. NeRF: Representing scenes as neural radiance fields for view synthesis. In _European_
+_Conference on Computer Vision_, 2020.
+
+
+Thomas M¨uller, Alex Evans, Christoph Schied, and Alexander Keller. Instant neural graphics prim
+itives with a multiresolution hash encoding. _ACM transactions on graphics (TOG)_, 2022.
+
+
+Yurii Nesterov et al. _Lectures on convex optimization_, volume 137. Springer, 2018.
+
+
+Roman Novak, Lechao Xiao, Jiri Hron, Jaehoon Lee, Alexander A. Alemi, Jascha Sohl-Dickstein,
+
+and Samuel S. Schoenholz. Neural tangents: Fast and easy infinite neural networks in Python. In
+_International Conference on Learning Representations_, 2020.
+
+
+Guillermo Ortiz-Jim´enez, Seyed-Mohsen Moosavi-Dezfooli, and Pascal Frossard. What can lin
+earized neural networks actually say about generalization? In _Advances_ _in_ _Neural_ _Information_
+_Processing Systems_, 2021.
+
+
+Sourav Pal, Harshavardhan Adepu, Clinton Wang, Polina Golland, and Vikas Singh. Implicit repre
+sentations via operator learning. In _International Conference on Machine Learning_, 2024.
+
+
+Samuele Papa, Riccardo Valperga, David Knigge, Miltiadis Kofinas, Phillip Lippe, Jan-Jakob Sonke,
+
+and Efstratios Gavves. How to train neural field representations: A comprehensive study and
+benchmark. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recog-_
+_nition_, 2024.
+
+
+Ben Poole, Ajay Jain, Jonathan T. Barron, and Ben Mildenhall. DreamFusion: Text-to-3D using 2D
+
+diffusion. In _International Conference on Learning Representations_, 2023.
+
+
+Nasim Rahaman, Aristide Baratin, Devansh Arpit, Felix Draxler, Min Lin, Fred Hamprecht, Yoshua
+
+Bengio, and Aaron Courville. On the spectral bias of neural networks. In _International Confer-_
+_ence on Machine Learning_, 2019.
+
+
+Ali Rahimi and Benjamin Recht. Random features for large-scale kernel machines. In _Advances in_
+
+_Neural Information Processing Systems_, 2007.
+
+
+Sameera Ramasinghe and Simon Lucey. Beyond periodicity: Towards a unifying framework for
+
+activations in coordinate-MLPs. In _European Conference on Computer Vision_, 2022.
+
+
+Carl Edward Rasmussen and Christopher K. I. Williams. _Gaussian Processes for Machine Learning_ .
+
+The MIT Press, 2006.
+
+
+Pratik Rathore, Weimu Lei, Zachary Frangella, Lu Lu, and Madeleine Udell. Challenges in training
+
+pinns: a loss landscape perspective. In _International Conference on Machine Learning_, 2024.
+
+
+Daniel Rebain, Soroosh Yazdani, Kwang Moo Yi, and Andrea Tagliasacchi. Neural fields as distri
+butions: Signal processing beyond Euclidean space. In _Proceedings of the IEEE/CVF Conference_
+_on Computer Vision and Pattern Recognition_, 2024.
+
+
+Marc Rußwurm, Konstantin Klemmer, Esther Rolf, Robin Zbinden, and Devis Tuia. Geographic
+
+location encoding with spherical harmonics and sinusoidal representation networks. In _Interna-_
+_tional Conference on Learning Representations_, 2024.
+
+
+Vishwanath Saragadam, Daniel LeJeune, Jasper Tan, Guha Balakrishnan, Ashok Veeraraghavan,
+
+and Richard G Baraniuk. WIRE: Wavelet implicit neural representations. In _Proceedings of the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, 2023.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Hemanth Saratchandran, Shin-Fang Chng, and Simon Lucey. Analyzing the neural tangent kernel
+
+of periodically activated coordinate networks. _arXiv preprint arXiv:2402.04783_, 2024a.
+
+
+Hemanth Saratchandran, Sameera Ramasinghe, and Simon Lucey. From activation to initialization:
+
+Scaling insights for optimizing neural fields. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_
+_Computer Vision and Pattern Recognition_, 2024b.
+
+
+Hemanth Saratchandran, Sameera Ramasinghe, Violetta Shevchenko, Alexander Long, and Simon
+
+Lucey. A sampling theory perspective on activations for implicit neural representations. In _Inter-_
+_national Conference on Machine Learning_, 2024c.
+
+
+Jonathan Richard Schwarz, Jihoon Tack, Yee Whye Teh, Jaeho Lee, and Jinwoo Shin. Modality
+agnostic variational compression of implicit neural representations. In _International Conference_
+_on Machine Learning_, 2023.
+
+
+Junwon Seo, Sangyoon Lee, Kwang In Kim, and Jaeho Lee. In search of a data transformation
+
+that accelerates neural field training. In _Proceedings of the IEEE/CVF Conference on Computer_
+_Vision and Pattern Recognition_, 2024.
+
+
+Louis Serrano, Lise Le Boudec, Armand Kassa¨ı Koupa¨ı, Thomas X Wang, Yuan Yin, Jean-No¨el
+
+Vittaut, and Patrick Gallinari. Operator learning with neural fields: Tackling PDEs on general
+geometries. In _Advances in Neural Information Processing Systems_, 2023.
+
+
+Zenglin Shi, Pascal Mettes, Subhransu Maji, and Cees G M Snoek. On measuring and controlling
+
+the spectral bias of the deep image prior. _International Journal of Computer Vision_, 2022.
+
+
+Anthony Simeonov, Yilun Du, Andrea Tagliasacchi, Joshua B Tenenbaum, Alberto Rodriguez,
+
+Pulkit Agrawal, and Vincent Sitzmann. Neural descriptor fields: SE(3)-equivariant object representations for manipulation. In _International Conference on Robotics and Automation_, 2022.
+
+
+Vincent Sitzmann, Michael Zollh¨ofer, and Gordon Wetzstein. Scene representation networks: Con
+tinuous 3D-structure-aware neural scene representations. In _Advances in Neural Information Pro-_
+_cessing Systems_, 2019.
+
+
+Vincent Sitzmann, Eric R. Chan, Richard Tucker, Noah Snavely, and Gordon Wetzstein. MetaSDF:
+
+Meta-learning signed distance functions. In _Advances in Neural Information Processing Systems_,
+2020a.
+
+
+Vincent Sitzmann, Julien Martel, Alexander Bergman, David Lindell, and Gordon Wetzstein. Im
+plicit neural representations with periodic activation functions. In _Advances in Neural Information_
+_Processing Systems_, 2020b.
+
+
+Mahsa Taheri, Fang Xie, and Johannes Lederer. Statistical guarantees for regularized neural net
+works. _Neural Networks_, 142:148–161, 2021.
+
+
+Matthew Tancik, Pratul Srinivasan, Ben Mildenhall, Sara Fridovich-Keil, Nithin Raghavan, Utkarsh
+
+Singhal, Ravi Ramamoorthi, Jonathan Barron, and Ren Ng. Fourier features let networks learn
+high frequency functions in low dimensional domains. In _Advances in Neural Information Pro-_
+_cessing Systems_, 2020.
+
+
+Matthew Tancik, Ben Mildenhall, Terrance Wang, Divi Schmidt, Pratul P. Srinivasan, Jonathan T.
+
+Barron, and Ren Ng. Learned initializations for optimizing coordinate-based neural representations. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_,
+2021.
+
+
+Terence Tao. _Topics in random matrix theory_, volume 132. American Mathematical Soc., 2012.
+
+
+Chayne Thrash, Reed Andreas, Ali Abbasi, Parsa Nooralinejad, Soroush Abbasi Koohpayegani,
+
+Hamed Pirsiavash, and Soheil Kolouri. MCNC: Manifold-constrained reparameterization for
+neural compression. In _International Conference on Learning Representations_, 2025.
+
+
+Gal Vardi. On the implicit bias in deep-learning algorithms. _Communications of the ACM_, 2023.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+Aditya Vardhan Varre, Maria-Luiza Vladarean, Loucas Pillaud-Vivien, and Nicolas Flammarion.
+
+On the spectral bias of two-layer linear networks. In _Advances in Neural Information Processing_
+_Systems_, 2023.
+
+
+Sifan Wang, Hanwen Wang, and Paris Perdikaris. On the eigenvector bias of Fourier feature net
+works: From regression to solving multi-scale PDEs with physics-informed neural networks.
+_Computer Methods in Applied Mechanics and Engineering_, 2021.
+
+
+Blake Woodworth, Suriya Gunasekar, Jason D Lee, Edward Moroshko, Pedro Savarese, Itay Golan,
+
+Daniel Soudry, and Nathan Srebro. Kernel and rich regimes in overparametrized models. In
+_Conference on Learning Theory_, 2020.
+
+
+Lechao Xiao, Yasaman Bahri, Jascha Sohl-Dickstein, Samuel S. Schoenholz, and Jeffrey Penning
+ton. Dynamical isometry and a mean field theory of cnns: How to train 10,000-layer vanilla
+convolutional neural networks. In _International Conference on Machine Learning_, 2018.
+
+
+Lechao Xiao, Jeffrey Pennington, and Samuel Schoenholz. Disentangling trainability and general
+ization in deep neural networks. In _International Conference on Machine Learning_, pp. 10462–
+10472. PMLR, 2020.
+
+
+Yiheng Xie, Towaki Takikawa, Shunsuke Saito, Or Litany, Shiqin Yan, Numair Khan, Federico
+
+Tombari, James Tompkin, Vincent Sitzmann, and Srinath Sridhar. Neural fields in visual computing and beyond. In _Computer Graphics Forum_, 2022.
+
+
+Zhi-Qin John Xu, Yaoyu Zhang, Tao Luo, Yanyang Xiao, and Zheng Ma. Frequency principle:
+
+Fourier analysis sheds light on deep neural networks. _Communications in Computational Physics_,
+2020.
+
+
+Zhewei Yao, Amir Gholami, Kurt Keutzer, and Michael W Mahoney. PyHessian: Neural networks
+
+through the lens of the Hessian. In _IEEE international conference on big data_, 2020.
+
+
+Gizem Y¨uce, Guillermo Ortiz-Jim´enez, Beril Besbinar, and Pascal Frossard. A structured dictionary
+
+perspective on implicit neural representations. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_
+_Computer Vision and Pattern Recognition_, 2022.
+
+
+Hongyi Zhang, Yann N Dauphin, and Tengyu Ma. Fixup initialization: Residual learning without
+
+normalization. In _International Conference on Learning Representations_, 2019.
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+# Appendix
+
+
+**A** **Detailed statement and the derivation of Proposition 1** **17**
+
+
+A.1 Proof of Lemma 4 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17
+
+
+A.2 Proof of Lemma 5 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17
+
+
+**B** **Proofs in Section 4** **21**
+
+
+B.1 Proof of Lemma 2 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21
+
+
+B.2 Proof of Lemma 3 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21
+
+
+B.3 Details of Section 4.1 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21
+
+
+**C** **Details of NTK Analysis and beyond** **23**
+
+
+C.1 Preliminaries . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 23
+
+
+C.2 Kernel regression with gradient flow . . . . . . . . . . . . . . . . . . . . . . . . . 23
+
+
+C.3 Insights into eNTK eigenvalue . . . . . . . . . . . . . . . . . . . . . . . . . . . . 25
+
+
+C.4 Non-kernel approach: analysis via Hessian eigenvalues . . . . . . . . . . . . . . . 27
+
+
+**D** **Frequency spectrum of 2D images** **28**
+
+
+**E** **More discussion** **29**
+
+
+E.1 The effect of weight scaling in mini-batch training . . . . . . . . . . . . . . . . . . 29
+
+
+E.2 On the effect of weight scaling on other activation functions . . . . . . . . . . . . 30
+
+
+E.3 The optimal scaling factor according to the learning rate . . . . . . . . . . . . . . 31
+
+
+**F** **Experimental details and qualitative results** **32**
+
+
+F.1 Experimental details about Fig. 2b . . . . . . . . . . . . . . . . . . . . . . . . . . 32
+
+
+F.2 Experimental details about Fig. 3 . . . . . . . . . . . . . . . . . . . . . . . . . . . 32
+
+
+F.3 Experimental details about Eq. (10) . . . . . . . . . . . . . . . . . . . . . . . . . 32
+
+
+F.4 Training settings and baselines . . . . . . . . . . . . . . . . . . . . . . . . . . . . 32
+
+
+F.5 Neural dataset experiments . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 34
+
+
+F.6 Neural radiance fields experiments . . . . . . . . . . . . . . . . . . . . . . . . . . 35
+
+
+F.7 Solving differential equations with partial observations . . . . . . . . . . . . . . . 36
+
+
+F.8 Qualitative results . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 37
+
+
+F.9 Training for significantly larger iterations . . . . . . . . . . . . . . . . . . . . . . 43
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+A D ETAILED STATEMENT AND THE DERIVATION OF P ROPOSITION 1
+
+
+In this section, we provide a more detailed statement and derivation of Proposition 1, where we have
+extended the distribution-preserving claims of Sitzmann et al. (2020b) on _α_ = 1 to the cases of
+_α ≥_ 1, thus covering the initialization with weight scaling.
+
+
+We note that we generally follow the approach of Sitzmann et al. (2020b) in terms of the formalisms;
+we provide rough approximation guarantees (Lemmas 4 and 5), one of which relies on a numerical
+analysis of a function that is difficult to be expressed in a closed form (Lemma 5).
+
+
+In particular, we are concerned with showing the following two points:
+
+
+- **Activations** **to** **pre-activations.** We show that, for _α_ _≥_ 1, the pre-activation of a layer with
+weight-scaled uniform activations and arcsin input distributions are approximately distributed as
+a Gaussian distribution with variance scaled by _α_ (Lemma 4).
+
+- **Pre-activations to activations.** Then, we show that, for _α ≥_ 1, post-activation distribution of the
+Gaussian distribution with _α_ -scaled variance is distributed as an arcsin distribution (Lemma 5).
+
+
+More formally, our lemma are as follows.
+**Lemma** **4** (Arcsin to Gaussian distributions) **.** _Let_ _the_ _weights_ _W_ _l_ _of_ _the_ _l-th_ _layer_ _be_ _sampled_
+_i.i.d._ _from_ Unif( _−c/_ _[√]_ _n, c/_ _[√]_ _n_ ) _,_ _and_ _the_ _activation_ _of_ _the_ ( _l_ _−_ 1) _-th_ _layer_ _Z_ _l−_ 1 _follow_ _the_ _i.i.d._
+arcsin( _−_ 1 _,_ 1) _._ _Then, the distribution of the pre-activation of the l-th layer Y_ _l_ _converges in distribu-_
+_tion to a Gaussian distribution N_ (0 _, c_ [2] _/_ 6) _as the number of hidden units n tends to infinity._
+**Lemma** **5** (Gaussian to arcsin distributions, with numerical proof) **.** _Let_ _the_ _pre-activation_ _distri-_
+_bution_ _X_ _has_ _a_ _Gaussian_ _distribution_ _N_ (0 _, α_ [2] ) _for_ _some_ _α_ _≥_ 1 _._ _Then_ _the_ _activation_ _distribution_
+_Y_ = sin( _X_ ) _is distributed as_ arcsin( _−_ 1 _,_ 1) _._
+
+
+
+Note that, by plugging in _c_ = _α_
+
+
+
+_√_
+
+
+
+Note that, by plugging in _c_ = _α√_ 6 to the Lemma 4 as in the proposed weight scaling, we get the
+
+normal distribution _N_ (0 _, α_ [2] ) as an output distribution.
+
+
+We provide the proofs of these lemma in Appendices A.1 and A.2, respectively. For all derivations,
+we simply ignore the issue of the frequency scaling term _ω_ 0, and simply let it equal to 1.
+
+
+A.1 P ROOF OF L EMMA 4
+
+
+For simplicity, let us denote a pre-activation of a neuron in the _l_ th layer by _y_ . Let the weight
+vector connected to this output neuron as **w** _∈_ R _[n]_, with each entries drawn independently from
+Unif( _−c/_ _[√]_ _n, c/_ _[√]_ _n_ ). Also, let the corresponding input activation from the ( _l −_ 1)th layer be denoted by **z** _∈_ R _[n]_, with each entry drawn independently from arcsin( _−_ 1 _,_ 1). Now, it suffices to show
+that _y_ = **w** _[⊤]_ **z** converges in distribution to _N_ (0 _, c_ [2] _/_ 6) as _n_ goes to infinity.
+
+
+To show this point, we simply invoke the central limit theorem for the i.i.d. case. For CLT to hold,
+we only need to check that each summand ( _w_ _i_ _z_ _i_ ) of the dot product **w** _[⊤]_ **z** = [�] _w_ _i_ _z_ _i_ has a finite
+mean and variance.
+
+
+
+**w** _[⊤]_ **z** =
+
+
+
+_d_
+�
+
+
+_i_ =1
+
+
+
+_w_ _i_ _z_ _i_ (11)
+
+
+
+has a finite mean and variance **w** _[⊤]_ **z** has a zero mean and a finite variance. We know that E[ _w_ _i_ _z_ _i_ ] = 0,
+as two random variables are independent and E[ _w_ _i_ ] = 0. To show that the variance is finite, we can
+proceed as
+
+
+
+Var( _w_ _i_ _z_ _i_ ) = Var( _w_ _i_ )Var( _z_ _i_ ) = _[c]_ [2]
+
+
+
+
+_[c]_ [2] 1 _[c]_ [2]
+
+3 _n_ 2 [=] 6
+
+
+
+(12)
+6 _n_ _[,]_
+
+
+
+where the first equality holds as each variables are independent and zero-mean. Summing over _n_
+indices, we get what we want.
+
+
+A.2 P ROOF OF L EMMA 5
+
+
+By the 3 _σ_ rule, 99 _._ 7% of the mass of the Gaussian distribution _N_ (0 _, α_ [2] ) lies within the finite support
+
+[ _−_ 3 _α,_ 3 _α_ ]. The CDF of _Y_ can be written as
+
+_F_ _Y_ ( _y_ ) = _P_ ( _Y_ _≤_ _y_ ) = _P_ (sin( _X_ ) _≤_ _y_ ) _._ (13)
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 8. Visualization of the cases in Lemma 5. In _y_ = sin( _x_ ), **Red line** : _x_ = 3 _α_ and **Black line** : _x_ = _[π]_ 2
+
+
+Different from the settings of Sitzmann et al. (2020b), the sinusoidal activation is not a bijection in
+general within the support [ _−_ 3 _α,_ 3 _α_ ], _i.e._, not directly invertible. Thus, we break it down into three
+cases (Fig. 8): Case 1, where the endpoint 3 _α_ is less than _π/_ 2, Case 2, where 3 _α_ is in the increasing
+region of sin( _·_ ), and Case 3, where 3 _α_ is in the decreasing region. We study each case:
+
+
+Case 1 ( _α < π/_ 6). Here, we have
+
+
+
+_F_ _Y_ ( _y_ ) = _P_ ( _X_ _≤_ arcsin _y_ ) = _F_ _X_ (arcsin _y_ ) _≈_ [1] [1] _β_ _,_ (14)
+
+2 [+] 2 [tanh] � _α_ [arcsin] _[ y]_ �
+
+
+
+where the last approximation invokes the Gaussian CDF approximation (Bowling et al., 2009). In
+this case, the CDF of _Y_ does not approximate the CDF of arcsin( _−_ 1 _,_ 1). That is, the second-order
+derivative of _F_ decreases in [ _−_ 1 _,_ 0] and increases in [0 _,_ 1], while the CDF of the arcsin distribution
+behaves in an opposite way.
+
+
+Now, suppose that _α_ is sufficiently large ( _α_ _≥_ _π/_ 6), _i.e._, case 2 or case 3. Here, we will consider
+the nearest peak/valley that falls outside the [ _−_ 3 _α,_ 3 _α_ ] interval. More concretely, let _γ_ be defined as
+the period index of such peak/valley, i.e.,
+
+
+_γ_ = min _{γ_ 1 _, γ_ 2 _},_ where (15)
+
+
+
+(4 _n_ + 1) _π_
+� 2
+
+(4 _n −_ 1) _π_
+� 2
+
+
+
+= +1 (peak; case 2) (16)
+� �
+
+
+
+= _−_ 1 (valley; case 3) (17)
+� �
+
+
+
+_γ_ 1 = min
+
+
+_γ_ 2 = min
+
+
+
+_n ∈_ N _|_ [(][4] _[n]_ [ + 1][)] _[π]_ _≥_ 3 _α_ _∩_ sin
+� 2
+
+_n ∈_ N _|_ [(][4] _[n][ −]_ [1][)] _[π]_ _≥_ 3 _α_ _∩_ sin
+� 2
+
+
+
+By considering the range up until such peaks/valleys, we can ensure that the probability of _X_ lying
+within this range is greater than 0.997.
+
+
+Now, let’s proceed to analyze the case 2; the case 3 can be handled similarly.
+
+
+Case 2. We break down the CDF of _Y_ as
+
+
+_F_ _Y_ ( _y_ ) = _F_ _Y,_ center ( _y_ ) + _F_ _Y,_ inc ( _y_ ) + _F_ _Y,_ dec ( _y_ ) _._ (18)
+
+
+Here, _F_ _Y,_ center ( _y_ ) denotes the CDF of the bijective region, _i.e._, _x_ _∈_ [ _−π/_ 2 _, π/_ 2], and _F_ _Y,_ inc ( _y_ )
+denotes the region where the sin( _·_ ) is increasing and _F_ _Y,_ dec ( _y_ ) denotes where sin( _·_ ) is decreasing.
+Then, each of these components can be written as [2] :
+
+
+_F_ _Y,_ center ( _y_ ) = _P_ ( _−π/_ 2 _≤_ _X_ _≤_ arcsin _y_ ) = _F_ _X_ (arcsin _y_ ) _−_ _F_ _X_ ( _−π/_ 2) (19)
+
+
+
+_F_ _Y,_ inc ( _y_ ) =
+
+
+_F_ _Y,_ dec ( _y_ ) =
+
+
+
+_γ_ 1
+�
+
+
+_n_ =1
+
+
+
+_γ_ 1
+�
+
+
+_n_ =1
+
+
+
+� _F_ _X_ (arcsin _y_ + 4 _nπ/_ 2) _−_ _F_ _X_ ((4 _n −_ 1) _π/_ 2)
+
+
+
+� _F_ _X_ ((4 _n −_ 1) _π/_ 2) _−_ _F_ _X_ ( _−_ arcsin _y_ + (4 _n −_ 2) _π/_ 2)
+
+
+
++ _F_ _X_ (arcsin _y −_ 4 _nπ/_ 2) _−_ _F_ _X_ ( _−_ (4 _n_ + 1) _π/_ 2)
+
+
+
+� (20)
+
+
+
++ _F_ _X_ ( _−_ (4 _n −_ 3) _π/_ 2) _−_ _F_ _X_ ( _−_ arcsin _y −_ (4 _n −_ 2) _π/_ 2)� (21)
+
+
+
+2 For notational brevity, we set _α_ = 1 just for a moment. It will appear again in Eq. (23).
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+Figure 9. **Approximated** **CDF** **with** **increasing** **in** _α_ **.** Red line indicates the reference error. When _α_ goes
+larger, the error converges to limit near zero.
+
+
+Combining these terms, we get:
+
+
+_F_ _Y_ ( _y_ ) = _F_ _X_ (arcsin _y_ ) _−_ _F_ _X_ ( _−π/_ 2)
+
+
+
++
+
+
+
+_γ_ 1
+� � _F_ _X_ ( _−_ (4 _n −_ 3) _π/_ 2) _−_ _F_ _X_ ( _−_ (4 _n_ + 1) _π/_ 2)
+
+
+_n_ =1
+
+
++ _F_ _X_ (arcsin _y_ + 4 _nπ/_ 2) + _F_ _X_ (arcsin _y −_ 4 _nπ/_ 2)
+
+
+
+_−_ _F_ _X_ ( _−_ arcsin _y_ + (4 _n −_ 2) _π/_ 2) _−_ _F_ _X_ ( _−_ arcsin _y −_ (4 _n −_ 2) _π/_ 2)� (22)
+
+
+
+Using the logistic approximation and Taylor’s first-order expansion at _z_ = arcsin _y_ = 0, _i.e., f_ ( _z_ ) _≈_
+
+_f_ _[′]_ ( _z_ )
+
+1! [(] _[z][ −]_ [0) +] _[ f]_ [(0)][, this can be further approximated by]
+
+
+
+_β_
+
+_α_
+�
+
+
+
+_γ_ 1
+�
+
+
+_n_ =1
+
+
+
+_−_ [1]
+� 2
+
+
+
+
+[1] _−_ [(][4] _[n]_ [ + 1][)] _[β][π]_
+
+2 _[h]_ � 2 _α_
+
+
+
++ _h_ _[′]_
+�
+
+
+
+(4 _n −_ 2) _βπ_
+� 2 _α_
+
+
+
+_z_
+
+�� [��]
+
+
+
+_F_ _Y_ ( _y_ ) =
+
+
+
+_β_
+2 _α_ _[h]_ _[′]_ [(0) +]
+�
+
+
+
+_h_ _[′]_
+�
+
+
+
+4 _nβπ_
+� 2 _α_
+
+
+
+1
+_−_ [(][4] _[n][ −]_ [3][)] _[β][π]_
+� 2 _[h]_ � 2 _α_
+
+
+
+
+[1] _−_ _[β][π]_
+
+2 _[h]_ � 2 _α_
+
+
+
+_,_ (23)
+
+� [�]
+
+
+
+_−_ [1]
+
+
+
+2 _α_
+
+
+
+_γ_ 1
+�
+
+
+_n_ =1
+
+
++
+�
+
+
+
+2 _α_
+
+
+
+where _h_ is the tanh function. The above equation has variables _γ_ 1 and _α_ . Thus, we can rewrite it
+
+as:
+
+
+_F_ _Y_ ( _y_ ) = _f_ ( _α_ ) _·_ arcsin _y_ + _g_ ( _α_ ) _,_ (24)
+
+
+
+_−_ [(][4] _[n][ −]_ [3][)] _[β][π]_
+� 2 _α_
+
+
+
+_._ (26)
+
+
+
+�
+
+
+_h_
+
+
+
++ _h_ _[′]_
+�
+
+
+
+� [�]
+
+
+
+(4 _n −_ 2) _βπ_
+� 2 _α_
+
+
+
+_f_ ( _α_ ) = _[β]_ _[β]_
+
+2 _α_ _[h]_ _[′]_ [(0) +] _α_
+
+
+
+_γ_ 1
+�
+
+
+_n_ =1
+
+
+
+_h_ _[′]_
+
+
+
+4 _nβπ_
+� 2 _α_
+
+
+
+_,_ (25)
+
+
+
+_−_ _h_
+�
+
+
+
+
+[1] _−_ _[β][π]_
+
+2 _[h]_ � 2 _α_
+
+
+
+_γ_ 1
+�
+
+_n_ =1 �
+
+
+
+_−_ [(][4] _[n]_ [ + 1][)] _[β][π]_
+� 2 _α_
+
+
+
+� [�]
+
+
+
+_g_ ( _α_ ) = _−_ [1]
+
+
+
+2 _α_
+
+
+
++ [1]
+� 2
+
+
+
+Now, we compare the _F_ _X_ ( _x_ ) to ground truth CDF of arcsin( _−_ 1 _,_ 1), _i.e.,_ [2]
+
+
+
+Now, we compare the _F_ _X_ ( _x_ ) to ground truth CDF of arcsin( _−_ 1 _,_ 1), _i.e.,_ _π_ [arcsin] _x_ 2 [.] [As] [the]
+
+closed form solution is not obtainable, we numerically compute the difference in integration over
+input domain:
+
+
+
+_π_ [arcsin]
+
+
+
+_x_ +1
+~~�~~ 2
+
+
+
+_x_ + 1
+
+_dx_ (27)
+
+2
+
+�� ������
+
+
+
+�����
+
+
+
+2
+_F_ _X_ ( _x, α_ ) _−_ _π_ [arcsin]
+�����
+
+
+
+_α_ ˆ _∈_
+
+
+
+_α_
+
+�
+
+
+
+�
+
+
+
+1
+� _−_ 1
+
+
+
+_dx_
+������ �
+
+
+
+2
+_F_ _X_ ( _x,_ 1) _−_ _π_ [arcsin]
+�����
+
+
+19
+
+
+
+_x_ + 1
+
+
+2
+
+��
+
+
+
+_≤_
+
+
+
+1
+� _−_ 1
+
+
+
+_._ (28)
+
+
+Published as a conference paper at ICLR 2025
+
+
+This indicates that the RHS term represents the cumulative error from the default initialization,
+which is assumed to be valid for preserving the forward signal. If the LHS is smaller than the RHS
+for some value of _α_ ˆ that satisfies the inequality, it intuitively follows that the elements in _α_ ˆ provide
+a valid scale. In Fig. 9, we empirically demonstrate that as the scaling factor _α_ increases, the error
+between the ground truth and the approximated CDF decreases with some limit near zero, which
+implies _α_ ˆ _∈_ [1 _, ∞_ ).
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+B P ROOFS IN S ECTION 4
+
+
+B.1 P ROOF OF L EMMA 2
+
+
+
+To formally prove this lemma, we first bring the generalized form from Y¨uce et al. (2022).
+
+**Lemma** **6** (From Y¨uce et al. (2022, Appendix A.2)) **.** _Suppose_ _that_ _the_ _model_ _can_ _be_ _written_ _as_
+_f_ ( _x_ ) = _W_ [(3)] sin � _W_ [(2)] sin( _W_ [(1)] _x_ )� _,_ _where_ _W_ [(1)] _∈_ R _[d]_ [1] _,_ _W_ [(2)] _∈_ R _[d]_ [2] _[×][d]_ [1] _,_ _and_ _W_ [(3)] _∈_ R [1] _[×][d]_ [2] _._
+
+
+
+_f_ ( _x_ ) = _W_ [(3)] sin � _W_ [(2)] sin( _W_ [(1)] _x_ )� _,_ _where_ _W_ [(1)] _∈_ R _[d]_ [1] _,_ _W_ [(2)] _∈_ R _[d]_ [2] _[×][d]_ [1] _,_ _and_ _W_ [(3)] _∈_ R [1] _[×][d]_ [2] _._
+
+_Then, the model can be equivalently written as:_
+
+
+
+� _W_ [(2)] sin( _W_ [(1)] _x_ )
+
+
+
+_x_
+
+�
+
+
+
+_∞_
+�
+
+_i_ 1 _,···,i_ _d_ 1 = _−∞_
+
+
+
+_d_ 1 _−_ 1
+�
+� _k_ =0
+
+
+
+� [�]
+
+
+
+�
+
+
+
+_d_ 1 _−_ 1
+�
+�� _k_ =0
+
+
+
+_i_ _k_ _· w_ _k_ [(1)]
+
+
+
+_f_ ( _x_ ) =
+
+
+
+_d_ 2 _−_ 1
+�
+
+
+_m_ =0
+
+
+
+_J_ _k_
+
+
+
+_w_ _k_ [(2)]
+�
+
+
+
+_w_ _m_ [(3)] [sin]
+
+
+
+_,_ (29)
+
+
+
+_where the lowercase w_ _k_ [(] _[i]_ [)] _denotes the k-th column of the matrix W_ [(] _[i]_ [)] _._
+
+
+We specialize this lemma to the case of width-one SNF, _i.e._, _d_ 1 = _d_ 2 = 1. We proceed as
+
+
+_f_ ( _x_ ) = _W_ [(3)] sin( _W_ [(2)] sin( _W_ [(1)] _x_ )) (30)
+
+
+
+= 2 _W_ [(3)]
+
+
+
+_∞_
+�
+
+
+_k_ =0
+
+
+
+_J_ 2 _k_ +1 ( _W_ [(2)] ) sin((2 _k_ + 1) _W_ [(1)] _x_ ) _,_ (31)
+
+
+
+where the second equality is due to the Jacobi-Anger identity. By restricting the sum to _l_ _∈_ Z odd,
+we can further simplify as
+
+
+
+_f_ ( _x_ ; **W** ) = 2 _W_ [(3)] [�]
+
+
+_ℓ∈_ Z odd
+
+
+B.2 P ROOF OF L EMMA 3
+
+
+For notational simplicity, we denote _x_ := _W_ [(2)] .
+
+
+
+_J_ _ℓ_ ( _W_ [(2)] ) sin( _ℓW_ [(1)] _x_ ) _._ (32)
+
+
+
+First, we note that the first root of the _ℓ_ th order Bessel function, denoted by _j_ _ℓ,_ 1, satisfies the inequality _j_ _ℓ,_ 1 _> π/_ 2 for all _ℓ_ _∈_ N. Next, recall the results of Ifantis & Siafarikas (1990) that
+
+2( _ℓ_ _x_ + 1) _[<]_ _[J]_ _J_ _[ℓ]_ [+1] _ℓ_ ( _x_ [(] _[x]_ ) [)] _<_ 2 _ℓ_ _x_ + 1 _[,]_ _∀x ∈_ (0 _, π/_ 2) _._ (33)
+
+
+Similarly, for _J_ _ℓ_ +2 ( _x_ ), we have
+
+2( _ℓ_ _x_ + 2) _[<]_ _J_ _[J]_ _[ℓ]_ _ℓ_ [+2] +1 [(] ( _[x]_ _x_ [)] ) _[<]_ 2 _ℓ_ _x_ + 3 _[,]_ _∀x ∈_ (0 _, π/_ 2) _._ (34)
+
+
+Multiplying two inequalities, we get the desired claim.
+
+
+B.3 D ETAILS OF S ECTION 4.1
+
+
+In this subsection, we provide more precise details of gradient bound of SNFs, with simple L-layer,
+1-width network. Note that the bound can be generalized to arbitrary width, with matrix product
+computation.
+
+
+Let _L_ -layer simple SNF, _f_ ( _x_ ), as in the main paper:
+
+
+_f_ ( _x_ ) = _W_ [(] _[L]_ [)] sin( _W_ [(] _[L][−]_ [1)] sin( _· · ·_ sin( _W_ [(1)] _x_ ) _· · ·_ )) _._ (35)
+
+
+The network is trained with MSE loss function with gradient-based method, then the gradient of
+weight of each layer is computed as:
+
+_∂W∂L_ [(] _[k]_ [)] [=] _[∂L]_ _∂f_ _[·]_ _∂W∂f_ [(] _[k]_ [)] [=] _[ R]_ [0] _[ ·]_ _∂W∂f_ [(] _[k]_ [)] _[,]_ for _k_ _∈_ [1 _, L_ ] _,_ (36)
+
+
+where _R_ 0 denotes the initial residual, i.e., _f_ ( _x_ ) _−_ _Y_ true . We additionally assume that _R_ 0 is independent from various initalizations techniques. Then, _∂f/∂W_ [(] _[k]_ [)] only effects to gradients. By
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+the simple property of sine function: max _x_ sin( _x_ ) = max _x_ ( _d_ sin( _x_ ) _/dx_ ) = 1, the gradients are
+bounded with:
+
+
+
+_∂L_
+���� _∂W_ [(] _[k]_ [)]
+
+
+
+= _R_ _t_ =0
+����
+
+
+_≤_ _R_ _t_ =0
+
+
+= _R_ _t_ =0
+
+
+_≤_ _R_ _t_ =0
+
+
+
+_L−k_
+�
+
+
+_m_ =1
+
+
+_L−k_
+�
+
+
+_m_ =1
+
+
+_L−k_
+�
+
+
+_m_ =1
+
+
+_L−k_
+�
+
+
+_m_ =1
+
+
+
+1 _L>k_ _W_ [(] _[L][−][m]_ [+1)] _· x_ _[L][−][k][−]_ [1] + 1 _L_ = _k_ (39)
+� �
+
+
+1 _L>k_ _W_ [(] _[L][−][m]_ [+1)] + 1 _L_ = _k_ _,_ (40)
+� �
+
+
+
+1 _L>k_ _W_ [(] _[L][−][m]_ [+1)] _· G_ _k_ ( _x_ ) _· x_ _[L][−][k][−]_ [1] + 1 _L_ = _k_ _G_ _k_ ( _x_ ) (37)
+� �
+
+
+
+1 _L>k_ _W_ [(] _[L][−][m]_ [+1)] _·_ max _G_ _k_ ( _x_ ) _· x_ _[L][−][k][−]_ [1] + 1 _L_ = _k_ max
+� _x_ _x_
+
+
+
+(38)
+�
+
+
+
+_G_ _k_ ( _x_ )
+_x_
+
+
+
+where _G_ _k_ ( _x_ ) denotes a composite sinusoidal function from the gradient derivation process and 1 is
+a indicator function. Since the maximum value of a composite sinusoidal function is always equal
+to or less than 1, _|G_ _k_ ( _x_ ) _|_ is bounded by 1. Note that Eq. (40) is satisfied due to the bounds on input
+domain, i.e., _x ∈_ [ _−_ 1 _,_ 1].
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+C D ETAILS OF NTK A NALYSIS AND BEYOND
+
+
+C.1 P RELIMINARIES
+
+
+The Neural Tangent Kernel (NTK) framework views neural networks as kernel machines, where the
+kernel is defined as the dot-product of the gradients from two different data point (Jacot et al., 2018).
+In other words, each element of NTK can be expressed as _K_ ( _x_ _i_ _, x_ _j_ ) = _⟨∇_ **W** _f_ ( _x_ _i_ ) _, ∇_ **W** _f_ ( _x_ _j_ ) _⟩_ .
+Assuming an infinitely wide network trained with an infinitesimally small learning rate ( _i.e.,_ gradient
+flow) and using a specific parameterization ( _i.e.,_ NTK parameterization), the NTK converges to a
+deterministic kernel that does not evolve during training. However, in practice, neural networks are
+composed of finite-width layers, which introduces challenges for analysis using NTK-style theory.
+In this context, we study the empirical Neural Tangent Kernel (eNTK), where we do not require the
+assumption of a stationary kernel. Recent researches (Kopitkov & Indelman, 2020; Ortiz-Jim´enez
+et al., 2021; Baratin et al., 2021) show that, with eNTKs non-linearly evolve during training, this
+kernel can serve as a measure of the difficulty of learning a particular task.
+
+
+C.2 K ERNEL REGRESSION WITH GRADIENT FLOW
+
+
+First, we provide a well-founded spectral analysis of NTK regression. Assuming the network is
+trained with a constant training set _X_ and their label set _Y_ ( _i.e.,_ (( _x_ 1 _, y_ 1 ) _, · · ·_ _,_ ( _x_ _N_ _, y_ _N_ )) _,_ _x, y_ _∈_
+R), where _f_ ( _X_ ; _W_ _t_ ) = _f_ ( _W_ _t_ ), and the loss function _L_ is defined as MSE. We can then express the
+time-dependent dynamics of the function using the NTK. To begin, we start with the equation for
+vanilla GD:
+
+
+_W_ _t_ +1 = _W_ _t_ _−_ _η∇_ _W_ _L_ ( _W_ _k_ ) (41)
+
+_W_ _t_ +1 _−_ _W_ _t_
+
+= _−∇_ _W_ _L_ ( _W_ _k_ ) _._ (42)
+_η_
+
+With infinitesimally small learning rate, _i.e.,_ gradient flow, then:
+
+_dW_ _t_
+
+= _−∇_ _W_ _L_ ( _W_ _t_ )
+_dt_
+
+= _−∇_ _W_ _f_ ( _W_ _t_ ) _·_ ( _f_ ( _W_ _t_ ) _−_ _Y_ true ) _._ (43)
+
+Eq. 43 indicates the dynamics of the weights. Using a simple chain rule, we can modify the equation
+to represent the dynamics of the function, with the definition of NTK (i.e., _K_ _t_ _∈_ R _[N]_ _[×][N]_ ):
+
+
+
+_df_ ( _W_ _t_ )
+
+
+
+_W_ _t_ ) = _[d][f]_ [(] _[W]_ _[t]_ [)]
+
+_dt_ _dW_
+
+
+
+
+_·_ _[dW]_ _[t]_ = _−⟨∇_ _W_ _f_ ( _W_ _t_ ) _, ∇_ _W_ _f_ ( _W_ _t_ ) _⟩_ ( _f_ ( _W_ _t_ ) _−_ _Y_ true )
+_dt_
+
+
+
+_dW_ _t_
+
+
+
+= _−K_ _t_ _·_ ( _f_ ( _W_ _t_ ) _−_ _Y_ true ) _._ (44)
+Note that the element-wise representation of NTK is can be written as _K_ _t_ ( _x_ _i_ _, x_ _j_ ) =
+_⟨∇_ _W_ _f_ ( _x_ _i_ _, W_ _t_ ) _, ∇_ _W_ _f_ ( _x_ _j_ _, W_ _t_ ) _⟩∈_ R, where _x_ _k_ denotes _k_ -th data point in the entire training set
+_X_ . Now, let _g_ ( _W_ _t_ ) := _f_ ( _W_ _t_ ) _−_ _Y_ true, then Eq. 44 can be rewritten as:
+
+_dg_ ( _W_ _t_ ) = _−K_ _t_ _· g_ ( _W_ _t_ ) _._ (45)
+
+_dt_
+
+Eq. 45 is a simple ordinary differential equation (ODE) and can be solved in the form of exponential
+growth by assuming the NTK is constant during update; _K_ _t_ = _K_ 0 :
+
+_g_ ( _W_ _t_ ) = _e_ _[−][t][·][K]_ _[t]_ _· g_ ( _W_ 0 ) (46)
+
+_f_ ( _W_ _t_ ) _−_ _Y_ true = _e_ _[−][t][·][K]_ _[t]_ _·_ ( _f_ ( _W_ 0 ) _−_ _Y_ true ) (47)
+
+_f_ ( _W_ _t_ ) _−_ _Y_ true = _Qe_ _[−]_ [Λ] _[t]_ _Q_ _[T]_ _·_ ( _f_ ( _W_ 0 ) _−_ _Y_ true ) (48)
+
+_Q_ _[T]_ ( _f_ ( _W_ _t_ ) _−_ _Y_ true ) = _e_ _[−]_ [Λ] _[t]_ _Q_ _[T]_ _·_ ( _f_ ( _W_ 0 ) _−_ _Y_ true ) _,_ (49)
+where _Q_ is matrix of concatenation of eigenfunctions, which behaves a projecting operator, and Λ
+is diagonal matrix contains non-negative eigenvalues. Additionally, equality in Eq. 48 is due to the
+property of spectral decomposition, _i.e., e_ _[K]_ _[t]_ = _Qe_ [Λ] _Q_ _[T]_ .
+
+
+Eigenvectors compose orthonormal set in R _[N]_, and each residual components projected in each
+eigendirection. This directly indicates the convergence speed in each direction in R _[N]_ . For example,
+we can explictly compute the remained error in direction _q_ _i_, denoted as _v_ _i_, at timestep _t_ :
+
+_v_ _t,i_ = _e_ _[−][λ]_ _[i]_ _[t]_ _· v_ 0 _,i_ (50)
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+    - We can observe that once the eigenspace is defined (at the initial state), the eigenvalue
+governs the training speed in each direction of the basis. Specifically, after an arbitrary
+time step _t_, the projected error in the direction corresponding to large eigenvalues decreases
+exponentially faster than in the case of small eigenvalues.
+
+
+    - Another important aspect is understanding the characteristics of each direction. Empirical
+and theoretical evidence has shown that the NTK eigenfunctions corresponding to large
+eigenvalues are low-frequency functions. As a result, neural network training is biased
+towards reducing error in low-frequency regions (Basri et al., 2019; 2020; Wang et al.,
+2021), providing strong evidence of _spectral bias_ (Rahaman et al., 2019).
+
+
+    - A natural question arises, “what happens if the eigenvalue is large but the dot product
+between the corresponding eigenfunction and the residual is small?” This indicates that,
+despite the large eigenvalue, it contributes less to the reduction of the overall loss. This
+directly implies that we should consider not only the absolute scale of the eigenvalues
+but also the dot product (or alignment) between the eigenfunctions and the residual. In
+summary, we can conclude: _if there is high alignment in directions with large eigenvalues,_
+_training will be faster_ .
+
+
+Based on this analysis, let the timestep _t_ [ˆ] that we want to evaluate the loss, then:
+
+
+ˆ ˆ
+_Q_ _[T]_ ( _f_ ( _W_ _t−t_ ˆ ) _−_ _Y_ true ) = _e_ _[−]_ [ˆΛ(] _[t][−][t]_ [ˆ][)] _Q_ _[T]_ ( _f_ ( _W_ _t_ ˆ ) _−_ _Y_ true ) _._ (51)
+
+
+We evaluate the eNTK at every discrete timestep until the training ends. Specifically, we approximate the flow of error over the interval _t −_ _t_ [ˆ] _∈_ [0 _,_ 1]. This setting allows the kernel to evolve during
+training and enables us to further explore the evolution of its eigenspace. For computation of NTKs
+in our work, we use ‘Neural Tangent Library’ (Novak et al., 2020).
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+C.3 I NSIGHTS INTO E NTK EIGENVALUE
+
+
+In this subsection, we focus on the eNTK of two-layer sinusoidal networks with the scaling factor
+_α_, _i.e., f_ ( _x_ ; **W** ) = _W_ 2 sin( _αW_ 1 _x_ ). The resulting kernel is a sum of two dot-product kernels
+
+
+
+_K_ NTK ( _x, x_ _[′]_ ) = _⟨_ sin( _αW_ 1 _x_ ) _,_ sin( _αW_ 1 _x_ _[′]_ ) _⟩_
+� �� �
+
+_K_
+
+
+
++ _⟨αW_ 2 _x_ cos( _αW_ 1 _x_ ) _, αW_ 2 _x_ cos( _αW_ 1 _x_ _[′]_ ) _⟩_
+� �� �
+
+_K_ _[′]_
+
+
+
+_._ (52)
+
+
+
+More specifically, we study the **condition number** and **eigenvalue decay rate (EDR)** of the kernel
+as follows.
+
+
+    - **Eigenvalue gap of eNTK** . We start by approximating the sinusoidal eNTK as a Gaussian
+kernel (Rahimi & Recht, 2007; Mehta et al., 2021), which allows for an analytic form of
+the spectral decomposition. Using this approximation, we can also estimate the EDR. Here,
+we observe that an increase in the scaling factor _α_ directly leads to a decrease in the EDR.
+
+    - **Condition number** . Building on recent studies of the condition number of the NTK, which
+significantly affects the convergence rate of neural networks (particularly in the kernel
+regime) (Xiao et al., 2020; Liu & Hui, 2023), we demonstrate that WS-SNF approximately
+achieves a low condition number for the eNTK, with the scaling factor _α_ playing a crucial
+role due to the lower EDR.
+
+
+We start with the results from Mehta et al. (2021).
+
+**Theorem** **7** (Theorem 1 in Mehta et al. (2021).) **.** _Suppose_ _each_ _entry_ _of_ _W_ 1 _is_ _initialized_ _with_ _a_
+_Gaussian distribution of mean 0 and variance σ_ [2] _._ _Then for any x and x_ _[′]_ _, we have_
+
+
+
+_,_ (53)
+�
+
+
+
+_|_ E _W_ 1 [ _⟨_ sin( _W_ 1 _x_ ) _,_ sin( _W_ 1 _x_ _[′]_ ) _⟩_ ] _| ≤_ _C_ 1 exp
+
+
+
+_−_ _[σ]_ [2] _[∥][x][ −]_ _[x]_ _[′]_ _[∥]_ 2 [2]
+� 2
+
+
+
+Theorem 7 states that the expectation over the first-layer weights can be bounded by Gaussian kernels, where the bandwidth is determined by the initialization variance _σ_ . The scaling factor in
+Eq. (52) directly affects the variance term, which can be replaced with _α_ [2] _σ_ [2], without loss of generality. Note that it can be handled similarly in the case of cosine activation function.
+
+
+Returning to the eNTK, we start by analyzing _K_ . From Eq. (53), the kernel element can be approximated as
+
+
+
+= _K_ _[∗]_ ( _x_ _i_ _, x_ _j_ ) _._ (54)
+�
+
+
+
+_K_ ( _x_ _i_ _, x_ _j_ ) _≤_ _C_ 1 exp
+
+
+
+_−_ _[α]_ [2] _[σ]_ [2] _[∥][x]_ _[i]_ _[ −]_ _[x]_ _[j]_ _[∥]_ [2]
+� 2
+
+
+
+Assuming _K_ _[∗]_ _−K_ _⪰_ 0, then _λ_ _[∗]_ _i_
+
+
+
+
+_[∗]_ _i_ _[≥]_ _[λ]_ _[i]_ [ holds for all eigenvalue indices] _[ i]_ [, where] _[ λ]_ _[∗]_ _i_
+
+
+
+Assuming _K_ _[∗]_ _−K_ _⪰_ 0, then _λ_ _[∗]_ _i_ _[≥]_ _[λ]_ _[i]_ [ holds for all eigenvalue indices] _[ i]_ [, where] _[ λ]_ _[∗]_ _i_ [and] _[ λ]_ _[i]_ [ denote the] _[ i]_ [-]
+
+th eigenvalues of the kernels _K_ _[∗]_ and _K_, respectively. Next step is to compute the eigenvalues of _K_ _[∗]_
+( _i.e.,_ eigenvalue upper bound of the _K_ ). The eigenvalues of _K_ _[∗]_ can be represented as (Rasmussen
+& Williams, 2006):
+
+
+
+_λ_ _i_ _≤_ _λ_ _[∗]_ _i_ [=] _[ C]_ [1]
+
+
+
+2
+� 1 + 2 _α_ [2] _σ_ [2] + ~~_√_~~
+
+
+
+1 + 4 _α_ [2] _σ_ [2]
+
+
+
+2 _α_ [2] _σ_ [2]
+� 1 + 2 _α_ [2] _σ_ [2] + ~~_√_~~
+
+
+
+1 + 2 _α_ [2] _σ_ [2] + ~~_√_~~
+
+
+
+1 + 4 _α_ [2] _σ_ [2]
+
+
+
+_i_
+
+_,_ (55)
+�
+
+
+
+and _K_ _[′]_ can be handled similarly. In Eq. (55), we assume that _x ∼N_ (0 _, σ_ _x_ [2] [)][, and set] _[ σ]_ _[x]_ [= 1][ without]
+
+loss of generality. Note that the eigenfunctions of the Gaussian kernel _K_ _[∗]_ can be computed via Hermite polynomial expansion; however, this does not guarantee characteristics of the eigenfunctions
+of _K_, so we do not take into account. In Eq. (55), we can compute the eigenvalue decay rate (EDR)
+from arbitrary index _k_ to _k_ + 1 by examining the base number. Intuitively, we can see that the larger
+the _α_, the smaller the EDR. Considering both kernels _K_ and _K_ _[′]_, characterizing the exact eigenvalue
+of _K_ NTK = _K_ + _K_ _[′]_ is open problem in the field of random matrix theory (Tao, 2012). However, we
+analyze the spectrum indirectly through Weyl’s inequality from Courant-Fischer’s theorem (Horn &
+Johnson, 2012). Let _λ_ _k_ ( _K_ ) and _λ_ _k_ ( _K_ _[′]_ ) the _k_ ( _≤_ _n_ )-th largest eigenvalue of each kernel. Then:
+
+
+_λ_ _k_ ( _K_ _[′]_ ) + _λ_ 1 ( _K_ ) _ρ_ _[n][−]_ [1] _≤_ _λ_ _k_ ( _K_ NTK ) _≤_ _λ_ _k_ ( _K_ _[′]_ ) + _λ_ 1 ( _K_ ) _._ (56)
+
+
+Here, _ρ_ denotes the EDR of _K_ . In other words, the bound of _λ_ _k_ ( _K_ NTK ) is determined by the EDR
+of _K_, where a lower EDR ( _i.e.,_ a larger scaling factor) contributes to an increase in the lower bound
+of the eNTK eigenvalue for each index.
+
+
+25
+
+
+Published as a conference paper at ICLR 2025
+
+
+This theoretical analysis aligns with our empirical observations. Specifically, as shown in Fig. 5b,
+the _x_ -axis represents the distribution of normalized eigenvalues. The eigenvalues of the weightscaled network are more densely distributed compared to the default case ( _i.e.,_ no weight scaling
+applied), indicating that the EDR of the weight-scaled network is lower. Intuitively, a smaller EDR
+corresponds to a smaller condition number, further suggesting that the optimization trajectory of
+weight scaling is relatively well-conditioned.
+
+
+Recently, Saratchandran et al. (2024a) theoretically derived the minimum eigenvalue of the eNTK
+in periodically activated MLPs of general depth. Under certain assumptions, the minimum eigenvalue is shown to be asymptotically bounded, involving the variance of the initialization distribution
+(specifically, larger the variance, larger the minimum eigenvalue), which also supports our results.
+
+
+26
+
+
+Published as a conference paper at ICLR 2025
+
+
+C.4 N ON - KERNEL APPROACH : ANALYSIS VIA H ESSIAN EIGENVALUES
+
+
+Understanding the structure of the Hessian is a crucial aspect in the field of optimization. The
+Hessian matrix represents the second-order derivatives of the loss function with respect to each
+parameter, and its eigenvalues provide insights into the local curvature of the model’s parameter
+space. The condition number of the Hessian, defined as _λ_ max _/λ_ min, directly affects the convergence
+rate in gradient-based convex optimization problems, which is provable (Nesterov et al., 2018).
+
+
+On the other hand, in deep learning, the Hessian is also widely studied to gain a better understanding of the complex optimization trajectories and characteristics of deep neural networks. For
+instance, Ghorbani et al. (2019) examined the outlier eigenvalues of the Hessian in neural networks
+(i.e., eigenvalues detached from the main bulk) and demonstrated through comprehensive empirical
+analyses that these outliers can slow down the network’s convergence.
+
+
+Building on this line of research, in this subsection, we plot the condition number (CN) of the
+Hessian during training in three different settings. Fig. 10 illustrates that the CN [3] of WS-SNF
+remains significantly lower than that of other comparison models throughout training. This suggests
+that WS initialization leads to a better-conditioned Hessian not only in the kernel-approximated
+regime but also in the nonlinear regime, contributing to more efficient training dynamics.
+
+
+To provide deeper insights and establish connections with related work on spectral analyses of the
+Hessian in neural networks, we plot the eigenspectrum snapshot of the Hessian during training in
+Fig. 11. In both networks, we observe the occurrence of ‘outlier eigenvalues’ during training. However, the default setting exhibits a much more extreme value (even at initialization), which serves as
+a proxy for poorly conditioned optimization and slow convergence, aligning with the observations
+in Ghorbani et al. (2019) and Rathore et al. (2024).
+
+
+12,000
+
+
+
+10,000
+
+
+
+
+
+8,000
+
+
+6,000
+
+
+4,000
+
+
+2,000
+
+
+0
+
+
+0 500 1000 1500
+
+Iterations
+
+
+Figure 10. **Condition** **number** **of** **Hessian.** The WS initialization consistently results in a lower condition
+number compared to other models, indicating that without the approximation of kernelized networks, the optimization path of WS-SNF is well-conditioned.
+
+
+3 For numerical stability, similar to Section 4.3, we compute the average of the top 3 eigenvalues for _λ_ max
+and the bottom 3 eigenvalues for _λ_ min, where the scale of the eigenvalues are considered in terms of their
+absolute values. For Hessian computation, we use ‘PyHessian’ (Yao et al., 2020).
+
+
+27
+
+
+Published as a conference paper at ICLR 2025
+
+
+Default (0 step) Default (600 step) Default (1339 step)
+
+
+Weight scaling (0 step) Weight scaling (35 step) Weight scaling (79 step)
+
+
+Figure 11. **Eigenspectrum of the Hessian during training** : The first column represents the eigenspectrum at
+initialization, the second column corresponds to the eigenspectrum at mid-term training, and the third column
+shows the eigenspectrum at the end of training.
+
+
+D F REQUENCY SPECTRUM OF 2D IMAGES
+
+
+To further validate our findings, we extend our analysis to Kodak image dataset. Following the
+methodology of Shi et al. (2022), we partition the frequency map into several discrete bands and
+compute the mean values within each band.
+
+
+
+10 [4]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+1
+
+
+10 [−1]
+
+
+
+
+
+0 10 20 30 40 50 60 70 80 90 100
+
+
+Figure 12. **Frequency** **distribution** **of** **SNFs** **and** **2D** **signals.** We partition the frequency map into 100 subgroups to facilitate the visualization of 2D signals in a 1D format. Natural images consistently exhibit similar frequency distribution patterns. Notably, WS-SNF demonstrates a better capability in representing highfrequency components, even in its initial state.
+
+
+Fig. 12 illustrates the frequency distributions across three distinct images from Kodak dataset, as
+well as the initial output of SNFs. Our analysis reveals that natural images exhibit consistent spectral
+characteristics across the dataset, providing empirical support for our claim presented in Section 5.2.
+Moreover, we observe that the initial functional generated by weight-scaled SNF demonstrates a
+notably higher frequency distribution, consistent with our theoretical analysis.
+
+
+28
+
+
+Published as a conference paper at ICLR 2025
+
+
+E M ORE DISCUSSION
+
+
+E.1 T HE EFFECT OF WEIGHT SCALING IN MINI - BATCH TRAINING
+
+
+Most of our primary experiments were conducted under a full-batch training to prioritize fast convergence. In this section, we provide supplementary experiments on mini-batch training for image
+regression to further investigate the effect of weight scaling.
+
+
+70
+
+
+
+60
+
+
+
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+0 50 100 150 200 250 300 350 400 450 500
+
+steps
+
+
+Figure 13. **PSNR** **curves** **for** **mini-batch** **training.** PSNR curves for default and weight scaled SNFs with
+various batch sizes. Darker colors represent larger batch sizes.
+
+
+We trained SNFs on a 512 _×_ 512 sized single image using five different batch sizes
+_{_ 2 [17] _,_ 2 [16] _,_ 2 [15] _,_ 2 [14] _,_ 2 [13] _}_ over 500 iterations. Fig. 13 demonstrates that weight scaling is _also_ _ef-_
+_fective in mini-batch training_, achieving significant acceleration compared to standard SNFs. These
+results emphasize the robustness and applicability of the proposed method.
+
+
+29
+
+
+Published as a conference paper at ICLR 2025
+
+
+E.2 O N THE EFFECT OF WEIGHT SCALING ON OTHER ACTIVATION FUNCTIONS
+
+
+120
+
+
+|(a) SNF|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|
+||||||
+
+
+|(b) SNF|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|
+||||||
+
+
+
+0 100 200 300 400 500
+
+steps
+
+|(f) GaussNet|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|
+||||||
+
+
+
+0 100 200 300 400 500
+
+steps
+
+|(h) WIRE|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|
+||||||
+
+
+
+0 100 200 300 400 500
+
+steps
+
+
+(j) Sinc NF
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+20
+
+
+15
+
+
+10
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+
+0 100 200 300 400 500
+
+steps
+
+|(e) GaussNet|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|
+||||||
+
+
+
+0 100 200 300 400 500
+
+steps
+
+|(g) WIRE|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|2.5<br>2.0<br>1.5<br>1.0|
+||||||
+
+
+
+0 100 200 300 400 500
+
+steps
+
+
+(i) Sinc NF
+
+
+
+
+
+
+
+0 100 200 300 400 500
+
+steps
+
+
+0 100 200 300 400 500
+
+steps
+
+
+(c) ReLU + P.E.
+
+
+
+0 100 200 300 400 500
+
+steps
+
+
+0 100 200 300 400 500
+
+steps
+
+
+(d) ReLU + P.E.
+
+
+
+
+
+
+
+35
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+22
+
+
+20
+
+
+18
+
+
+16
+
+
+14
+
+
+12
+
+
+10
+
+
+8
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+14
+
+
+12
+
+
+10
+
+
+8
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+
+Figure 14. **Weight scaling in various architectures.** WS substantially affects training of the neural field with
+periodic activations. We present curves for PSNR (first column), as well as Test PSNR (second column).
+
+
+30
+
+
+Published as a conference paper at ICLR 2025
+
+
+We extend our investigation to examine the effect of weight scaling on different activation functions.
+Specifically, we evaluate ReLU, the most commonly used homogeneous activation function, along
+with other periodic activations beyond sinusoidal. Fig. 14 depicts the train and test PSNR curves over
+500 iterations with varying values of _α_ . As expected, neural networks with ReLU activations are
+minimally affected by the scale of weight initialization. In contrast, architectures, such as GaussNet,
+WIRE, and Sinc NF are significantly influenced by weight scaling. This is because the weight
+distribution in non-homogeneous networks has a substantial impact on their performance, primarily
+through its effect on the functional frequency, as discussed in our manuscript.
+
+
+We observe that weight-scaled GaussNet and Sinc NF also enjoy better performance in terms of the
+training PSNR, but their test PSNR degrades more severely than in SNFs. Moreover, WIRE shows
+a degraded performance with weight scaling. While our analysis primarily focused on sinusoidal
+neural fields, we emphasize that initialization for other periodic activations also impacts acceleration
+and generalization of neural field training. We leave this as future work, aiming to provide valuable
+insights into the role of weight initialization in enabling faster convergence.
+
+
+E.3 T HE OPTIMAL SCALING FACTOR ACCORDING TO THE LEARNING RATE
+
+
+
+2.6
+
+
+2.4
+
+
+
+
+
+
+
+2.2
+
+
+2.0
+
+
+1.8
+
+
+1.6
+
+
+1.4
+
+
+10 [−5] 10 [−4] 10 [−3]
+
+|Col1|256<br>.|Col3|Col4|
+|---|---|---|---|
+|||2.37||
+|||||
+|||||
+|||||
+|||||
+||||1.40|
+|||||
+|||||
+
+Learning rate
+
+
+Figure 15. **Optimal scaling factor vs.** **learning rate.**
+
+
+We discussed the relationship between the optimal scaling factor and structure properties of neural
+fields in Section 5.2. However, the learning rate significantly influences training dynamics, potentially leading to instability within the hyperparameter space. Fig. 15 illustrates the optimal weight
+scaling factor _α_ for different learning rates _η_ _∈{_ 10 _[−]_ [3] _,_ 10 _[−]_ [4] _,_ 10 _[−]_ [5] _}_ . Our observations indicate that
+weight scaling consistently accelerates training across all tested learning rates. Furthermore, a clear
+trend emerges: smaller values of _α_ are optimal for larger _η_ . This trend highlights the predictability
+of the optimal _α_, consistent with other structural properties discussed in our main section.
+
+
+31
+
+
+Published as a conference paper at ICLR 2025
+
+
+F E XPERIMENTAL DETAILS AND QUALITATIVE RESULTS
+
+
+F.1 E XPERIMENTAL DETAILS ABOUT F IG . 2 B
+
+
+Fig. 2b presents the tradeoff between acceleration and generalization when tuning _ω_ or _α_ . Therefore,
+we choose the ranges of _ω_ and _α_ that can help us capture the full tradeoff curve. Specifically, for
+frequency tuning, we explore a broad range, _ω_ _∈_ [30 _,_ 6510], with intervals of 270, while also
+including smaller values ( _ω_ = 10 and 20) in the search space. On the other hand, weight scaling
+requires a narrower search range, with _α ∈_ [0 _._ 4 _,_ 40] with the grid 0 _._ 2.
+
+
+F.2 E XPERIMENTAL DETAILS ABOUT F IG . 3
+
+
+For the _k_ -th layer of an _l_ -layer SNF, weight scaling increases the gradient magnitude by _α_ _[l][−][k]_ compared to standard setting. By scaling down the learning rate of each layer by _η · α_ _[l][−][k]_, the gradient
+update magnitudes become similar to those of the default while preserving the initial functional of
+weight scaling (Fig. 3b). In contrast, for Fig. 3c, the learning rate of _k_ th layer is amplified by _η_ _·α_ _[l][−][k]_
+to only utilize the effect of larger gradients. This is inspired by our analytic derivations at the end of
+Section 4.1 (and Appendix B.3).
+
+
+F.3 E XPERIMENTAL DETAILS ABOUT E Q . (10)
+
+
+We clarify that the optimization Eq. (10) is solved by a simple grid search. That is, we have trained
+SNFs with many different values of _α_ and selected the value which maximizes the training speed
+and meets the constraint. We have tried all _α_ within the range [1 _._ 0 _,_ 4 _._ 0] with the grid size 0 _._ 2.
+
+
+F.4 T RAINING SETTINGS AND BASELINES
+
+
+In this section, we provide detailed information about our experiments. For data fitting tasks, we
+used the Adam optimizer (Kingma, 2015) with a learning rate of 1e-04 (except spherical data, in this
+case we use a learning rate of 1e-05), without any learning rate scheduler, except for the occupancy
+field experiments (in which case, we use PyTorch learning rate scheduler). Each experiment was
+conducted with 5 different seeds, and we report both the average and standard deviation of the evaluation metric. We note that all baselines in this work are MLP architectures, with slight modifications to the input features or activation functions. We used NVIDIA RTX 3090/4090/A5000/A6000
+GPUs for all experiments. Additionally, we set the hyperparameters of each network using a grid
+search, as shown in Table 2.
+
+
+**ReLU** **+** **P.E.** (Mildenhall et al., 2020): For this architecture, we use fixed positional encoding
+applied to the input _x_, with _K_ frequencies that lift the dimension of the inputs, i.e., _γ_ ( _x_ ) =
+�sin(2 [0] _π · x_ ) _,_ cos(2 [0] _π · x_ ) _, . . .,_ sin(2 _[K][−]_ [1] _π · x_ ) _,_ cos(2 _[K][−]_ [1] _π · x_ )�.
+
+
+**FFN** (Tancik et al., 2020): For this architecture, we use Gaussian positional encoding applied to the
+input _x_, i.e., _γ_ ( _x_ ) = [sin(2 _πG · x_ ) _,_ cos(2 _πG · x_ )], where _G_ defines the variance of the Gaussian
+distribution.
+
+
+**MFN** (Fathony et al., 2021): For this architecture, we use MLP with multiple Gabor filters, which
+achieves superior results than Fourier filter networks (Fathony et al., 2021).
+
+
+**GaussNet** (Ramasinghe & Lucey, 2022): For this architecture, we use the Gaussian activation function, i.e., _σ_ ( _Z_ ) = exp � _−_ ( _s · Z_ ) [2] [�], where _Z_ denotes the pre-activation matrix and _s_ is a hyperpa
+rameter that defines the bandwidth of the Gaussian function.
+
+
+**WIRE** (Saragadam et al., 2023): For this architecture, we use a Gabor wavelet-based activation
+function, i.e., _σ_ ( _Z_ ) = exp( _jω · Z_ ) exp( _−_ ( _s · Z_ ) [2] ), where _ω_ and _s_ are hyperparameters.
+
+
+**SIREN** (Sitzmann et al., 2020b): We use the sine activation function _σ_ ( _z_ ) = sin( _ω · Z_ ), where _ω_ in
+the first layer is a tunable hyperparameter.
+
+
+**Neural field scaling law (NFSL)** (Saratchandran et al., 2024b): We modify the initialization distribution of the last layer of SIREN, i.e., _W_ [(] _[L]_ [)] _∼U_ _−√_ 6 _/_ _n_ [3] _L_ _[/]_ _−_ [4] 1 _[ω]_ _,_ _√_ 6 _/_ _n_ [3] _L_ _[/]_ _−_ [4] 1 _[ω]_, where _n_ _L−_ 1
+
+
+
+� _−_ ( _s · Z_ ) [2] [�]
+
+
+
+_−_
+�
+
+
+
+bution of the last layer of SIREN, i.e., _W_ [(] _[L]_ [)] _∼U_ _−√_ 6 _/_ _n_ [3] _L_ _[/]_ _−_ [4] 1 _[ω]_ _,_ _√_ 6 _/_ _n_ [3] _L_ _[/]_ _−_ [4] 1 _[ω]_, where _n_ _L−_ 1
+
+� � � � ��
+
+denotes the width of the ( _L −_ 1)-th layer.
+
+
+
+_√_
+
+
+
+6 _/_ _n_ [3] _L_ _[/]_ _−_ [4]
+�
+
+
+
+_L−_ 1 _[ω]_
+
+
+
+6 _/_ _n_ [3] _L_ _[/]_ _−_ [4]
+�
+
+
+
+_L−_ 1 _[ω]_
+
+
+
+_,_
+�
+
+
+
+_√_
+
+
+
+32
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Sinc** **NF** (Saratchandran et al., 2024c): In this case, we use activation function as a sinc function,
+_i.e., σ_ ( _Z_ ) = sin( _ωx_ ) _/ωx_, where _ω_ is the fixed parameter. We use _ω_ = 8 for all experiments, except
+for audio fitting (in this case, we use _ω_ = 16).
+
+
+**Xavier** **uniform** **initialization** (Glorot & Bengio, 2010): In this case, we use
+the standard Xavier uniform initialization for the SNF architecture, i.e., _W_ [(] _[l]_ [)] _∼_
+_U_ � _−√_ 6 _/_ _[√]_ _n_ _l−_ 1 + _n_ _l_ _,_ _√_ 6 _/_ _[√]_ _n_ _l−_ 1 + _n_ _l_ � _,_ _l_ _∈_ [1 _, L_ ]. We note that the Xavier uniform ini
+tialization in SNF does not yield reasonable results. However, the purpose of presenting it is to
+highlight the _initialization principle of SNFs_ (Appendix A), which guarantees stable training.
+
+
+
+_√_
+
+
+
+6 _/_ _[√]_ _n_ _l−_ 1 + _n_ _l_ _,_ _√_
+
+
+
+_−_
+�
+
+
+
+Table 2. **Detailed** **information** **about** **hyperparameters.** We provide the exact hyperparameter settings for
+each domain in the table below. ‘default’ in ReLU+P.E. denotes the using nyquist sampling methods (Saragadam et al., 2023).
+
+
+ReLU+P.E. FFN SIREN GaussNet WIRE Weight scaling
+
+
+k _σ_ m _ω_ _s_ _ω_ _s_ _α_
+
+
+Image 10 10 256 30 10 20 10 2.37
+Occ. Field default 2 10 10 10 10 40 3.7
+Spherical Data default 2 256 30 10 10 20 2.5
+Audio default 20 20 3000 100 60 10 2.0
+
+
+33
+
+
+Published as a conference paper at ICLR 2025
+
+
+F.5 N EURAL DATASET EXPERIMENTS
+
+
+In recent research on constructing large-scale NF datasets (Ma et al., 2024; Papa et al., 2024), there
+has been growing interest in this area. However, no studies have investigated how initialization
+schemes affect the overall process, from constructing SNF-based neural datasets to their application
+in downstream tasks. To address this gap, we first measure the time required to fit the entire dataset
+to NFs and then report the classification accuracy on the neural dataset while varying the scale factor
+_α_ . The results are shown in Table 3.
+
+
+**Analysis.** Interestingly, despite the efficiency of WS-SNFs in terms of training time ( _i.e.,_ the time
+required to fit each datum into an individual NF until reaching the target PSNR), the test accuracy
+( _i.e.,_ classification accuracy on the test set SNFs), specifically for the case of _α_ = 1 _._ 5, does not
+significantly decrease. Moreover, we observed that, in the case of _α_ = 2 _._ 0, test accuracy dropped
+by an average of 5 percentage points across all PSNR values. This mirrors a similar phenomenon
+discussed in Papa et al. (2024), where constraining the weight space of NFs was identified as a key
+factor in downstream task performance. More precisely, scaling initialization distributions causes the
+neural functions to lie in a larger weight space, making it harder to learn features from the weights.
+Furthermore, we propose an interesting research direction: _can we create a neural dataset quickly_
+_without compromising the performance of downstream tasks and without incurring additional cost?_
+
+
+**Experimental details.** For training, we used ‘fit-a-nef’ (Papa et al., 2024), a JAX-based library
+for fast construction of large-scale neural field datasets. We used the entire dataset for NF dataset
+generation ( _i.e.,_ 60,000 images for MNIST and CIFAR-10, respectively). Additionally, we used an
+MLP-based classifier targeted at classifying each NF’s class, which consists of 4 layers and a width
+of 256, and was trained with cross-entropy loss for 10 epochs.
+
+
+Table 3. **Neural dataset experiments.** Each neural dataset is trained until it reaches the batch-averaged **target**
+**PSNR** . The **training** **time** refers to the total time required to construct the entire INR dataset. A classifier is
+then trained on the neural dataset, and the resulting **test accuracy** is reported for each configuration. We use
+SIREN as the NF architecture, which is a widely used baseline in this area.
+
+
+Neural MNIST Neural CIFAR-10
+
+
+Target PSNR Training time Test accuracy Training time Test accuracy
+
+
+
+SIREN
+
+
+WS ( _×_ 1.5)
+
+
+WS ( _×_ 2.0)
+
+
+
+35 14m 23s 97.95 _±_ 0.00 19m 14s 47.98 _±_ 0.01
+
+40 18m 20s 97.76 _±_ 0.00 29m 45s 48.46 _±_ 0.01
+
+45 23m 23s 97.53 _±_ 0.01 47m 54s 48.09 _±_ 0.01
+
+
+35 7m 22s 97.56 _±_ 0.00 10m 52s 47.15 _±_ 0.02
+
+40 8m 22s 97.81 _±_ 0.00 17m 21s 47.72 _±_ 0.01
+
+45 10m 41s 97.02 _±_ 0.01 25m 52s 46.08 _±_ 0.03
+
+
+35 5m 25s 97.48 _±_ 0.01 8m 26s 43.30 _±_ 0.02
+
+40 5m 32s 97.06 _±_ 0.01 9m 20s 42.86 _±_ 0.02
+
+45 5m 41s 97.49 _±_ 0.00 10m 51s 42.70 _±_ 0.01
+
+
+34
+
+
+Published as a conference paper at ICLR 2025
+
+
+F.6 N EURAL RADIANCE FIELDS EXPERIMENTS
+
+
+In this subsection, we provide details and quantitative results of novel view synthesis via neural
+radiance fields (NeRFs) (Mildenhall et al., 2020). Neural radiance fields (NeRFs) represent scenes
+using neural fields. More specifically, NeRF employs neural fields ( _i.e.,_ MLPs) with finite amount
+of training data to capture the scene, aiming to recover the scene in a continuous manner. At the
+end, we input unseen coordinates into the model and evaluate the test PSNR.
+
+
+**Datasets.** We use the ‘Lego’ and ‘Drums’ data from the ‘NeRF-synthetic’ dataset (Mildenhall et al.,
+2020), which is publicly available online. Each dataset contains 100 training images, 100 validation
+images, and 200 test images, along with their corresponding camera directions.
+
+
+**Implementation** **details.** We mainly follow the settings of WIRE (Saragadam et al., 2023), using
+the ‘torch-ngp’ codebase. Specifically, we use a 4-layer volume density network and a 4-layer color
+network, each with a width of 182, except for WIRE. This exception is due to the complex-valued
+weights of WIRE, where we use a width of 128 for fair comparison. For the WS network, we apply
+weight scaling only to the volume density network.
+
+
+**Task** **1:** **training** **with** **800** _×_ **800** **images.** In this case, we use _ω_ 0 = 15 and _ω_ _h_ = 5 for the SNF
+family, frequency lifting factor _k_ = 10 for ReLU + P.E., _s_ = 20 for GaussNet, and _ω_ = 5, _s_ = 10 for
+WIRE. Additionally, we use positional encoding scheme only for ReLU networks. We use learning
+rate 1 _e −_ 02 for ReLU+P.E., 1 _e −_ 03 for FFN, 3 _e −_ 04 for SNF family, 1 _e −_ 03 for GaussNet, and
+6 _e −_ 04 for WIRE. We train all models until 300 epochs. We train the model with 100 images and
+evaluate the test PSNR with 100 untrained images.
+
+
+**Task 2:** **training with 200** _×_ **200 images, with longer epochs.** Additionally, as in Saragadam et al.
+(2023), we train model with 200 _×_ 200 images, and trained until further epochs (600 epochs). In this
+case, we use _ω_ 0 = 15 and _ω_ _h_ = 3 for the SNF family, frequency lifting factor _k_ = 10 for ReLU +
+P.E., _s_ = 20 for GaussNet, and _ω_ = 20, _s_ = 40 for WIRE. Also, we use positional encoding scheme
+only for ReLU networks. We use learning rate 6 _e −_ 03 for ReLU + P.E., 3 _e −_ 03 for FFN, 9 _e −_ 04
+for SNF family, 1 _e −_ 03 for GaussNet, and 9 _e −_ 04 for WIRE. We train the model with 100 images
+and evaluate the test PSNR with 100 untrained images.
+
+
+**Results.** We report the test PSNR and learning curve in Table 4 and Fig. 16 respectively. For
+both datasets and both training resolutions, WS achieves a higher test PSNR compared to other
+baselines. We emphasize that WS primarily focuses on fast training of neural fields, but here we
+also demonstrate its good generalization quality. Qualitative results can be found in Fig. 21.
+
+
+800 _×_ 800 (300 Epochs) 200 _×_ 200 (600 Epochs)
+Method
+
+Lego Drums Lego Drums
+
+
+ReLU + P.E. (Mildenhall et al., 2020) 26.02 20.97 31.57 26.21
+SIREN (Sitzmann et al., 2020b) 27.68 24.05 32.02 27.73
+FFN (Tancik et al., 2020) 26.96 22.10 30.40 24.68
+GaussNet (Ramasinghe & Lucey, 2022) 25.95 22.42 30.61 26.24
+WIRE (Saragadam et al., 2023) 26.71 23.62 32.09 27.73
+NFSL (Saratchandran et al., 2024b) 27.79 24.04 32.10 27.64
+Weight Scaling (ours) **28.17** **24.10** **32.48** **27.86**
+
+
+Table 4. **Quantitative results** : test PSNR for NeRF experiments.
+
+
+35
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+30
+
+
+28
+
+
+26
+
+
+24
+
+
+22
+
+
+20
+
+
+18
+
+
+16
+
+
+
+
+
+
+
+24
+
+
+22
+
+
+20
+
+
+18
+
+
+
+30
+
+
+25
+
+
+
+16
+
+
+
+28
+
+
+26
+
+
+24
+
+
+22
+
+
+20
+
+
+18
+
+
+16
+
+
+
+
+
+20
+
+
+15
+
+
+
+
+
+(c) Lego (200 _×_ 200 images, 600 epochs)
+
+
+
+(d) Drums (200 _×_ 200 images, 600 epochs)
+
+
+
+Figure 16. Test PSNR curves for NeRF experiments under different settings. The first row represents experiments conducted with 800 _×_ 800 images over 300 epochs, while the second row shows experiments conducted
+with 200 _×_ 200 images over 600 epochs. WS initialization consistently achieves better test PSNR compared to
+the baselines.
+
+
+F.7 S OLVING DIFFERENTIAL EQUATIONS WITH PARTIAL OBSERVATIONS
+
+
+In this subsection, we provide details about solving wave equation: a type of second order timedependent partial differential equation (PDE) describing wave propagation in time _t_ . The initial
+conditions are only the given information, neural fields aim to extrapolate the equation in timescale
+domain. We use the same formulation as in Sitzmann et al. (2020b).
+
+
+**Datasets** **and** **training** **details.** We set _f_ ( _x_ ) ( _i.e.,_ neural network) to reconstruct and extrapolate
+Gaussian pulse wave equation, same setup as in Sitzmann et al. (2020b). Input coordinates are 3dimensional ( _i.e.,_ 2-dimensional spatial and 1-dimensional temporal timescale from _t_ = 0 to 4), and
+outputs 1-dimensional Gaussian pulse value for each spatiotemporal coordinate. Other hyperparameters are set the same as in Sitzmann et al. (2020b), except for the number of iterations (we trained
+for up to 40k iterations).
+
+
+**Results.** We present the qualitative results in Fig. 22. However, in Fig. 22, the WS network consistently predicts the boundary of the Gaussian, compared to other architectures [4] . Qualitative comparisons are provided using coordinate-wise error ( _i.e.,_ MSE) at _t_ = 0. It can be seen that WS-SNF not
+only faithfully reconstructs the given observation but is also able to generalize accurately to further
+timesteps. For WIRE and MFN, they failed to reconstruct the pulse; therefore, we do not provide
+the results.
+
+
+4 Since the ground truth Gaussian pulses for _t_ _>_ 0 are unavailable, they can only be reconstructed using a
+PDE solver or utilizing finite element method.
+
+
+36
+
+
+Published as a conference paper at ICLR 2025
+
+
+F.8 Q UALITATIVE RESULTS
+
+
+In this subsection, we provide qualitative results of experiments in Section 5.1. We do not provide reconstructed results for occupancy field reconstruction with Xavier initialization case due to
+training failure.
+
+
+Ground truth
+
+
+ReLU + P.E. FFN SIREN
+
+
+MFN GaussNet WIRE
+
+
+NFSL Sinc NF **WS (ours)**
+
+
+Figure 17. **Image reconstruction** : qualitative results.
+
+
+37
+
+
+Published as a conference paper at ICLR 2025
+
+
+ReLU + P.E. FFN SIREN
+
+
+Ground Truth MFN GaussNet WIRE
+
+
+NFSL Sinc NF **WS (ours)**
+
+
+Figure 18. **Occupancy field experiments** : qualitative results.
+
+
+38
+
+
+Published as a conference paper at ICLR 2025
+
+
+Ground truth
+
+
+ReLU + P.E. FFN SIREN
+
+
+MFN GaussNet WIRE
+
+
+NFSL Sinc NF **WS (ours)**
+
+
+Figure 19. **Audio reconstruction** : qualitative results.
+
+
+39
+
+
+Published as a conference paper at ICLR 2025
+
+
+Ground truth
+
+
+ReLU + P.E. FFN SIREN
+
+
+MFN GaussNet WIRE
+
+
+NFSL Sinc NF **WS (ours)**
+
+
+Figure 20. **Spherical data reconstruction** : qualitative results. The top figure of each index shows the reconstructed results, while the bottom figure of each index shows the error map.
+
+
+40
+
+
+Published as a conference paper at ICLR 2025
+
+
+Lego (ground truth) ReLU + P.E. SIREN GaussNet
+
+
+FFN WIRE NFSL **WS (ours)**
+
+
+Drums (ground truth) ReLU + P.E. SIREN GaussNet
+
+
+FFN WIRE NFSL **WS (ours)**
+
+
+Figure 21. **Novel view synthesis** : qualitative results (800 _×_ 800 images).
+
+
+41
+
+
+Published as a conference paper at ICLR 2025
+
+
+Ground truth ( _t_ = 0, which is the only one given).
+
+
+ReLU + P.E. (7.7e-03)
+
+
+SIREN (1.8e-02)
+
+
+GaussNet (4.3e-03)
+
+
+NFSL (7.8e-04)
+
+
+**WS (2.8e-05)**
+
+
+Figure 22. **Solving PDE from partial observation** : qualitative results. Each column represents _t_ = 0, 0.07,
+0.14, and 0.21 from left to right. The parentheses in the caption* represent the MSE at _t_ = 0.
+
+
+42
+
+
+Published as a conference paper at ICLR 2025
+
+
+F.9 T RAINING FOR SIGNIFICANTLY LARGER ITERATIONS
+
+
+In this section, we present the learning curves for Kodak image dataset over significantly longer
+iterations. We report the average train and test PSNR values for 5000 training steps, in which most
+methods converge to saturation. The learning rate scheduler is employed, resulting in improved
+performance across most methods under extended training setting, and the learning rates are tuned
+for each architecture to work well with a scheduler.
+
+
+
+WIRE
+
+NFSL
+Weight Scaling (Ours)
+
+
+
+Xavier init.
+
+ReLU + P.E.
+
+FFN
+
+
+
+SIREN init.
+
+GaussNet
+
+MFN
+
+
+
+100
+
+
+50
+
+
+0
+
+
+
+0 1000 2000 3000 4000 5000
+
+steps
+
+
+(a) Train PSNR curves for Kodak dataset
+
+
+
+WIRE
+
+NFSL
+Weight Scaling (Ours)
+
+
+
+Xavier init.
+
+ReLU + P.E.
+
+FFN
+
+
+
+SIREN init.
+
+GaussNet
+
+MFN
+
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+0 1000 2000 3000 4000 5000
+
+steps
+
+
+(b) Test PSNR curves for Kodak dataset
+
+
+Figure 23. **PSNR curves over 5000 iterations.** We compared the PSNR of weight scaling to other baselines.
+
+
+Weight scaling demonstrates superior train accuracy, achieving higher PSNR with substantial acceleration. Moreover, even at saturation, weight scaling outperforms other methods, with the highest
+PSNR. Notably, our methods maintain its generalization ability even for extended training. Weight
+scaling reaches its peak test PSNR (37.45 dB), which is comparable to or exceeds that of other
+methods, much faster, demonstrating the fastest convergence in both train and test performance.
+
+
+We utilize learning rate 1 _e −_ 02 for Xavier initialized SNF, 1 _e −_ 03 for ReLU + P.E., 1 _e −_ 03 for
+FFN, 1 _e −_ 04 for SNF family, 1 _e −_ 03 for GaussNet, 1 _e −_ 02 for MFN, and 1 _e −_ 04 for WIRE, with
+Adam optimizer.
+
+
+43
+
+

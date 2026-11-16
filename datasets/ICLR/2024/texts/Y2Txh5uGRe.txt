@@ -1,0 +1,1628 @@
+Under review as a conference paper at ICLR 2024
+
+# T EXT 2D ATA : L OW -R ESOURCE D ATA G ENERATION WITH T EXTUAL C ONTROL
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Natural language serves as a common and straightforward control signal for humans to interact seamlessly with machines. Recognizing the importance of this
+interface, the machine learning community is investing considerable effort in generating data that is semantically coherent with textual instructions. While strides
+have been made in text-to-data generation spanning image editing, audio synthesis, video creation, and beyond, low-resource areas characterized by expensive
+annotations or complex data structures, like molecules, motion dynamics, and
+time series, often lack textual labels. This deficiency impedes supervised learning, thereby constraining the application of advanced generative models for textto-data tasks. In response to these challenges in the low-resource scenario, we
+propose Text2Data, a novel approach that utilizes unlabeled data to understand
+the underlying data distribution through an unsupervised diffusion model. Subsequently, it undergoes controllable finetuning via a novel constraint optimizationbased learning objective that ensures controllability and effectively counteracts
+catastrophic forgetting. Comprehensive experiments demonstrate that Text2Data
+is able to achieve enhanced performance regarding both generation quality and
+controllability across various modalities, including molecules, motions and time
+series, when compared to existing baselines.
+
+
+1 I NTRODUCTION
+
+
+Autonomy and controllability stand as twin primary pillars of generative AI (Gozalo-Brizuela &
+Garrido-Merchan, 2023; Wang et al., 2022). While the challenge of autonomy has been substantially
+addressed through the rapid advancements of generative models, controllability is now ascending as
+a fervently explored arena within the machine learning community. As natural languages are one of
+the most common and simplest control signal for human beings to interact with machines, the machine learning community has increasingly focused on generating data that aligns semantically with
+textual descriptions, given its wide-ranging applications in fields such as image editing (Zhang et al.,
+2023; Kawar et al., 2023), audio synthesis (Liu et al., 2023; Huang et al., 2023), video generation (Li
+et al., 2018; Hu et al., 2022), and many more (Tevet et al., 2023; Sanghi et al., 2022).
+
+
+Recent breakthroughs in text-to-data generative models, particularly those using diffusion techniques (Li et al., 2023; Yang et al., 2023; Kumari et al., 2023), have demonstrated remarkable
+proficiency by harnessing the rich semantic insights from vast datasets of data-text pairs. Despite
+the broad applicability of text-to-data generative models, not all modalities can meet the substantial
+data-text pair requirements for achieving optimal controllability during model training. This is often
+due to costly annotations or intricate data structures, a scenario we refer to as the low-resource situation. The lack of text labels in certain areas, such as molecules (Ramakrishnan et al., 2014; Irwin
+et al., 2012), motions (Guo et al., 2020; Mahmood et al., 2019), and time series (Du et al., 2020),
+primarily restricts supervised learning and hinders the use of advanced generative models for textto-data generation tasks. The low-resource situation when training generative models unsurprisingly
+results in issues like undesirable generation quality, model overfitting, bias, and lack of diversity. As
+a result, the optimization for scarce text representations to improve the alignment between generated
+data and input texts in generative models is still under-explored.
+
+
+To mitigate the issues in the low-resource scenario, the strategies such as data augmentation (Hedderich et al., 2020; Meng et al., 2021), semi-supervised learning (Thomas et al., 2013; Cheuk et al.,
+2021), and transfer learning (Tits et al., 2020; Yi et al., 2018) are utilized. Yet, each comes across
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+challenges. Data augmentation, for example, cannot always replicate genuine data fidelity to align
+accurately with initial text descriptions, and potentially leads to overfitting due to over-reliance on
+augmented samples. This method also exacerbates the training complexity, intensifying the already
+high computational demands of diffusion models. For semi-supervised learning, text inherently carries nuances, ambiguities, and multiple meanings. Ensuring that the model maintains the correct
+interpretation when leveraging unlabeled data is not straightforward. Lastly, while transfer learning
+offers a solution for limited datasets, it is prone to catastrophic forgetting (Iman et al., 2023), where
+previous knowledge diminishes as new information (i.e., text descriptions) is introduced.
+
+
+Alternative to existing solutions, we propose Text2Data, a diffusion-based framework achieving enhanced text-to-data controllability even under low-resource situation. Specially, Text2Data operates
+in two pivotal stages: **(1) Distribution mastery by leveraging unlabeled data** . This step uses unlabeled data to discern the overarching data distribution via an unsupervised diffusion model, eliminating the semantic ambiguity often associated with semi-supervised approaches. **(2) Controllable**
+**finetuning on text-labeled data** . The learned diffusion model is then finetuned by text-labeled data.
+Distinct from methods reliant on data augmentation, Text2Data abstains from inflating the training
+dataset and employs cross-attention to further refine data-text alignment. To further enhance this
+framework, we introduce a novel constraint optimization-based learning objective, aiming to mitigate catastrophic forgetting by regularizing the model parameter space closely to its preliminary
+space before finetuning. Our contributions are summarized as follows:
+
+
+- We introduce Text2Data, a novel framework designed for text-to-data generation in the lowresource scenario. This approach is able to maintain the fine-grained data distribution by fully
+harnessing both labeled and unlabeled data.
+
+
+- We design a novel learning objective based on constraint optimization to achieve controllability and overcome catastrophic forgetting during finetuning, ensuring the model parameter space
+remains aligned with its initial training phase.
+
+
+- We theoretically validate our optimization constraint selection and established generalization
+bounds for our learning objective.
+
+
+- We compile real-world datasets across three modalities and conduct comprehensive experiments
+to show the effectiveness of Text2Data. The results demonstrate that Text2Data achieves superior
+performance than baselines regarding both generation quality and controllability.
+
+
+2 R ELATED WORKS
+
+
+2.1 T EXT - TO - DATA GENERATIVE DIFFUSION
+
+Diffusion models, notably divided into classifier-guided (Dhariwal & Nichol, 2021) and classifierfree (Ho & Salimans, 2022) categories, have significantly impacted data generation across various
+domains. (Hoogeboom et al., 2022; Yang et al., 2023; Ho et al., 2022; Voleti et al., 2022). The
+classifier-guided diffusion guides the model during inference phase to generate data with desired
+properties by independently training a classifier and supervising the model with its gradient, which
+is not efficient when computing gradient at each time step and sometimes the generation quality is
+deficient as the guidance is not involved in the training. By contrast, classifier-free diffusion guidance blends score estimates from both a conditional diffusion model and an unconditional one with
+time step as a parameter, exemplified by E(3) Equivariant Diffusion Model (EDM) (Hoogeboom
+et al., 2022) and Motion Diffusion Model (MDM) (Tevet et al., 2023) for controllable molecule
+and motion generation, respectively. Furthermore, since natural languages are a prevalent medium
+for human to communicate with the world, the text-to-data generation paradigm has gained traction, with diffusion models being instrumental in generating high-quality data aligned with textual
+inputs. The extensive applications encompass text-to-image generation (Ruiz et al., 2023; Zhang
+& Agrawala, 2023), text-to-speech generation (Huang et al., 2022; Kim et al., 2022), text-to-shape
+generation (Li et al., 2023; Lin et al., 2023), and more, leveraging the abundant text descriptions for
+training potent generative models. Various modalities may not satisfy the stringent requirements for
+data-text pairs essential for attaining optimal controllability during the training of models.
+
+
+2.2 M ACHINE LEARNING MODEL UNDER LOW - RESOURCE SITUATION
+
+In response to the challenges of low-resource training for controllable generative models, several
+strategies have been formulated. For instance, Yin et al. (2023) proposes Text-to-Text-to-Image Data
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Augmentation that employed both large-scale pretrained Text-to-Text and Text-to-Image generative
+models for data augmentation to generate photo-realistic labeled images in a controllable manner.
+Zang & Wan (2019) utilizes a semi-supervised approach to augment the training of both the encoder
+and decoder with both labeled and unlabeled data. Tu et al. (2019) proposes to learn a mapping
+between source and target linguistic symbols and employs transfer learning to transfer knowledge
+from a high-resource language to low-resource language. Nevertheless, all those strategies have
+their own limitations, such as high computational complexity for data augmentation, difficulty in
+maintaining the correct interpretation of text when leveraging unlabeled data during semi-supervised
+learning, and the potential catastrophic forgetting issues in transfer learning. Additionally, most of
+works on low-resource text-to-data generation lie in the modality of image, speeches, and texts,
+which have plenty of datasets (Ito & Johnson, 2017; Pratap et al., 2020; Lin et al., 2014; Jiang
+et al., 2021; Wang et al., 2020) to train the models nowadays. Yet it is far under-explored for the
+other low-source modalities such as molecules, motions and time series. Therefore, we propose
+Text2Data, a diffusion-based framework adept at harnessing limited text-labeled data to enhance the
+controllability of the model in text-to-data generation.
+
+
+3 P ROBLEM FORMULATION
+
+
+
+Suppose the dataset _D_ = _{_ **x** _,_ **c** _}_ contains _N_ independent samples in total, where **x** = _{_ **x** _i_ _}_ _[N]_ _i_ =1 [is the]
+
+data samples such as molecules, motions, time series, etc. We assume that there is only a proportion
+of data in **x** that has corresponding text description **c** = _{_ **c** _i_ _}_ _[N]_ _i_ =1 _[p]_ [where] _[ N]_ _[p]_ _[≤]_ _[N]_ [.] [We denote that]
+
+data with text description is contained in _D_ _p_ and _D_ _p_ _∈D_ . Using both text-labeled and unlabeled
+data in _D_, we aim to learn a generative model, _p_ _θ_ ( **x** _|_ **c** ) parameterized by _θ_ that is able to generate
+data **x** _∼_ _p_ _θ_ ( **x** _|_ **c** ) corresponding to specific text description **c** = **c** _[∗]_ .
+
+|𝑝𝜃(x)<br>Θ<br>𝜃መ<br>𝜃መ′<br>Θ′<br>𝑝𝜃(x|c)|𝑝𝜃(x)|Col3|
+|---|---|---|
+|𝑝𝜃(**x**)<br>𝑝𝜃(**x**|**c**)<br>መ𝜃<br>መ𝜃′<br>Θ<br>Θ′|Θ|Θ|
+
+
+
+: Unlabeled data : Labeled data
+
+
+Figure 1: Overview of Text2Data. The model first leverages unlabeled data (i.e., blue module) to
+discern the general data distribution and the optimal set of model parameters Θ is obtained. Then
+the model is finetuned on labeled data (i.e., red module) by constraint optimization that introduces
+the optimal set of model parameters as Θ _∩_ Θ _[′]_, where Θ _[′]_ is the optimal set of parameters if finetune
+the model without constraint.
+
+
+4 M ETHODS
+
+
+Controllable data generation seeks to learn the conditional data distribution _p_ _θ_ ( **x** _|_ **c** ) during training and subsequently draw samples from this assimilated distribution during the inference stage.
+Consequently, our primary objective during the training phase is to optimize the following:
+
+min _θ_ E **x** _,_ **c** _∼p_ _Dp_ ( **x** _,_ **c** ) [ _−_ log _p_ _θ_ ( **x** _|_ **c** )] _._ (1)
+
+
+While the training of such generative models is contingent upon the supervision of text descriptions
+present in the dataset (denoted as _D_ _p_ ), it is not always feasible to obtain an adequate number of
+data-text pairs to ensure optimal controllability (i.e., _|D_ _p_ _|_ _<_ _|D|_ ), especially in specific modalities
+like molecular structures, motion patterns and time series. Such constraints can precipitate complications, including model overfitting when optimizing according to Eq. 1. Given these challenges,
+devising strategies to capitalize on the unlabeled data within _D_ —which is often more accessible and
+cost-effective—is pivotal to effectively learn _p_ _θ_ ( **x** _|_ **c** ).
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Notably, the marginal distributions learned from unlabeled and labeled data are close:
+
+
+
+_p_ _θ_ ( **x** ) _≈_
+
+
+
+_p_ _θ_ ( **x** _|_ **c** ) _p_ _D_ _p_ ( **c** ) _d_ **c** = E **c** _∼p_ _Dp_ ( **c** ) [ _p_ _θ_ ( **x** _|_ **c** )] _,_ (2)
+�
+
+
+
+where _p_ _D_ _p_ ( **c** ) is the true underlying text generating distribution corresponding to **x** _∈D_ _p_ . Hence, as
+per Figure 1, we can initially utilize the unlabeled data in _D_ to learn _p_ _θ_ ( **x** ) and obtain the optimal set
+of model parameters _θ_ [ˆ] _∈_ Θ, which serves as a robust approximation of _p_ _θ_ ( **x** _|_ **c** ). Then, we finetune
+it using the data-text pairs in _D_ _p_ to achieve desired model controllability (Section 4.1). Crucially,
+we ensure that the parameters remain in close proximity to those established when learning _p_ _θ_ ( **x** )
+via constraint optimization to make Eq. 2 hold to mitigate catastrophic forgetting. Figure 1 shows
+our constraint to keep the finetuned parameters _θ_ [ˆ] _[′]_ within Θ _∩_ Θ _[′]_, where Θ _[′]_ represents the optimal
+parameters from unconstrained finetuning. Then we plug the generative diffusion implementation to
+our framework in Section C. Finally, we use Section A to offer theoretical insights into the selection
+of the optimization constraint, underpinned by generalization bounds for our learning objective.
+
+
+4.1 L EARNING TEXT - TO - DATA GENERATION UNDER LOW - RESOURCE SITUATION
+
+To capture a general distribution of data, we leverage all data in _D_ incorporating NULL tokens as
+conditions to facilitate subsequent finetuning. Specifically, we train the generative model _p_ _θ_ ( **x** _|∅_ ),
+where _θ_ parameterizes the model and _∅_ represents the NULL token in practice. As the NULL token
+is independent to **x**, we also have _p_ _θ_ ( **x** _|∅_ ) = _p_ _θ_ ( **x** ). Hence, we optimize the following:
+
+
+min E **x** _∼p_ _D_ ( **x** ) [ _−_ log _p_ _θ_ ( **x** )] _,_ (3)
+
+_θ_
+
+
+where _p_ _D_ ( **x** ) is the true underlying data generating distribution.
+
+
+Having discerned the general data distribution through Eq. 3, we proceed to finetune _p_ _θ_ ( **x** _|_ **c** ) using
+text labels **c** in _D_ _p_ to achieve the controllability of model. In alignment with Eq. 2, the anticipated finetuned parameter should approximate the parameter optimized in Eq. 3. This leads to the
+subsequent learning objective for the finetuning phase:
+
+
+min _θ_ E **x** _,_ **c** _∼p_ _Dp_ ( **x** _,_ **c** ) [ _−_ log _p_ _θ_ ( **x** _|_ **c** )]
+
+s.t. E **x** _∼p_ _Dp_ ( **x** ) [ _−_ log _p_ _θ_ ( **x** )] _≤_ _ξ,_ _ξ_ = _θ_ inf _∈_ Θ [E] **[x]** _[∼][p]_ _[D]_ [(] **[x]** [)] [[] _[−]_ [log] _[ p]_ _[θ]_ [(] **[x]** [)]] (4)
+
+
+where _p_ _D_ _p_ ( **x** _,_ **c** ) is the true underlying data-text joint distribution. Θ denotes a localized parameter
+space where a minimum can be located. Specifically, we minimize E **x** _,_ **c** _∼p_ _Dp_ ( **x** _,_ **c** ) [ _−_ log _p_ _θ_ ( **x** _|_ **c** )]
+using the labeled data in _D_ _p_ within the optimal set _{θ_ : E **x** _∼p_ _Dp_ ( **x** ) [ _−_ log _p_ _θ_ ( **x** )] _≤_ _ξ}_ to make the
+parameter not far from learned via Eq. 3, so that catastrophic forgetting is mitigated. This aligns
+with the nature of a _lexicographic_ _optimization_ problem (Gong & Liu, 2021) and therefore can be
+solved in that context.
+
+
+4.2 L OW - RESOURCE GENERATIVE OBJECTIVE ON EMPIRICAL SAMPLES
+
+Eq. 4 is the population-level learning objective while empirically we follow the standard loss function (i.e., transformed evidence lower bound of Eq. 4) of the classifier-free diffusion guidance (Ho
+& Salimans, 2022), so that instead of optimizing Eq. 4, we optimize the following:
+
+
+
+_L_ 2 ( _θ_ ) s.t. _L_ _[′]_
+_θ_
+
+
+
+min
+
+
+
+
+_[′]_ 1 [(] _[θ]_ [)] _[ ≤]_ _[ξ,]_ _[ξ]_ [=] _θ_ [inf] _∈_ Θ _[L]_ [1] [(] _[θ]_ [)] _[,]_ (5)
+
+
+
+where _L_ 1 ( _θ_ ) = E **x** _∼p_ _D_ ( **x** ) _,t_ [ _||_ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) _−_ _**ϵ**_ _||_ [2] ], _L_ _[′]_ 1 [(] _[θ]_ [)] [=] [E] **x** _∼p_ _Dp_ ( **x** ) _,t_ [[] _[||]_ _**[ϵ]**_ _[θ]_ [(] **[x]** [(] _[t]_ [)] _[, t]_ [)] _[−]_ _**[ϵ]**_ _[||]_ [2] []] [and]
+
+_L_ 2 ( _θ_ ) = E **x** _,_ **c** _∼p_ _Dp_ ( **x** _,_ **c** ) _,t_ [ _||_ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** _, t_ ) _−_ _**ϵ**_ _||_ [2] ]. Also, _t_ is sampled from uniform between 1 and _T_,
+
+
+
+_T_ is the total number of diffusion steps, _**ϵ**_ is the standard Gaussian random variable, and _**ϵ**_ _θ_ ( **x** [(] _i_ _[t]_ [)]
+
+
+
+_T_ is the total number of diffusion steps, _**ϵ**_ is the standard Gaussian random variable, and _**ϵ**_ _θ_ ( **x** _i_ _[, t]_ [)]
+
+and _**ϵ**_ _θ_ ( **x** [(] _i_ _[t]_ [)] _[,]_ **[ c]** _[, t]_ [)][ are functions we aim to fit at the] _[ t]_ [-th diffusion step.] [Note here that] _**[ ϵ]**_ _[θ]_ [(] **[x]** [(] _i_ _[t]_ [)] _[, t]_ [)][ and]
+
+_**ϵ**_ _θ_ ( **x** [(] _i_ _[t]_ [)] _[,]_ **[ c]** _[, t]_ [)][ share the same parameter but are just trained at different stages:] [distribution mastery]
+
+on unlabeled data and controllable finetuning on labeled data, respectively.
+
+
+As the true generating distributions _p_ _D_ ( **x** ), _p_ _D_ _p_ ( **x** ) and _p_ _D_ _p_ ( **x** _,_ **c** ), are unknown, we instead optimize
+the empirical loss:
+
+
+
+
+[(] _i_ _[t]_ [)] _[,]_ **[ c]** _[, t]_ [)][ are functions we aim to fit at the] _[ t]_ [-th diffusion step.] [Note here that] _**[ ϵ]**_ _[θ]_ [(] **[x]** [(] _i_ _[t]_ [)]
+
+
+
+min
+
+_θ_
+
+
+
+_L_ ˆ 2 ( _θ_ ) s.t. _L_ [ˆ] _[′]_ 1 [(] _[θ]_ [)] _[ ≤]_ _[ξ,]_ [ˆ] _[ξ]_ [ˆ] [=] [inf]
+
+_θ∈_ Θ [ˆ]
+
+
+4
+
+
+
+_L_ ˆ 1 ( _θ_ ) _,_ (6)
+
+
+Under review as a conference paper at ICLR 2024
+
+
+whereˆ _L_ [ˆ] 1 ( _θ_ ) = E **x** _∼p_ ˆ _D_ ( **x** ) _,t_ [ _||_ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) _−_ _**ϵ**_ _||_ [2] ], _L_ [ˆ] _[′]_ 1 [(] _[θ]_ [)] [=] [E] **x** _∼p_ ˆ _Dp_ ( **x** ) _,t_ [[] _[||]_ _**[ϵ]**_ _[θ]_ [(] **[x]** [(] _[t]_ [)] _[, t]_ [)] _[−]_ _**[ϵ]**_ _[||]_ [2] []] [and]
+
+_L_ 2 ( _θ_ ) = E **x** _,_ **c** _∼p_ ˆ _Dp_ ( **x** _,_ **c** ) _,t_ [ _||_ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** _, t_ ) _−_ _**ϵ**_ _||_ [2] ]. ˆΘ is the localized parameter space where a mini
+mum can be located for _L_ [ˆ] 1 ( _θ_ ). The lexicographic optimization-based constraint _ξ_ [ˆ] = inf _θ∈_ ˆΘ _L_ [ˆ] 1 ( _θ_ )
+in Eq. 6 may be overly strict and could require relaxation to ease the training process. While we
+anticipate that the parameters derived from Eq. 6 should be close to those from Eq. 5, they do not
+necessarily have to be an exact subset of the parameters from Eq. 5.
+
+
+4.3 G ENERALIZATION BOUND OF LEARNING CONSTRAINT
+
+
+In this section, we deduce a confidence bound for the constraint to demonstrate that the optimal set
+of minimizing the empirical loss within the derived confidence bound encapsulates the true one, and
+guide the further relaxation on the constraint if needed. First, we define sub-exponential random
+variable and then and elucidate its relationship with sub-Gaussian random variable.
+
+
+**Definition 1** (Sub-Gaussian random variable) **.** The random variable _X_ with mean 0 is sub-Gaussian
+with variance _σ_ [2] if _∀s ∈_ R, E _X_ [exp( _sX_ )] _≤_ exp( _[σ]_ [2] 2 _[s]_ [2] [)][.]
+
+
+Based on the fact that **x** [(] _[t]_ [)] is diffused from the random variable **x** [(0)] and the standard Gaussian noise
+_ϵ_, therefore, _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) and _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** [(] _[t]_ [)] _, t_ ) are also random variables. Meanwhile, minimizing the
+loss in Eq. 5 pushes _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) and _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** [(] _[t]_ [)] _, t_ ) towards _**ϵ**_, which has the mean zero. Then we
+introduce the following theorem 1 while assuming _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) and _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** [(] _[t]_ [)] _, t_ ) are sub-Gaussian
+random variables.
+
+
+
+**Theorem** **1.** _For_ _every_ _θ_ _and_ _t,_ _assume_ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) _and_ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** _i_ _, t_ ) _are_ _sub-Gaussian_ _random_
+_variables_ ˆ _with_ _mean_ _0_ _and_ _variance_ _σ_ [2] _,_ _and_ Θ _is_ _finite._ _Let_ Θ _[∗]_ = _{θ_ : _L_ _[′]_ 1 [(] _[θ]_ [)] _[≤]_ _[ξ][}][,]_ [ˆΘ] _[∗]_ [=] _[{][θ]_ [:]
+
+_L_ _[′]_ 1 [(] _[θ]_ [)] _[≤]_ _[ξ]_ [ˆ] [+] _[ ϵ][}]_ _[where]_ _[ϵ]_ _[is]_ _[the]_ _[confidence]_ _[bound]_ _[with]_ _[the]_ _[probability]_ _[of]_ [1] _[ −]_ _[δ][.]_ _[Let]_ _[θ]_ _[∗]_ _[denote]_ _[the]_
+
+_solution to Eq._ _5 and_ _θ_ [ˆ] _[∗]_ _denote the solution to empirical Eq._ _6, then we have the following:_
+
+
+_1._ Θ _[∗]_ _⊆_ Θ [ˆ] _[∗]_ _:_ _the set of θ by optimizing Eq._ _6 within the confidence bound covers the true one._
+
+
+_2._ _L_ 2 ( _θ_ [ˆ] _[∗]_ ) _≤L_ 2 ( _θ_ _[∗]_ ) + 2 _ϵ_ _N_ _p_ _:_ _θ_ _[∗]_ _and_ _θ_ [ˆ] _[∗]_ _compete well on L_ 2 ( _θ_ ) _._
+
+
+_3._ _L_ _[′]_ 1 [(ˆ] _[θ]_ _[∗]_ [)] _[ ≤]_ _[ξ]_ [ + 2] _[ϵ]_ _[N]_ _p_ [+ 2] _[ϵ]_ _[N]_ _[:]_ _[θ]_ [ˆ] _[∗]_ _[does not violate constraint of Eq.]_ _[5 too much on][ L]_ _[′]_ 1 [(] _[θ]_ [)] _[.]_
+
+
+
+_where_ _ϵ_ = _ϵ_ _N_ + _ϵ_ _N_ _p_ _,_ _ϵ_ _N_ = _√Cσ_ ˜ [2] _·_ _N_ _δ_ _∨_ _Cσ_ ˜ [2] _·_ _N_ _δ_ _,_ _ϵ_ _N_ _p_ = _√Cσ_ ˜ [2] _·_
+
+� log _|_ Θ _N|_ +lo _p_ g _δ_ [2] _∨_ _Cσ_ ˜ [2] _·_ [lo][g] _[|]_ [Θ] _N_ _[|]_ [+lo] _p_ [g] _δ_ [2] _,_ _σ_ ˜ [2] = _σ_ [2] + 1 _and C_ = 8 _√_ 2 _._
+
+
+
+log _|_ Θ _|_ +log _δ_ [2]
+� _N_
+
+
+
+_|_ +log _δ_ [2] _∨_ _Cσ_ ˜ [2] _·_ [lo][g] _[|]_ [Θ] _[|]_ [+lo][g] _δ_ [2]
+
+_N_ _N_
+
+
+
+_N_ _δ_ _,_ _ϵ_ _N_ _p_ =
+
+
+
+_where_ _ϵ_ = _ϵ_ _N_ + _ϵ_ _N_ _p_ _,_ _ϵ_ _N_ =
+
+
+
+_√_
+
+
+
+˜
+_Cσ_ [2] _·_
+
+
+
+_√_
+
+
+
+_|_ +log _δ_ [2] _∨_ _Cσ_ ˜ [2] _·_ [lo][g] _[|]_ [Θ] _[|]_ [+lo][g] _δ_ [2]
+
+_N_ _p_ _N_ _p_
+
+
+
+_√_
+
+
+
+_N_ _p_ [g] _δ_ _,_ _σ_ ˜ [2] = _σ_ [2] + 1 _and C_ = 8
+
+
+
+2 _._
+
+
+
+Theorem 4.3 can be proved starting from the Bernstein’s inequality and the union bound inequality
+on squared zero-mean sub-Gaussian random variable. More detailed proof is in Appendix A. As
+the large amount of unlabeled data (i.e., _N_ ) is usually easy to obtain by either manual collection or
+simulation, _ϵ_ _N_ is not large after taking logarithm on the number of model parameters (i.e., _|_ Θ _|_ ), even
+though it is usually much larger than _N_ . Additionally, log _|_ Θ _|_ is not significantly larger than _N_ _p_ so
+that _ϵ_ _N_ _p_ should not be large as well. For instance, in our experiments, around 45,000 samples and
+14 million model parameters for motion generation result in rather small _ϵ_ _N_ and _ϵ_ _N_ _p_ . In practice,
+we use _ξ_ = _ρ ·_ inf _θ∈_ Θ _L_ 1 ( _θ_ ) in Eq. 5 (i.e., _ξ_ [ˆ] = _ρ ·_ inf _θ∈_ ˆΘ _L_ [ˆ] 1 ( _θ_ ) in Eq. 6) to relax the constraint,
+where _ρ_ is an hyperparameter to keep the constraint within the confidence interval. Detail learning
+algorithm has been displayed in Alg. 1.
+
+
+5 E XPERIMENTS
+
+
+5.1 D ATASETS
+
+
+We employ datasets from three modalities that may suffer from low-resource scenario.
+
+
+**Molecules** . We extract 130,831 molecules from QM9 dataset (Ramakrishnan et al., 2014) with six
+molecular properties: polarizability ( _α_ ), highest occupied molecular orbital energy ( _ϵ_ HOMO ), lowest
+unoccupied molecular orbital energy ( _ϵ_ LUMO ), the energy difference between HOMO and LUMO
+(∆ _ϵ_ ), dipole moment ( _µ_ ) and heat capacity at 298.15K ( _C_ _v_ ).
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Motions** . We employ HumanML3D that contains textually re-annotating motions captured from
+the AMASS (Mahmood et al., 2019) and the HumanAct12 (Guo et al., 2020). It contains 14,616
+motions annotated by 44,970 textual descriptions.
+
+
+**Time** **Series** . We assemble 24 stocks from Yahoo Finance [1] (Appendix B) during their IPO date
+to July 8, 2023. We further tailor data with the length of 120 by slicing on the opening price for
+every 120 days, and scale the data by min-max normalization following Yoon et al. (2019). In total,
+210,964 time series are produced. We then extract their features including frequency, skewness,
+mean, variance, linearity (measured by _R_ [2] ), and number of peaks via “tsfresh” in Python.
+
+
+Each dataset is divided into training and testing sets at a ratio of 80% to 20%. We curate each dataset
+to have varying proportions (i.e., 2% _,_ 4% _,_ 6% _,_ 8% _,_ 10% _,_ 20% _,_ 30% _,_ 40%) of text labels in order to
+assess Text2Data and its baseline comparisons. Details regarding constructing text descriptions for
+Molecules and Time Series are introduced in Appendix B.
+
+
+5.2 B ASELINE MODELS
+
+
+We compare Text2Data with a classifier-free diffusion model in each modality as the baselines.
+
+
+**E(3) Equivariant Diffusion Model (EDM)** (Hoogeboom et al., 2022).To handle Molecule dataset,
+we employ EDM as the baseline. EDM utilizes an equivariant network to denoise diffusion processes by concurrently processing both continuous (atom coordinates) and categorical data (atom
+types). The controllability of molecular properties are realized by the classifier-free diffusion guidance conditioned on the embedding of text descriptions and the number of atoms.
+
+
+**Motion** **Diffusion** **Model** **(MDM)** (Tevet et al., 2023). We use MDM, a classifier-free diffusion
+model, for text-to-human motion generation. The text descriptions are embedded to guide the motions, providing a mechanism for controllability.
+
+
+**Generation diffusion for time series (DiffTS)** . To generate time series, we design the classifier-free
+diffusion model from scratch conditioned on text embeddings. We employ the backbone of Ho &
+Salimans (2022) by substituting image data to one-dimensional time series, and replacing the U-Net
+with one-dimensional convolutional neural network.
+
+
+During implementation, we train the baselines on a specific proportion of labeled data. Text2Data
+is modified from the baseline model with a pretraining+finetuning strategy following Eq. 6. Additionally, we conduct ablation study where each baseline is still finetuned but without the constraint
+in Eq. 6. More details are in Appendix C.
+
+
+5.3 E VALUATION METRICS
+
+
+We evaluate Text2Data and the baselines according to (1) generation quality and (2) controllability.
+
+
+**Generation quality** . The evaluation of generation quality varies based on the modality. For molecular generation, we compute _−_ log _likelihood_ ( _−_ log _p_ ) (Hoogeboom et al., 2022) and _validity_ of
+generated molecules (Jin et al., 2018), _molecular stability_ and _atom stability_ (Garcia Satorras et al.,
+2021) to evaluate their overall generation quality. For motion generation, we use _FID_ _score_ and
+_Diversity_ following (Tevet et al., 2023). For time series generation, we follow Yoon et al. (2019)
+and Lim et al. (2023) by drawing t-SNE plots to visualize the overlap between generated data and
+the ground-truth. Better model tends to have a larger overlap, indicating more similar distribution.
+
+
+**Controllability** . We compare the controllability between Text2Data and the baselines by the similarity between generated data and the ground truth. To assess the generated molecules, we follow
+Hoogeboom et al. (2022) and train a classifier for each property to extract specific properties from
+generated data. Then, we calculate the _Mean Absolute Error_ (MAE) between the extracted property
+and the ground truth. To assess the controllability of motion generation, we compute _R precision_ and
+_Multimodal distance_ that measure the relevancy of the generated motions to the input prompts (Guo
+et al., 2022b). To evaluate the controllability of time series generation, we extract properties via
+”tsfresh” and compute the MAE between properties of generated data and that of ground truth.
+Additionally, we also visualize generated data according to the specified properties.
+
+
+1 [https://finance.yahoo.com/](https://finance.yahoo.com/)
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+5.4 C OMPARISONS ON GENERATION QUALITY
+
+
+When generating molecules from Text2Data and its baseline comparisons, as shown in Table 1, we
+compute _−_ log _p_ and validity to evaluate generation quality. The performance of Text2Data is consistently better. It surpasses EDM-finetune and EDM by average margins of 19.07% and 58.03%,
+respectively. It is 1.98% and 10.59% better than EDM-finetune and EDM on average, respectively,
+regarding validity on average. Besides, we evaluate Text2Data compared with EDM-finetune and
+EDM on molecular stability and atom stability (Appendix Table 5). Text2Data exceeds EDMfinetune and EDM by average margin of 2.34% and 17.31%, respectively, in terms of molecular
+stability. It is also 0.29% and 1.21% better than EDM-finetune and EDM on average, respectively,
+regarding atom stability. The consistent improvements on all the three models result from our superior performance of Text2Data on properties (e.g., molecular stability) that are hard to control.
+
+
+Table 1: Evaluate generation quality on Molecule dataset by _−_ log _p_ and validity according to different proportions of paired data. Lower _−_ log _p_ and higher validity indicate better performance.
+
+
+Proportion (%) -log p _↓_ Validity _↑_
+Text2Data EDM-finetune EDM Text2Data EDM-finetune EDM
+2 **-111.39** _±_ **0.92** -74.88 _±_ 1.82 -49.15 _±_ 0.96 **0.97** _±_ **0.07** 0.93 _±_ 0.11 0.86 _±_ 0.09
+
+4 **-119.09** _±_ **0.30** -87.56 _±_ 4.18 -78.72 _±_ 2.95 0.95 _±_ 0.07 **0.96** _±_ **0.07** 0.83 _±_ 0.15
+
+6 **-119.55** _±_ **0.59** -97.32 _±_ 2.09 -69.58 _±_ 1.97 **0.97** _±_ **0.07** 0.96 _±_ 0.05 0.81 _±_ 0.14
+
+8 **-119.40** _±_ **0.68** -101.31 _±_ 1.11 -85.19 _±_ 1.58 **0.97** _±_ **0.07** 0.93 _±_ 0.07 0.90 _±_ 0.11
+
+10 **-121.37** _±_ **1.24** -104.17 _±_ 1.94 -85.73 _±_ 1.00 **0.96** _±_ **0.06** 0.95 _±_ 0.13 0.88 _±_ 0.10
+
+20 **-119.58** _±_ **1.61** -104.08 _±_ 2.03 -76.39 _±_ 2.11 **0.97** _±_ **0.07** 0.95 _±_ 0.07 0.90 _±_ 0.09
+
+30 **-121.00** _±_ **1.07** -115.58 _±_ 0.95 -76.22 _±_ 1.26 **0.97** _±_ **0.07** 0.95 _±_ 0.07 0.91 _±_ 0.09
+
+40 **-119.90** _±_ **0.97** -114.00 _±_ 0.59 -80.97 _±_ 0.09 **0.97** _±_ **0.07** 0.95 _±_ 0.08 0.90 _±_ 0.10
+
+
+Table 2: Evaluate generation quality on HumanML3D dataset by FID and Diversity according to
+different proportions of paired data. Low FID and higher diversity indicate better performance.
+
+
+Proportion (%) FID _↓_ Diversity _↑_
+Text2Data MDM-finetune MDM Text2Data MDM-finetune MDM
+2 **1.22** _±_ **0.12** 1.23 _±_ 0.03 3.09 _±_ 0.12 **9.26** _±_ **0.07** 9.08 _±_ 0.17 8.84 _±_ 0.14
+
+4 **1.12** _±_ **0.11** 1.16 _±_ 0.17 3.06 _±_ 0.21 **9.31** _±_ **0.21** 9.13 _±_ 0.20 8.80 _±_ 0.18
+
+6 1.00 _±_ 0.13 **0.64** _±_ **0.11** 1.13 _±_ 0.12 **9.40** _±_ **0.13** 9.39 _±_ 0.22 8.91 _±_ 0.22
+
+8 1.40 _±_ 0.14 **1.32** _±_ **0.15** 1.34 _±_ 0.18 **9.43** _±_ **0.20** 9.21 _±_ 0.18 8.95 _±_ 0.19
+
+10 **1.49** _±_ **0.19** 1.52 _±_ 0.13 1.50 _±_ 0.15 9.59 _±_ 0.09 **9.74** _±_ **0.13** 9.37 _±_ 0.15
+
+20 **0.92** _±_ **0.06** 1.02 _±_ 0.12 1.07 _±_ 0.06 **9.77** _±_ **0.20** 9.72 _±_ 0.17 9.66 _±_ 0.15
+
+30 **0.81** _±_ **0.10** 0.99 _±_ 0.13 1.11 _±_ 0.10 **9.79** _±_ **0.11** 9.70 _±_ 0.12 9.63 _±_ 0.14
+
+40 **0.63** _±_ **0.12** 0.95 _±_ 0.11 1.13 _±_ 0.15 **9.74** _±_ **0.13** 9.70 _±_ 0.20 9.38 _±_ 0.15
+
+
+As indicated in Table 2, quantitative assessment of motion generation from text shows that Text2Data
+surpasses the baseline methods in both quality and diversity. Particularly, Text2Data outperforms
+MDM-finetune and MDM by 2.73% and 36.05% on average, respectively, regarding FID score. Regarding diversity, Text2Data surpasses MDM-finetune and MDM by average margins of 0.81% and
+3.71%, respectively. Enhanced performance is derived from the ability of Text2Data to fully leverage all samples in the dataset, while effectively mitigating catastrophic forgetting during finetuning.
+
+
+We evaluate the overall quality of generating time series by making t-SNE plots of generated time
+series against ground truth. Substantial overlap between the generated time series and the ground
+truth suggests a closer distribution alignment, implying a better performance. As demonstrated in
+Figure 2, the red pattern represents the t-SNE of ground-truth time series, whereas the blue pattern is the t-SNE of generated time series according to the same text description. Compared with
+DiffTS-finetune and DiffTS, Text2Data corresponds to the largest overlap between distributions of
+the generated and the ground-truth time series, suggesting its superior ability to precisely generate
+data according to the text description. The non-overlapping part may result from the diversity of
+generated time series or properties that are not controlled by text description. The inferior performance of DiffTS stems from its training solely on labeled data, potentially leading to an incomplete
+understanding of the overall data distribution and a risk of overfitting. DiffTS may only partially
+capture the data distribution based on textual descriptions due to its susceptibility to catastrophic
+forgetting, which also heightens the risk of overfitting.
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) Text2Data (b) DiffTS-finetune (c) DiffTS
+
+
+Figure 2: t-SNE visualization on time series data generated by Text2Data, DiffTS-finetune model
+and DiffTS. Red denotes ground truth, and blue denotes generated data.
+
+
+(a) _α_ of generated molecules (b) _ϵ_ _HOMO_ of generated molecules (c) _ϵ_ _LUMO_ of generated molecules
+
+
+(d) ∆ _ϵ_ of generated molecules (e) _µ_ of generated molecules (f) _C_ _v_ of generated molecules
+
+
+Figure 3: Evaluate controllability on Molecule dataset according to different proportions of paired
+data. Green solid line corresponds to Text2Data and two dashed lines are baseline comparisons,
+in which blue line is EDM and orange line is EDM-finetune. Properties of generated molecules
+are predicted by classifier _ϕ_ _c_ . MAE is computed between properties of generated molecules and
+intended properties. Lower MAE indicates better performance.
+
+
+5.5 C OMPARISONS ON CONTROLLABILITY
+
+
+Figure 3 illustrates the MAE trend between the specific property of generated molecules and the intended one as the proportion of labeled training data rises. Text2Data achieves superior performance
+than EDM-finetune and EDM on all six properties. The results also indicate that certain properties,
+such as _ϵ_ _LUMO_ and _Cv_, are more readily controllable. For these properties, the performance of the
+three models converges as the amount of labeled training data becomes sufficiently large.
+
+
+We depict the molecules generated as the text descriptor for polarizability shifts from “very low” to
+“very high” in Figure 4. Polarizability indicates a molecule’s inclination to form an electric dipole
+moment under an external electric field. As _α_ values rise, we expect to see molecules with less
+symmetrical forms, as evidenced in Figure 4.
+
+
+As suggested in Table 3, Text2Data also outperforms MDM-finetune and MDM in the controllable
+generation of motions from texts. While MDM-finetune is slightly better than Text2Data when the
+proportion of labeled training data is small-owing to milder catastrophic forgetting during finetuning
+with a smaller sample size-Text2Data consistently surpasses both MDM-finetune and MDM as the
+volume of labeled training data increases. Specifically, in this situation, Text2Data surpasses MDMfinetune and MDM in R Precision with average margins of 2.31% and 5.57%, respectively, and
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 4: Visualization of generated molecules when the polarizability increases from “very low” to
+“very high”.
+
+
+in Multimodal Distance with average margins of 0.93% and 3.30%, respectively. The results also
+indicate that an increase in labeled training data enhances the performance of controllability.
+
+
+Table 3: Evaluate controllability on HumanML3D dataset by R Precision and Multimodal Distance
+according to different proportions of paired data.
+
+
+R Precision _↑_ Multimodal Dist. _↓_
+Proportion (%)
+Text2Data MDM-finetune MDM Text2Data MDM-finetune MDM
+2 0.34 _±_ 0.01 **0.37** _±_ **0.01** 0.31 _±_ 0.01 6.48 _±_ 0.06 **6.19** _±_ **0.05** 6.67 _±_ 0.02
+
+4 0.39 _±_ 0.01 **0.42** _±_ **0.01** 0.38 _±_ 0.01 5.99 _±_ 0.05 **5.83** _±_ **0.04** 6.01 _±_ 0.04
+
+6 0.43 _±_ 0.01 **0.43** _±_ **0.01** 0.40 _±_ 0.02 5.85 _±_ 0.06 **5.78** _±_ **0.05** 6.01 _±_ 0.06
+
+8 **0.44** _±_ **0.01** 0.43 _±_ 0.01 0.42 _±_ 0.01 **5.65** _±_ **0.04** 5.75 _±_ 0.05 5.90 _±_ 0.04
+
+10 **0.45** _±_ **0.01** 0.45 _±_ 0.01 0.44 _±_ 0.01 **5.74** _±_ **0.07** 5.76 _±_ 0.07 5.84 _±_ 0.06
+
+20 **0.47** _±_ **0.01** 0.47 _±_ 0.01 0.45 _±_ 0.01 **5.61** _±_ **0.04** 5.68 _±_ 0.11 5.73 _±_ 0.14
+
+30 **0.48** _±_ **0.01** 0.47 _±_ 0.01 0.45 _±_ 0.11 **5.61** _±_ **0.05** 5.66 _±_ 0.06 5.80 _±_ 0.09
+
+40 **0.49** _±_ **0.01** 0.46 _±_ 0.01 0.45 _±_ 0.01 **5.61** _±_ **0.05** 5.63 _±_ 0.09 5.90 _±_ 0.04
+
+
+Table 4: Evaluate controllability on time series by MAE on testing set, according to different proportions of paired data. Lower MAE indicates better performance.
+
+
+Proportion (%) Frequency ( _×_ 10 _[−]_ [1] ) Skewness Mean ( _×_ 10 _[−]_ [2] )
+Text2Data DiffTS-finetune DiffTS Text2Data DiffTS-finetune DiffTS Text2Data DiffTS-finetune DiffTS
+
+2 **2.59** _±_ **0.20** 2.62 _±_ 0.20 2.60 _±_ 0.17 **1.68** _±_ **0.20** 2.34 _±_ 0.30 1.84 _±_ 0.22 **0.63** _±_ **0.39** 0.63 _±_ 0.39 0.79 _±_ 0.41
+
+4 **2.55** _±_ **0.18** 2.59 _±_ 0.19 2.59 _±_ 0.19 **1.63** _±_ **0.14** 1.77 _±_ 0.29 2.80 _±_ 0.28 **0.60** _±_ **0.40** 0.61 _±_ 0.39 0.73 _±_ 0.40
+
+6 **2.52** _±_ **0.18** 2.57 _±_ 0.19 2.57 _±_ 0.19 **1.00** _±_ **0.16** 1.85 _±_ 0.22 1.81 _±_ 0.21 **0.56** _±_ **0.38** 0.58 _±_ 0.38 0.71 _±_ 0.36
+
+8 **2.54** _±_ **0.18** 2.56 _±_ 0.19 2.57 _±_ 0.18 **1.10** _±_ **0.18** 1.56 _±_ 0.18 1.78 _±_ 0.09 **0.57** _±_ **0.38** 0.63 _±_ 0.40 0.62 _±_ 0.36
+
+10 **2.54** _±_ **0.19** 2.57 _±_ 0.18 2.55 _±_ 0.20 **0.87** _±_ **0.13** 1.20 _±_ 0.17 1.12 _±_ 0.11 **0.55** _±_ **0.37** 0.57 _±_ 0.36 0.62 _±_ 0.39
+
+20 **2.54** _±_ **0.18** 2.55 _±_ 0.18 2.58 _±_ 0.21 **1.05** _±_ **0.15** 1.06 _±_ 0.12 1.26 _±_ 0.14 **0.55** _±_ **0.40** 0.57 _±_ 0.37 0.65 _±_ 0.38
+
+30 **2.53** _±_ **0.18** 2.56 _±_ 0.17 2.56 _±_ 0.18 **1.03** _±_ **0.12** 1.16 _±_ 0.25 1.71 _±_ 0.23 **0.51** _±_ **0.33** 0.53 _±_ 0.33 0.59 _±_ 0.34
+
+40 **2.53** _±_ **0.18** 2.55 _±_ 0.18 2.55 _±_ 0.19 **1.03** _±_ **0.11** 1.15 _±_ 0.24 1.19 _±_ 0.18 **0.51** _±_ **0.33** 0.57 _±_ 0.32 0.57 _±_ 0.36
+
+
+We evaluate controllability of Text2Data, along with its baseline comparisons, by utilizing MAE
+to measure the congruence between the property of generated data and the intended one within the
+Time Series dataset. As indicated in Table 4, Text2Data consistently excels over DiffTS-finetune
+and DiffTS across all three properties assessed during the study. Results of another three properties
+are in Appendix Table 6, which leads to similar conclusion. Specifically, Text2Data and DiffTSfinetune show a marked improvement over DiffTS in controlling frequency, variance, and skewness.
+They also exhibit a slight edge in controlling mean, number of peaks, and linearity. The enhanced
+performance of Text2Data correlates with its proficiency in alleviating the issue of catastrophic
+forgetting while maintaining a pursuit of controllability.
+
+
+6 C ONCLUSION
+
+
+In this paper, we propose a novel constraint optimization-based framework to improve the quality
+and controllability of text-to-data generation for various modalities in low-resource scenarios using
+diffusion models. We first identify three common practices to handle low-resource training along
+with their challenges. Subsequently, we introduce Text2Data, which employs unlabeled data to
+capture the prevailing data distribution using an unsupervised diffusion model. It is then finetunes
+on text-labeled data, employing a novel constraint optimization-based learning objective to ensure
+controllability while reducing catastrophic forgetting. Comprehensive experiments are conducted
+on real-world datasets and our model shows consistently superior performance to recent baselines.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+While Text2Data is presented as a diffusion-based framework in this article, it can be seamlessly
+adapted to other generative models such as generative adversarial networks. The code has been
+attached to the supplemental materials to reproduce the results.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+7 E THICAL STATEMENT
+
+
+We develop our method from publicly available QM9 (Ramakrishnan et al., 2014) and HumanML3D (Guo et al., 2022a) datasets, and stock data from public Yahoo Finance [2] . It is important
+to note that, like other text-to-data models, our implementation will likely reflect the socio-economic
+and entity biases inherent in datasets that we use. Additionally, although our method is designed for
+controllable data generation from text, we are not able to control the prompt that user inputs, which
+may contain improper contents.
+
+
+R EFERENCES
+
+
+Kin Wai Cheuk, Dorien Herremans, and Li Su. Reconvat: A semi-supervised automatic music
+
+transcription framework for low-resource real-world data. In _Proceedings of the 29th ACM Inter-_
+_national Conference on Multimedia_, pp. 3918–3926, 2021.
+
+
+Prafulla Dhariwal and Alexander Nichol. Diffusion models beat gans on image synthesis. _Advances_
+
+_in neural information processing systems_, 34:8780–8794, 2021.
+
+
+Shengdong Du, Tianrui Li, Yan Yang, and Shi-Jinn Horng. Multivariate time series forecasting via
+
+attention-based encoder–decoder framework. _Neurocomputing_, 388:269–279, 2020.
+
+
+Victor Garcia Satorras, Emiel Hoogeboom, Fabian Fuchs, Ingmar Posner, and Max Welling. E (n)
+
+equivariant normalizing flows. _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, 34:4181–
+4192, 2021.
+
+
+Chengyue Gong and Xingchao Liu. Bi-objective trade-off with dynamic barrier gradient descent.
+
+_Advances in Neural Information Processing Systems_, 2021.
+
+
+Roberto Gozalo-Brizuela and Eduardo C Garrido-Merchan. Chatgpt is not all you need. a state of
+
+the art review of large generative ai models. _arXiv preprint arXiv:2301.04655_, 2023.
+
+
+Chuan Guo, Xinxin Zuo, Sen Wang, Shihao Zou, Qingyao Sun, Annan Deng, Minglun Gong, and
+
+Li Cheng. Action2motion: Conditioned generation of 3d human motions. In _Proceedings of the_
+_28th ACM International Conference on Multimedia_, pp. 2021–2029, 2020.
+
+
+Chuan Guo, Shihao Zou, Xinxin Zuo, Sen Wang, Wei Ji, Xingyu Li, and Li Cheng. Generating
+
+diverse and natural 3d human motions from text. In _Proceedings of the IEEE/CVF Conference on_
+_Computer Vision and Pattern Recognition (CVPR)_, pp. 5152–5161, June 2022a.
+
+
+Chuan Guo, Shihao Zou, Xinxin Zuo, Sen Wang, Wei Ji, Xingyu Li, and Li Cheng. Generating
+
+diverse and natural 3d human motions from text. In _Proceedings of the IEEE/CVF Conference on_
+_Computer Vision and Pattern Recognition_, pp. 5152–5161, 2022b.
+
+
+Michael A Hedderich, Lukas Lange, Heike Adel, Jannik Str¨otgen, and Dietrich Klakow. A survey
+
+on recent approaches for natural language processing in low-resource scenarios. _arXiv_ _preprint_
+_arXiv:2010.12309_, 2020.
+
+
+Jonathan Ho and Tim Salimans. Classifier-free diffusion guidance. _arXiv_ _preprint_
+_arXiv:2207.12598_, 2022.
+
+
+Jonathan Ho, William Chan, Chitwan Saharia, Jay Whang, Ruiqi Gao, Alexey Gritsenko, Diederik P
+
+Kingma, Ben Poole, Mohammad Norouzi, David J Fleet, et al. Imagen video: High definition
+video generation with diffusion models. _arXiv preprint arXiv:2210.02303_, 2022.
+
+
+Jean Honorio and Tommi Jaakkola. Tight bounds for the expected risk of linear classifiers and
+
+pac-bayes finite-sample guarantees. In _Artificial Intelligence and Statistics_, pp. 384–392. PMLR,
+2014.
+
+
+Emiel Hoogeboom, Vıctor Garcia Satorras, Cl´ement Vignac, and Max Welling. Equivariant diffu
+sion for molecule generation in 3d. In _International conference on machine learning_, pp. 8867–
+8887. PMLR, 2022.
+
+
+2 [https://finance.yahoo.com/](https://finance.yahoo.com/)
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Yaosi Hu, Chong Luo, and Zhenzhong Chen. Make it move: controllable image-to-video generation
+
+with text descriptions. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_
+_Pattern Recognition_, pp. 18219–18228, 2022.
+
+
+Rongjie Huang, Zhou Zhao, Huadai Liu, Jinglin Liu, Chenye Cui, and Yi Ren. Prodiff: Progressive
+
+fast diffusion model for high-quality text-to-speech. In _Proceedings of the 30th ACM International_
+_Conference on Multimedia_, pp. 2595–2605, 2022.
+
+
+Rongjie Huang, Jiawei Huang, Dongchao Yang, Yi Ren, Luping Liu, Mingze Li, Zhenhui Ye, Jinglin
+
+Liu, Xiang Yin, and Zhou Zhao. Make-an-audio: Text-to-audio generation with prompt-enhanced
+diffusion models. _arXiv preprint arXiv:2301.12661_, 2023.
+
+
+Mohammadreza Iman, Hamid Reza Arabnia, and Khaled Rasheed. A review of deep transfer learn
+ing and recent advancements. _Technologies_, 11(2):40, 2023.
+
+
+John J Irwin, Teague Sterling, Michael M Mysinger, Erin S Bolstad, and Ryan G Coleman. Zinc:
+
+a free tool to discover chemistry for biology. _Journal of chemical information and modeling_, 52
+(7):1757–1768, 2012.
+
+
+Keith Ito and Linda Johnson. The lj speech dataset. [https://keithito.com/](https://keithito.com/LJ-Speech-Dataset/)
+[LJ-Speech-Dataset/, 2017.](https://keithito.com/LJ-Speech-Dataset/)
+
+
+Yuming Jiang, Ziqi Huang, Xingang Pan, Chen Change Loy, and Ziwei Liu. Talk-to-edit: Fine
+grained facial editing via dialog. In _Proceedings of International Conference on Computer Vision_
+_(ICCV)_, 2021.
+
+
+Wengong Jin, Regina Barzilay, and Tommi Jaakkola. Junction tree variational autoencoder for
+molecular graph generation. In _International_ _conference_ _on_ _machine_ _learning_, pp. 2323–2332.
+PMLR, 2018.
+
+
+Bahjat Kawar, Shiran Zada, Oran Lang, Omer Tov, Huiwen Chang, Tali Dekel, Inbar Mosseri, and
+
+Michal Irani. Imagic: Text-based real image editing with diffusion models. In _Proceedings of the_
+_IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 6007–6017, 2023.
+
+
+Heeseung Kim, Sungwon Kim, and Sungroh Yoon. Guided-tts: A diffusion model for text-to-speech
+
+via classifier guidance. In _International_ _Conference_ _on_ _Machine_ _Learning_, pp. 11119–11133.
+PMLR, 2022.
+
+
+Zhifeng Kong, Wei Ping, Jiaji Huang, Kexin Zhao, and Bryan Catanzaro. Diffwave: A versatile
+
+diffusion model for audio synthesis. _arXiv preprint arXiv:2009.09761_, 2020.
+
+
+Nupur Kumari, Bingliang Zhang, Richard Zhang, Eli Shechtman, and Jun-Yan Zhu. Multi-concept
+
+customization of text-to-image diffusion. In _Proceedings of the IEEE/CVF Conference on Com-_
+_puter Vision and Pattern Recognition_, pp. 1931–1941, 2023.
+
+
+Muheng Li, Yueqi Duan, Jie Zhou, and Jiwen Lu. Diffusion-sdf: Text-to-shape via voxelized diffu
+sion. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_,
+pp. 12642–12651, 2023.
+
+
+Yitong Li, Martin Min, Dinghan Shen, David Carlson, and Lawrence Carin. Video generation from
+
+text. In _Proceedings of the AAAI conference on artificial intelligence_, volume 32, 2018.
+
+
+Haksoo Lim, Minjung Kim, Sewon Park, and Noseong Park. Regular time-series generation using
+
+sgm. _arXiv preprint arXiv:2301.08518_, 2023.
+
+
+Chen-Hsuan Lin, Jun Gao, Luming Tang, Towaki Takikawa, Xiaohui Zeng, Xun Huang, Karsten
+
+Kreis, Sanja Fidler, Ming-Yu Liu, and Tsung-Yi Lin. Magic3d: High-resolution text-to-3d content creation. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_
+_Recognition_, pp. 300–309, 2023.
+
+
+Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan, Piotr
+
+Doll´ar, and C Lawrence Zitnick. Microsoft coco: Common objects in context. In _Computer_
+_Vision–ECCV_ _2014:_ _13th_ _European_ _Conference,_ _Zurich,_ _Switzerland,_ _September_ _6-12,_ _2014,_
+_Proceedings, Part V 13_, pp. 740–755. Springer, 2014.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Haohe Liu, Zehua Chen, Yi Yuan, Xinhao Mei, Xubo Liu, Danilo Mandic, Wenwu Wang, and
+
+Mark D Plumbley. AudioLDM: Text-to-audio generation with latent diffusion models. In Andreas Krause, Emma Brunskill, Kyunghyun Cho, Barbara Engelhardt, Sivan Sabato, and Jonathan
+Scarlett (eds.), _Proceedings of the 40th International Conference on Machine Learning_, volume
+202 of _Proceedings of Machine Learning Research_, pp. 21450–21474. PMLR, 23–29 Jul 2023.
+
+
+Jian Ma, Mingjun Zhao, Chen Chen, Ruichen Wang, Di Niu, Haonan Lu, and Xiaodong Lin. Glyph
+draw: Learning to draw chinese characters in image synthesis models coherently. _arXiv preprint_
+_arXiv:2303.17870_, 2023.
+
+
+Naureen Mahmood, Nima Ghorbani, Nikolaus F Troje, Gerard Pons-Moll, and Michael J Black.
+
+Amass: Archive of motion capture as surface shapes. In _Proceedings of the International Confer-_
+_ence on Computer vision (ICCV)_, pp. 5442–5451, 2019.
+
+
+Linghui Meng, Jin Xu, Xu Tan, Jindong Wang, Tao Qin, and Bo Xu. Mixspeech: Data augmen
+tation for low-resource automatic speech recognition. In _ICASSP 2021-2021 IEEE International_
+_Conference on Acoustics, Speech and Signal Processing (ICASSP)_, pp. 7008–7012. IEEE, 2021.
+
+
+Aaron van den Oord, Sander Dieleman, Heiga Zen, Karen Simonyan, Oriol Vinyals, Alex Graves,
+
+Nal Kalchbrenner, Andrew Senior, and Koray Kavukcuoglu. Wavenet: A generative model for
+raw audio. _arXiv preprint arXiv:1609.03499_, 2016.
+
+
+Vineel Pratap, Qiantong Xu, Anuroop Sriram, Gabriel Synnaeve, and Ronan Collobert. Mls: A
+
+large-scale multilingual dataset for speech research. _ArXiv_, abs/2012.03411, 2020.
+
+
+Raghunathan Ramakrishnan, Pavlo O Dral, Matthias Rupp, and O Anatole Von Lilienfeld. Quantum
+
+chemistry structures and properties of 134 kilo molecules. _Scientific data_, 1(1):1–7, 2014.
+
+
+Kashif Rasul, Calvin Seward, Ingmar Schuster, and Roland Vollgraf. Autoregressive denoising dif
+fusion models for multivariate probabilistic time series forecasting. In _International Conference_
+_on Machine Learning_, pp. 8857–8868. PMLR, 2021.
+
+
+Nataniel Ruiz, Yuanzhen Li, Varun Jampani, Yael Pritch, Michael Rubinstein, and Kfir Aberman.
+
+Dreambooth: Fine tuning text-to-image diffusion models for subject-driven generation. In _Pro-_
+_ceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 22500–
+22510, 2023.
+
+
+Aditya Sanghi, Hang Chu, Joseph G Lambourne, Ye Wang, Chin-Yi Cheng, Marco Fumero, and Ka
+mal Rahimi Malekshan. Clip-forge: Towards zero-shot text-to-shape generation. In _Proceedings_
+_of_ _the_ _IEEE/CVF_ _Conference_ _on_ _Computer_ _Vision_ _and_ _Pattern_ _Recognition_, pp. 18603–18613,
+2022.
+
+
+Guy Tevet, Sigal Raab, Brian Gordon, Yoni Shafir, Daniel Cohen-or, and Amit Haim Bermano.
+
+Human motion diffusion model. In _The_ _Eleventh_ _International_ _Conference_ _on_ _Learning_ _Repre-_
+_sentations_, 2023. [URL https://openreview.net/forum?id=SJ1kSyO2jwu.](https://openreview.net/forum?id=SJ1kSyO2jwu)
+
+
+Samuel Thomas, Michael L Seltzer, Kenneth Church, and Hynek Hermansky. Deep neural net
+work features and semi-supervised training for low resource speech recognition. In _2013_ _IEEE_
+_international conference on acoustics, speech and signal processing_, pp. 6704–6708. IEEE, 2013.
+
+
+No´e Tits, Kevin El Haddad, and Thierry Dutoit. Exploring transfer learning for low resource emo
+tional tts. In _Intelligent_ _Systems_ _and_ _Applications:_ _Proceedings_ _of_ _the_ _2019_ _Intelligent_ _Systems_
+_Conference (IntelliSys) Volume 1_, pp. 52–60. Springer, 2020.
+
+
+Tao Tu, Yuan-Jui Chen, Cheng-chieh Yeh, and Hung-Yi Lee. End-to-end text-to-speech for low
+resource languages by cross-lingual transfer learning. _arXiv preprint arXiv:1904.06508_, 2019.
+
+
+Vikram Voleti, Alexia Jolicoeur-Martineau, and Chris Pal. Mcvd-masked conditional video diffusion
+
+for prediction, generation, and interpolation. _Advances in Neural Information Processing Systems_,
+35:23371–23385, 2022.
+
+
+Changhan Wang, Anne Wu, and Juan Pino. Covost 2: A massively multilingual speech-to-text
+
+translation corpus, 2020.
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Shiyu Wang, Yuanqi Du, Xiaojie Guo, Bo Pan, Zhaohui Qin, and Liang Zhao. Controllable data
+
+generation by deep learning: A review. _arXiv preprint arXiv:2207.09542_, 2022.
+
+
+Dongchao Yang, Jianwei Yu, Helin Wang, Wen Wang, Chao Weng, Yuexian Zou, and Dong Yu.
+
+Diffsound: Discrete diffusion model for text-to-sound generation. _IEEE/ACM_ _Transactions_ _on_
+_Audio, Speech, and Language Processing_, 2023.
+
+
+Jiangyan Yi, Jianhua Tao, Zhengqi Wen, and Ye Bai. Language-adversarial transfer learning for
+
+low-resource speech recognition. _IEEE/ACM Transactions on Audio, Speech, and Language Pro-_
+_cessing_, 27(3):621–630, 2018.
+
+
+Yuwei Yin, Jean Kaddour, Xiang Zhang, Yixin Nie, Zhenguang Liu, Lingpeng Kong, and Qi Liu.
+
+Ttida: Controllable generative data augmentation via text-to-text and text-to-image models. _arXiv_
+_preprint arXiv:2304.08821_, 2023.
+
+
+Jinsung Yoon, Daniel Jarrett, and Mihaela Van der Schaar. Time-series generative adversarial net
+works. _Advances in neural information processing systems_, 32, 2019.
+
+
+Hongyu Zang and Xiaojun Wan. A semi-supervised approach for low-resourced text generation.
+
+_arXiv preprint arXiv:1906.00584_, 2019.
+
+
+Lvmin Zhang and Maneesh Agrawala. Adding conditional control to text-to-image diffusion models.
+
+_Proceedings of the International Conference on Computer Vision (ICCV)_, 2023.
+
+
+Zhixing Zhang, Ligong Han, Arnab Ghosh, Dimitris N Metaxas, and Jian Ren. Sine: Single image
+
+editing with text-to-image diffusion models. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _Conference_ _on_
+_Computer Vision and Pattern Recognition_, pp. 6027–6037, 2023.
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A P ROOF OF T HEOREM 1
+
+
+First, we define sub-exponential random variable and then and elucidate its relationship with subGaussian random variable.
+
+
+**Definition** **2** (Sub-exponential random variable) **.** The random variable _X_ with mean _µ_ is subexponential with parameters ( _v, b_ ) if for _∀λ <_ [1] _b_ [,][ E] _[X]_ [[exp] _[{][λ]_ [(] _[X]_ _[−]_ _[µ]_ [)] _[}]_ []] _[ ≤]_ [exp(] _[v]_ [2] 2 _[λ]_ [2] [)][.]
+
+
+**Lemma** **1.** The square of a zero-mean sub-Gaussian random variable with parameter _σ_ [2] is a subexponential random variable with parameter (4 _√_ 2 _σ_ [2] _,_ 4 _σ_ [2] ) (Honorio & Jaakkola, 2014).
+
+
+
+
+[1] _[−]_ _[µ]_ [)] _[}]_ []] _[ ≤]_ [exp(] _[v]_ [2] _[λ]_ [2]
+
+_b_ [,][ E] _[X]_ [[exp] _[{][λ]_ [(] _[X]_ 2
+
+
+
+2 [)][.]
+
+
+
+_√_
+
+
+
+2 _σ_ [2] _,_ 4 _σ_ [2] ) (Honorio & Jaakkola, 2014).
+
+
+
+_Proof._ Given that _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) and _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** _, t_ ) are sub-Gaussian random variables parameterized by
+_σ_ [2], and _**ϵ**_ is the multivariate standard Gaussian random variable, then their subtraction, _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) _−_ _**ϵ**_
+andˆ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** _, t_ ) _−_ _**ϵ**_, are still sub-Gaussian randomˆ variables parameterized by _σ_ [2] + 1. Then
+
+_L_ 1 ( _θ_ ) = E **x** _∼p_ ˆ _D_ ( **x** ) _,t_ [ _||_ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _, t_ ) _−_ _**ϵ**_ _||_ [2] ] and _L_ 2 ( _θ_ ) = E **x** _,_ **c** _∼p_ ˆ _Dp_ ( **x** _,_ **c** ) _,t_ _||_ _**ϵ**_ _θ_ ( **x** [(] _[t]_ [)] _,_ **c** _, t_ ) _−_ _**ϵ**_ _||_ [2], the
+square of sub-Gaussian random variables, are sub-exponential random variables parameterized by
+(4 _√_ 2˜ _σ_ [2] _,_ 4˜ _σ_ [2] ), based on the Lemma above.
+
+
+
+_√_
+
+
+
+2˜ _σ_ [2] _,_ 4˜ _σ_ [2] ), based on the Lemma above.
+
+
+
+Then, based on Bernstein’s inequality, we have:
+
+
+
+_p_ ( _|L_ 2 ( _θ_ ) _−_ _L_ [ˆ] 2 ( _θ_ ) _| > ϵ_ ) _≤_ 2 exp( _−_ _[N]_ _[p]_ _[ϵ]_ [2]
+
+
+
+
+_[p]_ _[ϵ]_
+
+2˜ _σ_ [2] _[∧]_ _[N]_ 8˜ _σ_ _[p]_ [2] _[ϵ]_ [)] (7)
+
+
+
+8 ~~_√_~~
+
+
+
+Based on the union bound inequility, we further have:
+
+
+
+_p_ (sup _|L_ 2 ( _θ_ ) _−_ _L_ [ˆ] 2 ( _θ_ ) _| > ϵ_ ) _≤_
+
+_θ∈_ Θ
+
+
+
+�
+
+_θ∈_ Θ
+
+
+
+_p_ ( _|L_ 2 ( _θ_ ) _−_ _L_ [ˆ] 2 ( _θ_ ) _| > ϵ_ )
+
+
+
+_≤_ 2 _|_ Θ _|_ exp( _−_ _[N]_ _[p]_ _[ϵ]_ [2]
+
+
+
+
+_[ϵ]_
+
+2˜ _σ_ [2] _[∧]_ _[N]_ 8˜ _σ_ _[p]_ [2] _[ϵ]_ [)] (8)
+
+
+
+8 ~~_√_~~
+
+
+
+Following the same way, we have:
+
+
+
+_|L_ _[′]_
+
+
+
+8 ~~_√_~~
+
+
+
+
+_[p]_ _[ϵ]_
+
+2˜ _σ_ [2] _[∧]_ _[N]_ 8˜ _σ_ _[p]_ [2] _[ϵ]_ [)] (9)
+
+
+
+_p_ (sup
+
+_θ∈_ Θ
+
+
+_p_ (sup
+
+_θ∈_ Θ
+
+
+
+1 _[′]_ [(] _[θ]_ [)] _[ −]_ _[L]_ [ˆ] 1 _[′]_ [(] _[θ]_ [)] _[|][ > ϵ]_ [)] _[ ≤]_ [2] _[|]_ [Θ] _[|]_ [ exp(] _[−]_ _[N]_ _[p]_ _[ϵ]_ [2]
+
+
+
+8 ~~_√_~~
+
+
+
+_|L_ 1 ( _θ_ ) _−_ _L_ [ˆ] 1 ( _θ_ ) _| > ϵ_ ) _≤_ 2 _|_ Θ _|_ exp( _−_ _[Nϵ]_ [2]
+
+
+
+2˜ _σ_ [2] _[∧]_ 8˜ _[Nϵ]_ _σ_ [2] [)] (10)
+
+
+
+Let the probability on the RHS of Eq. 8, Eq. 9 and Eq. 10 be _δ_, then we compute _ϵ_ and plug in into
+LHS, then with the probability of 1 _−_ _δ_ we have:
+
+
+
+_|L_ 2 ( _θ_ ) _−_ _L_ [ˆ] 2 ( _θ_ ) _| ≤_ _ϵ_ _N_ _p_ (11)
+
+
+
+sup
+_θ∈_ Θ
+
+
+sup
+_θ∈_ Θ
+
+
+
+_|L_ 1 _[′]_ [(] _[θ]_ [)] _[ −]_ _[L]_ [ˆ] _[′]_ 1 [(] _[θ]_ [)] _[| ≤]_ _[ϵ]_ _[N]_ _p_ (12)
+
+
+
+sup _|L_ 1 ( _θ_ ) _−_ _L_ [ˆ] 1 ( _θ_ ) _| ≤_ _ϵ_ _N_ (13)
+_θ∈_ Θ
+
+
+
+2˜ _σ_ [2] _·_ log _|_ Θ _|_ +log _δ_ [2]
+� _N_
+
+
+
+_|_ +log _δ_ [2] _∨_ 8˜ _σ_ [2] _·_ [lo][g] _[|]_ [Θ] _[|]_ [+lo][g] _δ_ [2]
+
+_N_ _N_
+
+
+
+_N_ _δ_ and _ϵ_ _N_ _p_ =
+
+
+
+2˜ _σ_ [2] _·_ log _|_ Θ _|_ +log _δ_ [2] _∨_
+� _N_ _p_
+
+
+
+where _ϵ_ _N_ =
+
+
+
+�8 ~~_√_~~
+
+
+
+�8 ~~_√_~~
+
+
+
+8˜ _σ_ [2] _·_ [lo][g] _[|]_ [Θ] _N_ _[|]_ [+lo] _p_ [g] _δ_ [2] are used to simplify the notation.
+
+
+Let _ϵ_ = _ϵ_ _N_ + _ϵ_ _N_ _p_ . From Eq. 13, we have:
+
+
+_|ξ_ [ˆ] _−_ _ξ| ≤_ _ϵ_ _N_ (14)
+
+= _⇒ξ_ _≤_ _ξ_ [ˆ] + _ϵ_ _N_ (15)
+
+= _⇒ξ_ + _ϵ_ _N_ _p_ _≤_ _ξ_ [ˆ] + _ϵ_ _N_ _p_ + _ϵ_ _N_ (16)
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+Based on Eq. 12, similarly, we have _L_ [ˆ] _[′]_
+
+
+
+Based on Eq. 12, similarly, we have _L_ _[′]_ 1 [(] _[θ]_ [)] _[≤L]_ _[′]_ 1 [(] _[θ]_ [) +] _[ ϵ]_ _[N]_ _p_ [.] [Since] _[ ξ]_ [=] [inf] _[θ][∈]_ [Θ] _[L]_ [1] [(] _[θ]_ [)][, then for] _[ ∀][θ]_ _[∗]_
+
+s.t. _L_ _[′]_ _[θ]_ _[∗]_ [16, we can obtain:]
+
+
+
+
+_[′]_ 1 [(] _[θ]_ _[∗]_ [) =] _[ ξ]_ [, according to Eq.] [16, we can obtain:]
+
+
+
+_L_ ˆ _[′]_ 1 [(] _[θ]_ [)] _[ ≤L]_ _[′]_ 1 [(] _[θ]_ [) +] _[ ϵ]_ _[N]_ _p_ _[≤]_ _[ξ]_ [ +] _[ ϵ]_ _[N]_ _p_ _[≤]_ _[ξ]_ [ˆ][ +] _[ ϵ]_ _[N]_ _p_ [+] _[ ϵ]_ _[N]_ _[.]_ (17)
+
+
+
+Let _θ_ [ˆ] _[∗]_ be the solution of Eq. 6 and _θ_ _[∗]_ be the solution of Eq. 5. Additionally, let Θ _[∗]_ = _{θ_ : _L_ _[′]_
+
+
+
+Let _θ_ _[∗]_ be the solution of Eq. 6 and _θ_ _[∗]_ be the solution of Eq. 5. Additionally, let Θ _[∗]_ = _{θ_ : _L_ _[′]_ 1 [(] _[θ]_ [)] _[ ≤]_
+
+_ξ}_, and Θ [ˆ] _[∗]_ = _{θ_ : _L_ [ˆ] _[′]_ 1 [(] _[θ]_ [;] **[ x]** [)] _[ ≤]_ _[ξ]_ [ˆ][ +] _[ ϵ][}]_ [.] [We state that][ Θ] _[∗]_ _[⊆]_ [ˆΘ] _[∗]_ [based on Eq.] [17.]
+
+
+
+
+_[′]_ 1 [(] _[θ]_ [;] **[ x]** [)] _[ ≤]_ _[ξ]_ [ˆ][ +] _[ ϵ][}]_ [.] [We state that][ Θ] _[∗]_ _[⊆]_ [ˆΘ] _[∗]_ [based on Eq.] [17.]
+
+
+
+Next, we prove that _θ_ [ˆ] _[∗]_ competes well with _θ_ _[∗]_ on _L_ [ˆ] 2 ( _θ_ ; **x** _,_ **c** ) and _L_ 2 ( _θ_ ):
+
+_L_ 2 ( _θ_ [ˆ] _[∗]_ ) _≤L_ [ˆ] 2 ( _θ_ [ˆ] _[∗]_ ; **x** _,_ **c** ) + _ϵ_ _N_ _p_ based on Eq. 11
+
+
+
+= min
+
+_θ∈_ Θ [ˆ] _[∗]_
+
+
+
+ˆ ˆ
+_L_ 2 ( _θ_ ; **x** _,_ **c** ) + _ϵ_ _N_ _p_ _θ_ is the solution of Eq. 6
+
+
+
+_≤_ min Θ _[∗]_ _⊆_ Θ [ˆ] _[∗]_
+
+_θ∈_ Θ _[∗]_ _[L]_ [ˆ] [2] [(] _[θ]_ [;] **[ x]** _[,]_ **[ c]** [) +] _[ ϵ]_ _[N]_ _[p]_
+
+
+_≤_ min based on Eq. 11
+
+_θ∈_ Θ _[∗]_ _[L]_ [2] [(] _[θ]_ [) + 2] _[ϵ]_ _[N]_ _[p]_
+
+
+
+= _L_ 2 ( _θ_ _[∗]_ ) + 2 _ϵ_ _N_ _p_ (18)
+
+
+Next, we prove that _θ_ [ˆ] _[∗]_ does not violate constraint too much:
+
+_L_ _[′]_ 1 [(ˆ] _[θ]_ _[∗]_ [)] _[ ≤][L]_ [ˆ] 1 _[′]_ [(ˆ] _[θ]_ _[∗]_ [;] **[ x]** [)] based on Eq. 12
+
+_≤ξ_ [ˆ] + _ϵ_ + _ϵ_ _N_ _p_ based on definition of Θ [ˆ] _[∗]_
+
+= _ξ_ [ˆ] + 2 _ϵ_ _N_ _p_ + _ϵ_ _N_ _ϵ_ = _ϵ_ _N_ _P_ + _ϵ_ _N_
+_≤ξ_ + 2 _ϵ_ _N_ _p_ + 2 _ϵ_ _N_ based on Eq. 16 (19)
+
+
+B M ORE DETAILS REGARDING DATASET
+
+
+B.1 S TOCKS EMPLOYED TO FORM TIME SERIES DATA
+
+We construct the dataset by assembling 24 stocks from Yahoo Finance during their IPO date to July
+8, 2023, including Ethereum USD, NVIDIA Corporation, AT&T, Accenture plc, The Boeing Company, The Coca-Cola Company, Simon Property Group Inc., NIKE Inc., Sony Group Corporation,
+Chegg Inc., UnitedHealth Group Incorporated, General Motors Company, Russell 2000, JPMorgan
+Chase & Co., Salesforce Inc., Lockheed Martin Corporation, Walmart Inc., NASDAQ Composite,
+Shell plc, Pfizer Inc., Bitcoin USD, Apple Inc., Amazon.com Inc., Alphabet Inc.
+
+
+B.2 C ONSTRUCTING TEXT DESCRIPTIONS
+
+We construct the text descriptions of molecules by two templates: (1) exact description, e.g., “A
+molecule with the heat capacity of -0.11, the lomo of 0.87, the homo of -0.21, the polarizability of
+0.95, the dipole moment of -1.61 and the energy gap between homo and lumo as 0.94.”, and (2)
+general description, e.g., “A molecule with a high homo value, a very low heat capacity, a medium
+polarizability, a high energy difference between homo and lomo, a very high lomo value and a high
+dipole moment.”. These text descriptions are then refined by GPT 3.5 and the order of different
+properties is shuffled. We form the text description for time series data using three templates: (a)
+exact description, e.g., “A time series with the frequency of 0.017, the mean of 3.12e-05, 19 peaks,
+the variance of 1.18e-11, the linear trend of 0.12 and the skewness of -6.15.”; (b) general description,
+e.g., “A time series with large average, medium frequency, nearly equal large and small values,
+medium negative linearity, a few peaks and large variance” and (c) description of trend, e.g., “A
+time series that first stays stable, then increases with the slope of 1.25”. Then those descriptions are
+further refined by GPT-3.5.
+
+
+C I MPLEMENTATION DETAILS
+
+
+C.1 D ETAILS OF TRAINING PROCESS
+
+We leverage a cross-attention layer to enhance the alignment between data and text embeddings (Ma
+et al., 2023). Cross-attention is employed to enforce the alignment between data and text descriptions. Specifically, we maximize the cosine-similarity between text embeddings obtained from the
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+LLMs encoder and data embeddings diffused from original data. Baselines models are trained for
+3,000 epoches. Their finetuned version and Text2Data are both pretrained for 1,000 epoches and
+finetuned for another 2,000 epoches. All experiments are conduced on A100 hardware.
+
+
+C.2 S CORE FUNCTIONS
+
+For time series generation, we use the same score function as in Rasul et al. (2021) that consists
+of conditional 1-dim dilated ConvNets with residual connections adapted from the WaveNet (Oord
+et al., 2016) and Diffwave (Kong et al., 2020). For molecule generation, we employ the same
+score function from EDM Hoogeboom et al. (2022) which is a Multilayer Perceptron. For motion
+generation, we also leverage the same score function in Tevet et al. (2023) as a straightforward
+transformer.
+
+
+C.3 T RAINING ALGORITHM
+
+The learning algorithm has been displayed in Alg. 1, where the model is firstly trained on unlabeled
+data, and then finetuned on labeled data under the framework of lexicographic optimization (Gong
+& Liu, 2021).
+
+
+**Algorithm 1:** Learning phase
+
+**1** Alg. **Input:** 1: **x** General distribution learning with unlabeled data: _∼_ _p_ ˆ _D_ ( **x** )
+**Input:** Pre-defined step size _ω_
+**23** **whilefor** _Converge a batch of_ **do** _B unlabeled data_ **x** 1 _, ...,_ **x** _B_ _sampled from_ _p_ ˆ _D_ ( **x** ) **do**
+**4** Initialize _t_ _i_ _∼_ _Uniform_ (1 _, ..., T_ ) for each **x** _i_ _, i_ = 1 _, ..., B_, _ϵ_ _∼N_ ( **0** _,_ _**I**_ )
+
+**5** Diffuse **x** _i_ to **x** ( _iti_ ) _, i_ = 1 _, ..., B_
+
+
+
+**6** Compute _L_ [ˆ] 1 ( _θ_ ) = _B_ 1
+
+
+
+� _Bi_ =1 _[∥][ϵ]_ _[θ]_ [(] **[x]** ( _iti_ ) _, t_ _i_ ) _, −ϵ∥_ [2]
+
+
+
+**7** Update _θ_ by _θ −_ _ω · ∇L_ [ˆ] 1 ( _θ_ )
+
+**8** Alg. **Input:** 2: **x** Learning text-to-data generation by labeled data: _,_ **c** _∼_ _p_ ˆ _Dp_ ( **x** _,_ **c** )
+
+**Input:** _ξ_ [ˆ] = inf _θ∈_ Θˆ _L_ [ˆ] 1 ( _θ_ ) (i.e., minimum value obtained from Alg. 1)
+**Input:** Pre-defined positive hyperparameters _α_, _β_, _ρ_ and step size _ω_ _[′]_
+
+**109** **whilefor** _Converge a batch of_ **do** _B labeled data_ ( **x** 1 _,_ **c** 1 ) _, ...,_ ( **x** _B_ _,_ **c** _B_ ) _sampled from_ _p_ ˆ _Dp_ ( **x** _,_ **c** ) **do**
+**11** Initialize _t_ _i_ _∼_ _Uniform_ (1 _, ..., T_ ) for each **x** _i_ _, i_ = 1 _, ..., B_, _ϵ_ _∼N_ ( **0** _,_ _**I**_ )
+
+**12** Diffuse **x** _i_ to **x** ( _iti_ ) _, i_ = 1 _, ..., B_
+
+
+
+**13** Compute _L_ [ˆ] 2 ( _θ_ ) = _B_ 1
+
+**14** Compute _L_ [ˆ] _[′]_ 1 [(] _[θ]_ [)] [=] _B_ 1
+
+
+
+� _Bi_ =1 _[∥][ϵ]_ _[θ]_ [(] **[x]** ( _iti_ ) _,_ **c** _i_ _, t_ _i_ ) _, −ϵ∥_ [2]
+
+
+
+� _Bi_ =1 _[∥][ϵ]_ _[θ]_ [(] **[x]** ( _iti_ ) _, t_ _i_ ) _, −ϵ∥_ [2]
+
+
+
+
+_[′]_ 1 [(] _[θ]_ [)] _[ −]_ _[ρ][ ·]_ _[ξ]_ [ˆ][)] _[, β][∥∇]_ _L_ [ˆ] _[′]_ 1
+
+
+
+**15** Compute _ϕ_ ( _θ_ ) = min( _α_ ( _L_ [ˆ] _[′]_
+
+
+
+
+_[′]_ 1 [(] _[θ]_ [)] _[∥]_ [2] [)]
+
+
+
+**16** Compute _λ_ = max(
+
+
+
+_ϕ_ ( _θ_ ) _−∇L_ [ˆ] 2( _θ_ ) _[T]_ _∇L_ [ˆ] _[′]_
+
+
+
+_∥∇L_ [ˆ] _[′]_
+
+
+
+1
+
+_[′]_ 1 [(] _[θ]_ [)] _[∥]_ [2] _,_ 0)
+
+
+
+1 [(] _[θ]_ [)]
+
+
+
+**17** Update _θ_ by _θ −_ _ω_ _[′]_ _·_ ( _∇L_ [ˆ] 2 ( _θ_ ) + _λ∇L_ [ˆ] _[′]_ 1 [(] _[θ]_ [))]
+
+
+D A DDITIONAL RESULTS
+
+
+The results of evaluating the generation quality of Text2Data and baseline comparisons on Molecule
+dataset based on molecular and atom stability are presented in Table 5.
+
+
+Table 5: Evaluate generation quality on Molecule dataset by molecular and atom stability of generated molecules according to different proportions of paired data. Higher molecular stability and
+atom stability indicate better performance.
+
+
+Proportion (%) Text2Data Mol.EDM-finetuneStability _↑_ EDM Text2Data Atom StabilitEDM-finetuney _↑_ EDM
+2 **0.86** _±_ **0.14** 0.85 _±_ 0.04 0.65 _±_ 0.04 **0.99** _±_ **0.01** **0.99** _±_ **0.01** 0.96 _±_ 0.01
+
+4 **0.87** _±_ **0.09** 0.83 _±_ 0.08 0.66 _±_ 0.09 **0.99** _±_ **0.01** 0.98 _±_ 0.01 0.97 _±_ 0.01
+
+6 **0.88** _±_ **0.16** 0.86 _±_ 0.06 0.73 _±_ 0.04 **0.99** _±_ **0.02** **0.99** _±_ **0.01** 0.97 _±_ 0.01
+
+8 **0.88** _±_ **0.11** 0.87 _±_ 0.04 0.79 _±_ 0.05 **0.99** _±_ **0.01** **0.99** _±_ **0.01** 0.98 _±_ 0.01
+
+10 **0.88** _±_ **0.10** 0.83 _±_ 0.06 0.77 _±_ 0.11 **0.99** _±_ **0.01** 0.98 _±_ 0.01 0.98 _±_ 0.01
+
+20 **0.88** _±_ **0.10** 0.87 _±_ 0.08 0.79 _±_ 0.09 **0.99** _±_ **0.01** 0.98 _±_ 0.01 0.98 _±_ 0.01
+
+30 **0.89** _±_ **0.10** 0.87 _±_ 0.07 0.79 _±_ 0.09 **0.99** _±_ **0.01** 0.98 _±_ 0.01 0.98 _±_ 0.01
+
+40 **0.89** _±_ **0.10** 0.86 _±_ 0.06 0.79 _±_ 0.09 **0.99** _±_ **0.01** 0.98 _±_ 0.01 0.98 _±_ 0.01
+
+
+The results of evaluating the controllability of Text2Data and its baseline comparisons regarding
+variance, number of peaks and linearity of generated time series are in Table 6.
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 6: Evaluate controllability on time series by MAE on testing set, according to different proportions of paired data. Lower MAE indicates better performance.
+
+
+Proportion (%) Text2Data Variance DiffTS-finetune( _×_ 10 _[−]_ [5] ) DiffTS Text2Data Number of DiffTS-finetunepeaks DiffTS Text2Data DiffTS-finetuneLinearity DiffTS
+
+2 **5.28** _±_ **11.40** 5.35 _±_ 11.20 5.70 _±_ 11.40 **12.94** _±_ **0.88** 12.95 _±_ 0.87 13.01 _±_ 0.83 0.61 _±_ 0.04 **0.61** _±_ **0.04** 0.62 _±_ 0.04
+
+4 **5.37** _±_ **11.28** 5.48 _±_ 11.24 6.08 _±_ 11.31 12.91 _±_ 0.84 **12.90** _±_ **0.86** 12.93 _±_ 0.84 **0.61** _±_ **0.04** 0.61 _±_ 0.04 0.62 _±_ 0.04
+
+6 **5.04** _±_ **10.90** 5.19 _±_ 10.42 5.60 _±_ 10.20 **12.89** _±_ **0.90** 12.90 _±_ 0.83 12.90 _±_ 0.83 **0.61** _±_ **0.04** 0.61 _±_ 0.04 0.62 _±_ 0.04
+
+8 **5.30** _±_ **10.95** 5.59 _±_ 11.19 5.60 _±_ 10.40 **12.88** _±_ **0.86** 12.89 _±_ 0.85 12.95 _±_ 0.87 **0.61** _±_ **0.04** 0.61 _±_ 0.04 0.61 _±_ 0.04
+
+10 **5.08** _±_ **20.48** 5.41 _±_ 16.23 5.80 _±_ 11.00 **12.75** _±_ **0.93** 12.87 _±_ 0.90 12.90 _±_ 0.83 **0.61** _±_ **0.04** 0.61 _±_ 0.04 0.61 _±_ 0.04
+
+20 **5.09** _±_ **10.98** 5.37 _±_ 11.09 6.40 _±_ 11.20 **12.87** _±_ **0.85** 12.88 _±_ 0.85 12.90 _±_ 0.84 **0.61** _±_ **0.04** 0.61 _±_ 0.04 0.61 _±_ 0.04
+
+30 **4.85** _±_ **10.58** 5.19 _±_ 9.90 5.70 _±_ 10.20 **12.84** _±_ **0.83** 12.87 _±_ 0.87 12.91 _±_ 0.88 **0.61** _±_ **0.04** 0.61 _±_ 0.04 0.61 _±_ 0.04
+
+40 **4.77** _±_ **10.42** 5.11 _±_ 14.10 5.34 _±_ 13.10 **12.84** _±_ **0.87** 12.88 _±_ 0.90 12.89 _±_ 0.86 **0.60** _±_ **0.04** 0.61 _±_ 0.04 0.61 _±_ 0.04
+
+
+18
+
+

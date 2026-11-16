@@ -1,0 +1,5983 @@
+Published as a conference paper at ICLR 2024
+
+# - P ROVABLE O FFLINE P REFERENCE -B ASED R EINFORCE MENT L EARNING
+
+
+
+**Wenhao Zhan** _[∗]_
+Princeton University
+wenhao.zhan@princeton.edu
+
+
+
+**Masatoshi Uehara** _[∗†]_
+
+Genentech
+
+uehara.masatoshi@gene.com
+
+
+
+**Nathan Kallus**
+Cornell University
+kallus@cornell.edu
+
+
+
+**Jason D. Lee**
+Princeton University
+jasonlee@princeton.edu
+
+
+A BSTRACT
+
+
+
+**Wen Sun**
+Cornell University
+ws455@cornell.edu
+
+
+
+In this paper, we investigate the problem of offline Preference-based Reinforcement
+Learning (PbRL) with human feedback where feedback is available in the form
+of preference between trajectory pairs rather than explicit rewards. Our proposed
+algorithm consists of two main steps: (1) estimate the implicit reward using
+Maximum Likelihood Estimation (MLE) with general function approximation
+from offline data and (2) solve a distributionally robust planning problem over a
+confidence set around the MLE. We consider the general reward setting where the
+reward can be defined over the whole trajectory and provide a novel guarantee
+that allows us to learn any target policy with a polynomial number of samples,
+as long as the target policy is covered by the offline data. This guarantee is the
+first of its kind with general function approximation. To measure the coverage
+of the target policy, we introduce a new single-policy concentrability coefficient,
+which can be upper bounded by the per-trajectory concentrability coefficient. We
+also establish lower bounds that highlight the necessity of such concentrability
+and the difference from standard RL, where state-action-wise rewards are directly
+observed. We further extend and analyze our algorithm when the feedback is given
+over action pairs.
+
+
+1 I NTRODUCTION
+
+
+In standard reinforcement learning (RL) setting, the agent learns to maximize an observed numerical
+reward signal. However, finding appropriate numerical rewards can often be challenging in practice,
+and getting rewards right significantly impacts the effectiveness of RL algorithms (Wirth et al., 2017).
+To address this challenge, preference-based RL (PbRL) with human feedback has emerged as a
+promising alternative (Christiano et al., 2017). In PbRL, the agent does not receive a numerical
+reward signal, but rather feedback from a human expert in the form of _preferences_ for a state-action
+trajectory in given pairs of trajectories. PbRL has gained considerable attention across multiple
+application domains, including games (MacGlashan et al., 2017; Christiano et al., 2017; Warnell
+et al., 2018), large language models (Ziegler et al., 2019; Stiennon et al., 2020; Wu et al., 2021;
+Nakano et al., 2021; Ouyang et al., 2022; Glaese et al., 2022; Bai et al., 2022; Ramamurthy et al.,
+2022; Liu et al., 2023), and robot learning (Brown et al., 2019; Shin et al., 2023).
+
+
+In this work, we focus on the problem of offline PbRL, where the learning process relies exclusively
+on pre-collected offline data without active interaction with the environment. Offline RL has gained
+significant attention in various applications where conducting real-time online experiments may be
+costly. In the context of PbRL, an offline setting is particularly relevant due to the high cost and
+latency associated with obtaining human feedback. One of the key challenges in offline RL is the
+limited coverage of available offline data. Since coverage of the entire state-action space is rarely
+
+
+_∗_ The first two authors contributed equally.
+
+_†_ This work was done at Cornell University.
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+feasible in practice (Chen and Jiang, 2019a), recent empirical and theoretical approaches to offline
+RL leverage pessimism so as to rely only on the coverage of one comparator policy (possibly the
+optimal one), _i.e._, the so-called partial coverage condition (Yu et al., 2020; Kidambi et al., 2020;
+Rashidinejad et al., 2021a; Li et al., 2022a; Shi et al., 2022; Yin and Wang, 2021; Xie et al., 2021;
+Uehara and Sun, 2021; Zhan et al., 2022a). In the context of PbRL, it is also crucial to develop
+algorithms that work under the partial coverage condition.
+
+
+Despite its significance, there are very few algorithms specifically designed for offline PbRL with
+strong statistical guarantees. In this work, we provide such algorithms and guarantees when preferences depend on unknown reward functions over trajectories. Notably, we consider general reward
+functions that can be defined over the whole trajectory rather than just state-action pairs. This is
+consistent with many practical settings in natural language processing. For instance, all benchmarks
+presented in RL4LM (Ramamurthy et al., 2022) use metrics defined over the entire trajectories. Our
+main contributions can be summarized as follows:
+
+
+- We propose a simple algorithm with general function approximation that consists of two main
+steps: (1) estimate the implicit reward using Maximum Likelihood Estimation (MLE) with general
+function approximation from offline data and (2) solve a distributionally robust planning problem
+over a confidence set around the MLE.
+
+- We prove that our algorithm can effectively compete with a target policy as long as the offline data
+cover the target policy. Our analysis leverages a newly defined concentrability coefficient which
+is tailored to PbRL. As the concentrability coefficient differs from that in the standard RL setting
+where state-action-wise rewards are directly observed, we establish lower bounds that highlight the
+necessity of our partial coverage condition. To the best of our knowledge, this is the first theoretical
+separation result between standard offline RL and offline PbRL.
+
+- We extend the algorithm to the setting where the transition kernel is unknown, where we not only
+construct confidence sets for the reward function but also for the system dynamics. Notably, even
+though the reward can be trajectory-wise, we only need to estimate the per-step transition dynamics
+to ensure efficient learning.
+
+- We further extend our results to the action-based comparison model, where preferences are defined
+over individual actions instead of entire trajectories based on the advantage function of the optimal
+policy (Ramachandran and Amir, 2007; Zhu et al., 2023). In comparison to the case of the trajectorywise comparison model, we can establish a partial coverage guarantee using a concentrability
+coefficient on pairs of state-action pairs rather than trajectories. In this scenario, our sample
+complexity only scales with a bound on the advantage function, which can be much smaller than a
+bound on per-trajectory rewards as shown in Ross et al. (2011); Agarwal et al. (2019).
+
+
+2 R ELATED W ORK
+
+
+**Preference-based Reinforcement Learning.** The closest work to ours is Zhu et al. (2023), which
+also studies offline PbRL, but their algorithm and analysis are restricted to linear models. Our
+algorithm and analysis extend to general function approximation. Indeed, general classes such as
+neural networks are commonly employed in practice (Christiano et al., 2017; Abdelkareem et al.,
+2022). In the special case of linear rewards and preferences over trajectories, while our algorithms
+differ, our guarantees recover theirs. So, our guarantees are more general; see Remark 2. Moreover,
+they only consider the setting where the transition kernel is known, while our work can also handle
+unknown transitions. Finally, in the case of action-based preferences, Zhu et al. (2023) cannot provide
+guarantees with partial coverage, even under their restriction to linear models. We demonstrate how
+to achieve meaningful guarantees under partial coverage and a soft margin (Assumption 6).
+
+
+Wirth et al. (2017) provide a survey of PbRL. PbRL has received considerable attention in theoretical
+RL (Yue et al., 2012; Novoseller et al., 2020; Xu et al., 2020; Pacchiano et al., 2021; Chen et al.,
+2022) but the focus is largely on online PbRL. To the best of our knowledge, Zhu et al. (2023) is the
+only previous work to provide theoretical guarantees for offline PbRL.
+
+
+**Offline RL.** In offline RL, one of the most critical challenges is addressing the issue of insufficient
+coverage in the offline data. It is well-known that naive methods are unable to learn the optimal
+policy in such scenarios (Rashidinejad et al., 2021b). To tackle this problem, numerous algorithms
+have been proposed with theoretical guarantees (Liu et al., 2020; Kumar et al., 2020; Jin et al., 2021;
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+Rashidinejad et al., 2021b; Uehara and Sun, 2021; Li et al., 2022b; Shi et al., 2022; Jin et al., 2020;
+Xie et al., 2021; Zhan et al., 2022a). The most relevant work is Uehara and Sun (2021), which focuses
+on offline model-based RL with general function approximation. However, their methods cannot be
+directly applied to PbRL since per-step rewards are not observable in our setting. Furthermore, even
+in the standard RL setting, the construction of confidence intervals differs between our approach and
+theirs. Another related paper is Cheng et al. (2022), which considers the general offline pessimistic
+RL framework in the standard setting and also subtracts a reference term in their algorithm, similar to
+ours. However, our motivations for such reference terms are quite different from theirs. Additional
+detailed comparisons are given in Section 4.1 and Remark 3.
+
+
+3 P RELIMINARIES
+
+
+We first introduce our offline PbRL setting with general function approximation.
+
+
+**Markov decision processes.** We consider an episodic time-inhomogeneous Markov Decision Process
+(MDP) denoted by _M_, which consists of a state space _S_, an action space _A_, an initial state distribution
+_P_ 0 _[⋆]_ _[∈]_ [∆] _[S]_ [, and a horizon] _[ H]_ _[∈]_ [N] [+] [.] [At each step] _[ h][ ∈]_ [[] _[H]_ _[−]_ [1]] [, we use] _[ P]_ _[ ⋆]_ _h_ [:] _[ S × A →]_ [∆] _[S]_ [to denote]
+
+the ground truth transitions. The ground truth reward function for the entire trajectory is denoted by
+_r_ _[⋆]_ : _T_ _→_ [0 _, r_ max ], where _T_ = ( _S×A_ ) _[H]_ represents the set of all possible trajectories. Note that _r_ _[⋆]_ is
+a trajectory-wise reward, which is more general than state-action-wise rewards commonly considered
+in standard RL, which is the special case where for some _{r_ _h_ _[⋆]_ _[}]_ _[H]_ _h_ =1 [we have] _[ r]_ _[⋆]_ [(] _[τ]_ [) =][ �] _[H]_ _h_ =1 _[r]_ _h_ _[⋆]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)]
+
+for a trajectory _τ_ = ( _s_ 1 _, a_ 1 _, · · ·_ _, s_ _H_ _, a_ _H_ ).
+
+
+A history-dependent policy _π_ := _{π_ _h_ _}_ _[H]_ _h_ =1 [is] [characterized] [by] _[π]_ _[h]_ [:] [(] _[S]_ _[×]_ _[A]_ [)] _[h][−]_ [1] _[×]_ _[S]_ _[→]_ [∆] _[A]_ [,]
+
+specifying the probability of selecting actions for the agent at each step _h ∈_ [ _H_ ] based on the entire
+history. We denote the set of all such history-dependent policies as Π his . Given a policy _π_, we define
+its expected reward with respect to a general reward function _r_ and initial and transition distributions
+_P_ = _{P_ _h_ _}_ _[H]_ _h_ =0 _[−]_ [1] [as] _[ J]_ [(] _[π]_ [;] _[ r, P]_ [) :=][ E] _[τ]_ _[∼]_ [(] _[π,P]_ [ )] [[] _[r]_ [(] _[τ]_ [)]] [.] [Here,] [ E] _[τ]_ _[∼]_ [(] _[π,P]_ [ )] [[] _[·]_ []] [ represents the expectation over]
+
+
+
+
+_[H]_ _h_ =1 [we have] _[ r]_ _[⋆]_ [(] _[τ]_ [) =][ �] _[H]_ _h_
+
+
+
+_h_ _[⋆]_ _[}]_ _[H]_ _h_
+
+
+
+_h_ =1 _[r]_ _h_ _[⋆]_
+
+
+
+A history-dependent policy _π_ := _{π_ _h_ _}_ _[H]_ _h_
+
+
+
+_P_ = _{P_ _h_ _}_ _h_ =0 _[−]_ [as] _[ J]_ [(] _[π]_ [;] _[ r, P]_ [) :=][ E] _[τ]_ _[∼]_ [(] _[π,P]_ [ )] [[] _[r]_ [(] _[τ]_ [)]] [.] [Here,] [ E] _[τ]_ _[∼]_ [(] _[π,P]_ [ )] [[] _[·]_ []] [ represents the expectation over]
+
+the trajectory distribution when executing the policy _π_ under the transition _P_ starting from _P_ 0 . We use
+E _τ_ _∼π_ [ _·_ ] or E _π_ [ _·_ ] to denote the special case when _P_ is the ground truth distribution _P_ _[⋆]_ := _{P_ _h_ _[⋆]_ _[}]_ _[H]_ _h_ =0 _[−]_ [1] [.]
+
+
+The optimal policy, denoted _π_ _[⋆]_, is the policy that maximizes the expected reward with respect to the
+true reward _r_ _[⋆]_ and system dynamics _P_ _[⋆]_, _i.e._, _π_ _[⋆]_ := arg max _π∈_ Π his _J_ ( _π_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) . As the true reward
+function _r_ _[⋆]_ is dependent on the entire trajectory, the optimal policy _π_ _[⋆]_ is generally history-dependent.
+Thus, designing offline PbRL algorithms that can learn history-dependent policies is crucial.
+
+
+For any policy _π_, we can define its state-action visitation measure as follows: _d_ _[π]_ _h_ [(] _[s, a]_ [) =][ P] _[π,P]_ _[ ⋆]_ [(] _[s]_ _[h]_ [=]
+
+_s, a_ _h_ = _a_ ) _, ∀h_ _∈_ [ _H_ ] _,_ where P _[π,P]_ _[ ⋆]_ ( _·_ ) denotes the distribution of the trajectory when executing
+policy _π_ in _P_ _[⋆]_ . We will also use _d_ _[π]_ ( _τ_ ) to denote P _[π,P]_ _[ ⋆]_ ( _τ_ ) for the whole trajectory _τ_ .
+
+
+A policy is Markovian if at each step it depends solely on the current state. When the reward is
+state-action-wise and the policy is Markovian, we can define the associated V- and Q-functions as
+_V_ _h_ _[π]_ [(] _[s]_ [)] [=] [E] _[π]_ [[][�] _[H]_ _t_ = _h_ _[r]_ _t_ _[⋆]_ [(] _[s]_ _[t]_ _[, a]_ _[t]_ [)] _[|][s]_ _[h]_ [=] _[s]_ []] _[,][ ∀][h]_ _[∈]_ [[] _[H]_ []] _[, Q]_ _[π]_ _h_ [(] _[s, a]_ [)] [=] [E] _[π]_ [[][�] _[H]_ _t_ = _h_ _[r]_ _t_ _[⋆]_ [(] _[s]_ _[t]_ _[, a]_ _[t]_ [)] _[|][s]_ _[h]_ [=] _[s, a]_ _[h]_ [=]
+
+_a_ ] _,_ _∀h_ _∈_ [ _H_ ] _._ It is well-known that when the reward is state-action-wise, the optimal policy _π_ _[⋆]_ is
+both Markovian and deterministic (Bertsekas, 2017). Furthermore, we have _V_ _h_ _[π]_ _[⋆]_ [(] _[s]_ [) = sup] _π_ _[V]_ _h_ _[π]_ [(] _[s]_ [)]
+
+and _Q_ _[π]_ _h_ _[⋆]_ [(] _[s, a]_ [) = sup] _π_ _[Q]_ _[π]_ _h_ [(] _[s, a]_ [)] [ for all] _[ h][ ∈]_ [[] _[H]_ []] [.] [For brevity, we will use] _[ V]_ _[⋆]_ [and] _[ Q]_ _[⋆]_ [to represent the]
+
+optimal state-value function and Q-function, respectively. The advantage function of the optimal
+policy, denoted by _A_ _[⋆]_, is defined to be _A_ _[⋆]_ _h_ [(] _[s, a]_ [) =] _[ Q]_ _[⋆]_ _h_ [(] _[s, a]_ [)] _[ −]_ _[V]_ _h_ _[⋆]_ [(] _[s]_ [)] [ for all] _[ h][ ∈]_ [[] _[H]_ []] _[, s][ ∈S][, A][ ∈A]_ [.]
+
+
+**Offline Preference-based Reinforcement Learning.** We focus on the problem of offline PbRL in
+this work. Specifically, in the trajectory-based pairwise comparison setting, we are provided with an
+offline dataset _D_ = _{τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] _, o_ _[n]_ _}_ _[N]_ _n_ =1 [, where] _[ τ]_ _[ n,]_ [0] [=] _[ {][s]_ _[n,]_ _h_ [0] _[, a]_ _[n,]_ _h_ [0] _[}]_ _h_ _[H]_ =1 [and] _[ τ]_ _[ n,]_ [1] [=] _[ {][s]_ _[n,]_ _h_ [1] _[, a]_ _[n,]_ _h_ [1] _[}]_ _h_ _[H]_ =1
+
+are i.i.d. sampled from the distributions _µ_ 0 and _µ_ 1, respectively, and _o_ _[n]_ _∈{_ 0 _,_ 1 _}_ indicates preference
+for _τ_ _[n,]_ [1] over _τ_ _[n,]_ [2] . We assume it satisfies the following preference model:
+
+
+
+_h_ _[⋆]_ _[}]_ _[H]_ _h_ =0 _[−]_ [1] [.]
+
+
+
+_h_ =0 [.]
+
+
+
+_h_ _[π]_ [(] _[s]_ [)] [=] [E] _[π]_ [[][�] _[H]_ _t_
+
+
+
+_t_ _[⋆]_ [(] _[s]_ _[t]_ _[, a]_ _[t]_ [)] _[|][s]_ _[h]_ [=] _[s]_ []] _[,][ ∀][h]_ _[∈]_ [[] _[H]_ []] _[, Q]_ _[π]_ _h_
+
+
+
+_t_ = _h_ _[r]_ _t_ _[⋆]_
+
+
+
+_t_ = _h_ _[r]_ _t_ _[⋆]_
+
+
+
+
+_[π]_ _h_ [(] _[s, a]_ [)] [=] [E] _[π]_ [[][�] _[H]_ _t_
+
+
+
+_h_ _[π]_ [(] _[s]_ [) = sup] _π_ _[V]_ _h_ _[π]_
+
+
+
+
+_[π]_ _h_ [(] _[s, a]_ [) = sup] _π_ _[Q]_ _[π]_ _h_
+
+
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [) =] _[ Q]_ _[⋆]_ _h_
+
+
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ −]_ _[V]_ _h_ _[⋆]_
+
+
+
+_h_ _[⋆]_ [(] _[s]_ [)] [ for all] _[ h][ ∈]_ [[] _[H]_ []] _[, s][ ∈S][, A][ ∈A]_ [.]
+
+
+
+
+_[N]_ _n_ =1 [, where] _[ τ]_ _[ n,]_ [0] [=] _[ {][s]_ _[n,]_ _h_ [0]
+
+
+
+
+_[n,]_ _h_ [0] _[, a]_ _[n,]_ _h_ [0]
+
+
+
+
+_[n,]_ _h_ _[}]_ _h_ _[H]_
+
+
+
+
+_[H]_ _h_ =1 [and] _[ τ]_ _[ n,]_ [1] [=] _[ {][s]_ _[n,]_ _h_ [1]
+
+
+
+
+_[n,]_ _h_ _[}]_ _h_ _[H]_
+
+
+
+
+_[n,]_ _h_ [1] _[, a]_ _[n,]_ _h_ [1]
+
+
+
+**Assumption 1** (Preference-based model) **.** _Given a pair of trajectories_ ( _τ_ [0] _, τ_ [1] ) _, o ∈{_ 0 _,_ 1 _} satisfies_
+
+
+_P_ ( _o_ = 1 _| τ_ 0 _, τ_ 1 ) = _P_ ( _τ_ 1 _is preferred over τ_ 0 _| τ_ 0 _, τ_ 1 ) = Φ( _r_ _[⋆]_ ( _τ_ 1 ) _−_ _r_ _[⋆]_ ( _τ_ 0 )) _._
+
+
+_where_ Φ : R _→_ [0 _,_ 1] _is a monotonically increasing link function._
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+A commonly used link function is the sigmoid function _σ_ ( _x_ ) = 1 _/{_ 1 + exp( _−x_ ) _}_, leading to the
+Bradley-Terry-Luce (BTL) model (Christiano et al., 2017).
+
+The objective of offline PbRL is to learn a high-quality policy _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _≤_ _ϵ_ where _π_ tar is a target policy we want to compete with (potentially � _π_ _∈_ Π his, _i.e._, with _J_ ( _ππ_ tar _[⋆]_ ).; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_
+
+
+**General function approximation.** In our paper, we estimate the reward _r_ _[⋆]_ with general function
+approximation. We introduce a function class _G_ _r_, such as linear functions or neural networks, to
+approximate the true reward. For each _r_ _∈G_ _r_ and trajectory pair ( _τ_ [0] _, τ_ [1] ), we denote the induced
+preference model with respect to _r_ as _P_ _r_ ( _o|τ_ [0] _, τ_ [1] ), defined as
+
+
+_P_ _r_ ( _o_ = 1 _| τ_ [0] _, τ_ [1] ) := Φ( _r_ ( _τ_ [1] ) _−_ _r_ ( _τ_ [0] )) _._ (1)
+
+
+We use bracketing numbers to measure the complexity of _{P_ _r_ : _r_ _∈G_ _r_ _}_ .
+
+**Definition 1** ( _ϵ_ -bracketing number of preferences) **.** _We say_ ( _g_ [1] _, g_ [2] ) _where_ _g_ [1] _, g_ [2] : _T_ _× T_ _→_ R [2]
+_is an_ _ϵ_ _-bracket if_ _g_ [1] ( _·_ _|_ _τ_ [0] _, τ_ [1] ) _≤_ _g_ [2] ( _·_ _|_ _τ_ [0] _, τ_ [1] ) _and_ _∥g_ [1] ( _·_ _|_ _τ_ [0] _, τ_ [1] ) _−_ _g_ [2] ( _·_ _|_ _τ_ [0] _, τ_ [1] ) _∥_ 1 _≤_ _ϵ_ _for all_
+_trajectory-pairs_ ( _τ_ [0] _, τ_ [1] ) _._ _The_ _ϵ_ _-bracketing number of_ _G_ _r_ _, denoted by_ _N_ _G_ _r_ ( _ϵ_ ) _, is the minimal number_
+_of_ _ϵ_ _-brackets_ ( _g_ _[n,]_ [1] _, g_ _[n,]_ [2] ) _[N]_ _n_ =1 _[needed so that for any]_ _[ r]_ _[∈G]_ _[r]_ _[there is a bracket]_ _[ i][ ∈]_ [[] _[N]_ []] _[ containing it,]_
+
+_meaning g_ _[i,]_ [1] ( _·|τ_ [0] _, τ_ [1] ) _≤_ _P_ _r_ ( _·|τ_ [0] _, τ_ [1] ) _≤_ _g_ _[i,]_ [2] ( _·|τ_ [0] _, τ_ [1] ) _for all trajectory-pairs_ ( _τ_ [0] _, τ_ [1] ) _._
+
+
+The _ϵ_ -bracket number is widely used in statistics (van de Geer, 2000) to study MLE and related
+M-estimates. Particularly, in our setting the bracket number of reward classes will be of the same
+order as the covering number, another common complexity measure in statistics (Wainwright, 2019),
+for _P_ _r_ ( _·|τ_ [0] _, τ_ [1] ) has only two dimensions. One example for which we can bound the _ϵ_ -bracket number
+is linear rewards under the BTL model (Pacchiano et al., 2021; Zhu et al., 2023).
+
+
+**Proposition** **1.** _Suppose_ _∥ϕ_ ( _τ_ ) _∥_ 2 _≤_ _R_ _∀τ_ _∈T_ _,_ _G_ _r_ _⊆{τ_ _�→⟨ϕ_ ( _τ_ ) _, θ⟩_ : _∥θ∥_ 2 _≤_ _B}_ _for_ _some_
+_featurization_ _ϕ_ : _T_ _→_ R _[d]_ _and_ _B_ _>_ 0 _, and the link function is_ Φ( _·_ ) = _σ_ ( _·_ ) _._ _Then for any_ _ϵ_ _≤_ 1 _,_
+log _N_ _G_ _r_ ( _ϵ_ ) _≤O_ ( _d_ log _[BR]_ _ϵ_ [)] _[.]_
+
+
+
+The proof is deferred to Appendix A. To handle unknown transitions, we similarly use function
+classes _{G_ _P_ _h_ _}_ _[H]_ _h_ =0 _[−]_ [1] [to approximate the transition probabilities] _[ {][P]_ _h_ _[ ⋆]_ _[}]_ 0=1 _[H][−]_ [1] [.] [Similarly, we use] _[ N]_ _[G]_ [(] _[ϵ]_ [)]
+
+
+
+
+_[ ⋆]_ _h_ _[}]_ 0=1 _[H][−]_ [1]
+
+
+
+classes _{G_ _P_ _h_ _}_ _h_ =0 _[−]_ [to approximate the transition probabilities] _[ {][P]_ _h_ _[ ⋆]_ _[}]_ 0=1 _[−]_ [.] [Similarly, we use] _[ N]_ _[G]_ _Ph_ [(] _[ϵ]_ [)]
+
+to denote the _ϵ_ -bracket number of _G_ _P_ _h_ . The formal definition is deferred to Appendix E.
+
+
+
+
+_[−]_
+
+_h_ =0 [to approximate the transition probabilities] _[ {][P]_ _h_ _[ ⋆]_
+
+
+
+4 T RAJECTORY -B ASED P AIRWISE -C OMPARISON WITH K NOWN T RANSITION
+
+
+In this section, we present our algorithm and analyze the sample complexity for the trajectory-based
+pairwise-comparison setting when the ground truth transition _P_ _[⋆]_ is known. In Sections 5 and 6, we
+will further explore the unknown transition setting and the action-based comparison setting.
+
+
+4.1 A LGORITHM
+
+
+Our proposed algorithm, FREEHAND described in Algorithm 1, consists of the following two steps.
+
+
+**Confidence set construction via MLE (Lines 2–3).** We construct a confidence set for the ground
+truth reward from the implicit preference feedback. We achieve this by selecting reward models that
+nearly maximize the log-likelihood of observed data up to a slackness parameter _ζ_ . We will show
+that the result, _R_ ( _D_ ), approximates the following confidence set:
+
+
+_R_ _[′]_ ( _D_ ) := _{r_ _∈G_ _r_ : E _τ_ 0 _∼µ_ 0 _,τ_ 1 _∼µ_ 1 [ _|{r_ ( _τ_ 1 ) _−_ _r_ ( _τ_ 0 ) _} −{r_ _[∗]_ ( _τ_ 1 ) _−_ _r_ _[∗]_ ( _τ_ 0 ) _}|_ [2] ] _≤_ _ζ}_
+
+
+for a certain _ξ_ . Here the distance between _r_ and _r_ _[⋆]_ is measured using the total variation distance ( _i.e._,
+_ℓ_ 1 norm) of _r_ ( _τ_ 1 ) _−_ _r_ ( _τ_ 0 ) and _r_ _[∗]_ ( _τ_ 1 ) _−_ _r_ _[∗]_ ( _τ_ 0 ) over the offline data.
+
+
+**Distributionally robust policy optimization (Line 4).** After constructing the confidence set, we
+search for the policy that maximizes the policy value under the least favorable reward model, the
+_r_ _∈R_ ( _D_ ) minimizing the policy value _J_ ( _π_ ; _r, P_ _[∗]_ ) minus E _τ_ _∼µ_ ref [ _r_ ( _τ_ )], where _µ_ ref is an arbitrary
+known reference trajectory distribution. It is generally recommended to set _µ_ ref to _µ_ 1, as we will
+explain later, possibly a sample-average approximation thereof based on _{τ_ [1] _[,]_ [1] _, . . ., τ_ _[N,]_ [1] _}_ . By
+selecting the least favorable reward model instead of the MLE solution � _r_, we penalize policies that are
+not well-covered by the offline data. The need for a reference policy arises because the approximated
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Algorithm 1 FREEHAND** : oFfline ReinforcemEnt lEarning with HumAN feeDback
+
+
+1: **Input** : offline datset _D_, slackness parameter _ζ_, reference distribution _µ_ ref, true transition _P_ _[⋆]_
+
+_N_
+2: **MLE** : compute � _r_ = argmax _r∈G_ _r_ � _n_ =1 [log] _[ P]_ _[r]_ [(] _[o]_ [ =] _[ o]_ _[n]_ _[|][ τ]_ _[ n,]_ [1] _[, τ]_ _[ n,]_ [0] [)]
+3: **Confidence set construction** : construct
+
+
+
+�
+
+
+
+_R_ ( _D_ ) =
+
+
+
+� _r_ _∈G_ _r_ : [�] _[N]_ _n_
+
+
+
+
+_[N]_ _n_ =1 [log] _[ P]_ _[r]_ [(] _[o]_ [ =] _[ o]_ _[n]_ _[|][ τ]_ _[ n,]_ [0] _[, τ]_ _[ n,]_ [1] [)] _[ ≥]_ [�] _[N]_ _n_
+
+
+
+_n_ =1 [log] _[ P]_ _[r]_ [�] [(] _[o]_ [ =] _[ o]_ _[n]_ _[|][ τ]_ _[ n,]_ [0] _[, τ]_ _[ n,]_ [1] [)] _[−][ζ]_
+
+
+
+4: **Distributionally robust planning** : return
+
+
+_π_ � = argmax _π∈_ Π his min _r∈R_ ( _D_ ) ( _J_ ( _π_ ; _r, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ ( _τ_ )])
+
+
+confidence set measures the uncertainty for reward difference between two trajectories ( _r_ ( _τ_ 1 ) _−r_ ( _τ_ 0 ) ),
+but it cannot measure the uncertainty of the reward of a single trajectory.
+
+
+In the following, we compare our algorithm to existing works. Zhu et al. (2023) consider a pessimistic
+offline RL algorithm for PbRL specialized to the linear reward class setting, while our FREEHAND
+can handle general function approximation. Specifically, they construct the confidence set using
+the feature-covariance-rotated _ℓ_ 2 -ball around the MLE _θ_ [ˆ], where � _r_ ( _τ_ ) = _⟨ϕ_ ( _τ_ ) _,_ _θ_ [ˆ] _⟩_ . In contrast, our
+confidence set is obtained directly from the log-likelihood objective and is generic. Uehara and Sun
+(2021) proposes a model-based pessimistic offline RL algorithm when we have access to rewards.
+The confidence set construction correspondingly differs significantly. Cheng et al. (2022) considers a
+general offline pessimistic RL framework. In their policy optimization step, they also subtract the
+value of a reference policy. This similarity is superficial, however, as the motivations are different.
+We subtract the value because we can only measure the difference between rewards of any two
+trajectories, while their motivation is to obtain a certain robustness result (their proposition 3).
+
+**Remark 1** (Computational Efficiency) **.** _Line 4 in_ _FREEHAND_ _is computationally hard in general._
+_Nevertheless, by leveraging Lagrangian formulation, we can use Lagrangian multiplier to convert the_
+_constraint_ _r_ _∈R_ ( _D_ ) _into a regularization term of the objective function and have a feasible version_
+_of our algorithm in practice._ _See more details in Appendix B._
+
+
+4.2 A NALYSIS
+
+
+To analyze the sample complexity of FREEHAND, we first quantify the discrepancy between the
+offline data _D_ and the distribution induced by the target policy _π_ tar .
+
+**Definition 2** (concentrability coefficient for preference-based feedback) **.** _The concentrability coeffi-_
+_cient w.r.t._ _a reward class G_ _r_ _, a target policy π_ tar _, and a reference policy µ_ ref _is defined as_
+
+
+
+�
+
+
+
+_._
+
+�
+
+
+
+_C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ ref ) := max
+
+
+
+0 _,_ sup
+_r∈G_ _r_
+
+
+
+E _τ_ 0 _∼π_ tar _,τ_ 1 _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ [0] ) _−_ _r_ _[⋆]_ ( _τ_ [1] ) _−_ _r_ ( _τ_ [0] ) + _r_ ( _τ_ [1] )]
+�E _τ_ 0 _∼µ_ 0 _,τ_ 1 _∼µ_ 1 � _|r_ _[⋆]_ ( _τ_ [0] ) _−_ _r_ _[⋆]_ ( _τ_ [1] ) _−_ _r_ ( _τ_ [0] ) + _r_ ( _τ_ [1] ) _|_ [2] [�]
+
+
+
+Note, when we choose _µ_ ref = _µ_ 1, by Jensen’s inequality, the value of _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ 1 ) can always be
+upper bounded by the per-trajectory concentration coefficient: _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ 1 ) _≤_ _[√]_ _C_ tr for any _G_ _r_,
+
+_d_ _[π]_ [tar] ( _τ_ )
+
+where _C_ tr := max _τ_ _∈T_ _[.]_ [ Moreover, while] _[ C]_ _[r]_ [(] _[G]_ _[r]_ _[, π]_ [tar] _[, µ]_ [1] [)] [ becomes] _[ √][C]_ [tr] [ in the worst case]
+
+
+
+_d_ _[π]_ [tar] ( _τ_ )
+
+
+
+_τ_
+
+where _C_ tr := max _τ_ _∈T_ _µ_ 0 ( _τ_ ) _[.]_ [ Moreover, while] _[ C]_ _[r]_ [(] _[G]_ _[r]_ _[, π]_ [tar] _[, µ]_ [1] [)] [ becomes] _[ √][C]_ [tr] [ in the worst case]
+
+( _e.g._, when _G_ _r_ is the set of all functions mapping from _T_ to R ), it can generally be much smaller. For
+example, when using linear models, it is a relative condition number, as explained in Appendix D.1.
+Finally, when _µ_ ref = _d_ _[π]_ [tar], our coefficient becomes 0 . This implies that _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ 1 ) could be
+small when _π_ tar and _µ_ ref are close. While the concept of concentrability coefficient has been used in
+offline RL with explicit reward feedback (Chen and Jiang, 2019b; Song et al., 2022), this property is
+unique when the feedback is in the form of preferences.
+
+
+In our following PAC analysis, we further assume the reward class _G_ _r_ is realizable and bounded.
+**Assumption 2** (Realizability) **.** _We have r_ _[⋆]_ _∈G_ _r_ _._
+**Assumption 3** (Boundedness) **.** _We have_ 0 _≤_ _r_ ( _τ_ ) _≤_ _r_ max _for all r_ _∈G_ _r_ _and τ_ _∈T ._
+**Theorem 1.** _For any_ _δ_ _∈_ (0 _,_ 1] _, let_ _ζ_ = _c_ MLE log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) _where_ _c_ MLE _>_ 0 _is a universal_
+_constant, then under Assumption 1,2 and 3, with probability_ 1 _−_ _δ, we have_
+
+
+
+_J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _≤_
+
+
+
+~~�~~ _cC_ _r_ [2] ( _G_ _r_ _, π_ tar _,_ _µ_ ref ) _κN_ [2] log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) _,_ (2)
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+_where c >_ 0 _is a universal constant and κ_ = (inf _x∈_ [ _−r_ max _,r_ max ] Φ _[′]_ ( _x_ )) _[−]_ [1] _._
+
+
+Theorem 1 indicates that FREEHAND can learn an _ϵ_ -optimal policy compared to _π_ tar with a sample
+complexity of
+
+
+
+2
+
+_N_ = _O_ [�] _C_ _r_ [(] _[G]_ _[r]_ _[,][ π]_ [tar] _[,]_ _[µ]_ [ref] [)] _[κ]_ [2] [ lo][g(] _[N]_ _[G]_ _r_ [(][1] _[/][N]_ [)] _[/][δ]_ [)]
+
+� _ϵ_ [2]
+
+
+
+_._
+�
+
+
+
+Next we provide a detailed explanation of this sample complexity. Firstly, _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ ref ) represents the extent to which the dataset _D_ covers the target policy _π_ tar . In our theorem, to obtain
+a non-vacuous PAC guarantee, we only require the dataset _D_ to cover the target policy _π_ tar (i.e.,
+_C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ ref ) _< ∞_ ). The distributionally robust optimization step plays a crucial role in obtaining this guarantee under partial coverage. In particular, invoking the abovementioned third property
+of _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ ref ), when setting _π_ tar = _µ_ ref, (2) is reduced to
+
+
+_J_ ( _µ_ ref ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _≤_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) (3)
+
+
+This encourages us to choose _µ_ ref = _µ_ 1 (or _µ_ 0 ) as it will allow us to ensure our performance is at
+least larger than the performance associated with the offline data.
+
+
+Secondly, log( _N_ _G_ _r_ (1 _/N_ )) measures the complexity of the function class _G_ _r_ . For example, when
+using linear models, it takes _O_ [˜] ( _d_ ) . We refer the reader to van de Geer (2000) for bracketing number
+computations for more general classes. Thirdly, _κ_ represents the non-linearity of the link function Φ,
+which determines the difficulty of estimating the reward from human preferences. This dependence
+on _κ_ is present in the existing literature of PbRL, both in online settings (Pacchiano et al., 2021; Chen
+et al., 2022) and offline settings (Zhu et al., 2023).
+
+**Remark** **2** (Comparison to Zhu et al. (2023)) **.** _By_ _specializing_ _our_ _result_ _to_ _the_ _linear_ _model,_
+_we_ _recover_ _the_ _result_ _in_ _Zhu_ _et_ _al._ _(2023)._ _Specifically,_ _the_ _bracketing_ _number_ _is_ _calculated_ _in_
+_Proposition_ _1,_ _and_ _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ ref ) _is_ _reduced_ _to_ _a_ _relative_ _condition_ _number._ _The_ _details_ _are_
+_deferred to Appendix D.1._
+
+
+4.3 D ISCUSSION OF THE C ONCENTRABILITY C OEFFICIENT
+
+
+In the worst-case scenario ( _i.e._, _G_ _r_ is the set of all functions mapping from _T_ to R ), the value
+of _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ 1 ) is reduced to to the per-trajectory concentrability coefficient _C_ tr . The pertrajectory concentrability coefficient is generally larger than the per-step concentrability coefficient
+_C_ st commonly used in the general offline RL literature (Xie et al., 2021; Uehara and Sun, 2021; Zhan
+et al., 2022a). Specifically, _C_ st is defined as
+
+
+
+_h_
+
+_s,a,h_ _[d]_ _[π]_ [tar]
+
+
+
+_C_ st := max
+
+
+
+
+_[π]_ _h_ [tar] ( _s, a_ ) _/µ_ 0 _,h_ ( _s, a_ ) _,_
+
+
+
+where _µ_ 0 _,h_ ( _s, a_ ) represents the marginal distribution at step _h_ . In this section, we show the dependence on the per-trajectory concentrability coefficient is necessary for our offline PbRL context. This
+is intuitively because our PbRL setting involves reward functions defined over trajectories, reflecting
+the fact that human feedback is also trajectory-based.
+
+
+In the next proposition, we first show that the per-trajectory concentrability coefficient _C_ tr can be
+exponentially larger than the per-step concentrability coefficient _C_ st .
+
+**Proposition 2.** _For any_ _S_ _≥_ 1 _, A ≥_ 2 _, H_ _≥_ 1 _, C_ _≥_ 1 _, there exists an MDP_ _M_ _with horizon_ _H_ _, a_
+_policy π_ tar _and a data distribution µ_ 0 _such that |S|_ = _S, |A|_ = _A and C_ st = _C_ _while C_ tr = _C_ _[H]_ _._
+
+Proposition 2 indicates that _C_ tr can be significantly larger than _C_ st . A natural question arises as to
+whether we can obtain suboptimality guarantees using _C_ st . Unfortunately, the following lower bounds
+reveal that per-step concentrability is not sufficient to guarantee efficient learning in trajectory-based
+PbRL setting, even when the reward function is defined over state-action pairs:
+
+**Theorem 2.** _Set_ _π_ tar = _π_ _[⋆]_ _._ _Then, for any_ _C_ _>_ 1 _and_ _H_ _≥_ 2 _, there exists a dataset distribution_ _µ_ 1
+_such that we have_
+
+
+
+_,_
+�
+
+
+
+_C −_ 1 _,_ 1
+�
+
+
+
+inf _π_ � ( _M,µ_ 0 su ) _∈_ p Θ st ( _C_ )
+
+
+
+inf
+
+
+
+E _D_ [ _J_ ( _π_ _[⋆]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ )] ≳ min
+
+
+
+_where_ � _π_ _is any mesurable function of the data_ _D_ _(and knows the information of_ _µ_ 1 _)._ Θ st ( _C_ ) _is the_
+_set of all MDPs with per-step reward, offline distribution_ ( _M, µ_ 0 ) _such that_ _C_ st _≤_ _C_ _._ _Note_ E _D_ _is_
+_taken with respect to the randomness in D._
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Algorithm 2 FREEHAND-transition**
+
+
+
+**Input** : offline dataset _D_, slackness parameter _ζ, ζ_ _P_ _h_, reference distribution _µ_ ref
+**MLE for reward** : compute � _r_ = argmax _r∈G_ _r_ � _Nn_ =1 [log] _[ P]_ _[r]_ [(] _[o]_ [ =] _[ o]_ _[n]_ _[|][τ]_ _[ n,]_ [1] _[, τ]_ _[ n,]_ [0] [)]
+
+
+
+**MLE for reward** : compute � _r_ = argmax _r∈G_ _r_ � _Nn_ =1 [log] _[ P]_ _[r]_ [(] _[o]_ [ =] _[ o]_ _[n]_ _[|][τ]_ _[ n,]_ [1] _[, τ]_ _[ n,]_ [0] [)]
+
+**MLE for transition** : compute _P_ [�] _h_ = argmax _P_ _h_ _∈G_ _Ph_ � _Nn_ =1 � 1 _i_ =0 [log] _[ P]_ _[h]_ [(] _[s]_ _[n,i]_ _h_ +1
+
+
+
+� _Nn_ =1
+
+
+
+� 1 _i_ =0 [log] _[ P]_ _[h]_ [(] _[s]_ _[n,i]_ _h_
+
+
+
+
+_[n,i]_ _h_ +1 _[|][s]_ _h_ _[n,i]_
+
+
+
+
+_[n,i]_ _h_ _[, a]_ _[n,i]_ _h_
+
+
+
+**MLE for transition** : compute _P_ _h_ = argmax _P_ _h_ _∈G_ _Ph_ � _n_ =1 � _i_ =0 [log] _[ P]_ _[h]_ [(] _[s]_ _h_ +1 _[|][s]_ _h_ _[, a]_ _h_ [)]
+
+**Confidence set construction** : for 0 _≤_ _h ≤_ _H_ _−_ 1, construct
+
+
+
+_._
+�
+
+
+
+_R_ ( _D_ ) =
+
+
+_P_ _h_ ( _D_ ) =
+
+
+
+_r_ _∈G_ _r_ : [�] _[N]_ _n_
+�
+
+
+
+_P_ _h_ _∈G_ _P_ _h_ :
+�
+
+
+
+
+_[N]_ _n_ =1 [log] _[ P]_ _[r]_ [(] _[o]_ [ =] _[ o]_ _[n]_ _[|][τ]_ _[ n,]_ [0] _[, τ]_ _[ n,]_ [1] [)] _[ ≥]_ [�] _[N]_ _n_
+
+
+
+log _P_ _h_ ( _s_ _[n,i]_ _h_
+
+
+
+
+_[n,i]_ _h_ +1 _[|][s]_ _h_ _[n,i]_
+
+
+
+_n_ =1 [log] _[ P]_ _[r]_ [�] [(] _[o]_ [ =] _[ o]_ _[n]_ _[|][τ]_ _[ n,]_ [0] _[, τ]_ _[ n,]_ [1] [)] _[ −]_ _[ζ]_
+
+
+
+1
+�
+
+
+_i_ =0
+
+
+
+1
+�
+
+
+_i_ =0
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+
+_[n,i]_ _h_ _[, a]_ _[n,i]_ _h_
+
+
+
+_h_ [)] _[−][ζ]_ _[P]_ _h_
+
+
+
+
+_[n,i]_ _h_ _[, a]_ _[n,i]_ _h_
+
+
+
+_h_ [)] _[ ≥]_
+
+
+
+_,_
+�
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+log _P_ [�] _h_ ( _s_ _[n,i]_ _h_
+
+
+
+
+_[n,i]_ _h_ +1 _[|][s]_ _h_ _[n,i]_
+
+
+
+**Distributionally robust planning** : return
+
+
+
+_π_ � = argmax _π∈_ Π his min _r∈R_ ( _D_ ) _,P_ _h_ _∈P_ _h_ ( _D_ ) _J_ � _π_ ; _r, {P_ _h_ _}_ _[H]_ _h_ =0 _[−]_ [1]
+
+
+
+_−_ E _τ_ _∼µ_ ref [ _r_ ( _τ_ )] _._
+�
+
+
+
+_h_ =0 _[−]_ [)]
+
+
+
+Theorem 2 indicates that learning in our setting is intrinsically hard due to trajectory-based feedback,
+even if we restrict the reward function class. In addition, we can show that scaling with _C_ tr is
+necessary in our setting:
+**Theorem 3.** _Set_ _π_ tar = _π_ _[⋆]_ _._ _Then for any_ _C_ _>_ 1 _and_ _H_ _≥_ 1 _, there exists a dataset distribution_ _µ_ 1
+_such that we have_
+
+
+
+_,_
+�
+
+
+
+_C −_ 1
+
+� _C −_ 1 _,_ ~~�~~ _N_
+
+
+
+inf _π_ � ( _M,µ_ 0 sup ) _∈_ Θ tr ( _C_ )
+
+
+
+E _D_ [ _J_ ( _π_ _[⋆]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ )] ≳ min
+
+
+
+_where_ � _π_ _is any mesurable function of the data_ _D_ _(and knows the information of_ _µ_ 1 _)._ Θ tr _is the set_
+_of all MDP, offline distribution_ ( _M, µ_ 0 ) _such that_ _C_ tr _≤_ _C_ _._ _Note_ E _D_ _is taken with respect to the_
+_randomness in D._
+
+Note that when _µ_ 1 is known, we can set _µ_ ref = _µ_ 1 in Algorithm 1 and then _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ 1 ) _≤_ _[√]_ _C_ tr,
+which implies the sample complexity in Theorem 1 indeed nearly matches this lower bound with
+respect to _C_ tr and _N_ when _N_ is sufficiently large.
+
+
+In summary, Theorem 2 and Theorem 3 imply that the scaling with the per-trajectory concentrability
+coefficient is essential in the trajectory-based pairwise-comparison setting, and it cannot be relaxed to
+the per-step concentrability without additional assumptions, such as on the reward structure. To the
+best of our knowledge, this is the first theoretical result indicating that trajectory-wise feedback is
+**intrinsically harder** to learn than step-wise feedback in offline PbRL.
+
+
+5 T RAJECTORY -B ASED C OMPARISON WITH U NKNOWN T RANSITION
+
+We extend the setting presented in Section 4 to the scenario where the transition function _P_ _[⋆]_ is
+unknown. The algorithm is described in Algorithm 2. Compared to Algorithm 1, we simply added a
+similar step to handle unknown transitions. Hereafter, we use the convention _P_ 0 ( _· | s, a_ ) := _P_ 0 ( _·_ ).
+
+
+Our sample complexity will depend on the following additional concentration coefficient:
+
+**Definition** **3** (Concentrability coefficient for the transition) **.** _The_ _concentrability_ _coefficient_ _w.r.t._
+_transition classes {G_ _P_ _h_ _} and a target policy π_ tar _is defined as_
+
+
+
+_C_ _P_ ( _{G_ _P_ _h_ _}, π_ tar ) := _h_ :0 _≤_ max _h≤H−_ 1 _P_ _h_ sup _∈G_ _Ph_
+
+
+
+E ( _s,a_ ) _∼d_ _[π]_ _h_ tar [ _∥P_ _h_ ( _· | s, a_ ) _−_ _P_ _h_ _[⋆]_ [(] _[· |][ s, a]_ [)] _[∥]_ [1] []]
+
+~~�~~ E ( _s,a_ ) _∼_ ( _µ_ 0 _,h_ _/_ 2+ _µ_ 1 _,h_ _/_ 2) [ _∥P_ _h_ ( _· | s, a_ ) _−_ _P_ _h_ _[⋆]_ [(] _[· |]_
+
+
+
+E ( _s,a_ ) _∼d_ _[π]_ tar
+
+
+
+
+_[π]_ _h_ tar [ _∥P_ _h_ ( _· | s, a_ ) _−_ _P_ _h_ _[⋆]_
+
+
+
+_h_ _[⋆]_ [(] _[· |][ s, a]_ [)] _[∥]_ 1 [2]
+
+
+
+_._
+
+[2] 1 []]
+
+
+
+Note this is always upper-bounded by the density-ratio-based concentrability coefficient,
+_C_ _P_ ( _{G_ _P_ _h_ _}, π_ tar ) _≤_ sup ( _s,a,h_ ) _∈S×A×_ [ _H_ ] _µ_ 0 ( _s,ad_ ) _[π]_ _h_ _/_ [tar] 2+( _µs,_ 1 _a_ ) ( _s,a_ ) _/_ 2 _[.]_
+
+
+
+_d_ _[π]_ [tar]
+
+
+
+_d_ _h_ [tar] ( _s,a_ )
+
+_µ_ 0 _,h_ ( _s,a_ ) _/_ 2+ _µ_ 1 _,h_ ( _s,a_ ) _/_ 2 _[.]_
+
+
+
+We also assume the transition classes _{G_ _P_ _h_ _}_ _[H]_ _h_ =0 _[−]_ [1]
+
+
+
+We also assume the transition classes _{G_ _P_ _h_ _}_ _h_ =0 _[−]_ [are realizable:]
+
+**Assumption 4** (Realizability) **.** _Suppose that we have_ _P_ _h_ _[⋆]_ _[∈G]_ _[P]_ _h_
+
+
+
+**Assumption 4** (Realizability) **.** _Suppose that we have_ _P_ _h_ _[⋆]_ _[∈G]_ _[P]_ _h_ _[for all]_ _[ h]_ _[ where]_ [ 0] _[ ≤]_ _[h][ ≤]_ _[H]_ _[−]_ [1] _[.]_ _[In]_
+
+_addition, any choice P_ _h_ _∈G_ _P_ _h_ _for_ 0 _≤_ _h ≤_ _H_ _−_ 1 _are valid transition distributions._
+
+
+
+Then with the above assumptions, we have the following theorem to characterize the sample complexity when the transition is unknown:
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Algorithm 3 FREEHAND-action**
+
+
+
+1: **Input** : offline datset _D_ .
+_N_
+2: **MLE** : compute _A_ [�] _h_ = argmax _A_ _h_ _∈G_ _Ah_ � _n_ =1 [log] _[ P]_ _[A]_ _h_ [(] _[o]_ [ =] _[ o]_ _[n]_ _h_
+
+
+
+
+_[n]_ _h_ _[, a]_ _[n,]_ _h_ [0]
+
+
+
+
+_[n,]_ _h_ [)] _[ ∀][h][ ∈]_ [[] _[H]_ []]
+
+
+
+
+_[n]_ _h_ _[|][ s]_ _[n]_ _h_
+
+
+
+
+_[n,]_ _h_ [0] _[, a]_ _[n,]_ _h_ [1]
+
+
+
+3: **Greedy policy** : return � _π_ _h_ ( _s_ ) = argmax _a∈A_ _A_ [�] _h_ ( _s, a_ )
+
+
+**Theorem 4.** _For any_ _δ_ _∈_ (0 _,_ 1] _, let_ _ζ_ = _c_ MLE log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) _,_ _ζ_ _P_ _h_ = _c_ _P_ log( _HN_ _G_ _Ph_ (1 _/N_ ) _/δ_ )
+_where c_ MLE _, c_ _P_ _>_ 0 _are universal constants, then under Assumption 1,2,3 and 4, we have_
+
+
+_J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ )
+
+
+
+_cC_ _P_ [2]
+�
+
+
+
+_≤_
+
+
+
+� _cC_ _r_ [2] ( _G_ _r_ _, π_ tar _,_ _µ_ ref ) _κN_ [2] log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) + _Hr_ max
+
+
+
+_P_ [2] [(] _[{][G]_ _[P]_ _h_ _[}][,][ π]_ [tar] [)][ lo][g(] _[H][N]_ _[P]_ [(][1] _[/][N]_ [)] _[/][δ]_ [)]
+
+
+
+_N_ _,_
+
+
+
+_where c >_ 0 _and κ are the same as Theorem 1 and N_ _P_ := max 0 _≤h≤H−_ 1 _N_ _G_ _Ph_ _._
+
+
+Compared to Theorem 1, we introduce an additional term in our guarantee to account for the
+unknown transitions. Once again, our result demonstrates that the learned policy can achieve performance comparable to any target policy _π_ tar covered by the offline data, i.e., _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ ref ) _<_
+_∞, C_ _P_ ( _{G_ _P_ _h_ _}, π_ tar ) _< ∞_ .
+
+**Remark 3** (Comparison to Uehara and Sun (2021) ) **.** _Like us, Uehara and Sun (2021) proposed a_
+_model-based RL algorithm that works under partial coverage, but in the standard RL setting and_
+_with a known state-action-wise reward function._ _See the detailed comparison in Appendix D.3_
+
+
+6 A CTION -B ASED C OMPARISON
+
+
+Next, we turn our attention to the action-based comparison setting (Ramachandran and Amir, 2007;
+Zhu et al., 2023), where human evaluators provide preferences between pairs of actions instead
+of pairs of trajectories. In this section, we assume that the reward function _r_ _[⋆]_ is state-action-wise:
+_r_ _[⋆]_ ( _τ_ ) = [�] _[H]_ _h_ =1 _[r]_ _h_ _[⋆]_ [(] _[s]_ _[h]_ _[, a]_ _[h]_ [)] [for] _[τ]_ [=] [(] _[s]_ [1] _[, a]_ [1] _[,][ · · ·]_ _[, s]_ _[H]_ _[, a]_ _[H]_ [)] [.] [And,] [we] [consider] [a] [preference] [model]
+
+based on _Q_ _[⋆]_ .
+
+
+
+_h_ _[, o]_ _h_ _[n]_
+
+
+
+
+_[n]_ _h_ [)] _[}]_ _n_ _[N]_
+
+
+
+**Setting.** We have datasets _D_ = _{D_ _h_ _}_ _[H]_ _h_
+
+
+
+
+_[n]_ _h_ _[, a]_ _[n,]_ _h_ [0]
+
+
+
+**Setting.** We have datasets _D_ = _{D_ _h_ _}_ _[H]_ _h_ =1 [with] _[ D]_ _[h]_ [=] _[{]_ [(] _[s]_ _[n]_ _h_ _[, a]_ _[n,]_ _h_ _[, a]_ _[n,]_ _h_ _[, o]_ _h_ _[n]_ [)] _[}]_ _n_ _[N]_ =1 [for each] _[ h]_ _[∈]_ [[] _[H]_ []] [,]
+
+where each sample is drawn i.i.d. from the distribution _s_ _[n]_ _h_ _[∼]_ _[µ]_ _[h]_ _[, a]_ _[n,]_ _h_ [0] _∼_ _µ_ 0 _,h_ ( _· | s_ _[n]_ _h_ [)] _[, a]_ _[n,]_ _h_ [1] _∼_ _µ_ 1 _,h_ ( _· |_
+
+_s_ _[n]_ _h_ [)] [ and] _[ o]_ _h_ _[n]_ _[∈{]_ [0] _[,]_ [ 1] _[}]_ [ indicates preference for] _[ a]_ [1] _h_ _[,n]_ over _a_ [0] _h_ _[,n]_ in the state _s_ _[n]_ _h_ [.] [We assume it satisfies the]
+
+following preference model:
+**Assumption** **5** (Action-based comparison model) **.** _Given_ _a_ _pair_ _of_ _actions_ _a_ [0] _h_ _[, a]_ [1] _h_ _[and]_ _[state]_ _[s]_ _[h]_ _[,]_
+
+_o ∈{_ 0 _,_ 1 _} satisfies_
+
+
+
+
+_[H]_ _h_ =1 [with] _[ D]_ _[h]_ [=] _[{]_ [(] _[s]_ _[n]_ _h_
+
+
+
+
+_[n,]_ _h_ [0] _[, a]_ _[n,]_ _h_ [1]
+
+
+
+
+_[n]_ _h_ _[∼]_ _[µ]_ _[h]_ _[, a]_ _[n,]_ _h_ [0]
+
+
+
+
+_[n]_ _h_ [)] _[, a]_ _[n,]_ _h_ [1]
+
+
+
+
+_[n,]_ _h_ _∼_ _µ_ 0 _,h_ ( _· | s_ _[n]_ _h_
+
+
+
+
+_[n]_ _h_ _[∈{]_ [0] _[,]_ [ 1] _[}]_ [ indicates preference for] _[ a]_ [1] _h_ _[,n]_
+
+
+
+_h_ in the state _s_ _[n]_ _h_
+
+
+
+
+_[n]_ _h_ [)] [ and] _[ o]_ _h_ _[n]_
+
+
+
+
+[1] _h_ _[,n]_ over _a_ [0] _h_ _[,n]_
+
+
+
+
+[0] _h_ _[, a]_ [1] _h_
+
+
+
+
+_[⋆]_ _h_ [(] _[s]_ _[h]_ _[, a]_ _h_ [0]
+
+
+
+
+[0] _h_ _[, a]_ _h_ [1]
+
+
+
+
+_[⋆]_ _h_ [(] _[s]_ _[h]_ _[, a]_ _h_ [1]
+
+
+
+_P_ ( _o_ _h_ = 1 _| s_ _h_ _, a_ [0] _h_
+
+
+
+_h_ [) = Φ(] _[Q]_ _h_ _[⋆]_
+
+
+
+_h_ [))] _[.]_
+
+
+
+_h_ [)] _[ −]_ _[Q]_ _h_ _[⋆]_
+
+
+
+Here, the aforementioned distribution can be equivalently expressed as _P_ ( _o_ _[n]_ _h_ [= 1] _[ |][ s]_ _[n]_ _h_ _[, a]_ _[n,]_ _h_ _[, a]_ _[n,]_ _h_ [) =]
+
+Φ( _A_ _[⋆]_ _h_ [(] _[s]_ _[n]_ _h_ _[, a]_ _[n,]_ _h_ [1] [)] _[ −]_ _[A]_ _h_ _[⋆]_ [(] _[s]_ _[n]_ _h_ _[, a]_ _[n,]_ _h_ [0] [))] [, where] _[ A]_ _[⋆]_ [denotes the optimal advantage function.] [Consequently,]
+
+
+
+Here, the aforementioned distribution can be equivalently expressed as _P_ ( _o_ _[n]_ _h_
+
+
+
+
+_[n]_ _h_ [= 1] _[ |][ s]_ _[n]_ _h_
+
+
+
+
+_[n]_ _h_ _[, a]_ _[n,]_ _h_ [0]
+
+
+
+
+_[n,]_ _h_ [0] _[, a]_ _[n,]_ _h_ [1]
+
+
+
+
+_[n]_ _h_ _[, a]_ _[n,]_ _h_ [1]
+
+
+
+
+_[⋆]_ _h_ [(] _[s]_ _[n]_ _h_
+
+
+
+Φ( _A_ _[⋆]_ _h_ [(] _[s]_ _[n]_ _h_ _[, a]_ _[n,]_ _h_ [)] _[ −]_ _[A]_ _h_ _[⋆]_ [(] _[s]_ _[n]_ _h_ _[, a]_ _[n,]_ _h_ [))] [, where] _[ A]_ _[⋆]_ [denotes the optimal advantage function.] [Consequently,]
+
+we introduce general function classes _G_ _A_ _h_ to estimate the optimal advantage function _A_ _[⋆]_ _h_ [.] [In addition,]
+
+for each _A_ _h_ _∈G_ _A_ _h_ and ( _s, a_ [0] _, a_ [1] ) _∈S × A × A_, we use _P_ _A_ _h_ ( _· | s, a_ [0] _, a_ [1] ) to represent the human
+preference model with respect to _A_ _h_, defined as _P_ _A_ _h_ ( _o_ = 1 _| s, a_ [0] _, a_ [1] ) := Φ( _A_ _h_ ( _s, a_ [1] ) _−A_ _h_ ( _s, a_ [0] )) _._
+
+
+We again use the _ϵ_ -bracket number of such advantage function classes to quantify their complexity,
+denoted as _N_ _G_ _Ah_ . The full formal definition is provided in Appendix E.
+
+
+**Algorithm.** Our algorithm comprises two steps. In the first step (Line 2), our objective is to estimate
+the optimal advantage function using MLE. In the second step (Line 3), we determine the policy by
+selecting the action with the highest advantage value based on the learned advantage function.
+
+
+**Analysis.** Now we show that FREEHAND-action can learn a near-optimal policy as long as offline
+data covers the optimal policy. Our analysis depends on the assumption on the margin of _Q_ _[⋆]_ :
+**Assumption** **6** (Soft margin) **.** _There_ _exists_ _α_ 0 _∈_ R [+] _,_ _β_ _∈_ (0 _, ∞_ ] _such_ _that_ _for_ _all_ _a_ _∈A, h_ _∈_
+
+[ _H_ ] _, α >_ 0 _, we have_ P _[π]_ _[⋆]_ _[,P]_ _[ ⋆]_ (0 _< |Q_ _[⋆]_ _h_ [(] _[s]_ _[h]_ _[, π]_ _[⋆]_ [(] _[s]_ _[h]_ [))] _[ −]_ _[Q]_ _[⋆]_ _h_ [(] _[s]_ _[h]_ _[, a]_ [)] _[|][ < α]_ [)] _[ ≤]_ [(] _[α/α]_ [0] [)] _[β]_ _[.]_
+
+
+
+
+_[⋆]_ _h_ [(] _[s]_ _[n]_ _h_
+
+
+
+
+_[n,]_ _h_ [)] _[ −]_ _[A]_ _h_ _[⋆]_
+
+
+
+
+_[n]_ _h_ _[, a]_ _[n,]_ _h_ [0]
+
+
+
+
+_[⋆]_ _h_ [(] _[s]_ _[h]_ _[, a]_ [)] _[|][ < α]_ [)] _[ ≤]_ [(] _[α/α]_ [0] [)] _[β]_ _[.]_
+
+
+
+
+_[⋆]_ _h_ [(] _[s]_ _[h]_ _[, π]_ _[⋆]_ [(] _[s]_ _[h]_ [))] _[ −]_ _[Q]_ _[⋆]_ _h_
+
+
+
+The soft margin is widely used in the literature on classification, decision making, and RL (Audibert
+and Tsybakov, 2007; Perchet and Rigollet, 2013; Luedtke and Chambaz, 2020; Hu et al., 2021;
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+2022; Uehara et al., 2023). Note, when the optimal Q function satisfies a gap (as in Simchowitz and
+Jamieson, 2019; Wu et al., 2022), the soft margin assumption holds with _β_ = _∞_ .
+
+
+Next, we introduce the concentrability coefficient for the action-based comparison setting, which is
+defined as follows.
+**Definition 4** (concentrability coefficient for action-based comparison) **.**
+
+
+
+_C_ act := sup
+_h∈_ [ _H_ ] _,A_ _h_ _∈G_ _Ah_
+
+
+
+E ( _s,a_ 0 ) _∼d_ _πh_ _[⋆]_ _[,a]_ [1] _[∼]_ [Unif(] _[·|][s]_ [)] [[] _[l]_ [(] _[A]_ _[h]_ _[, s, a]_ [0] _[, a]_ [1] [)]]
+
+E _s∼µ_ _h_ _,a_ 0 _∼µ_ 0 _,h_ ( _·|s_ ) _,a_ 1 _∼µ_ 1 _,h_ ( _·|s_ ) [ _l_ ( _A_ _h_ _, s, a_ [0] _, a_ [1] )] _[,]_
+
+
+
+_where_ _l_ ( _A_ _h_ _, s, a_ [0] _, a_ [1] ) := _|A_ _[⋆]_ _h_
+
+
+
+_where_ _l_ ( _A_ _h_ _, s, a_ [0] _, a_ [1] ) := _|A_ _[⋆]_ _h_ [(] _[s, a]_ [0] [)] _[ −]_ _[A]_ _[⋆]_ _h_ [(] _[s, a]_ [1] [)] _[ −]_ _[A]_ _[h]_ [(] _[s, a]_ [0] [) +] _[ A]_ _[h]_ [(] _[s, a]_ [1] [)] _[|]_ [2] _[and]_ [ Unif(] _[· |][ s]_ [)] _[ is the]_
+
+_uniform policy over A._
+
+
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [0] [)] _[ −]_ _[A]_ _[⋆]_ _h_
+
+
+
+We observe that
+
+
+
+
+_·_ sup
+� � _h∈_ [ _H_ ] _,s∈S,a_ [0] _∈A_
+
+
+
+1
+
+_·_ sup
+� � _|A|_ _h∈_ [ _H_ ] _,s∈S,a_ [1] _∈A_
+
+
+
+1
+
+_µ_ 1 _,h_ ( _a_ [1] _| s_ )
+
+
+
+_d_ _[π]_ _h_ _[⋆]_ [(] _[s]_ [)]
+
+_µ_ _h_ ( _s_ )
+
+
+
+_π_ _h_ _[⋆]_ [(] _[a]_ [0] _[|][ s]_ [)]
+
+_µ_ 0 _,h_ ( _a_ [0] _| s_ )
+
+
+
+_._
+�
+
+
+
+_C_ act _≤_
+
+
+
+sup
+� _h∈_ [ _H_ ] _,s∈S_
+
+
+
+Based on this bound, we can consider simple sufficient conditions for _C_ act to be finite. Firstly,
+regarding the first term, it is sufficient for the dataset distribution _µ_ _h_ to cover the states visited by
+the optimal policy _π_ _[⋆]_, denoted as _d_ _h_ _[π]_ _[⋆]_ [.] [Regarding] [the] [second] [term,] [we] [require] _[µ]_ [0] _[,h]_ [to] [cover] _[π]_ _h_ _[⋆]_ [.]
+
+Additionally, the third term can be upper bounded when _µ_ 1 _,h_ can cover the whole action space. This is
+mild because _∀s ∈S_ ; _µ_ _h_ ( _s_ ) _>_ 0 is not controllable to the learner; but _∀_ ( _s, a_ ) _∈S ×A_ ; _µ_ 1 _,h_ ( _a | s_ ) _>_
+0 is controllable to the learner in the data-collection process. To summarize, _C_ act _<_ _∞_ primarily
+requires partial coverage over the state space with respect to the optimal policy, which is preferable
+in practical applications where _S_ can be very large.
+
+
+Additionally, we introduce several assumptions on the function classes similar to those in Section 4.
+**Assumption 7.** _For all h ∈_ [ _H_ ] _, we have A_ _[⋆]_ _h_ _[∈G]_ _[A]_ _h_ _[.]_
+
+**Assumption 8.** _For all h ∈_ [ _H_ ] _and A_ _h_ _∈G_ _A_ _h_ _, we have |A_ _h_ ( _s, a_ ) _| ≤_ _b_ max _for all_ ( _s, a_ ) _∈S × A._
+
+
+
+_h_ _[π]_ [.] [Regarding] [the] [second] [term,] [we] [require] _[µ]_ [0] _[,h]_ [to] [cover] _[π]_ _h_ _[⋆]_ [.]
+
+
+
+Additionally, we introduce several assumptions on the function classes similar to those in Section 4.
+**Assumption 7.** _For all h ∈_ [ _H_ ] _, we have A_ _[⋆]_ _h_ _[∈G]_ _[A]_ _h_ _[.]_
+
+
+
+With the aforementioned assumptions, we can establish the sample complexity.
+**Theorem 5.** _Under Assumption 5,6,7 and 8, we have with probability at least_ 1 _−_ _δ that_
+
+
+
+� _β_ [2] +2 _[β]_ [�] _κ_ [2]
+
+
+
+_β_
+� _β_ +2
+
+
+
+_J_ ( _π_ _[⋆]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _≤_ _cH|A|_ 2
+
+� _β_
+
+
+
+_β_ +2 [�] 1
+� _[β][−]_ [2] _α_ 0
+
+
+
+
+[2] _A_ _[C]_ [act] [ lo][g(] _[H][N]_ _[G]_ _A_ [(][1] _[/][N]_ [)] _[/][δ]_ [)]
+
+
+
+_N_
+
+
+
+_,_
+
+
+
+_where N_ _G_ _A_ := max _h∈_ [ _H_ ] _N_ _G_ _Ah_ _and κ_ _A_ = inf _x∈_ [ _−b_ max 1 _,b_ max] Φ _[′]_ ( _x_ ) _[.]_
+
+
+Theorem 5 suggests that FREEHAND-action can learn a near-optimal policy as long as _C_ act takes
+a finite value under a soft margin. Specifically, when a hard margin is imposed (i.e., _β_ = _∞_ ),
+FREEHAND-action can learn an _ϵ_ -optimal policy with a sample complexity of _N_ = _O_ [�] (1 _/ϵ_ ),
+which is faster than a typical rate _O_ [�] (1 _/ϵ_ [2] ) . As mentioned earlier, the quantity _C_ act represents the
+extent to which the distribution induced by the optimal policy is covered by the offline data. Therefore,
+there is no need for a potentially stringent condition that requires the offline data to cover the entire
+state space like Zhu et al. (2023).
+
+
+Furthermore, our guarantee is designed to overcome the limitations of existing approaches. In
+Theorem 1, our upper-bound is influenced by the parameter _κ_ . When using a common sigmoid
+link function, this parameter scales with Θ(exp( _r_ max )) . As a result, in dense reward settings where
+_r_ max scales with _H_, this scaling factor may lead to an explicit dependence of Θ(exp( _H_ )) . Similar
+observations have been made in previous works (Zhu et al., 2023; Pacchiano et al., 2021; Chen et al.,
+2022). However, even if _r_ max scales with _H_, it is known that the _ℓ_ _∞_ -norm of the advantage function,
+denoted as _b_ max, can take much smaller values (Ross et al., 2011; Agarwal et al., 2019) Hence, we
+can avoid the explicit dependence on Θ(exp( _H_ )).
+
+
+7 C ONCLUSIONS
+
+We propose the first algorithm for trajectory-wise PbRL with general function approximation and
+under partial coverage. We establish lower bounds that explain the differences between our PbRL
+model and standard RL with direct reward feedback. Moreover, we extend our algorithm to unknown
+transitions and to preference feedback over actions, all while maintaining strong guarantees under
+partial coverage.
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Abdelkareem, Y., Shehata, S., and Karray, F. (2022). Advances in preference-based reinforcement
+
+learning: A review. In _2022 IEEE International Conference on Systems, Man, and Cybernetics_
+_(SMC)_, pages 2527–2532. IEEE.
+
+
+Agarwal, A., Jiang, N., Kakade, S. M., and Sun, W. (2019). Reinforcement learning: Theory and
+
+algorithms. Technical report.
+
+
+Audibert, J.-Y. and Tsybakov, A. B. (2007). Fast learning rates for plug-in classifiers. _The Annals of_
+
+_statistics_, 35(2):608–633.
+
+
+Bai, Y., Jones, A., Ndousse, K., Askell, A., Chen, A., DasSarma, N., Drain, D., Fort, S., Ganguli, D.,
+
+Henighan, T., et al. (2022). Training a helpful and harmless assistant with reinforcement learning
+from human feedback. _arXiv preprint arXiv:2204.05862_ .
+
+
+Bertsekas, D. P. (2017). _Dynamic programming and optimal control (4th edition)_ . Athena Scientific.
+
+
+Brown, D., Goo, W., Nagarajan, P., and Niekum, S. (2019). Extrapolating beyond suboptimal
+
+demonstrations via inverse reinforcement learning from observations. In _International conference_
+_on machine learning_, pages 783–792. PMLR.
+
+
+Chen, J. and Jiang, N. (2019a). Information-theoretic considerations in batch reinforcement learning.
+
+In _International Conference on Machine Learning_, pages 1042–1051. PMLR.
+
+
+Chen, J. and Jiang, N. (2019b). Information-theoretic considerations in batch reinforcement learning.
+
+In _Proceedings_ _of_ _the_ _36th_ _International_ _Conference_ _on_ _Machine_ _Learning_, volume 97, pages
+1042–1051.
+
+
+Chen, X., Zhong, H., Yang, Z., Wang, Z., and Wang, L. (2022). Human-in-the-loop: Provably efficient
+
+preference-based reinforcement learning with general function approximation. In _International_
+_Conference on Machine Learning_, pages 3773–3793. PMLR.
+
+
+Cheng, C.-A., Xie, T., Jiang, N., and Agarwal, A. (2022). Adversarially trained actor critic for offline
+
+reinforcement learning. In _International Conference on_ _Machine Learning_, pages 3852–3878.
+PMLR.
+
+
+Christiano, P. F., Leike, J., Brown, T., Martic, M., Legg, S., and Amodei, D. (2017). Deep rein
+forcement learning from human preferences. _Advances in neural information processing systems_,
+30.
+
+
+Glaese, A., McAleese, N., Tr˛ebacz, M., Aslanides, J., Firoiu, V., Ewalds, T., Rauh, M., Weidinger,
+
+L., Chadwick, M., Thacker, P., et al. (2022). Improving alignment of dialogue agents via targeted
+human judgements. _arXiv preprint arXiv:2209.14375_ .
+
+
+Hu, Y., Kallus, N., and Mao, X. (2022). Fast rates for contextual linear optimization. _Management_
+
+_Science_, 68(6):4236–4245.
+
+
+Hu, Y., Kallus, N., and Uehara, M. (2021). Fast rates for the regret of offline reinforcement learning.
+
+In _Conference on Learning Theory_ . PMLR.
+
+
+Jin, Y., Yang, Z., and Wang, Z. (2020). Is pessimism provably efficient for offline rl? _arXiv preprint_
+
+_arXiv:2012.15085_ .
+
+
+Jin, Y., Yang, Z., and Wang, Z. (2021). Is pessimism provably efficient for offline rl? In _International_
+
+_Conference on Machine Learning_, pages 5084–5096. PMLR.
+
+
+Kidambi, R., Rajeswaran, A., Netrapalli, P., and Joachims, T. (2020). Morel: Model-based offline
+
+reinforcement learning. In _Advances in Neural Information Processing Systems_, volume 33, pages
+21810–21823. Curran Associates, Inc.
+
+
+Kumar, A., Zhou, A., Tucker, G., and Levine, S. (2020). Conservative q-learning for offline
+reinforcement learning. In _Conference on Neural Information Processing Systems (NeurIPS)_ .
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Li, G., Ma, C., and Srebro, N. (2022a). Pessimism for offline linear contextual bandits using lp
+
+confidence sets. _arXiv preprint arXiv:2205.10671_ .
+
+
+Li, G., Shi, L., Chen, Y., Chi, Y., and Wei, Y. (2022b). Settling the sample complexity of model-based
+
+offline reinforcement learning. _arXiv preprint arXiv:2204.05275_ .
+
+
+Liu, H., Sferrazza, C., and Abbeel, P. (2023). Languages are rewards: Hindsight finetuning using
+
+human feedback. _arXiv preprint arXiv:2302.02676_ .
+
+
+Liu, Q., Chung, A., Szepesvári, C., and Jin, C. (2022). When is partially observable reinforcement
+
+learning not scary? _arXiv preprint arXiv:2204.08967_ .
+
+
+Liu, Y., Swaminathan, A., Agarwal, A., and Brunskill, E. (2020). Provably good batch reinforcement
+
+learning without great exploration. _arXiv preprint arXiv:2007.08202_ .
+
+
+Luedtke, A. and Chambaz, A. (2020). Performance guarantees for policy learning. In _Annales de_
+
+_l’IHP Probabilites et statistiques_, volume 56, page 2162. NIH Public Access.
+
+
+MacGlashan, J., Ho, M. K., Loftin, R., Peng, B., Wang, G., Roberts, D. L., Taylor, M. E., and Littman,
+
+M. L. (2017). Interactive learning from policy-dependent human feedback. In _International_
+_Conference on Machine Learning_, pages 2285–2294. PMLR.
+
+
+Nakano, R., Hilton, J., Balaji, S., Wu, J., Ouyang, L., Kim, C., Hesse, C., Jain, S., Kosaraju, V.,
+
+Saunders, W., et al. (2021). Webgpt: Browser-assisted question-answering with human feedback.
+_arXiv preprint arXiv:2112.09332_ .
+
+
+Novoseller, E., Wei, Y., Sui, Y., Yue, Y., and Burdick, J. (2020). Dueling posterior sampling for
+
+preference-based reinforcement learning. In _Conference on Uncertainty in Artificial Intelligence_,
+pages 1029–1038. PMLR.
+
+
+Ouyang, L., Wu, J., Jiang, X., Almeida, D., Wainwright, C., Mishkin, P., Zhang, C., Agarwal, S.,
+
+Slama, K., Ray, A., et al. (2022). Training language models to follow instructions with human
+feedback. _Advances in Neural Information Processing Systems_, 35:27730–27744.
+
+
+Pacchiano, A., Saha, A., and Lee, J. (2021). Dueling rl: reinforcement learning with trajectory
+
+preferences. _arXiv preprint arXiv:2111.04850_ .
+
+
+Perchet, V. and Rigollet, P. (2013). The multi-armed bandit problem with covariates. _The Annals of_
+
+_Statistics_, 41(2):693–721.
+
+
+Ramachandran, D. and Amir, E. (2007). Bayesian inverse reinforcement learning. _Urbana_, 51:61801.
+
+
+Ramamurthy, R., Ammanabrolu, P., Brantley, K., Hessel, J., Sifa, R., Bauckhage, C., Hajishirzi, H.,
+
+and Choi, Y. (2022). Is reinforcement learning (not) for natural language processing?: Benchmarks, baselines, and building blocks for natural language policy optimization. _arXiv preprint_
+_arXiv:2210.01241_ .
+
+
+Rashidinejad, P., Zhu, B., Ma, C., Jiao, J., and Russell, S. (2021a). Bridging offline reinforcement
+
+learning and imitation learning: A tale of pessimism. _arXiv preprint arXiv:2103.12021_ .
+
+
+Rashidinejad, P., Zhu, B., Ma, C., Jiao, J., and Russell, S. (2021b). Bridging offline reinforcement
+
+learning and imitation learning: A tale of pessimism. _Advances in Neural Information Processing_
+_Systems_, 34:11702–11716.
+
+
+Rigter, M., Lacerda, B., and Hawes, N. (2022). Rambo-rl: Robust adversarial model-based offline
+
+reinforcement learning. _arXiv preprint arXiv:2204.12581_ .
+
+
+Ross, S., Gordon, G., and Bagnell, D. (2011). A reduction of imitation learning and structured
+
+prediction to no-regret online learning. In _Proceedings of the fourteenth international conference_
+_on artificial intelligence and statistics_, pages 627–635.
+
+
+Shi, L., Li, G., Wei, Y., Chen, Y., and Chi, Y. (2022). Pessimistic q-learning for offline reinforcement
+
+learning: Towards optimal sample complexity. _arXiv preprint arXiv:2202.13890_ .
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Shin, D., Dragan, A. D., and Brown, D. S. (2023). Benchmarks and algorithms for offline preference
+based reward learning. _arXiv preprint arXiv:2301.01392_ .
+
+
+Simchowitz, M. and Jamieson, K. G. (2019). Non-asymptotic gap-dependent regret bounds for
+
+tabular mdps. _Advances in Neural Information Processing Systems_, 32.
+
+
+Song, Y., Zhou, Y., Sekhari, A., Bagnell, J. A., Krishnamurthy, A., and Sun, W. (2022). Hybrid rl:
+
+Using both offline and online data can make rl efficient. _arXiv preprint arXiv:2210.06718_ .
+
+
+Stiennon, N., Ouyang, L., Wu, J., Ziegler, D., Lowe, R., Voss, C., Radford, A., Amodei, D., and
+
+Christiano, P. F. (2020). Learning to summarize with human feedback. _Advances_ _in_ _Neural_
+_Information Processing Systems_, 33:3008–3021.
+
+
+Uehara, M., Kallus, N., Lee, J. D., and Sun, W. (2023). Refined value-based offline rl under
+
+realizability and partial coverage. _arXiv preprint arXiv:2302.02392_ .
+
+
+Uehara, M. and Sun, W. (2021). Pessimistic model-based offline rl: Pac bounds and posterior
+
+sampling under partial coverage. In _arXiv preprint arXiv:2107.06226_ .
+
+
+van de Geer, S. (2000). _Empirical Processes in M-estimation_, volume 6. Cambridge university press.
+
+
+Wainwright, M. (2019). _High-Dimensional Statistics:_ _A Non-Asymptotic Viewpoint_, volume 48 of
+
+_Cambridge Series in Statistical and Probabilistic Mathematics_ . Cambridge University Press.
+
+
+Warnell, G., Waytowich, N., Lawhern, V., and Stone, P. (2018). Deep tamer: Interactive agent shaping
+
+in high-dimensional state spaces. In _Proceedings of the AAAI conference on artificial intelligence_,
+volume 32.
+
+
+Wirth, C., Akrour, R., Neumann, G., Fürnkranz, J., et al. (2017). A survey of preference-based
+
+reinforcement learning methods. _Journal of Machine Learning Research_, 18(136):1–46.
+
+
+Wu, J., Braverman, V., and Yang, L. (2022). Gap-dependent unsupervised exploration for rein
+forcement learning. In _International Conference on Artificial Intelligence and Statistics_, pages
+4109–4131. PMLR.
+
+
+Wu, J., Ouyang, L., Ziegler, D. M., Stiennon, N., Lowe, R., Leike, J., and Christiano, P. (2021).
+
+Recursively summarizing books with human feedback. _arXiv preprint arXiv:2109.10862_ .
+
+
+Xie, T., Cheng, C.-A., Jiang, N., Mineiro, P., and Agarwal, A. (2021). Bellman-consistent pessimism
+
+for offline reinforcement learning. _arXiv preprint arXiv:2106.06926_ .
+
+
+Xu, Y., Wang, R., Yang, L., Singh, A., and Dubrawski, A. (2020). Preference-based reinforce
+ment learning with finite-time guarantees. _Advances in Neural Information Processing Systems_,
+33:18784–18794.
+
+
+Yin, M. and Wang, Y.-X. (2021). Towards instance-optimal offline reinforcement learning with
+
+pessimism. _Advances in neural information processing systems_, 34:4065–4078.
+
+
+Yu, T., Thomas, G., Yu, L., Ermon, S., Zou, J. Y., Levine, S., Finn, C., and Ma, T. (2020). Mopo:
+
+Model-based offline policy optimization. In _Advances in Neural Information Processing Systems_,
+volume 33, pages 14129–14142.
+
+
+Yue, Y., Broder, J., Kleinberg, R., and Joachims, T. (2012). The k-armed dueling bandits problem.
+
+_Journal of Computer and System Sciences_, 78(5):1538–1556.
+
+
+Zhan, W., Huang, B., Huang, A., Jiang, N., and Lee, J. (2022a). Offline reinforcement learning
+
+with realizability and single-policy concentrability. In _Conference on Learning Theory_, pages
+2730–2775. PMLR.
+
+
+Zhan, W., Uehara, M., Sun, W., and Lee, J. D. (2022b). Pac reinforcement learning for predictive
+
+state representations. _arXiv preprint arXiv:2207.05738_ .
+
+
+Zhu, B., Jiao, J., and Jordan, M. I. (2023). Principled reinforcement learning with human feedback
+
+from pairwise or _k_ -wise comparisons. _arXiv preprint arXiv:2301.11270_ .
+
+
+Ziegler, D. M., Stiennon, N., Wu, J., Brown, T. B., Radford, A., Amodei, D., Christiano, P.,
+
+and Irving, G. (2019). Fine-tuning language models from human preferences. _arXiv_ _preprint_
+_arXiv:1909.08593_ .
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+A P ROOF OF P ROPOSITION 1
+
+
+Let _F_ denote the function class _{f_ _r_ : _f_ _r_ ( _τ_ [0] _, τ_ [1] ) = _P_ _r_ ( _o_ = 1 _|τ_ [0] _, τ_ [1] ) _, r_ _∈G_ _r_ _}_ . Let _I_ _F_ ( _ϵ_ ) denote
+the _ϵ_ -bracket number with respect to _ℓ_ _∞_ -norm, i.e., the minimum integer _M_ such that there exist
+_M_ functions _{f_ _[i]_ _}_ _[M]_ _i_ =1 [such that for each] _[ f]_ _[r]_ _[∈F]_ [, we have] [ sup] _τ_ [0] _,τ_ [1] _[ |][f]_ _[r]_ [(] _[τ]_ [ 0] _[, τ]_ [ 1] [)] _[ −]_ _[f]_ _[ i]_ [(] _[τ]_ [ 0] _[, τ]_ [ 1] [)] _[| ≤]_ _[ϵ]_ [ for]
+
+some _i ∈_ [ _M_ ] . Then we know there exists a set of function _F_ with _|F|_ = _I_ _F_ ( _ϵ/_ 4) such that for each
+_f_ _r_ _∈F_, there exists _f_ _∈F_ satisfying
+
+
+sup
+_τ_ [0] _,τ_ [1] _[ |][f]_ _[r]_ [(] _[τ]_ [ 0] _[, τ]_ [ 1] [)] _[ −]_ _[f]_ [(] _[τ]_ [ 0] _[, τ]_ [ 1] [)] _[| ≤]_ _[ϵ/]_ [4] _[.]_
+
+
+
+Now we construct a bracket ( ~~_g_~~ [1]
+
+
+
+
+[2]
+
+_f_ ~~[)]~~ [ defined as follows:]
+
+
+
+
+[1] ~~_[g]_~~ [2]
+
+_f_ ~~_[,]_~~ _f_
+
+
+
+
+[1]
+
+_f_ ~~[(]~~ _[o]_ [ = 1] _[|][τ]_ [ 0] _[, τ]_ [ 1] [) =] _[ f]_ [(] _[τ]_ [ 0] _[, τ]_ [ 1] [)] _[ −]_ _[ϵ/]_ [4] _[, ]_ ~~_[g]_~~ _f_ [1]
+
+[2]
+
+_f_ ~~[(]~~ _[o]_ [ = 1] _[|][τ]_ [ 0] _[, τ]_ [ 1] [) =] _[ f]_ [(] _[τ]_ [ 0] _[, τ]_ [ 1] [) +] _[ ϵ/]_ [4] _[, ]_ ~~_[g]_~~ _f_ [2]
+
+
+
+~~_g_~~ [1]
+
+_f_
+
+~~_g_~~ [2]
+
+
+
+
+[1]
+
+_f_ ~~[(]~~ _[o]_ [ = 0] _[|][τ]_ [ 0] _[, τ]_ [ 1] [) = 1] _[ −]_ _[f]_ [(] _[τ]_ [ 0] _[, τ]_ [ 1] [)] _[ −]_ _[ϵ/]_ [4] _[,]_
+
+[2]
+
+_f_ ~~[(]~~ _[o]_ [ = 0] _[|][τ]_ [ 0] _[, τ]_ [ 1] [) = 1] _[ −]_ _[f]_ [(] _[τ]_ [ 0] _[, τ]_ [ 1] [) +] _[ ϵ/]_ [4] _[.]_
+
+
+
+Then clearly we have ~~_g_~~ [1]
+
+
+
+
+[1] _≤_ _P_ _r_ ( _·|τ_ [0] _, τ_ [1] ) _≤_ ~~_g_~~ [2]
+
+_f_ ~~[(]~~ _[·|][τ]_ [ 0] _[, τ]_ [ 1] [)] _f_
+
+
+
+
+[2] [and] _[∥]_ ~~_[g]_~~ [1]
+
+_f_ ~~[(]~~ _[·|][τ]_ [ 0] _[, τ]_ [ 1] [)] _f_
+
+
+
+
+[1] _[−]_
+
+_f_ ~~[(]~~ _[·|][τ]_ [ 0] _[, τ]_ [ 1] [)]
+
+
+
+~~_g_~~ [2] _[≤]_ _[ϵ]_ [.] [This implies that] _[ N]_ _[G]_ _[r]_ [(] _[ϵ]_ [)] _[ ≤I]_ _[F]_ [(] _[ϵ/]_ [4)][.]
+
+_f_ ~~[(]~~ _[·|][τ]_ [ 0] _[, τ]_ [ 1] [)] _[∥]_ [1]
+
+
+Now we only need to bound _I_ _F_ ( _ϵ/_ 4) . Consider _θ_ and _θ_ _[′]_ with _∥θ −_ _θ_ _[′]_ _∥_ 2 _≤_ _ϵ_ 1 and let _r_ ( _r_ _[′]_ ) denote
+the reward _⟨ϕ, θ⟩_ ( _⟨ϕ, θ_ _[′]_ _⟩_ ). Then we know for all _τ_,
+
+
+_|r_ ( _τ_ ) _−_ _r_ _[′]_ ( _τ_ ) _| ≤_ _Rϵ_ 1 _._
+
+
+Fix the trajectory pair ( _τ_ [0] _, τ_ [1] ) . Without loss of generality, we assume exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] )) _≤_
+exp( _r_ _[′]_ ( _τ_ [0] )) + exp( _r_ _[′]_ ( _τ_ [1] )). Then we have
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] )) _≤_ exp( _r_ _[′]_ ( _τ_ [0] )) + exp( _r_ _[′]_ ( _τ_ [1] )) _≤_ exp( _Rϵ_ 1 )
+
+
+
+_._
+�
+
+
+
+On the other hand, we have
+
+
+_|f_ _r_ ( _τ_ [0] _, τ_ [1] ) _−_ _f_ _r_ _′_ ( _τ_ [0] _, τ_ [1] ) _|_
+
+
+
+�� exp( _r_ ( _τ_ 1 )) exp( _r_ _[′]_ ( _τ_ [0] )) + exp( _r_ _[′]_ ( _τ_ [1] ))
+� �
+
+
+
+_−_ exp( _r_ _[′]_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+=
+
+
+
+exp( _r_ _[′]_ ( _τ_ [0] )) + exp( _r_ _[′]_ ( _τ_ [1] )) _−_ exp( _r_ _[′]_ ( _τ_ [1] )) exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] )) ��
+
+� � ��
+
+
+exp( _r_ _[′]_ ( _τ_ [0] )) + exp( _r_ _[′]_ ( _τ_ [1] )) exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+� �� �
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+��
+
+
+
+� _._
+
+
+
+Therefore, if exp( _r_ ( _τ_ [1] )) exp( _r_ _[′]_ ( _τ_ [0] ))+exp( _r_ _[′]_ ( _τ_ [1] )) _−_ exp( _r_ _[′]_ ( _τ_ [1] )) exp( _r_ ( _τ_ [0] ))+exp( _r_ ( _τ_ [1] )) _≥_
+
+� � � �
+
+0, then we have
+
+exp( _r_ ( _τ_ 1 )) exp( _r_ _[′]_ ( _τ_ [0] )) + exp( _r_ _[′]_ ( _τ_ [1] )) _−_ exp( _r_ _[′]_ ( _τ_ [1] )) exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+��� � � � ����
+
+
+
+exp( _r_ _[′]_ ( _τ_ [0] ))+exp( _r_ _[′]_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] ))+exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+Therefore, if exp( _r_ ( _τ_ [1] ))
+
+
+
+_−_ exp( _r_ _[′]_ ( _τ_ [1] ))
+�
+
+
+
+_−_ exp( _r_ _[′]_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+����
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+�
+
+
+
+_≤_ exp( _Rϵ_ 1 ) exp( _r_ ( _τ_ [1] ))
+
+
+
+_−_ exp( _−Rϵ_ 1 ) exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+=(exp( _Rϵ_ 1 ) _−_ exp( _−Rϵ_ 1 )) exp( _r_ ( _τ_ [1] ))
+
+
+
+_._
+�
+
+
+
+Otherwise, we have
+
+
+
+exp( _r_ ( _τ_ 1 )) exp( _r_ _[′]_ ( _τ_ [0] )) + exp( _r_ _[′]_ ( _τ_ [1] ))
+��� �
+
+
+
+_−_ exp( _r_ _[′]_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+����
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+�
+
+
+
+_≤_ exp( _Rϵ_ 1 ) exp( _r_ ( _τ_ [1] ))
+
+
+
+_−_ exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+=(exp( _Rϵ_ 1 ) _−_ 1) exp( _r_ ( _τ_ [1] ))
+
+
+
+_._
+�
+
+
+
+Therefore we have
+
+
+_|f_ _r_ ( _τ_ [0] _, τ_ [1] ) _−_ _f_ _r_ _′_ ( _τ_ [0] _, τ_ [1] ) _|_
+
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+(exp( _Rϵ_ 1 ) _−_ exp( _−Rϵ_ 1 )) exp( _r_ ( _τ_ [1] ))
+
+
+
+�
+
+
+
+_≤_
+
+
+
+exp( _r_ _[′]_ ( _τ_ [0] )) + exp( _r_ _[′]_ ( _τ_ [1] ))
+�
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+��
+
+
+
+exp( _r_ ( _τ_ [0] )) + exp( _r_ ( _τ_ [1] ))
+�
+
+
+
+_≤_ exp(2 _Rϵ_ 1 ) _−_ 1 _._
+�
+
+
+
+This implies that for any _ϵ ≤_ 1,
+
+
+log _I_ _F_ ( _ϵ/_ 4) _≤_ log _I_ _d,B_
+
+
+
+2 ln 2
+_ϵ_ _≤O_
+� _R_ �
+
+
+
+_d_ log _[BR]_
+� _ϵ_
+
+
+
+_,_
+�
+
+
+
+where _I_ _d,B_ ( _·_ ) is the covering number of a _d_ -dimensional ball centered at the origin with radius _B_
+with respect to _ℓ_ 2 -norm and the last step is from Wainwright (2019). This concludes our proof.
+
+
+B F EASIBLE I MPLEMENTATION OF FREEHAND
+
+
+In this section we show how to implement the robust optimization step (Line 4) of FREEHAND in
+practice. Our idea is inspired by standard offline RL (Rigter et al., 2022) where the authors rely on
+Lagrangian formulation to make the theoretical algorithm CPPO (Uehara and Sun, 2021) practical
+enough to achieve good performance on the D4RL datasets. We believe the empirical insights
+provided in (Rigter et al., 2022) can be applied here as well.
+
+
+First for the Lagrangian relaxation, the original inner minimization problem in Line 4 of FREEHAND
+is
+
+
+min
+_r∈R_ ( _D_ ) _[J]_ [(] _[π]_ [;] _[ r, P]_ _[ ∗]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ [ref] [[] _[r]_ [(] _[τ]_ [)]] _[.]_
+
+
+Note that the only constraint is _r_ _∈R_ ( _D_ ) . Then by introducing a Lagrangian multiplier _β_, we
+can convert such constrained minimization problem into an unconstrained regularized minimization
+problem:
+
+
+
+min _J_ ( _π_ ; _r, P_ _[∗]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ ( _τ_ )] _−_ _β_
+
+_r_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+log _P_ _r_ ( _o_ = _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] ) _._
+
+
+
+Consequently, Line 4 in FREEHAND can be converted to the following unconstrained regularized
+max-min problem:
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+log _P_ _r_ ( _o_ = _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] ) _._
+
+
+
+min
+
+_π_ _r_
+
+
+
+max
+
+
+
+_L_ ( _π, r_ ) := _J_ ( _π_ ; _r, P_ _[∗]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ ( _τ_ )] _−_ _β_
+_r_
+
+
+
+Since now we are facing an unregularized problem, the most common way to solve _L_ ( _π, r_ ) in practice
+is gradient ascent-descent. Suppose _π_ and _r_ are parametrized by _θ_ and _λ_ (usaully neural networks).
+Then gradient ascent-descent requires us to compute an unbiased stochastic gradient with respect to
+_θ_ and _λ_ respectively. Fortunately, this can be easy to achieve in practice. On the one hand, for the
+gradient of _θ_, we only need to compute _∇_ _θ_ _J_ ( _π_ _θ_ ; _r, P_ _[∗]_ ) . This task has been thoroughly discussed in
+the literature of policy gradient and one example is REINFORCE, which samples a trajectory _τ_ by
+executing _π_ _θ_ in _P_ _[∗]_ and then the estimated graidient can be expressed as
+
+
+
+_r_ ( _τ_ )
+
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+
+_∇_ _θ_ _π_ _θ,h_ ( _a_ _h_ _|s_ _h_ ) _,_
+
+
+
+where ( _s_ _h_ _, a_ _h_ ) is the _h_ -step of _τ_ .
+
+
+On the other hand, for the gradient of _λ_, we only need to sample independent trajecotories _τ_ _[′]_ by
+executing _π_ _θ_ in _P_ _[∗]_ and _τ_ _[′′]_ from _µ_ ref and an index _i_ _∈_ [ _N_ ] . Then the unbiased estimated gradient
+can be directly written as
+
+
+_∇_ _λ_ _r_ _λ_ ( _τ_ _[′]_ ) _−∇_ _λ_ _r_ _λ_ ( _τ_ _[′′]_ ) _−_ _β∇_ _λ_ log _P_ _r_ _λ_ ( _o_ = _o_ _[i]_ _|τ_ _[i,]_ [0] _, τ_ _[i,]_ [1] ) _._
+
+
+Therefore, with the above estimated gradients, we can then run graident ascent-descent happily to
+solve max _π_ min _r_ _L_ ( _π, r_ ) in practice.
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+Furthermore, to compute E _τ_ _∼µ_ ref [ _r_ ( _τ_ )] in Line 3 in practice, we can sample _N_ 0 trajectories _{τ_ _[i]_ _}_ _[N]_ _i_ [0]
+
+
+
+_τ_ _∼µ_ ref _i_ =1
+
+from _µ_ ref and then use _N_ 1 0 � _Ni_ =1 0 _[r]_ [(] _[τ]_ _[ i]_ [)] [as] [a] [surrogate] [of] [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ [(] _[τ]_ [)]] [.] [From] [Azuma-Hoeffding]
+
+
+
+from _µ_ ref and then use _N_ 1 0 � _Ni_ =1 0 _[r]_ [(] _[τ]_ _[ i]_ [)] [as] [a] [surrogate] [of] [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ [(] _[τ]_ [)]] [.] [From] [Azuma-Hoeffding]
+
+inequality, _O_ �(1 _/ϵ_ [2] ), this error can be neglected while line 4 becomes more computationally efficient. this will only incur an error scaling with _N_ 1 0 [.] [Therefore] [as] [long] [as] [we] [choose] _[N]_ [0] [=]
+
+
+
+C P ROOF OF T HEOREM 1
+
+
+The proof of Theorem 1 consists of two steps, deriving the guarantee of MLE and analyzing the
+performance of pessimistic offline RL.
+
+
+**Step 1:** **MLE guarantee.** We first need to show that the confidence set _R_ ( _D_ ) contains the true
+reward _r_ _[⋆]_ with high probability. This can be proved via the following lemma which characterizes the
+guarantee of MLE:
+
+
+**Lemma 1** (Performance of MLE) **.** _Fix any_ _δ_ _∈_ (0 _,_ 1] _._ _Then with probability at least_ 1 _−_ _δ/_ 2 _we have_
+_that for all reward function r_ _∈G_ _r_ _,_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+log
+
+
+
+_P_ _r_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+� _P_ _r_ _[⋆]_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+_≤_ _c_ MLE log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) _,_
+�
+
+
+
+_where c_ MLE _>_ 0 _is a universal constant._
+
+
+We defer the proof to Appendix C.1. Denote the event in Lemma 1 by _E_ 1, then we know P( _E_ 1 ) _≥_
+1 _−_ _δ/_ 2. Under the event _E_ 1, we have
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+log _P_ _r_ _[⋆]_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] ) _≥_
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+log _P_ _r_ � ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] ) _−_ _c_ MLE log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) _,_
+
+
+
+which implies that _r_ _[⋆]_ _∈R_ ( _D_ ) since we know _r_ _[⋆]_ _∈G_ _r_ from Assumption 2.
+
+
+Nevertheless, the confidence set _R_ ( _D_ ) is constructed via loglikelihood and we indeed prefer a bound
+on the total variation (TV) distance between _P_ _r_ and _P_ _r_ _⋆_ where _r_ _∈R_ ( _D_ ) to facilitate our subsequent
+analysis. We can obtain such a bound as shown in the following lemma from the literature (Liu et al.
+(2022)[Proposition 14],Zhan et al. (2022b)[Lemma 9]):
+
+
+**Lemma 2.** _With probability at least_ 1 _−_ _δ/_ 2 _, we have for all reward function r_ _∈G_ _r_ _that_
+
+
+
++ log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) _,_
+� �
+
+
+
+_≤_ _[c]_ [TV]
+� _N_
+
+
+
+_N_
+�
+� _n_ =1
+
+
+
+_P_ _r_ _⋆_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+� _P_ _r_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+E _τ_ 0 _∼µ_ 0 _,τ_ 1 _∼µ_ 1
+
+
+
+2
+_P_ _r_ ( _·|τ_ 0 _, τ_ 1 ) _−_ _P_ _r_ _⋆_ ( _·|τ_ 0 _, τ_ 1 )
+���� ��� 1
+
+
+
+log
+
+
+
+_where c_ TV _>_ 0 _is a universal constant._
+
+
+Denote the event in Lemma 2 by _E_ 2 and then we know P( _E_ 2 ) _≥_ 1 _−_ _δ/_ 2 . Then from Lemma 1 and
+Lemma 2 we know that under event _E_ 1 _∩E_ 2, we have for all _r_ _∈R_ ( _D_ ):
+
+
+
+2
+
+E _τ_ 0 _∼µ_ 0 _,τ_ 1 _∼µ_ 1 _P_ _r_ ( _·|τ_ 0 _, τ_ 1 ) _−_ _P_ _r_ _⋆_ ( _·|τ_ 0 _, τ_ 1 )
+
+���� ��� 1
+
+
+
+� _≤_ _[c]_ [ lo][g(] _[N]_ _[G]_ _N_ _[r]_ [(][1] _[/][N]_ [)] _[/][δ]_ [)] _,_ (4)
+
+
+
+where _c >_ 0 is a universal constant.
+
+
+Then under Assumption 3, we can apply the mean value theorem between _r_ _[⋆]_ ( _τ_ 1 ) _−_ _r_ _[⋆]_ ( _τ_ 0 ) and
+_r_ ( _τ_ 1 ) _−_ _r_ ( _τ_ 0 ) to (4) and ensure for all _r_ _∈R_ ( _D_ ) that
+
+E _τ_ 0 _∼µ_ 0 _,τ_ 1 _∼µ_ 1 [ _|_ ( _r_ _[⋆]_ ( _τ_ 1 ) _−_ _r_ _[⋆]_ ( _τ_ 0 )) _−_ ( _r_ ( _τ_ 1 ) _−_ _r_ ( _τ_ 0 )) _|_ [2] ] _≤_ _[cκ]_ [2] [ lo][g(] _[N]_ _N_ _[G]_ _[r]_ [(][1] _[/][N]_ [)] _[/][δ]_ [)] _,_ (5)
+
+
+1
+where _κ_ :=
+inf _x∈_ [ _−r_ max _,r_ max] Φ _[′]_ ( _x_ ) [measures the non-linearity of the link function][ Φ][.]
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Step 2:** **Pessimistic offline RL.** Let _r_ _π_ [inf] denote argmin _r∈R_ ( _D_ ) _J_ ( _π_ ; _r, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ ( _τ_ )] . Then
+
+we can bound the suboptimality of � _π_ as follows:
+
+
+_J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ )
+
+
+
+� _J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]
+
+
+
+� _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]�
+
+
+
+=
+
+
+
+_−_
+�
+
+
+
+_J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]
+��
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+� [�]
+
+
+
+_π_ [inf] tar _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_≤_
+
+
+
+_−_
+�
+
+
+
+� _J_ ( _π_ tar ; _r_ _π_ [inf]
+
+
+
+�
+� _J_ ( _π_ ; _r_ _π_ � [inf] _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ � [inf] [(] _[τ]_ [)]] � [�]
+
+
+
+_−_
+
+
+
+�
+�� _J_ ( _π_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]� _−_
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+�
+
+
+
+� _J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]
+
+
+
+� _J_ ( _π_ tar ; _r_ _π_ [inf]
+
+
+
+_π_ [inf] tar _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_≤_
+
+
+
+_−_
+�
+
+
+
+=E _τ_ 0 _∼π_ tar _,τ_ 1 _∼µ_ ref [( _r_ _[⋆]_ ( _τ_ [0] ) _−_ _r_ _[⋆]_ ( _τ_ [1] )) _−_ ( _r_ _π_ [inf]
+
+
+
+_π_ [inf] tar [(] _[τ]_ [ 0] [)] _[ −]_ _[r]_ _π_ [inf]
+
+
+
+_π_ [inf] tar [(] _[τ]_ [ 1] [))]]
+
+
+
+_≤C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ ref )�E _τ_ 0 _∼µ_ 0 _,τ_ 1 _∼µ_ 1 [ _|r_ _[⋆]_ ( _τ_ [0] ) _−_ _r_ _[⋆]_ ( _τ_ [1] ) _−_ _r_ _π_ [inf] tar [(] _[τ]_ [ 0] [) +] _[ r]_ _π_ [inf] tar [(] _[τ]_ [ 1] [)] _[|]_ [2] []]
+
+
+
+_cC_ _r_ [2] ( _G_ _r_ _, π_ tar _,_ _µ_ ref ) _κ_ [2] log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ )
+~~�~~ _N_
+
+
+
+_≤_
+
+
+
+_N_ _,_
+
+
+
+�
+where the second step is due to _π_ = argmax _π∈_ Π his min _r∈R_ ( _D_ ) _J_ ( _π_ ; _r, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ ( _τ_ )], the
+
+
+�
+
+third step is due to _r_ _π_ � [inf] = argmin _r∈R_ ( _D_ ) _J_ ( _π_ ; _r, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ ( _τ_ )], the fifth step comes from
+
+the definition of _C_ _r_ ( _G_ _r_ _, π_ tar _, µ_ ref ) (Definition 2) and the last step leverages (5) . This concludes our
+proof.
+
+
+C.1 P ROOF OF L EMMA 1
+
+
+The proof largely follows Zhan et al. (2022b). Suppose _F_ is a 1 _/N_ -bracket of _G_ _r_ with
+_|F|_ = _N_ _G_ _r_ (1 _/N_ ) and we denote the set of all right brackets in _F_ by _F_ [�], i.e., _F_ [�] := _{f_ :
+_∃f_ _[′]_ _,_ such that [ _f_ _[′]_ _, f_ ] _∈F}_ . Then fix any _f_ _∈_ _F_ [�], we have:
+
+
+
+_N_
+�
+� _n_ =1
+
+
+
+_N_
+�
+�
+
+
+
+_f_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+
+log
+
+� _P_ _r_ _⋆_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+���
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+E exp
+
+�
+
+
+
+log
+�
+
+
+
+_f_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+� _P_ _r_ _⋆_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+E exp
+
+�
+
+
+
+exp
+�
+
+
+
+=
+���
+
+
+
+=
+�
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+��
+
+
+
+_o_
+
+
+
+_f_ ( _o|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] ) _≤_
+
+�
+
+
+
+1 + [1]
+� _N_
+
+
+
+_N_
+
+_≤_ _e,_
+�
+
+
+
+=
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_f_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+
+E
+
+� _P_ _r_ _⋆_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+E
+
+
+
+where the first step is due to each sample in _D_ is i.i.d., the third step uses Tower property and the
+fourth step is from the fact that _F_ is a minimum 1 _/N_ -bracket.
+
+
+Then by Markov’s inequality we have for any _δ_ _∈_ (0 _,_ 1],
+
+
+
+_N_
+
+P �
+
+� _n_ =1
+
+
+
+log
+
+
+
+_f_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+� _P_ _r_ _⋆_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+_>_ log(1 _/δ_ )
+� �
+
+
+
+_>_ log(1 _/δ_ )
+�
+
+
+
+
+_·_ exp[ _−_ log(1 _/δ_ )] _≤_ _eδ._
+���
+
+
+
+_≤_ E exp
+
+�
+
+
+
+_N_
+�
+� _n_ =1
+
+
+
+log
+
+
+
+_f_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+� _P_ _r_ _⋆_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+By union bound, we have for all _f_ _∈_ _F_ [�],
+
+
+
+P
+
+
+
+_N_
+� log
+� _n_ =1
+
+
+
+_f_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+� _P_ _r_ _⋆_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+
+_> c_ MLE log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) _≤_ _δ/_ 2 _,_
+� �
+
+
+
+
+_> c_ MLE log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ )
+�
+
+
+
+where _c_ MLE _>_ 0 is a universal constant.
+
+
+Therefore from the definition of 1 _/N_ -bracket net, we know for all _r_ _∈G_ _r_, there exists _f_ _∈_ _F_ [�] such
+that _P_ _r_ ( _·|τ_ [0] _, τ_ [1] ) _≤_ _f_ ( _·|τ_ [0] _, τ_ [1] ) for any trajectories ( _τ_ [0] _, τ_ [1] ). This implies that for all _r_ _∈G_ _r_,
+
+
+
+P
+
+
+
+_N_
+� log
+� _n_ =1
+
+
+
+_P_ _r_ ( _o_ _n_ _|τ_ _n,_ 0 _, τ_ _n,_ 1 )
+� _P_ _r_ _⋆_ ( _o_ _[n]_ _|τ_ _[n,]_ [0] _, τ_ _[n,]_ [1] )
+
+
+
+
+_> c_ MLE log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ ) _≤_ _δ/_ 2 _,_
+� �
+
+
+
+
+_> c_ MLE log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ )
+�
+
+
+
+This concludes our proof.
+
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+D C OMPARISON WITH R ELATED W ORKS
+
+
+D.1 C OMPARISON WITH Z HU ET AL . (2023)
+
+
+Zhu et al. (2023) considers the linear reward setting under BTL model and they can achieve the
+following sample complexity:
+
+
+
+_,_
+�
+
+
+
+_N_ = _O_
+
+
+
+_C_ lin2 [ex][p(][4] _[BR]_ [)] _[d]_ [ lo][g(][1] _[/][δ]_ [)]
+� _ϵ_ [2]
+
+
+
+where _R_ and _B_ are the norm bounds on the feature vectors _ϕ_ and parameter _θ_ (defined in Proposition 1).The concentrability coefficient _C_ lin is defined as
+
+_C_ lin := _∥_ E _τ_ 0 _∼π_ tar _,τ_ 1 _∼µ_ ref [ _ϕ_ ( _τ_ [0] ) _−_ _ϕ_ ( _τ_ [1] )] _∥_ Σ _−D_ 1 _[,]_
+
+
+
+and Σ _D_ is the empirical covariance matrix of the dataset _N_ [1] � _Nn_ =1 [(] _[ϕ]_ [(] _[τ]_ _[ n,]_ [0] [)] _[ −]_ _[ϕ]_ [(] _[τ]_ _[ n,]_ [1] [))(] _[ϕ]_ [(] _[τ]_ _[ n,]_ [0] [)] _[ −]_
+
+_ϕ_ ( _τ_ _[n,]_ [1] )) _[⊤]_ .
+
+
+
+and Σ _D_ is the empirical covariance matrix of the dataset [1]
+
+
+
+_N_
+
+
+
+Note that all the analysis and proofs in this paper still hold when we define the concentrability
+coefficient as
+
+
+
+E _τ_ 0 _∼π_ tar _,τ_ 1 _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ [0] ) _−_ _r_ _[⋆]_ ( _τ_ [1] ) _−_ _r_ ( _τ_ [0] ) + _r_ ( _τ_ [1] )]
+� _N_ 1 � _Nn_ =1 _[|][r]_ _[⋆]_ [(] _[τ]_ _[ n,]_ [0] [)] _[ −]_ _[r]_ _[⋆]_ [(] _[τ]_ _[ n,]_ [1] [)] _[ −]_ _[r]_ [(] _[τ]_ _[ n,]_ [0] [) +] _[ r]_ [(] _[τ]_ _[ n,]_ [1] [)] _[|]_ [2]
+
+
+
+_._
+�
+
+
+
+_C_ _r_ _[′]_ [(] _[G]_ _[r]_ _[, π]_ [tar] _[, µ]_ [ref] [) := max]
+
+
+
+0 _,_ sup
+� _r∈G_ _r_
+
+
+
+Then when specializing the result in Theorem 1 to the linear reward setting under BTL model with
+this version of concentrability coefficient, the sample complexity is
+
+
+
+_._
+�
+
+
+
+_N_ = _O_ [�]
+
+
+
+_′_
+( _C_ _r_ [(] _[G]_ _[r]_ _[,][ π]_ [tar] _[,]_ _[µ]_ [ref] [))] [2] [ ex][p(][2] _[r]_ [max] [)] _[d]_ [ lo][g(] _[BR][/][δ]_ [)]
+� _ϵ_ [2]
+
+
+
+We know that _BR ≥_ _r_ max . In addition, note that in this case, we have _C_ lin _≥_ 0 and for any _r_ _∈G_ _r_,
+��E _τ_ 0 _∼π_ tar _,τ_ 1 _∼µ_ ref [ _r_ _⋆_ ( _τ_ 0 ) _−_ _r_ _⋆_ ( _τ_ 1 ) _−_ _r_ ( _τ_ 0 ) + _r_ ( _τ_ 1 )]��
+
+
+
+=
+
+
+
+�� _⟨_ E _τ_ 0 _∼π_ tar _,τ_ 1 _∼µ_ ref [ _ϕ_ ( _τ_ 0 ) _−_ _ϕ_ ( _τ_ 1 )] _, θ_ _⋆_ _−_ _θ⟩_ ��
+
+
+
+_≤∥_ E _τ_ 0 _∼π_ tar _,τ_ 1 _∼µ_ ref [ _ϕ_ ( _τ_ [0] ) _−_ _ϕ_ ( _τ_ [1] )] _∥_ Σ _−D_ 1 _[· ∥][θ]_ _[⋆]_ _[−]_ _[θ][∥]_ [Σ] _[D]_
+
+
+
+= _∥_ E _τ_ 0 _∼π_ tar _,τ_ 1 _∼µ_ ref [ _ϕ_ ( _τ_ [0] ) _−_ _ϕ_ ( _τ_ [1] )] _∥_ Σ _−D_ 1 _[·]_
+
+
+
+~~�~~
+�
+�
+
+_N_
+� [1]
+
+
+
+_N_
+�
+
+
+_n_ =1
+
+
+
+_|r_ _[⋆]_ ( _τ_ _[n,]_ [0] ) _−_ _r_ _[⋆]_ ( _τ_ _[n,]_ [1] ) _−_ _r_ ( _τ_ _[n,]_ [0] ) + _r_ ( _τ_ _[n,]_ [1] ) _|_ [2] _,_
+
+
+
+where we suppose _r_ _[⋆]_ ( _τ_ ) = _⟨ϕ_ ( _τ_ ) _, θ_ _[⋆]_ _⟩_ and _r_ ( _τ_ ) = _⟨ϕ_ ( _τ_ ) _, θ⟩_ . Therefore we have
+
+
+_C_ _r_ _[′]_ [(] _[G]_ _[r]_ _[, π]_ [tar] _[, µ]_ [ref] [)] _[ ≤]_ _[C]_ [lin] _[.]_
+
+
+This implies that Theorem 1 can recover the sample complexity for linear reward setting under BTL
+model in Zhu et al. (2023) with only some additional log factors.
+
+
+D.2 C OMPARISON AGAINST P RACTICAL W ORKS
+
+
+Our algorithm is different from the practical algorithms presented in Wirth et al. (2017). Although
+they also use MLE to estimate the reward model, they typically run RL algorithms with respect to the
+learned MLE rewards without any pessimism. The lower bound in Zhu et al. (2023, Theorem 3.9)
+has shown that this kind of algorithm can fail in the worst cases. In contrast, we use pessimism to
+circumvent such failure. More specifically, we construct a confidence set of the reward model and
+then evaluate each policy with the most pessimistic reward model inside the confidence set. This
+is the key difference between our algorithm and existing commonly used algorithms in Wirth et al.
+(2017), and this modification is crucial to overcome their limit.
+
+
+D.3 C OMPARISON WITH U EHARA AND S UN (2021)
+
+
+Like us, Uehara and Sun (2021) proposed a model-based RL algorithm that works under partial
+coverage, but in the standard RL setting and with a known state-action-wise reward function. In
+
+
+17
+
+
+Published as a conference paper at ICLR 2024
+
+
+addition to the difference in settings, which is the primary difference, our approach moreover differs
+from their approach because while they construct confidence intervals by defining a confidence ball
+around the MLE solution based on the total variation distance, we use the Kullback-Leibler (KL)
+distance. This may be preferable as computing the KL distance is generally easier than the total
+variation distance as it arises directly from the MLE objective, as practically done in Rigter et al.
+(2022).
+
+
+E O MITTED D ETAILS
+
+
+
+In this section we supplement the definition of bracket number for the transition class and advantage
+function class.
+
+**Definition** **5** ( _ϵ_ -bracket number of transition probability classes) **.** _Suppose_ _f_ [1] _, f_ [2] _is_ _a_ _function_
+_with_ _f_ [1] ( _·|s, a_ ) _, f_ [2] ( _·|s, a_ ) _∈_ R _[|S|]_ _for_ _all_ ( _s, a_ ) _∈S_ _× A_ _._ _Then_ _we_ _say_ ( _f_ [1] _, f_ [2] ) _is_ _a_ _ϵ_ _-bracket_ _if_
+_f_ [1] ( _·|s, a_ ) _≤_ _f_ [2] ( _·|s, a_ ) _and_ _∥f_ [1] ( _·|s, a_ ) _−_ _f_ [2] ( _·|s, a_ ) _∥_ 1 _≤_ _ϵ_ _for all_ ( _s, a_ ) _._ _The_ _ϵ_ _-bracket number of a_
+_transition probability class_ _G_ _P_ _h_ _where_ _h ∈_ [ _H_ _−_ 1] _is the minimum integer_ _N_ _satisfying that there_
+_exist_ _N_ _ϵ_ _-brackets_ ( _f_ _[n,]_ [1] _, f_ _[n,]_ [2] ) _[N]_ _n_ =1 _[such that for any function]_ _[ P]_ _[h]_ _[∈G]_ _[P]_ _h_ _[there is a bracket]_ [ (] _[f]_ _[ i,]_ [1] _[, f]_ _[ i,]_ [2] [)]
+
+_where i ∈_ [ _N_ ] _containing it, i.e., f_ _[i,]_ [1] ( _·|s, a_ ) _≤_ _P_ _h_ ( _·|s, a_ ) _≤_ _f_ _[i,]_ [2] ( _·|s, a_ ) _for all_ ( _s, a_ ) _._
+
+**Definition 6** ( _ϵ_ -bracket number of initial state distribution classes) **.** _Suppose_ _f_ [1] _, f_ [2] _∈_ R _[|S|]_ _._ _Then_
+_we_ _say_ ( _f_ [1] _, f_ [2] ) _is_ _a_ _ϵ_ _-bracket_ _if_ _f_ [1] _≤_ _f_ [2] _and_ _∥f_ [1] _−_ _f_ [2] _∥_ 1 _≤_ _ϵ_ _._ _The_ _ϵ_ _-bracket_ _number_ _of_ _a_
+_initial state distribution class G_ _P_ 0 _is the minimum integer N_ _satisfying that there exist N_ _ϵ-brackets_
+( _f_ _[n,]_ [1] _, f_ _[n,]_ [2] ) _[N]_ _n_ =1 _[such that for any]_ _[ P]_ [0] _[∈G]_ _[P]_ 0 _[there is a bracket]_ [ (] _[f]_ _[ i,]_ [1] _[, f]_ _[ i,]_ [2] [)] _[ where]_ _[ i][ ∈]_ [[] _[N]_ []] _[ containing]_
+
+
+
+( _f_ _[n,]_ [1] _, f_ _[n,]_ [2] ) _[N]_ _n_ =1 _[such that for any]_ _[ P]_ [0] _[∈G]_ _[P]_ 0 _[there is a bracket]_ [ (] _[f]_ _[ i,]_ [1] _[, f]_ _[ i,]_ [2] [)] _[ where]_ _[ i][ ∈]_ [[] _[N]_ []] _[ containing]_
+
+_it, i.e., f_ _[i,]_ [1] _≤_ _P_ 0 _≤_ _f_ _[i,]_ [2] _._
+**Definition 7** ( _ϵ_ -bracket number of advantage function classes) **.** _Suppose_ _g_ [1] _, g_ [2] _is a function with_
+_g_ [1] ( _·|s, a_ [0] _, a_ [1] ) _, g_ [2] ( _·|s, a_ [0] _, a_ [1] ) _∈_ R [2] _for_ _all_ ( _s, a_ [0] _, a_ [1] ) _∈S_ _× A × A_ _._ _Then_ _we_ _say_ ( _g_ [1] _, g_ [2] ) _is_ _a_
+_ϵ_ _-bracket_ _if_ _g_ [1] ( _·|s, a_ [0] _, a_ [1] ) _≤_ _g_ [2] ( _·|s, a_ [0] _, a_ [1] ) _and_ _∥g_ [1] ( _·|s, a_ [0] _, a_ [1] ) _−_ _g_ [2] ( _·|s, a_ [0] _, a_ [1] ) _∥_ 1 _≤_ _ϵ_ _for_ _all_
+( _s, a_ [0] _, a_ [1] ) _∈S ×A×A_ _._ _The_ _ϵ_ _-bracket number of a reward class_ _G_ _A_ _h_ _where_ _h ∈_ [ _H_ ] _is the minimum_
+
+
+
+_integer_ _N_ _satisfying that there exist_ _N_ _ϵ_ _-brackets_ ( _g_ _[n,]_ [1] _, g_ _[n,]_ [2] ) _[N]_ _n_
+
+
+
+_integer_ _N_ _satisfying that there exist_ _N_ _ϵ_ _-brackets_ ( _g_ _[n,]_ _, g_ _[n,]_ ) _n_ =1 _[such that for any function]_ _[ A]_ _[h]_ _[∈G]_ _[A]_ _h_
+
+_there is a bracket_ ( _g_ _[i,]_ [1] _, g_ _[i,]_ [2] ) _where_ _i ∈_ [ _N_ ] _containing it, i.e.,_ _g_ _[i,]_ [1] ( _·|s, a_ [0] _, a_ [1] ) _≤_ _P_ _A_ _h_ ( _·|s, a_ [0] _, a_ [1] ) _≤_
+_g_ _[i,]_ [2] ( _·|s, a_ [0] _, a_ [1] ) _for all_ ( _s, a_ [0] _, a_ [1] ) _∈S × A × A._
+
+
+We use _N_ _G_ _Ph_ ( _ϵ_ ) and _N_ _G_ _Ah_ ( _ϵ_ ) to denote the _ϵ_ -bracket number of _G_ _P_ _h_ and _G_ _A_ _h_ . Similarly, when the
+transition probability or the advantage function possesses a low-dimension embedding, we can also
+bound the _ϵ_ -bracket number efficiently.
+
+
+F P ROOFS OF L OWER B OUNDS
+
+
+F.1 P ROOF OF P ROPOSITION 2
+
+
+Given any _S, A, H_, consider a MDP with horizon _H_, state space _S_ = _{s_ [1] _, s_ [2] _, · · ·_ _, s_ _[S]_ _}_ and action
+space _A_ = _{a_ [1] _, a_ [2] _, · · ·_ _, a_ _[A]_ _}_ . In the following discussion we consider the case _C_ _≥_ 2 and 1 _< C_ _<_ 2
+respectively.
+
+
+
+**Case 1:** _C_ _≥_ 2 **.** Consider the case where the state is fixed throughout an episode. We suppose
+
+1 1
+
+the initial state distribution _P_ 0 _[⋆]_ [is] _[P]_ _[ ⋆]_ 0 [(] _[s]_ [1] [)] [=] 2 [and] _[P]_ _[ ⋆]_ 0 [(] _[s]_ _[i]_ [)] [=] 2( _S−_ 1) [for] [all] [2] _[≤]_ _[i]_ _[≤]_ _[S]_ [.] [Let]
+
+_π_ tar _,h_ ( _a_ [1] _|s_ ) = 1 for all _h ∈_ [ _H_ ] and _s ∈S_ . Then we can set the dataset distribution _µ_ 0 as
+
+
+
+_µ_ 0 ( _τ_ ) =
+
+
+
+ 1221 _C_ _[−][,]_ 21 _C_ _[,]_ if the state isif the state is _s s_ [1][1] and all actions inand all actions in _τ τ_ areare _a a_ [1][1] exceptexcept _a a_ _HH−_ = 1 _a_ = [2] _a_, [2],
+0 2( _,_ _S_ 1 _−_ 1) _[,]_ if the state is nototherwise, _s_ [1] and all actions in _τ_ are _a_ [1],
+
+
+
+where _a_ _h_ is the action at step _h_ in _τ_ . Then we know
+
+
+1
+_µ_ 0 _,h_ ( _s, a_ [1] ) = _∀h ∈_ [ _H_ ] _, s ∈S \ {s_ [1] _},_
+2( _S −_ 1) _[,]_
+
+
+
+_µ_ 0 _,h_ ( _s_ [1] _, a_ [1] ) = [1]
+
+
+
+
+[1] _µ_ 0 _,H−_ 1 ( _s, a_ [1] ) = [1]
+
+2 _[,]_ 2
+
+
+
+
+[1] _µ_ 0 _,H_ ( _s, a_ [1] ) = [1]
+
+2 _[−]_ 2 [1] _C_ _[,]_ 2
+
+
+
+2 _C_ _[.]_
+
+
+
+18
+
+
+Published as a conference paper at ICLR 2024
+
+
+It is obvious we have _C_ st _≤_ _C_ in this setting. On the other hand, since the trajectory whose state is
+_s_ [1] and all actions are _a_ [1] is covered by _π_ tar but not by _µ_ 0, we have _C_ tr = _∞_ .
+
+
+
+**Case 2:** 1 _< C_ _<_ 2 **.** Consider the case where the state is fixed throughout an episode. We suppose
+the initial state distribution of _P_ 0 _[⋆]_ [is] _[ P]_ _[ ⋆]_ 0 [(] _[s]_ [1] [)] [=] _[C][−]_ 2 [1] [,] _[ P]_ 0 _[ ⋆]_ [(] _[s]_ [2] [)] [=] [2] _[−]_ 2 _[C]_ and _P_ 0 _[⋆]_ [(] _[s]_ _[i]_ [)] [=] 2( _S_ 1 _−_ 2) [for all]
+
+3 _≤_ _i_ _≤_ _S_ . Note that here we require _S_ _≥_ 3 . When _S_ = 2, we can let _P_ 0 _[⋆]_ [(] _[s]_ [1] [)] [=] _[C]_ _[−]_ [1] [and]
+_P_ 0 _[⋆]_ [(] _[s]_ [2] [) = 2] _[ −]_ _[C]_ [and the following analysis will still hold.] [Therefore here we assume] _[ S]_ _[≥]_ [3] [ without]
+
+loss of generality. Let _π_ tar _,h_ ( _a_ [1] _|s_ ) = 1 for all _h_ _∈_ [ _H_ ] and _s_ _∈S_ . Then we can set the dataset
+distribution _µ_ 0 as
+
+
+
+_C−_ 1
+
+
+
+_C_ 2 _−C_ 1 _[,]_ if the state of _τ_ is _s_ [1] and all actions in _τ_ are _a_ [1] except _a_ _H−_ 1 = _a_ [2],
+
+_C−_ 1 [1] [1] [2]
+
+
+
+_µ_ 0 ( _τ_ ) =
+
+
+
+
+
+
+
+_C_ 2 _−C_ 1 _[,]_ if the state of _τ_ is _s_ [1] and all actions in _τ_ are _a_ [1] except _a_ _H_ = _a_ [2],
+
+22 _−CC_ _[,]_ if the state of _τ_ is _s_ [2] and the actions are all _a_ [1],
+2( _S_ 1 _−_ 2) _[,]_ if the state of _τ_ is not _s_ [1] or _s_ [2] and the actions are all _a_ [1],
+0 _,_ otherwise.
+
+
+
+Then we know
+
+
+
+1
+_µ_ 0 _,h_ ( _s, a_ [1] ) = _∀h ∈_ [ _H_ ] _, s ∈S \ {s_ [1] _, s_ [2] _},_
+2( _S −_ 2) _[,]_
+
+_µ_ 0 _,h_ ( _s_ [2] _, a_ [1] ) = [2] _[ −]_ _[C]_ _,_ _∀h ∈_ [ _H_ ] _,_
+
+2 _C_
+
+_µ_ 0 _,h_ ( _s_ [1] _, a_ [1] ) = [2] _[C][ −]_ [2] _,_ _∀h ∈_ [ _H_ _−_ 2] _,_
+
+2 _C_
+
+_µ_ 0 _,H−_ 1 ( _s_ [1] _, a_ [1] ) = _µ_ 0 _,H_ ( _s_ [1] _, a_ [1] ) = _[C][ −]_ [1] _._
+
+2 _C_
+
+
+It is obvious we have _C_ st _≤_ _C_ in this setting. On the other hand, since the trajectory whose state is _s_ [1]
+and all actions are _a_ [1] is covered by _π_ tar but not by _µ_ 0, we have _C_ tr = _∞_ . This concludes our proof.
+
+
+F.2 P ROOF OF T HEOREM 2
+
+
+We consider the case _C_ _≥_ 2 and 1 _< C_ _<_ 2 respectively.
+
+
+**Case 1:** _C_ _≥_ 2 **.** Consider the case where there is only one state _s_ and two actions _a_ [1] _, a_ [2] . Set the
+dataset distribution _µ_ 0 = _µ_ 1 where
+
+
+
+_µ_ 0 ( _τ_ ) =
+
+
+
+ _C_ 1 _[,]_ if all actions in _τ_ are _a_ [1] except _a_ _H−_ 1 = _a_ [2],
+1 _−_ _C_ [1] _[,]_ if all actions in _τ_ are _a_ [1] except _a_ _H_ = _a_ [2],
+
+0 _,_ otherwise,
+
+
+
+where _a_ _h_ is the action at step _h_ in _τ_ . In the following discussion we will use _τ_ [1] to denote the
+trajectory where all actions are _a_ [1] except _a_ _H−_ 1 = _a_ [2] and _τ_ [2] to denote the trajectory where all actions
+are _a_ [1] except _a_ _H−_ 1 = _a_ [2] . Then we know
+
+
+_µ_ 0 _,h_ ( _s, a_ [1] ) = 1 _,_ _∀h ∈_ [ _H_ _−_ 2] _,_
+
+
+
+_µ_ 0 _,H−_ 1 ( _s, a_ [1] ) = 1 _−_ [1]
+
+
+
+_C_ [1] _[,]_ _µ_ 0 _,H−_ 1 ( _s, a_ [2] ) = _C_ [1]
+
+
+
+_C_ _[,]_
+
+
+
+_µ_ 0 _,H_ ( _s, a_ [1] ) = [1]
+
+
+
+_C_ [1] _[,]_ _µ_ 0 _,H_ ( _s, a_ [2] ) = 1 _−_ _C_ [1]
+
+
+
+_C_ _[.]_
+
+
+
+We consider two different reward function _r_ [1] and _r_ [2] :
+
+
+
+_r_ _h_ [1]
+
+_r_ _H_ [1]
+
+
+_r_ [1]
+
+
+
+_h_ [1] [(] _[s, a]_ [1] [) =] _[ r]_ _h_ [1]
+
+
+
+_h_ [1] [(] _[s, a]_ [2] [) =] _[ r]_ _h_ [2]
+
+
+
+_H_ [2] [(] _[s, a]_ [2] [) = 1] _[,]_ _r_ [1]
+
+
+
+_h_ [2] [(] _[s, a]_ [1] [) =] _[ r]_ _h_ [2]
+
+
+
+_h_ [2] [(] _[s, a]_ [2] [) = 0] _[,]_ _∀h ∈_ [ _H_ _−_ 2] _,_
+
+
+
+_H_ [1] _−_ 1 [(] _[s, a]_ [1] [) =] _[ r]_ [2]
+
+
+
+_H_ [2] _−_ 1 [(] _[s, a]_ [2] [) = 1] _[,]_ _r_ [1]
+
+
+
+_H_ [1] _−_ 1 [(] _[s, a]_ [2] [) =] _[ r]_ [2]
+
+
+
+_H_ [2] _−_ 1 [(] _[s, a]_ [1] [) = 0] _[,]_
+
+
+
+_H_ [1] [(] _[s, a]_ [1] [) =] _[ r]_ [2]
+
+
+
+_H_ [1] [(] _[s, a]_ [2] [) =] _[ r]_ [2]
+
+
+
+_H_ [2] [(] _[s, a]_ [1] [) = 0] _[,]_
+
+
+
+19
+
+
+Published as a conference paper at ICLR 2024
+
+
+Then we have two MDPs, _M_ 1 and _M_ 2 whose reward functions are _r_ [1] and _r_ [2] respectively. It can be
+easily verified that ( _M_ 1 _, µ_ 0 ) _∈_ Θ st ( _C_ ) _,_ ( _M_ 2 _, µ_ 0 ) _∈_ Θ st ( _C_ ).
+
+
+Further, let _L_ ( _π_ ; _M_ ) denote the suboptimality of policy _π_ in _M_, then we have for all policies _π_,
+
+
+_L_ ( _π_ ; _M_ 1 ) + _L_ ( _π_ ; _M_ 2 ) _≥_ 2 _._
+
+
+Now we can apply Le Cam’s method, which leads to the following inequality
+
+
+
+inf _π_ � _M∈{M_ sup 1 _,M_ 2 _}_
+
+
+
+E _D_ [ _L_ ( _π, M_ )] _≥_ [1] _µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 1 _∥µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 2
+
+2 [exp(] _[−][N]_ **[KL]** �
+
+
+
+) _._
+�
+
+
+
+It can be observed that **KL** _µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 1 _∥µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 2
+
+�
+
+_r_ [2] ( _τ_ [2] ) = 1. Therefore we have
+
+
+
+= 0 since _r_ [1] ( _τ_ [1] ) = _r_ [1] ( _τ_ [2] ) = _r_ [2] ( _τ_ [1] ) =
+�
+
+
+
+inf _π_ � _M∈{M_ sup 1 _,M_ 2 _}_
+
+
+
+E _D_ [ _L_ ( _π, M_ )] _≥_ [1]
+
+2 _[.]_
+
+
+
+**Case 2:** 1 _< C_ _<_ 2 **.** Consider the case where there are two one states _s_ [1] _, s_ [2] and two actions _a_ [1] _, a_ [2] .
+We suppose the initial state distribution of _P_ 0 _[⋆]_ [is fixed as] _[ P]_ _[ ⋆]_ 0 [(] _[s]_ [1] [)] [=] _[C]_ _[−]_ [1] [ and] _[ P]_ _[ ⋆]_ 0 [(] _[s]_ [2] [)] [=] [2] _[ −]_ _[C]_ [.]
+
+In addition, the state will stay the same throughout the whole episode. Then we can set the dataset
+distribution _µ_ 0 = _µ_ 1 where
+
+
+
+_C−_ 1
+
+
+
+_CC−_ 1 _[,]_ if the state of _τ_ is _s_ [1] and all actions in _τ_ are _a_ [1] except _a_ _H−_ 1 = _a_ [2],
+
+_C−_ 1 [1] [1] [2]
+
+
+
+_µ_ 0 ( _τ_ ) =
+
+
+
+
+
+
+
+_CC−_ 1 _[,]_ if the state of _τ_ is _s_ [1] and all actions in _τ_ are _a_ [1] except _a_ _H_ = _a_ [2],
+
+2 _−CC_ _[,]_ if the state of _τ_ is _s_ [2] and the actions are all _a_ [1],
+0 _,_ otherwise.
+
+
+
+In the following discussion we will use _τ_ [3] to denote the trajectory where state is _s_ [1] and all actions
+are _a_ [1] except _a_ _H−_ 1 = _a_ [2] ; _τ_ [4] to denote the trajectory where state is _s_ [1] and all actions are _a_ [1] except
+_a_ _H−_ 1 = _a_ [2] ; _τ_ [5] to denote the trajectory where state is _s_ [2] and all actions are _a_ [1] . Then we know
+
+_µ_ 0 _,h_ ( _s_ [2] _, a_ [1] ) = [2] _[ −]_ _[C]_ _,_ _∀h ∈_ [ _H_ ] _,_
+
+_C_
+
+_µ_ 0 _,h_ ( _s_ [1] _, a_ [1] ) = [2] _[C][ −]_ [2] _,_ _∀h ∈_ [ _H_ _−_ 2] _,_
+
+_C_
+
+_µ_ 0 _,H−_ 1 ( _s_ [1] _, a_ [1] ) = _µ_ 0 _,H−_ 1 ( _s_ [1] _, a_ [2] ) = _[C][ −]_ [1] _,_
+
+_C_
+
+_µ_ 0 _,H_ ( _s_ [1] _, a_ [1] ) = _µ_ 0 _,H_ ( _s_ [1] _, a_ [2] ) = _[C][ −]_ [1] _._
+
+_C_
+
+
+We consider two different reward function _r_ [1] and _r_ [2] :
+
+
+
+_r_ _h_ [1]
+
+
+_r_ [1]
+
+
+_r_ [1]
+
+
+_r_ _h_ [1]
+
+
+_r_ [1]
+
+
+
+_h_ [1] [(] _[s]_ [1] _[, a]_ [1] [) =] _[ r]_ _h_ [1]
+
+
+
+_h_ [1] [(] _[s]_ [1] _[, a]_ [2] [) =] _[ r]_ _h_ [2]
+
+
+
+_H_ [2] [(] _[s]_ [2] _[, a]_ [1] [) = 1] _[,]_ _r_ [1]
+
+
+
+_h_ [2] [(] _[s]_ [1] _[, a]_ [1] [) =] _[ r]_ _h_ [2]
+
+
+
+_h_ [2] [(] _[s]_ [1] _[, a]_ [2] [) = 0] _[,]_ _∀h ∈_ [ _H_ _−_ 2] _,_
+
+
+
+_H_ [1] _−_ 1 [(] _[s]_ [1] _[, a]_ [1] [) =] _[ r]_ [2]
+
+
+
+_H_ [2] _−_ 1 [(] _[s]_ [1] _[, a]_ [2] [) = 1] _[,]_ _r_ [1]
+
+
+
+_H_ [1] _−_ 1 [(] _[s]_ [1] _[, a]_ [2] [) =] _[ r]_ [2]
+
+
+
+_H_ [2] _−_ 1 [(] _[s]_ [1] _[, a]_ [1] [) = 0] _[,]_
+
+
+
+_H_ [1] [(] _[s]_ [1] _[, a]_ [1] [) =] _[ r]_ [2]
+
+_h_ [1] [(] _[s]_ [2] _[, a]_ [1] [) =] _[ r]_ _h_ [1]
+
+_H_ [1] [(] _[s]_ [2] _[, a]_ [1] [) =] _[ r]_ [2]
+
+
+
+_H_ [2] [(] _[s]_ [1] _[, a]_ [2] [) = 1] _[,]_ _r_ [1]
+
+
+
+_H_ [1] [(] _[s]_ [1] _[, a]_ [2] [) =] _[ r]_ [2]
+
+
+
+_H_ [1] [(] _[s]_ [2] _[, a]_ [2] [) =] _[ r]_ [2]
+
+
+
+_H_ [2] [(] _[s]_ [1] _[, a]_ [1] [) = 0] _[,]_
+
+
+
+_h_ [1] [(] _[s]_ [2] _[, a]_ [2] [) =] _[ r]_ _h_ [2]
+
+
+
+_h_ [2] [(] _[s]_ [2] _[, a]_ [1] [) =] _[ r]_ _h_ [2]
+
+
+
+_h_ [2] [(] _[s]_ [2] _[, a]_ [2] [) = 0] _[,]_ _∀h ∈_ [ _H_ _−_ 1]
+
+
+
+_H_ [2] [(] _[s]_ [2] _[, a]_ [2] [) = 0] _[.]_
+
+
+
+Then we have two MDPs, _M_ 1 and _M_ 2 whose reward functions are _r_ [1] and _r_ [2] respectively. It can be
+easily verified that ( _M_ 1 _, µ_ 0 ) _∈_ Θ st ( _C_ ) _,_ ( _M_ 2 _, µ_ 0 ) _∈_ Θ st ( _C_ ).
+
+
+In addition, we have for all policies _π_,
+
+
+_L_ ( _π_ ; _M_ 1 ) + _L_ ( _π_ ; _M_ 2 ) _≥_ 2( _C −_ 1) _._
+
+
+20
+
+
+Published as a conference paper at ICLR 2024
+
+
+Therefore by Le Cam’s method, we have
+
+
+
+_−_ _N_ _·_ **KL**
+�
+
+
+
+_,_
+� [�]
+
+
+
+inf _π_ � _M∈{M_ sup 1 _,M_ 2 _}_
+
+
+
+E _D_ [ _L_ ( _π, M_ )] _≥_ [(] _[C][ −]_ [1][)] exp
+
+2
+
+
+
+_µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 1 _∥µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 2
+�
+
+
+
+where the KL divergence is 0 since _r_ ( _τ_ ) = 1 for all _r_ _∈{r_ [1] _, r_ [2] _}_ and _τ_ _∈{τ_ [3] _, τ_ [4] _, τ_ [5] _}_ . Therefore,
+we have
+
+
+
+inf _π_ � _M∈{M_ sup 1 _,M_ 2 _}_
+
+
+
+E _D_ [ _L_ ( _π, M_ )] _≥_ _[C][ −]_ [1] _._
+
+2
+
+
+
+In conclusion, we have for any _C_ _>_ 1 and _H_ _≥_ 2,
+
+
+
+inf _π_ � ( _M,µ_ 0 sup ) _∈_ Θ st ( _C_ )
+
+
+
+E _D_ [ _J_ ( _π_ _[⋆]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ )] ≳ min
+
+
+
+_C −_ 1 _,_ 1 _._
+� �
+
+
+
+_C −_ 1 _,_ 1
+�
+
+
+
+F.3 P ROOF OF T HEOREM 3
+
+
+The proof is inspired by the hard instances in Rashidinejad et al. (2021b). We consider the case
+_C_ _≥_ 2 and 1 _< C_ _<_ 2 respectively.
+
+
+**Case 1:** _C_ _≥_ 2 **.** Consider the case where there is only one state _s_ and two actions _a_ [1] _, a_ [2] . Set the
+dataset distribution _µ_ 0 = _µ_ 1 where
+
+
+
+_µ_ 0 ( _τ_ _[⋆]_ ) = [1]
+
+
+
+
+[1] _µ_ 0 ( _τ_ _[†]_ ) = 1 _−_ [1]
+
+_C_ _[,]_ _C_
+
+
+
+_C_ _[,]_
+
+
+
+where _τ_ _[⋆]_ is the trajecotry where the actions are all _a_ [1] and _τ_ _[†]_ is the trajecotry where the actions are
+all _a_ [2] .
+
+
+We consider two different reward function _r_ [1] and _r_ [2] :
+
+
+
+_r_ [1] ( _τ_ ) =
+
+
+_r_ [2] ( _τ_ ) =
+
+
+
+12 [+] _[ x,]_ if all the actions in _τ_ are _a_ [1],
+� 21 _[,]_ otherwise.
+
+12 _[−]_ _[x,]_ if all the actions in _τ_ are _a_ [1],
+� 21 _[,]_ otherwise.
+
+
+
+1
+Here 0 _<_ _x_ _<_ 2 [is] [a] [quantity] [we] [will] [specify] [later.] [Then] [we] [have] [two] [MDPs,] _[M]_ [1] [and] _[M]_ [2]
+whose reward functions are _r_ [1] and _r_ [2] respectively. It can be easily verified that ( _M_ 1 _, µ_ 0 ) _∈_
+Θ tr ( _C_ ) _,_ ( _M_ 2 _, µ_ 0 ) _∈_ Θ tr ( _C_ ).
+
+
+Further, let _L_ ( _π_ ; _M_ ) denote the suboptimality of policy _π_ in _M_, then we have for all policies _π_,
+
+
+_L_ ( _π_ ; _M_ 1 ) + _L_ ( _π_ ; _M_ 2 ) _≥_ _x._
+
+
+Now we can apply Le Cam’s method, which leads to the following inequality
+
+
+
+_._
+� [�]
+
+
+
+_µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 1 _∥µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 2
+�
+
+
+
+inf _π_ � _M∈{M_ sup 1 _,M_ 2 _}_
+
+
+
+E _D_ [ _L_ ( _π, M_ )] _≥_ _[x]_
+
+
+
+
+_[x]_ _−_ _N_ _·_ **KL**
+
+4 [exp] �
+
+
+
+, which can be computed as follows:
+�
+
+
+
+Now we only need to bound **KL**
+
+
+
+_µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 1 _∥µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 2
+�
+
+
+
+_µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 1 _∥µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 2
+�
+
+
+
+�
+
+
+
+**KL**
+
+
+=2
+
+
+
+�
+
+
+
+_µ_ 0 ( _τ_ [0] ) _µ_ 1 ( _τ_ [1] ) **KL**
+
+
+
+�Bern( _σ_ ( _x_ )) _∥_ Bern( _σ_ ( _−x_ ))�
+
+
+
+_τ_ [0] = _τ_ _[⋆]_ _,τ_ [1] = _τ_ _[†]_
+
+_≤_ [2 ex][p(][1] _[/]_ [2][)] _[x]_ [2] _._
+
+_C_
+
+
+
+, we have
+�
+
+
+
+Then by letting _x_ = min
+
+
+
+1 _C_
+� 2 _[,]_ � 2 exp(1 _/_ 2) _N_
+
+
+
+_._
+�
+
+
+
+min
+4
+
+
+
+inf _π_ � _M∈{M_ sup 1 _,M_ 2 _}_
+
+
+
+E _D_ [ _L_ ( _π, M_ )] _≥_ [ex][p(] _[−]_ [1][)]
+
+
+
+
+_[−]_ [1][)]
+
+_x_ = [ex][p(] _[−]_ [1][)]
+4 4
+
+
+
+1
+� 2 _[,]_
+
+
+
+_C_
+� 2 exp(1 _/_ 2) _N_
+
+
+
+21
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Case 2:** 1 _< C_ _<_ 2 **.** Consider the case where there are two one states _s_ [1] _, s_ [2] and two actions _a_ [1] _, a_ [2] .
+We suppose the initial state distribution of _P_ 0 _[⋆]_ [is fixed as] _[ P]_ _[ ⋆]_ 0 [(] _[s]_ [1] [)] [=] _[C]_ _[−]_ [1] [ and] _[ P]_ _[ ⋆]_ 0 [(] _[s]_ [2] [)] [=] [2] _[ −]_ _[C]_ [.]
+
+In addition, the state will stay the same throughout the whole episode. Then we can set the dataset
+distribution _µ_ 0 = _µ_ 1 where
+
+
+_[̸]_
+
+
+
+_µ_ 0 ( _τ_ ) =
+
+
+_[̸]_
+
+
+
+ 2( _CC−_ 1) _·_ [1] 2 _[,]_ if the state of _τ_ is _s_ [1] and the actions are all _a_ [1] or all _a_ [2],
+0 2 _,_ _−CC_ _[,]_ if the state ofif the state of _τ τ_ isis _s s_ [2][2] and the actions containand the actions are all _a a_ [1], [2] .
+
+
+_[̸]_
+
+
+
+Let _τ_ _[⋆]_ be the trajectory where the state is _s_ [1] and the actions are all _a_ [1] .
+
+
+We further consider two different reward function _r_ [1] and _r_ [2] :
+
+
+_[̸]_
+
+
+
+_r_ [1] ( _τ_ ) =
+
+
+_r_ [2] ( _τ_ ) =
+
+
+_[̸]_
+
+
+
+12 [+] _[ x,]_ if the state is _s_ [1] and all the actions in _τ_ are _a_ [1],
+� 12 _[,]_ otherwise.
+
+12 _[−]_ _[x,]_ if the state is _s_ [1] and all the actions in _τ_ are _a_ [1],
+� 12 _[,]_ otherwise.
+
+
+_[̸]_
+
+
+
+1
+Here 0 _<_ _x_ _<_ 2 [is] [a] [quantity] [we] [will] [specify] [later.] [Then] [we] [have] [two] [MDPs,] _[M]_ [1] [and] _[M]_ [2]
+whose reward functions are _r_ [1] and _r_ [2] respectively. It can be easily verified that ( _M_ 1 _, µ_ 0 ) _∈_
+Θ tr ( _C_ ) _,_ ( _M_ 2 _, µ_ 0 ) _∈_ Θ tr ( _C_ ).
+
+
+In addition, we have for all policies _π_,
+
+
+_L_ ( _π_ ; _M_ 1 ) + _L_ ( _π_ ; _M_ 2 ) _≥_ ( _C −_ 1) _x._
+
+
+Therefore by Le Cam’s method, we have
+
+
+_[̸]_
+
+
+
+_−_ _N_ _·_ **KL**
+�
+
+
+_[̸]_
+
+
+
+_,_
+� [�]
+
+
+_[̸]_
+
+
+
+inf _π_ � _M∈{M_ sup 1 _,M_ 2 _}_
+
+
+_[̸]_
+
+
+
+E _D_ [ _L_ ( _π, M_ )] _≥_ [(] _[C][ −]_ [1][)] _[x]_ exp
+
+4
+
+
+_[̸]_
+
+
+
+_µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 1 _∥µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 2
+�
+
+
+_[̸]_
+
+
+
+where the KL divergence can be computed as follows:
+
+
+_[̸]_
+
+
+
+�
+
+
+_[̸]_
+
+
+
+**KL**
+
+
+=2
+
+
+_[̸]_
+
+
+
+_µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 1 _∥µ_ 0 _⊗_ _µ_ 1 _⊗_ _P_ _r_ 2
+�
+
+
+_[̸]_
+
+
+
+�
+
+_[̸]_
+
+
+
+_µ_ 0 ( _τ_ [0] ) _µ_ 1 ( _τ_ [1] ) **KL**
+
+
+_[̸]_
+
+
+
+�Bern( _σ_ ( _x_ )) _∥_ Bern( _σ_ ( _−x_ ))�
+
+_[̸]_
+
+
+
+�Bern( _σ_ ( _x_ )) _∥_ Bern( _σ_ ( _−x_ ))
+
+_[̸]_
+
+
+
+_τ_ [0] = _τ_ _[⋆]_ _,τ_ [1] _[̸]_ = _τ_ _[⋆]_
+
+_≤_ [2][(] _[C][ −]_ [1][)][ ex][p(][1] _[/]_ [2][)] _[x]_ [2] _._
+
+_C_
+
+
+
+
+_[̸]_
+
+
+, we have
+�
+
+
+
+
+_[̸]_
+
+
+Then by letting _x_ = min
+
+
+
+
+_[̸]_
+
+
+1 _C_
+� 2 _[,]_ � 2 exp(1 _/_ 2)( _C−_ 1) _N_
+
+
+
+
+_[̸]_
+
+
+min
+4
+
+
+
+
+_[̸]_
+
+
+inf _π_ � _M∈{M_ sup 1 _,M_ 2 _}_
+
+
+
+
+_[̸]_
+
+
+E _D_ [ _L_ ( _π, M_ )] _≥_ [(] _[C][ −]_ [1][)][ ex][p(] _[−]_ [1][)]
+
+
+
+
+_[̸]_
+
+
+[ ex][p(] _[−]_ [1][)]
+
+_x_ = [ex][p(] _[−]_ [1][)]
+4 4
+
+
+
+
+_[̸]_
+
+
+_C −_ 1 ( _C −_ 1)
+� 2 _,_ ~~�~~ 2 exp(1 _/_ 2) _N_
+
+
+
+
+_[̸]_
+
+
+_._
+�
+
+
+
+
+_[̸]_
+
+
+In conclusion, we have for any _C_ _>_ 1 and _H_ _≥_ 1,
+
+
+
+
+_[̸]_
+
+
+_._
+�
+
+
+
+
+_[̸]_
+
+
+_C −_ 1
+~~�~~ _N_
+
+
+
+
+_[̸]_
+
+
+_C −_ 1 _,_
+�
+
+
+
+
+_[̸]_
+
+
+inf _π_ � ( _M,µ_ 0 sup ) _∈_ Θ st ( _C_ )
+
+
+
+
+_[̸]_
+
+
+E _D_ [ _J_ ( _π_ _[⋆]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ )] ≳ min
+
+
+
+
+_[̸]_
+
+
+G P ROOF OF T HEOREM 4
+
+
+The proof still consists of two steps, deriving the guarantee of MLE and analyzing the performance
+of pessimistic offline RL.
+
+
+**Step 1:** **MLE guarantee.** Note that Lemma 1 and Lemma 2 still applies here. Let _E_ 1 and _E_ 2 denote
+the event in Lemma 1 and Lemma 2 respectively. Following almost the same arguments, we have the
+following guarantee for the estimation of the system dynamics:
+
+
+22
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Lemma 3.** _Under Assumption 4, with probability at least_ 1 _−_ _δ/_ 2 _, the following event holds true:_
+
+
+
+(1) _P_ _h_ _[⋆]_
+
+
+
+_h_ _[⋆]_ _[∈P]_ _[h]_ [(] _[D]_ [)] _[, P]_ 0 _[ ⋆]_
+
+
+
+0 _[ ⋆]_ _[∈P]_ [ini] [(] _[D]_ [)] _[,]_ _∀h ∈_ [ _H_ _−_ 1] _,_
+
+
+
++ E ( _s_ _h_ _,a_ _h_ ) _∼µ_ 1 _,h_
+�
+
+
+
+_P_ _h_ ( _·|s, a_ ) _−_ _P_ _⋆h_ [(] _[·|][s, a]_ [)]
+����
+
+
+
+(2)E ( _s_ _h_ _,a_ _h_ ) _∼µ_ 0 _,h_
+
+
+
+_P_ _h_ ( _·|s, a_ ) _−_ _P_ _⋆h_ [(] _[·|][s, a]_ [)]
+����
+
+
+
+��� 21
+
+
+
+1
+
+
+
+��� 21
+
+
+
+1
+
+
+
+�
+
+
+
+_≤_
+
+
+
+_c_ log( _HN_ _G_ _Ph_ (1 _/N_ ) _/δ_ ) _,_ _∀h ∈_ [ _H_ _−_ 1] _, P_ _h_ _∈P_ _h_ ( _D_ ) _,_
+
+_N_
+
+
+
++ E _s∼µ_ 1 _,_ 1
+�
+
+
+
+2
+_P_ 0 ( _s_ ) _−_ _P_ _⋆_ 0 [(] _[s]_ [)]
+���� ��� 1 �
+
+
+
+(3)E _s∼µ_ 0 _,_ 1
+
+
+
+2
+_P_ 0 ( _s_ ) _−_ _P_ _⋆_ 0 [(] _[s]_ [)]
+���� ��� 1
+
+
+
+_≤_ _[c]_ [ log(] _[H][N]_ _[G]_ _[P]_ [0] [(1] _[/N]_ [)] _[/δ]_ [)] _,_ _∀P_ 0 _∈P_ 0 ( _D_ ) _._
+
+_N_
+
+
+
+The proof is omitted here. Let _E_ 3 denote the event in Lemma 3.
+
+
+**Step 2:** **Pessimistic offline RL.** We first introduce the following lemma which suggests that under
+event _E_ 3, we can evaluate the expected cumulative reward of _π_ tar with respect to any reward function
+_r_ _∈G_ _r_ via the system dynamics _P_ _h_ _∈P_ _h_ ( _D_ ):
+
+
+**Lemma 4.** _Suppose Asusmption 3 is true._ _Then under_ _E_ 3 _, we have for all reward function_ _r_ _∈G_ _r_
+_and P_ = ( _{P_ _h_ _}_ _[H]_ _h_ =0 _[−]_ [1] [)] _[ where][ P]_ _[h]_ _[∈P]_ _[h]_ [(] _[D]_ [)] _[ that]_
+
+
+
+_cC_ _P_ [2]
+~~�~~
+
+
+
+_J_ ( _π_ tar ; _r, P_ _[⋆]_ ) _−_ _J_ ( _π_ tar ; _r, P_ ) _≤_ _Hr_ max
+
+
+_where N_ _P_ = max 0 _≤h≤H−_ 1 _{N_ _G_ _Ph_ _}._
+
+
+The proof is deferred to Appendix G.1.
+
+
+
+_P_ [2] [(] _[{][G]_ _[P]_ _h_ _[}][,][ π]_ [tar] [)][ lo][g(] _[H][N]_ _[P]_ [(][1] _[/][N]_ [)] _[/][δ]_ [)]
+
+
+
+_N_ _,_
+
+
+
+Let ( _r_ _π_ [inf]
+
+
+
+_π_ [inf] _[, P]_ _π_ [ inf]
+
+
+
+_π_ [ inf] [)] [ denote] [ argmin] _r∈R_ ( _D_ ) _,P ∈P_ ini ( _D_ ) _×_ [�] _[H][−]_ [1]
+
+
+
+Let ( _r_ _π_ _[, P]_ _π_ [ inf] [)] [ denote] [ argmin] _r∈R_ ( _D_ ) _,P ∈P_ ini ( _D_ ) _×_ [�] _[H]_ _h_ =1 _[−]_ [1] _[P]_ _[h]_ [(] _[D]_ [)] _[ J]_ [(] _[π]_ [;] _[ r, P]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ [ref] [[] _[r]_ [(] _[τ]_ [)]] [.] [Then un-]
+
+der the event _E_ 3, we can bound the suboptimality of � _π_ as follows:
+
+
+
+_J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ )
+
+
+
+� _J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]
+
+
+
+� _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]�
+
+
+
+� _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]
+
+
+
+=
+
+
+
+_−_
+�
+
+
+
+_J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]
+��
+
+
+
+� [�]
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+� _J_ ( _π_ tar ; _r_ _π_ [inf]
+
+
+
+_π_ [inf] tar _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+=
+
+
+
+_−_
+�
+
+
+
+� [�]
+
+
+
+_π_ [ inf] tar [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+� _J_ ( _π_ tar ; _r_ _π_ [inf]
+
+
+
+_π_ [inf] tar _[, P]_ _π_ [ inf]
+
+
+
++
+
+
++
+
+
++
+
+
+
+�� _J_ ( _π_ tar ; _r_ _π_ [inf] tar
+
+�� _J_ ( _π_ tar ; _r_ _π_ [inf] tar
+
+
+
+�
+�� _J_ ( _π_ ; _r_ _π_ � [inf] _[, P]_ _π_ [ inf] � [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ � [inf] [(] _[τ]_ [)]] � _−_
+
+
+
+_π_ [inf] tar _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+_−_
+�
+
+
+
+_π_ [ inf] tar [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_π_ [inf] tar _[, P]_ _π_ [ inf]
+
+
+
+_−_
+�
+
+
+
+�
+� _J_ ( _π_ ; _r_ _π_ � [inf] _[, P]_ _π_ [ inf] � [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ � [inf] [(] _[τ]_ [)]] � [�]
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+� _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]� [�]
+
+
+
+_J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]
+��
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+� [�]
+
+
+
+� _J_ ( _π_ tar ; _r_ _π_ [inf]
+
+
+
+_π_ [inf] tar _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_≤_
+
+
+
+_−_
+�
+
+
+
+_π_ [ inf] tar [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+� [�]
+
+
+
+� _J_ ( _π_ tar ; _r_ _π_ [inf]
+
+
+
+_π_ [inf] tar _[, P]_ _π_ [ inf]
+
+
+
++
+
+
++
+
+
+
+�� _J_ ( _π_ tar ; _r_ _π_ [inf] tar
+
+
+
+�
+�� _J_ ( _π_ ; _r_ _π_ � [inf] _[, P]_ _π_ [ inf] � [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ � [inf] [(] _[τ]_ [)]] � _−_
+
+
+
+_π_ [inf] tar _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+_−_
+�
+
+
+
+� _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]� [�]
+
+
+
+_J_ ( _π_ tar ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ E _τ_ _∼µ_ ref [ _r_ _[⋆]_ ( _τ_ )]
+��
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+� [�]
+
+
+
+� _J_ ( _π_ tar ; _r_ _π_ [inf]
+
+
+
+_π_ [inf] tar _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_≤_
+
+
+
+_−_
+�
+
+
+
+_π_ [ inf] tar [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+� [�]
+
+
+
+� _J_ ( _π_ tar ; _r_ _π_ [inf]
+
+
+
+_π_ [inf] tar _[, P]_ _π_ [ inf]
+
+
+
++
+
+
+
+�� _J_ ( _π_ tar ; _r_ _π_ [inf] tar
+
+
+
+_π_ [inf] tar _[, P]_ _[ ⋆]_ [)] _[ −]_ [E] _[τ]_ _[∼][µ]_ ref [[] _[r]_ _π_ [inf]
+
+
+
+_π_ tar [(] _[τ]_ [)]]
+
+
+
+_−_
+�
+
+
+
+_cC_ _r_ [2] ( _G_ _r_ _, π_ tar _,_ _µ_ ref ) _κ_ [2] log( _N_ _G_ _r_ (1 _/N_ ) _/δ_ )
+~~�~~ _N_
+
+
+
+_cC_ _P_ [2]
+�
+
+
+
+_P_ [2] [(] _[{][G]_ _[P]_ _h_ _[}][,][ π]_ [tar] [)][ lo][g(] _[H][N]_ _[P]_ [(][1] _[/][N]_ [)] _[/][δ]_ [)]
+
+
+
+_N_ _,_
+
+
+
+_≤_
+
+
+
+_N_ _r_ + _Hr_ max
+
+
+
+where the third and fourth step are due to the definition of � _π,_ ( _r_ _π_ � [inf] _[, P]_ _π_ [ inf] � [)] [ and (1) in Lemma 3.] [The]
+
+last step comes from Lemma 4 and the proof of Theorem 1. This concludes our proof.
+
+
+23
+
+
+Published as a conference paper at ICLR 2024
+
+
+G.1 P ROOF OF L EMMA 4
+
+
+
+Let _P_ _[h]_ be the system dynamics ( _P_ 0 _[⋆]_
+
+
+
+0 _[⋆]_ _[,][ {][P]_ _[ ⋆]_ _t_ _[}]_ _[h]_ _t_
+
+
+
+
+_[h]_ _t_ =1 _[,][ {][P]_ _[t]_ _[}]_ _[H]_ _t_ = _[−]_ _h_ [1]
+
+
+
+
+_[−]_
+
+_t_ = _h_ +1 [)][ for all][ 0] _[ ≤]_ _[h][ ≤]_ _[H]_ _[−]_ [1][.] [Then we have]
+
+
+
+_J_ ( _π_ tar ; _r, P_ _[⋆]_ ) _−_ _J_ ( _π_ tar ; _r, P_ ) =
+
+
+For any _h ∈_ [ _H_ _−_ 1], we have
+
+
+
+_H−_ 1
+� ( _J_ ( _π_ tar ; _r, P_ _[h]_ ) _−_ _J_ ( _π_ tar ; _r, P_ _[h][−]_ [1] )) + ( _J_ ( _π_ tar ; _r, P_ [0] ) _−_ _J_ ( _π_ tar ; _r, P_ )) _._
+
+
+_h_ =1
+
+
+
+_J_ ( _π_ tar ; _r, P_ _[h]_ ) _−_ _J_ ( _π_ tar ; _r, P_ _[h][−]_ [1] )
+
+
+
+��
+
+_s_ _h_ +1
+
+
+
+� _r_ ( _τ_ ) _|s_ 1 _, a_ 1 _, · · ·_ _, s_ _h_ +1
+
+
+
+�
+
+
+
+=E ( _s_ 1 _,a_ 1 _,···,s_ _h_ _,a_ _h_ ) _∼_ ( _π_ tar _,P_ _⋆_ )
+
+
+
+_P_ _h_ _[⋆]_ [(] _[s]_ _[h]_ [+1] _[|][s]_ _[h]_ _[, a]_ _[h]_ [)][E] ( _π_ tar _,P_ )
+
+
+
+_P_ _[⋆]_
+
+
+
+� [�]
+
+
+
+_−_
+
+
+
+�
+
+
+_s_ _h_ +1
+
+
+
+_P_ _h_ ( _s_ _h_ +1 _|s_ _h_ _, a_ _h_ )E ( _π_ tar _,P_ )
+
+
+
+� _r_ ( _τ_ ) _|s_ 1 _, a_ 1 _, · · ·_ _, s_ _h_ +1
+
+
+
+��
+
+_s_ _h_ +1
+
+
+
+� [�]
+
+
+
+� _r_ ( _τ_ ) _|s_ 1 _, a_ 1 _, · · ·_ _, s_ _h_ +1
+
+
+
+=E ( _s_ 1 _,a_ 1 _,···,s_ _h_ _,a_ _h_ ) _∼_ ( _π_ tar _,P_ _⋆_ )
+
+
+
+( _P_ _h_ _[⋆]_ [(] _[s]_ _[h]_ [+1] _[|][s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[P]_ _[h]_ [(] _[s]_ _[h]_ [+1] _[|][s]_ _[h]_ _[, a]_ _[h]_ [))][E] ( _π_ tar _,P_ )
+
+
+
+( _P_ _h_ _[⋆]_
+
+
+
+�
+
+
+
+_≤r_ max E ( _s_ _h_ _,a_ _h_ ) _∼_ ( _π_ tar _,P_ _⋆_ )
+
+
+
+��� _P_ _⋆h_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)] _[ −]_ _[P]_ _[h]_ [(] _[·|][s]_ _[h]_ _[, a]_ _[h]_ [)] �� 1
+
+
+
+_≤r_ max
+
+
+
+_cC_ _P_ [2]
+�
+
+
+
+_P_ [2] [(] _[π]_ [tar] [) log(] _[H][N]_ _[G]_ _Ph_ [(1] _[/N]_ [)] _[/δ]_ [)]
+
+
+
+_N_ _,_
+
+
+
+where E ( _π_ tar _,P_ ) � _· |s_ 1 _, a_ 1 _, · · ·_ _, s_ _h_ +1 � is the distribution of the trajectory _τ_ when executing policy
+
+_π_ tar under the transition probability _{P_ _t_ _}_ _[H]_ _t_ = _[−]_ _h_ [1] [while fixing the history to be] _[ s]_ [1] _[, a]_ [1] _[,][ · · ·]_ _[, s]_ _[h]_ [+1] [.] [Here]
+
+
+
+where E ( _π_ tar _,P_ )
+
+
+
+_π_ tar under the transition probability _{P_ _t_ _}_ _t_ = _[−]_ _h_ +1 [while fixing the history to be] _[ s]_ [1] _[, a]_ [1] _[,][ · · ·]_ _[, s]_ _[h]_ [+1] [.] [Here]
+
+the first step utilizes the Tower property, the third and fourth step uses Cuachy-Schwartz inequality
+and the last step comes from Lemma 3.
+
+
+
+For _J_ ( _π_ tar ; _r, P_ [0] ) _−_ _J_ ( _π_ tar ; _r, P_ ), similarly we have
+
+
+
+_J_ ( _π_ tar ; _r, P_ [0] ) _−_ _J_ ( _π_ tar ; _r, P_ ) _≤_ _r_ max
+
+
+Therefore we conclude that
+
+
+
+_cC_ _P_ [2]
+�
+
+
+
+_P_ [2] [(] _[π]_ [tar] [) log(] _[H][N]_ _[G]_ _P_ 0 [(1] _[/N]_ [)] _[/δ]_ [)]
+
+
+
+_N_ _._
+
+
+
+_cC_ _P_ [2]
+~~�~~
+
+
+
+_J_ ( _π_ tar ; _r, P_ _[⋆]_ ) _−_ _J_ ( _π_ tar ; _r, P_ ) _≤_ _Hr_ max
+
+
+H P ROOF OF T HEOREM 5
+
+
+
+_P_ [2] [(] _[π]_ [tar] [)][ lo][g(] _[H][N]_ _[P]_ [(][1] _[/][N]_ [)] _[/][δ]_ [)]
+
+
+
+_N_ _._
+
+
+
+We first derive the guarantee of MLE for estimating _A_ _[⋆]_ . Similar to Lemma 1 and Lemma 2, we have
+the following lemma in the action-based comparison setting:
+
+**Lemma 5.** _Under Assumption 7, with probability at least_ 1 _−_ _δ, the following event holds true:_
+
+
+
+_c_ log( _HN_ _G_ _Ah_ (1 _/N_ ) _/δ_ ) _, ∀h ∈_ [ _H_ ] _._
+
+_N_
+
+
+
+1
+
+
+
+E _s∼µ_ _h_ _,a_ 0 _∼µ_ 0 _,h_ ( _·|s_ ) _,a_ 1 _∼µ_ 1 _,h_ ( _·|s_ )
+
+
+
+_P_ � _A_ _h_ [(] _[·|][s, a]_ [0] _[, a]_ [1] [)] _[ −]_ _[P]_ _[A]_ _h_ _[⋆]_
+����
+
+
+
+
+_[⋆]_ _h_ [(] _[·|][s, a]_ [0] _[, a]_ [1] [)]
+
+
+
+��� 21
+
+
+
+_≤_
+�
+
+
+
+The proof is omitted here. Let _E_ 4 denote the event in Lemma 5. Then under Assumption 8, we can
+apply the mean value theorem and obtain that under _E_ 4, we have for all _h ∈_ [ _H_ ] that
+
+
+
+�
+
+
+
+E _s∼µ_ _h_ _,a_ 0 _∼µ_ 0 _,h_ ( _·|s_ ) _,a_ 1 _∼µ_ 1 _,h_ ( _·|s_ )
+
+
+
+_|A_ _[⋆]_ _h_
+�
+
+
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [0] [)] _[ −]_ _[A]_ _[⋆]_ _h_
+
+
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [1] [)] _[ −]_ _[A]_ [�] _[h]_ [(] _[s, a]_ [0] [) +] _[A]_ [�] _[h]_ [(] _[s, a]_ [1] [)] _[|]_ [2]
+
+
+
+_≤_
+
+
+
+_cκ_ [2] log( _HN_ _G_ _Ah_ (1 _/N_ ) _/δ_ ) _, ∀h ∈_ [ _H_ ] _._ (6)
+
+_N_
+
+
+
+1
+Recall that _κ_ = inf _x∈_ [ _−r_ max _,r_ max] Φ _[′]_ ( _x_ ) [.]
+
+
+On the other hand, note that we have the following performance lemma:
+
+
+24
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Lemma 6.** _For any deterministic Markovian policies π and π_ _[′]_ _, we have_
+
+
+_[̸]_
+
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+_[̸]_
+
+
+
+_J_ ( _π_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ _[′]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) =
+
+
+The proof is deferred to Appendix H.1.
+
+
+_[̸]_
+
+
+
+_Q_ _[π]_ _h_
+�
+
+
+_[̸]_
+
+
+
+�
+
+
+_[̸]_
+
+
+
+E _s∼d_ _πh_ _[′]_
+
+
+_[̸]_
+
+
+
+E _s∼d_ _π_ _[′]_
+
+
+_[̸]_
+
+
+
+
+_[π]_ _h_ [(] _[s, π]_ [(] _[s]_ [))] _[ −]_ _[Q]_ _[π]_ _h_
+
+
+_[̸]_
+
+
+
+
+_[π]_ _h_ [(] _[s, π]_ _[′]_ [(] _[s]_ [))]
+
+
+_[̸]_
+
+
+
+The rest of the proof largely follows Uehara et al. (2023). Under the event _E_ 4, we can bound the
+suboptimality of � _π_ as follows:
+
+
+_[̸]_
+
+
+
+_J_ ( _π_ _[⋆]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _≤_ _r_ max _[̸]_
+
+
+
+_H_
+� _[̸]_
+
+
+_h_ =1
+
+
+
+E _s∼d_ _πh_ _[⋆]_ _[̸]_
+
+
+
+E _s∼d_ _π_ _[⋆]_ _[̸]_
+
+
+
+1 ( _π_ _h_ _[⋆]_ [(] _[s]_ [)] _[̸]_ [ =] _[π]_ [�] _[h]_ [(] _[s]_ [))] _[ ·]_ [ 1] [(] _[Q]_ _[⋆]_ _h_
+�
+
+
+
+
+_[̸]_ _h_ _[⋆]_ [(] _[s]_ [)))]
+
+
+
+
+_[̸]_
+
+�
+
+
+
+
+_[̸]_ _[⋆]_ _h_ [(] _[s,]_ [ �] _[π]_ _[h]_ [(] _[s]_ [))] _[ < Q]_ _[⋆]_ _h_
+
+
+
+
+_[̸]_ _[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+�� _a∈A_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))]
+
+
+
+
+_[̸]_
+
+
+_,_
+� [�]
+
+
+
+
+_[̸]_
+
+
+1 _A_ � _h_ ( _s, a_ ) _≥_ _A_ � _h_ ( _s, π_ _h_ _[⋆]_ [(] _[s]_ [))]
+�
+
+
+
+
+_[̸]_
+
+
+_·_ 1 _Q_ _[⋆]_ _h_
+� �
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ < Q]_ _[⋆]_ _h_
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_≤r_ max
+
+
+
+
+_[̸]_
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+
+
+_[̸]_
+
+
+E _s∼d_ _πh_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+E _s∼d_ _π_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+��
+
+
+
+
+_[̸]_
+
+
+where the first step comes from Lemma 6 and the second step is due to the definition of � _π_ . Then for
+any _α >_ 0, we have
+
+
+
+
+_[̸]_
+
+
+� [�]
+
+
+
+
+_[̸]_
+
+
+E _s∼d_ _πh_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+�� _a∈A_
+
+
+
+
+_[̸]_
+
+
+�� _a∈A_
+
+�� _a∈A_
+
+
+
+
+_[̸]_
+
+
+� �
+1 _A_ _h_ ( _s, a_ ) _≥_ _A_ _h_ ( _s, π_ _h_ _[⋆]_ [(] _[s]_ [))]
+�
+
+
+
+
+_[̸]_
+
+
+_·_ 1 _Q_ _[⋆]_ _h_
+� �
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ < Q]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))]
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ ≥]_ _[Q]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+� [�]
+
+
+
+
+_[̸]_
+
+
+_≤_ E _s∼d_ _πh_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+��
+
+
+
+
+_[̸]_
+
+
+1 _Q_ _[⋆]_ _h_
+�
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))] _[ > Q]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))] _[ −]_ _[α]_
+
+
+
+
+_[̸]_
+
+
+_._
+� [�]
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [)) +] _[A]_ [�] _[h]_ [(] _[s, a]_ [)] _[ ≥]_ _[α]_
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ −]_ _[A]_ [�] _[h]_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
++ E _s∼d_ _πh_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+�� _a∈A_
+
+
+
+
+_[̸]_
+
+
+��
+
+
+
+
+_[̸]_
+
+
+1 _Q_ _[⋆]_ _h_
+�
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))] _[ −]_ _[Q]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+By Assumption 6, we have
+
+
+
+
+_[̸]_
+
+
+�� _a∈A_
+
+
+
+
+_[̸]_
+
+
+� [�] _≤|A|_ ( _α/α_ 0 ) _[β]_ _._
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ ≥]_ _[Q]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+E _s∼d_ _πh_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+E _s∼d_ _π_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+1 _Q_ _[⋆]_ _h_
+�
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))] _[ > Q]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))] _[ −]_ _[α]_
+
+
+
+
+_[̸]_
+
+
+For the second term, we have
+
+
+
+
+_[̸]_
+
+
+�� _a∈A_
+
+
+
+
+_[̸]_
+
+
+� [�]
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [)) +] _[A]_ [�] _[h]_ [(] _[s, a]_ [)] _[ ≥]_ _[α]_
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ −]_ _[A]_ [�] _[h]_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+E _s∼d_ _πh_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+E _s∼d_ _π_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+1 _Q_ _[⋆]_ _h_
+�
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))] _[ −]_ _[Q]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+= [1]
+
+
+
+
+_[̸]_
+
+
+� [�]
+
+
+
+
+_[̸]_
+
+
+_A_ _[⋆]_ _h_
+�
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))] _[ −]_ _[A]_ _[⋆]_ _h_
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [)) +] _[A]_ [�] _[h]_ [(] _[s, a]_ [)] _[ ≥]_ _[α]_
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ −]_ _[A]_ [�] _[h]_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_α_ [2] [E] _[s][∼][d]_ _[π⋆]_ _h_
+
+
+
+
+_[̸]_
+
+
+_α_ [2] 1
+
+
+
+
+_[̸]_
+
+
+_h_
+
+
+
+
+_[̸]_
+
+
+�� _a∈A_
+
+
+
+
+_[̸]_
+
+
+_≤_ [1]
+
+
+
+
+_[̸]_
+
+
+��� 2 [�]
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [)) +] _[A]_ [�] _[h]_ [(] _[s, a]_ [)]
+
+
+
+
+_[̸]_
+
+
+_α_ [2] [E] _[s][∼][d]_ _[π⋆]_ _h_
+
+
+
+
+_[̸]_
+
+
+_A_ _⋆h_ [(] _[s, π]_ _h_ _[⋆]_
+���
+
+
+
+
+_[̸]_
+
+
+_h_ _[⋆]_ [(] _[s]_ [))] _[ −]_ _[A]_ _[⋆]_ _h_
+
+
+
+
+_[̸]_
+
+
+_[⋆]_ _h_ [(] _[s, a]_ [)] _[ −]_ _[A]_ [�] _[h]_ [(] _[s, π]_ _h_ _[⋆]_
+
+
+
+
+_[̸]_
+
+
+_h_
+
+
+
+
+_[̸]_
+
+
+�� _a∈A_
+
+
+�
+� _a∈A_
+
+
+
+
+_[̸]_
+
+
+�
+�
+
+
+
+
+_[̸]_
+
+
+_≤_ _c|A|C_ act _κ_ [2] log( _αH_ [2] _NN_ _G_ _Ah_ (1 _/N_ ) _/δ_ ) _,_
+
+
+
+
+_[̸]_
+
+
+where the last step comes from the definition of _C_ act and (6).
+
+
+Therefore by picking appropriate _α_, we have with probability at least 1 _−_ _δ_ that
+
+
+
+
+_[̸]_
+
+
+_β_ +2 [�] 1
+� _[β][−]_ [2] _α_ 0
+
+
+
+
+_[̸]_
+
+
+_β_
+
+_β_ +2 [�] _κ_ [2] _C_ act log( _HN_ _G_ _A_ (1 _/N_ ) _/δ_ ) _β_ +2
+� [2] _[β]_ _N_ �
+
+
+
+
+_[̸]_
+
+
+_J_ ( _π_ _[⋆]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ �; _r_ _[⋆]_ _, P_ _[⋆]_ ) _≤_ _cH|A|_ 2
+
+� _β_
+
+
+
+
+_[̸]_
+
+
+2
+� _β_
+
+
+
+
+_[̸]_
+
+
+_._
+
+
+
+
+_[̸]_
+
+
+H.1 P ROOF OF L EMMA 6
+
+
+For any two policies _π_ and _π_ _[′]_, we have that
+
+
+_J_ ( _π_ _[′]_ ; _r_ _[⋆]_ _, P_ _[⋆]_ ) _−_ _J_ ( _π_ ; _r_ _[⋆]_ _, P_ _[⋆]_ )
+
+
+
+
+_[̸]_
+
+
+=E _π_ _′_
+
+
+
+
+_[̸]_
+
+
+_r_ 1 _[⋆]_
+�
+
+
+
+
+_[̸]_
+
+
+1 _[⋆]_ [(] _[s]_ [1] _[, a]_ [1] [) +] _[ V]_ 2 _[π]_ _[′]_ [(] _[s]_ [2] [)] _−_ E _π_ _′_ [ _V_ 1 _[π]_
+�
+
+
+
+
+_[̸]_
+
+
+1 _[π]_ [(] _[s]_ [1] [)]]
+
+
+
+
+_[̸]_
+
+
+25
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+=E _π_ _′_
+
+
+=E _π_ _′_
+
+
+=E _π_ _′_
+
+
+
+_V_ 2 _[π]_ _[′]_ [(] _[s]_ [2] [)] _[ −]_ [(] _[V]_ 1 _[π]_ [(] _[s]_ [1] [)] _[ −]_ _[r]_ 1 _[⋆]_ [(] _[s]_ [1] _[, a]_ [1] [))]
+� �
+
+
+
+_V_ 2 _[π]_ _[′]_
+�
+
+_V_ 2 _[π]_ _[′]_
+�
+
+
+
+2 _[π]_ _[′]_ [(] _[s]_ [2] [)] _[ −]_ _[V]_ 2 _[π]_ [(] _[s]_ [2] [)] + E _π_ _′_ [ _⟨Q_ _[π]_ 1
+�
+
+
+
+
+_[π]_ 1 [(] _[s]_ [1] _[,][ ·]_ [)] _[, π]_ 1 _[′]_ [(] _[·|][s]_ [1] [)] _[ −]_ _[π]_ [1] [(] _[·|][s]_ [1] [)] _[⟩]_ []]
+
+
+
+2 _[π]_ _[′]_ [(] _[s]_ [2] [)] _[ −]_ _[V]_ 2 _[π]_ [(] _[s]_ [2] [)] + E _π_ _′_ [ _Q_ _[π]_ 1
+�
+
+
+
+
+_[π]_ 1 [(] _[s]_ [1] _[, a]_ [1] [)] _[ −]_ _[V]_ 1 _[r,π]_ ( _s_ 1 )]
+
+
+
+_h_ _[′]_ [(] _[·|][s]_ [)] _[ −]_ _[π]_ _[h]_ [(] _[·|][s]_ [)] _[⟩]_ []] _[ .]_
+
+
+
+= _· · ·_ =
+
+
+
+_H_
+�
+
+
+_h_ =1
+
+
+
+E _π_ _′_ [ _⟨Q_ _[π]_ _h_
+
+
+
+
+_[π]_ _h_ [(] _[s]_ _[h]_ _[,][ ·]_ [)] _[, π]_ _[′]_
+
+
+
+This concludes our proof.
+
+
+
+26
+
+

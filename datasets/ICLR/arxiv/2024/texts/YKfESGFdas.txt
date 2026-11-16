@@ -1,0 +1,1289 @@
+Under review as a conference paper at ICLR 2024
+
+# G E ON ET : A NEURAL OPERATOR FOR LEARNING THE W ASSERSTEIN GEODESIC
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Optimal transport (OT) offers a versatile framework to compare complex data
+distributions in a geometrically meaningful way. Traditional methods for computing the Wasserstein distance and geodesic between probability measures require
+mesh-specific domain discretization and suffer from the curse-of-dimensionality.
+We present _GeONet_, a mesh-invariant deep neural operator network that learns
+the non-linear mapping from the input pair of initial and terminal distributions
+to the Wasserstein geodesic connecting the two endpoint distributions. In the
+offline training stage, GeONet learns the saddle point optimality conditions for
+the dynamic formulation of the OT problem in the primal and dual spaces that
+are characterized by a coupled PDE system. The subsequent inference stage is
+instantaneous and can be deployed for real-time predictions in the online learning
+setting. We demonstrate that GeONet achieves comparable testing accuracy to
+the standard OT solvers on simulation examples and the MNIST dataset with
+considerably reduced inference-stage computational cost by orders of magnitude.
+
+
+1 I NTRODUCTION
+
+
+Recent years have seen tremendous progress in statistical and computational optimal transport (OT)
+as a lens to explore machine learning problems. One prominent example is to use the Wasserstein
+distance to compare data distributions in a geometrically meaningful way, which has found various
+applications, such as in generative models (Arjovsky et al., 2017), domain adaptation (Courty et al.,
+2017) and computational geometry (Solomon et al., 2015). Computing the optimal coupling and
+the optimal transport map (if it exists) can be expressed in a fluid dynamics formulation with
+the minimum kinetic energy (Benamou and Brenier, 2000). Such dynamical formulation defines
+geodesics in the Wasserstein space of probability measures, thus providing richer information for
+interpolating between data distributions that can be used to design efficient sampling methods from
+high-dimensional distributions (Finlay et al., 2020). Moreover, the Wasserstein geodesic is also
+closely related to the optimal control theory (Chen et al., 2021), which has applications in robotics
+and control systems (Krishnan and Martínez, 2018; Inoue et al., 2021).
+
+
+Traditional methods for numerically computing the Wasserstein distance and geodesic require domain
+discretization that is often mesh-dependent (i.e., on regular grids or triangulated domains). Classical
+solvers such as Hungarian method (Kuhn, 1955), the auction algorithm (Bertsekas and Castanon,
+1989), and transportation simplex (Luenberger and Ye, 2015), suffer from the curse-of-dimensionality
+and scale poorly for even moderately mesh-sized problems (Klatt et al., 2020; Genevay et al.,
+2016; Benamou and Brenier, 2000). Entropic regularized OT (Cuturi, 2013) and the Sinkhorn
+algorithm (Sinkhorn, 1964) have been shown to efficiently approximate the OT solutions at low
+computational cost, handling high-dimensional distributions (Benamou et al., 2015); however, high
+accuracy is computationally obstructed with a small regularization parameter (Altschuler et al.,
+2017; Dvurechensky et al., 2018). Recently, machine learning methods to compute the Wasserstein
+geodesic for a _given_ input pair of probability measures have been considered in (Liu et al., 2021;
+2023; Pooladian et al., 2023; Tong et al., 2023), as well as _amortized_ methods Lacombe et al. (2023);
+Amos et al. (2023) for generating static OT maps.
+
+
+A major challenge of using the OT-based techniques is that one needs to recompute the Wasserstein
+distance and geodesic for new input pair of probability measures. Thus, issues of scalability on
+large-scale datasets and suitability in the online learning setting are serious concerns for modern
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 1: A geodesic at different spatial resolutions. Low-resolution inputs can be adapted into
+high-resolution geodesics (i.e., super-resolution) with our output mesh-invariant GeONet method.
+machine learning, computer graphics, and natural language processing tasks (Genevay et al., 2016;
+Solomon et al., 2015; Kusner et al., 2015). This motivates us to tackle the problem of learning the
+Wasserstein geodesic from an _operator learning_ perspective.
+
+
+There is a recent line of work on learning neural operators for solving general differential equations
+or discovering equations from data, including DeepONet (Lu et al., 2021), Fourier Neural Operators (Li et al., 2020b), and physics-informed neural networks/operators (PINNs) (Raissi et al., 2019)
+and PINOs (Li et al., 2021). Those methods are mesh-independent, data-driven, and designed to
+accommodate specific physical laws governed by certain partial differential equations (PDEs).
+
+
+**Our contributions.** In this paper, we propose a deep neural operator learning framework _GeONet_
+for the Wasserstein geodesic. Our method is based on learning the optimality conditions in the
+dynamic formulation of the OT problem, which is characterized by a coupled PDE system in the
+primal and dual spaces. Our main idea is to recast the learning problem of the Wasserstein geodesic
+from training data into an operator learning problem for the solution of the PDEs corresponding to
+the primal and dual OT dynamics. Our method can learn the highly non-linear Wasserstein geodesic
+operator from a wide collection of training distributions. GeONet is also suitable for zero-shot
+super-resolution applications on images, i.e., it is trained on lower resolution and predicts at higher
+resolution without seeing any higher resolution data (Shocher et al., 2018). See Figure 1 for an
+example of the predicted higher-resolution Wasserstein geodesic connecting two lower-resolution
+Gaussian mixture distributions by GeONet.
+
+
+Surprisingly, the training of our GeONet does not require the true geodesic data for connecting the
+two endpoint distributions. Instead, it only requires the training data as boundary pairs of initial and
+terminal distributions. The reason that GeONet needs much less input data is because its training
+process is implicitly informed by the OT dynamics such that the continuity equation in the primal
+space and Hamilton-Jacobi equation in the dual space must be simultaneously satisfied to ensure
+zero duality gap. Since the geodesic data are typically difficult to obtain without resorting to some
+traditional numerical solvers, the _amortized inference_ nature of GeONet, where inference on related
+training pairs can be reused (Gershman and Goodman, 2014), has substantial computational advantage
+over standard computational OT methods and machine learning methods for computing the geodesic
+designed for single input pair of distributions (Peyré and Cuturi, 2019; Liu et al., 2021).
+
+
+Table 1: We compare our method GeONet with other methodology, including traditional neural
+operators, physics-based neural networks for learning dynamics, and traditional optimal transport
+solvers.
+
+
+
+**Method characteristic** Neural operator w/o
+
+physics-informed
+
+learning
+
+operator learning
+satisfies the associated PDEs
+does not require known geodesic data
+output mesh independence
+
+
+
+PINNs Traditional
+
+OT solvers
+
+
+
+GeONet
+
+(Ours)
+
+
+
+Once GeONet training is complete, the inference stage for predicting the geodesic connecting new
+initial and terminal data distributions requires only a forward pass of the network, and thus it can be
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+performed in real time. In contrast, standard OT methods re-compute the Wasserstein distance and
+geodesic for each new input distribution pair. This is an appealing feature of amortized inference to
+use a pre-trained GeONet for fast geodesic computation or fine-tuning on a large number of future
+data distributions. Detailed comparison between our proposed method GeONet with other existing
+neural operators and networks for learning dynamics from data can be found in Table 1.
+
+
+2 B ACKGROUND
+
+
+2.1 O PTIMAL TRANSPORT PROBLEM : STATIC AND DYNAMIC FORMULATIONS
+
+
+The optimal mass transportation problem, first considered by the French engineer Gaspard Monge, is
+to find an optimal map _T_ _[∗]_ for transporting a source distribution _µ_ 0 to a target distribution _µ_ 1 that
+minimizes some cost function _c_ : R _[d]_ _×_ R _[d]_ _→_ R:
+
+
+
+_,_ (1)
+�
+
+
+
+min
+_T_ :R _[d]_ _→_ R _[d]_
+
+
+
+
+[=] _[ µ]_ [1]
+
+�� R _[d]_ _[ c]_ [(] _[x, T]_ [(] _[x]_ [)) d] _[µ]_ [0] [(] _[x]_ [) :] _[ T]_ _[♯]_ _[µ]_ [0]
+
+
+
+where _T_ _♯_ _µ_ denotes the pushforward measure defined by ( _T_ _♯_ _µ_ )( _B_ ) = _µ_ ( _T_ _[−]_ [1] ( _B_ )) for measurable
+subset _B_ _⊂_ R _[d]_ . In this paper, we focus on the quadratic cost _c_ ( _x, y_ ) = 2 [1] _[∥][x][ −]_ _[y][∥]_ 2 [2] [.] [The Monge]
+
+problem (1) induces a metric, known as the _Wasserstein distance_, on the space _P_ 2 (R _[d]_ ) of probability
+measures on R _[d]_ with finite second moments. In particular, the 2-Wasserstein distance can be
+expressed in the relaxed Kantorovich form:
+
+
+
+2 [2] [d] _[γ]_ [(] _[x, y]_ [)] _,_ (2)
+�
+
+
+
+_W_ 2 [2] [(] _[µ]_ [0] _[, µ]_ [1] [) :=] min
+
+_γ∈_ Γ( _µ_ 0 _,µ_ 1 )
+
+
+
+��
+
+
+
+2
+
+R _[d]_ _×_ R _[d]_ _[ ∥][x][ −]_ _[y][∥]_ [2]
+
+
+
+where minimization over _γ_ runs over all possible couplings Γ( _µ_ 0 _, µ_ 1 ) with marginal distributions _µ_ 0
+and _µ_ 1 . Problem (2) has the dual form (cf. Villani (2003))
+
+
+
+
+[d] _[µ]_ [1] [:] _[ φ]_ [(] _[x]_ [) +] _[ ψ]_ [(] _[y]_ [)][ ⩽] _[∥][x][ −]_ _[y][∥]_ 2 [2]
+R _[d]_ _[ ψ]_ 2
+
+
+
+1
+2 [(] _[µ]_ [0] _[, µ]_ [1] [) =] sup
+2 _[W]_ [ 2] _φ∈L_ [1] ( _µ_ 0 ) _,_ _ψ∈L_ [1] ( _µ_ 1 )
+
+
+
+�� R _[d]_ _[ φ]_ [ d] _[µ]_ [0] [ +]
+
+
+
+�
+
+
+
+2
+
+2
+
+
+
+_._ (3)
+�
+
+
+
+Problems (1) and (2) are both referred as the _static OT_ problem, which has close connection to fluid
+dynamics. Specifically, the Benamou-Brenier dynamic formulation (Benamou and Brenier, 2000)
+expresses the Wasserstein distance as a minimal kinetic energy flow problem:
+
+
+
+(4)
+
+
+
+1
+2 [(] _[µ]_ [0] _[, µ]_ [1] [) =] [min]
+2 _[W]_ [ 2] ( _µ,_ **v** )
+
+
+
+� 01
+
+
+
+� R _[d]_
+
+
+
+1
+2 _[µ]_ [(] _[x, t]_ [) d] _[x]_ [ d] _[t]_
+2 _[||]_ **[v]** [(] _[x, t]_ [)] _[||]_ [2]
+
+
+
+subject to _∂_ _t_ _µ_ + div( _µ_ **v** ) = 0 _,_ _µ_ ( _·,_ 0) = _µ_ 0 _,_ _µ_ ( _·,_ 1) = _µ_ 1 _,_
+
+
+where _µ_ _t_ := _µ_ ( _·, t_ ) is the probability density flow at time _t_ satisfying the continuity equation (CE)
+constraint _∂_ _t_ _µ_ + div( _µ_ **v** ) = 0 that ensures the conservation of unit mass along the flow ( _µ_ _t_ ) _t∈_ [0 _,_ 1] .
+To solve (4), we apply the Lagrange multiplier method to find the saddle point in the primal and dual
+variables. In particular, for any flow _µ_ _t_ initializing from _µ_ 0 and terminating at _µ_ 1, the Lagrangian
+function for (4) can be written as
+
+
+
+1
+2 _[µ]_ [ + (] _[∂]_ _[t]_ _[µ]_ [ +][ div][(] _[µ]_ **[v]** [))] _[ u]_ d _x_ d _t,_ (5)
+� 2 _[∥]_ **[v]** _[∥]_ [2] �
+
+
+
+_L_ ( _µ,_ **v** _, u_ ) =
+
+
+
+� 01
+
+
+
+� R _[d]_
+
+
+
+where _u_ := _u_ ( _x, t_ ) is the dual variable for the continuity equation. Using integration-by-parts under
+suitable decay condition for _∥x∥_ 2 _→∞_, we find that the optimal dual variable _u_ _[∗]_ satisfies the
+Hamilton-Jacobi (HJ) equation for the dynamic OT problem
+
+_∂_ _t_ _u_ + [1] 2 _[∥∇][u][∥]_ 2 [2] [= 0] _[,]_ (6)
+
+
+
+and the optimal velocity vector field is given by **v** _[∗]_ ( _x, t_ ) = _∇u_ _[∗]_ ( _x, t_ ) . Hence, we obtained that the
+Karush–Kuhn–Tucker (KKT) optimality conditions for (5) are solution ( _µ_ _[∗]_ _, u_ _[∗]_ ) to the following
+system of PDEs:
+ _∂_ _t_ _µ_ + div( _µ∇u_ ) = 0 _,_ _∂_ _t_ _u_ + [1] 2 [= 0] _[,]_
+
+2 _[∥∇][u][∥]_ [2] (7)
+
+
+
+
+
+_∂_ _t_ _µ_ + div( _µ∇u_ ) = 0 _,_ _∂_ _t_ _u_ + [1]
+
+
+
+2 _[∥∇][u][∥]_ 2 [2] [= 0] _[,]_
+
+
+
+(7)
+
+
+
+
+
+
+
+_µ_ ( _·,_ 0) = _µ_ 0 _,_ _µ_ ( _·,_ 1) = _µ_ 1 _._
+
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+In addition, solution to the Hamilton-Jacobi equation (6) can be viewed as an interpolation _u_ ( _x, t_ ) of
+the Kantorovich potential between the initial and terminal distributions in the sense that _u_ _[∗]_ ( _x,_ 1) =
+_ψ_ _[∗]_ ( _x_ ) and _u_ _[∗]_ ( _x,_ 0) = _−φ_ _[∗]_ ( _x_ ) (both up to some additive constants), where _ψ_ _[∗]_ and _φ_ _[∗]_ are the
+optimal Kantorovich potentials for solving the static dual OT problem (3) . A detailed derivation of
+the primal-dual optimality conditions for the dynamical OT formulation is provided in Appendix B.
+
+
+2.2 L EARNING NEURAL OPERATORS
+
+
+A neural operator generalizes a neural network that learns a mapping Γ _[†]_ : _A →U_ between infinitedimensional function spaces _A_ and _U_ (Kovachki et al., 2021; Li et al., 2020a). Typically, _A_ and _U_
+contain functions defined over a space-time domain Ω _×_ [0 _, T_ ], where Ω is taken as a subset of R _[d]_,
+and the mapping of interest Γ _[†]_ is implicitly defined through certain differential operator. For example,
+the physics informed neural network (PINN) (Raissi et al., 2019) aims to use a neural network to find
+a solution to the PDE
+
+_∂_ _t_ _u_ + _D_ [ _u_ ] = 0 _,_ (8)
+given the boundary data _u_ ( _·,_ 0) = _u_ 0 and _u_ ( _·, T_ ) = _u_ _T_, where _D_ := _D_ ( _a_ ) denotes a non-linear
+differential operator in space that may depend on the input function _a_ _∈A_ . Different from the
+classical neural network learning paradigm that is purely data-driven, a PINN has less input data (i.e.,
+some randomly sampled data points from the solution _u_ = Γ _[†]_ ( _a_ ) and the boundary conditions) since
+the solution operator Γ _[†]_ has to obeys the induced physical laws governed by (8) . Even though the
+PINN is mesh-independent, it only learns the solution for a _single_ instance of the input function _a_
+in the PDE (8) . In order to learn the dynamical behavior of the inverse problem Γ _[†]_ : _A →U_ for an
+entire family of _A_, we consider the operator learning perspective.
+
+
+The idea of using neural networks to approximate any non-linear continuous operator stems from
+the universal approximation theorem for operators (Chen and Chen, 1995; Lu et al., 2021). In
+particular, we construct a parametric map by a neural network Γ : _A_ _×_ Θ _→U_ for a finitedimensional parameter space Θ to approximate the true solution operator Γ _[†]_ . In this paper, we adopt
+the _DeepONet_ architecture (Lu et al., 2021), suitable for their ability to learn mappings from pairings
+of initial input data (Tan and Chen, 2022), to model Γ . We refer the readers to Appendix F for some
+basics of DeepONet and its enhanced versions. Then, the neural operator learning problem for finding
+the optimal _θ_ _[∗]_ _∈_ Θ can be done in the classical risk minimization framework via
+
+
+
+_θ_ _[∗]_ = argmin _θ∈_ Θ E ( _a,u_ 0 _,u_ _T_ ) _∼µ_
+
+
+
+2
+���( _∂_ _t_ + _D_ )Γ( _a, θ_ )�� _L_ [2] (Ω _×_ (0 _,T_ ))
+
+
+
+(9)
+
+
+
+_,_
+�
+
+
+
+2
+��Γ( _a, θ_ )( _·, T_ ) _−_ _u_ _T_ �� _L_ [2] (Ω)
+
+
+
++ _λ_ 0
+
+
+
+2
+��Γ( _a, θ_ )( _·,_ 0) _−_ _u_ 0 �� _L_ [2] (Ω) [+] _[ λ]_ _[T]_
+
+
+
+where the input data ( _a, u_ 0 _, u_ _T_ ) are sampled from some joint distribution _µ_ . In (9), we minimize the
+PDE residual corresponding to _∂_ _t_ _u_ + _D_ [ _u_ ] = 0 while constraining the network by imposing boundary
+conditions. The loss function has weights _λ_ 0 _, λ_ _T_ _>_ 0 . Given a finite sample _{_ ( _a_ [(] _[i]_ [)] _, u_ [(] 0 _[i]_ [)] _[, u]_ [(] _T_ _[i]_ [)] [)] _[}]_ _i_ _[n]_ =1 [,]
+
+and data points randomly sampled in the space-time domain Ω _×_ (0 _, T_ ), we may minimize the
+empirical loss analog of (9) by replacing _∥· ∥_ _L_ 2 (Ω _×_ (0 _,T_ )) with the discrete _L_ [2] norm over domain
+Ω _×_ (0 _, T_ ). Computation of the exact differential operators _∂_ _t_ and _D_ can be conveniently exploited
+via automatic differentiation in standard deep learning packages.
+
+
+3 O UR METHOD
+
+
+We present _GeONet_, a geodesic operator network for learning the Wasserstein geodesic _{µ_ _t_ _}_ _t∈_ [0 _,_ 1]
+connecting _µ_ 0 to _µ_ 1 from the distance _W_ 2 ( _µ_ 0 _, µ_ 1 ) . Let Ω _⊂_ R _[d]_ be the spatial domain where the
+probability measures are supported. For probability measures _µ_ 0 _, µ_ 1 _∈P_ 2 (Ω), it is well-known
+that the constant-speed geodesic _{µ_ _t_ _}_ _t∈_ [0 _,_ 1] between _µ_ 0 and _µ_ 1 is an absolutely continuous curve
+in the metric space ( _P_ 2 (Ω) _, W_ 2 ), which we denote as AC( _P_ 2 (Ω)) . _µ_ _t_ solves the kinetic energy
+minimization problem in (4) (Santambrogio, 2015). Some basic facts on the metric geometry
+structure of the Wasserstein geodesic and its relation to the fluid dynamic formulation are reviewed
+and discussed in Appendix C. In this work, our goal is to learn a non-linear operator
+
+
+Γ _[†]_ : _P_ 2 (Ω) _× P_ 2 (Ω) _→_ AC( _P_ 2 (Ω)) _,_ (10)
+( _µ_ 0 _, µ_ 1 ) _�→{µ_ _t_ _}_ _t∈_ [0 _,_ 1] _,_ (11)
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 2: Architecture of GeONet, containing six neural networks to solve the continuity and
+Hamilton-Jacobi (HJ) equations, three for each. We minimize the total loss, and the continuity
+solution yields the geodesic. GeONet branches and trunks output vectors of dimension _p_, in which we
+perform multiplication among neural network elements to produce the continuity and HJ solutions.
+
+
+based on a training dataset _{_ ( _µ_ [(1)] 0 _[, µ]_ [(1)] 1 [)] _[, . . .,]_ [ (] _[µ]_ [(] 0 _[n]_ [)] _[, µ]_ [(] 1 _[n]_ [)] [)] _[}]_ [.] [The core idea of GeONet is to learn the]
+
+KKT optimality condition (7) for the Benamou-Brenier problem. Since (7) is derived to ensure the
+zero duality gap between the primal and dual dynamic OT problems, solving the Wasserstein geodesic
+requires us to introduce two sets of neural networks that train the coupled PDEs simultaneously.
+Specifically, we model the operator learning problem as an enhanced version of the unstacked
+DeepONet architecture (Lu et al., 2021; Tan and Chen, 2022) by jointly training three primal
+networks in (12) and three dual networks in (13) as follows:
+
+
+
+_k_ [1] _[,]_ [cty] ( _µ_ 1 _, θ_ [1] _[,]_ [cty] ) _· T_ _k_ [cty]
+
+
+
+_k_ [cty] [(] _[x, t, ξ]_ [cty] [)] _[,]_ (12)
+
+
+
+_C_ ( _µ_ 0 _, µ_ 1 )( _x, t, ϕ_ ) =
+
+
+_H_ ( _µ_ 0 _, µ_ 1 )( _x, t, ψ_ ) =
+
+
+
+_p_
+�
+
+
+_k_ =1
+
+
+_p_
+�
+
+
+_k_ =1
+
+
+
+_B_ [0] _[,]_ [cty]
+
+
+
+_k_ [0] _[,]_ [cty] ( _µ_ 0 _, θ_ [0] _[,]_ [cty] ) _· B_ _k_ [1] _[,]_ [cty]
+
+
+
+_k_ [0] _[,]_ [HJ] ( _µ_ 0 _, θ_ [0] _[,]_ [HJ] ) _· B_ _k_ [1] _[,]_ [HJ]
+
+
+
+_B_ [0] _[,]_ [HJ]
+
+
+
+_k_ [1] _[,]_ [HJ] ( _µ_ 1 _, θ_ [1] _[,]_ [HJ] ) _· T_ _k_ [HJ]
+
+
+
+_k_ [HJ] [(] _[x, t, ξ]_ [HJ] [)] _[,]_ (13)
+
+
+
+where _B_ _[j,]_ [cty] ( _µ_ _j_ ( _x_ 1 ) _, . . ., µ_ _j_ ( _x_ _m_ ) _, θ_ _[j,]_ [cty] ) : R _[m]_ _×_ Θ _→_ R _[p]_ and _B_ _[j,]_ [HJ] ( _µ_ _j_ ( _x_ 1 ) _, . . ., µ_ _j_ ( _x_ _m_ ) _, θ_ _[j,]_ [HJ] ) :
+R _[m]_ _×_ Θ _→_ R _[p]_ are _branch_ neural networks taking _m_ -discretized input of initial and terminal
+density values at _j_ = 0 and _j_ = 1 respectively, and _T_ [cty] ( _x, t, ξ_ [cty] ) : R _[d]_ _×_ [0 _,_ 1] _×_ Ξ _→_ R _[p]_ and
+_T_ [HJ] ( _x, t, ξ_ [HJ] ) : R _[d]_ _×_ [0 _,_ 1] _×_ Ξ _→_ R _[p]_ are _trunk_ neural networks taking spatial and temporal inputs
+(cf. Appendix F for more details on DeepONet models). Here Θ and Ξ are finite-dimensional
+parameter spaces, and _p_ is the output dimension of the branch and truck networks. Denote parameter
+concatenations _ϕ_ := ( _θ_ [0] _[,]_ [cty] _, θ_ [1] _[,]_ [cty] _, ξ_ [cty] ) and _ψ_ := ( _θ_ [0] _[,]_ [HJ] _, θ_ [1] _[,]_ [HJ] _, ξ_ [HJ] ) . Then the primal operator
+network _C_ _ϕ_ ( _x, t, µ_ 0 _, µ_ 1 ) := _C_ ( _x, t, µ_ 0 _, µ_ 1 _, ϕ_ ) for _ϕ ∈_ Θ _×_ Θ _×_ Ξ acts as an approximate solution to
+the continuity equation, hence the true geodesic Γ _[†]_ ( _x, t, µ_ 0 ( _x_ ) _, µ_ 1 ( _x_ )) := _µ_ _t_ ( _x_ ) = _µ_ ( _x, t_ ), while
+the dual operator network _H_ _ψ_ ( _x, t, µ_ 0 _, µ_ 1 ) for _ψ_ _∈_ Θ _×_ Θ _×_ Ξ corresponds to that of the associated
+Hamilton-Jacobi equation. The architecture of GeONet is shown in Figure 2.
+
+
+To train the GeONet defined in (12) and (13), we minimize the empirical loss function corresponding
+to the system of primal-dual PDEs and boundary residuals in (7) over the parameter space Θ _×_ Θ _×_ Ξ :
+
+
+_ϕ_ _[∗]_ _, ψ_ _[∗]_ = argmin _ϕ,ψ∈_ Θ _×_ Θ _×_ Ξ _L_ cty + _L_ HJ + _L_ BC _,_ (14)
+
+
+
+where _L_ cty = [�] _[n]_ _i_
+
+
+
+
+_[n]_ _i_ =1 _[L]_ [cty] _[,i]_ [,] _[ L]_ [HJ] [=][ �] _[n]_ _i_
+
+
+
+
+_[n]_ _i_ =1 _[L]_ [HJ] _[,i]_ [,] _[ L]_ [BC] [=][ �] _[n]_ _i_
+
+
+
+_i_ =1 _[L]_ [BC] _[,i]_ [, and]
+
+
+
+
+_[α]_ [1] _∂_ _[||]_ [2]
+
+_N_ _[||]_ _∂t_ _[C]_ _[ϕ,i]_ [(] _[x, t]_ [) +][ div][(] _[C]_ _[ϕ,i]_ [(] _[x, t]_ [)] _[∇H]_ _[ψ,i]_ [(] _[x, t]_ [))]
+
+
+
+_L_ cty _,i_ = _[α]_ [1]
+
+
+
+_L_ [2] (Ω _×_ (0 _,_ 1)) _[,]_ (15)
+
+
+
+
+_[α]_ [2] _∂_ [1]
+
+_N_ _[||]_ _∂t_ _[H]_ _[ψ,i]_ [(] _[x, t]_ [) +] 2
+
+
+
+_L_ HJ _,i_ = _[α]_ [2]
+
+
+
+2 _[||∇H]_ _[ψ,i]_ [(] _[x, t]_ [)] _[||]_ 2 [2] _[||]_ [2] _L_ [2] (Ω _×_ (0 _,_ 1)) _[,]_ (16)
+
+
+
+_L_ BC _,i_ = _[β]_ [0]
+
+
+
+_L_ [2] (Ω) _[.]_ (17)
+
+
+
+_N_ [0] _[||]_ _[C]_ _[ϕ,i]_ [(] _[x,]_ [ 0)] _[ −]_ _[µ]_ [(] 0 _[i]_ [)]
+
+
+
+_β_ 1
+
+[2] _L_ [2] (Ω) [+]
+
+
+
+0 _||_ [2]
+
+
+
+_N_ 1 _[||]_ _[C]_ _[ϕ,i]_ [(] _[x,]_ [ 1)] _[ −]_ _[µ]_ [(] 1 _[i]_ [)]
+
+
+
+1 _||_ [2]
+
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Figure 3: Four geodesics predicted by GeONet with reference geodesics computed by POT on test
+univariate Gaussian mixture distribution pairs with _k_ 0 = _k_ 1 = 6 . The reference serves as a close
+approximation to the true geodesic. The vertical axis is space and the horizontal axis is time.
+
+Here, _C_ _ϕ,i_ ( _x, t_ ) := _C_ _ϕ_ ( _x, t, µ_ [(] 0 _[i]_ [)] [(] _[x]_ [)] _[, µ]_ [(] 1 _[i]_ [)] [(] _[x]_ [))] [ and] _[ C]_ _[ϕ,t,i]_ [(] _[x]_ [)] [:=] _[C]_ _[ϕ]_ [(] _[x, t, µ]_ [(] 0 _[i]_ [)] [(] _[x]_ [)] _[, µ]_ [(] 1 _[i]_ [)] [(] _[x]_ [))] [ denote the]
+
+evaluation of neural network _C_ _ϕ_ over the _i_ -th distribution of the _n_ training data at space location _x_
+and time point _t_ . The same notation applies for the Hamilton-Jacobi neural networks. _L_ cty is the loss
+component in which the continuity equation is satisfied, and _L_ HJ is the Hamilton-Jacobi equation
+loss component. The boundary conditions are incorporated in the _L_ BC term, and _α_ 1 _, α_ 2 _, β_ 0 _, β_ 1
+are weights for the strength to impose the physics-informed loss. Automatic differentiation of our
+GeONet involves differentiating the coupled DeepONet architecture (cf. Figure 2) in order to compute
+the physics-informed loss terms.
+
+
+One iterate of our training procedure is as follows. We first select a collection of _N_ indices _I_ from 1
+to _n_ for which of the _n_ distributions are to be evaluated, with possible repeats. For the physics terms,
+following (Raissi et al., 2019), we utilize a _collocation_ procedure as follows. We sample _N_ pairs ( _x, t_ )
+randomly and uniformly within the bounded domain Ω _×_ [0 _,_ 1] . These pairs are resampled during
+each training iteration in our method. Then, we evaluate the continuity and Hamilton-Jacobi residuals
+displayed in (15) and (16) at such sampled values, in which the loss is subsequently minimized with
+the corresponding indices in _I_, making the norms approximated as discrete. For branch input, we
+take equispaced locations _x_ 1 _, . . ., x_ _m_ within Ω, a bounded domain in R _[d]_, typically a hypercube Ω [˜] .
+Then the _N_ branch locations are evaluated among Ω [˜] as well for the BC loss.
+
+
+**Modified** **multi-layer** **perceptron** **(MLP).** A modified MLP architecture as described in (Wang
+et al., 2021a) has been shown to have great ability in improving performance for PINNs and physicsinformed DeepONets. We elaborate on this architecture in Appendix G.1 and describe our empirical
+findings with this modified MLP for GeONet in Appendix I.
+
+
+**Entropic regularization.** Our GeONet is compatible with entropic regularization, which is related to
+the Schrödinger bridge problem and stochastic control (Chen et al., 2016). In Appendix D, we propose
+the _entropic-regularized GeONet_ (ER-GeONet), which learns a similar system of KKT conditions
+for the optimization as in (7) . In the zero-noise limit as the entropic regularization parameter _ε ↓_ 0,
+the solution of the optimal entropic interpolating flow converges to solution of the Benamou-Brenier
+problem (4) in the sense of the method of vanishing viscosity (Mikami, 2004; Evans, 2010).
+
+
+4 N UMERIC EXPERIMENTS
+
+
+In this section, we perform simulation studies and a real-data example to demonstrate that GeONet
+can handle inputs as both continuous densities and discrete point clouds (normalized as empirical
+probability distributions).
+
+
+4.1 I NPUT AS CONTINUOUS DENSITY : G AUSSIAN MIXTURE DISTRIBUTIONS
+
+
+Since finite mixture distributions are powerful universal approximators for continuous probability
+density functions (Nguyen et al., 2020), we first deploy GeONet on Gaussian mixture distributions
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 2: _L_ [1] error of GeONet on 50 test data of univariate and bivariate Gaussian mixtures. We
+compute errors on cases of the identity geodesic, a random pairing in which _µ_ 0 _̸_ = _µ_ 1, high-resolution
+random pairings refined to 200 and 75 _×_ 75 resolutions in the 1D and 2D cases respectively, and
+out-of-distribution examples. We report the means and standard deviations as a percentage, making
+all values multiplied by 10 _[−]_ [2] by those of the table.
+
+
+GeONet _L_ [1] error for Gaussian mixtures
+
+
+**Experiment** _**t**_ **= 0** _**t**_ **= 0** _**.**_ **25** _**t**_ **= 0** _**.**_ **5** _**t**_ **= 0** _**.**_ **75** _**t**_ **= 1**
+
+
+1D identity 2 _._ 67 _±_ 0 _._ 750 2 _._ 85 _±_ 0 _._ 912 3 _._ 04 _±_ 1 _._ 02 2 _._ 86 _±_ 0 _._ 898 2 _._ 63 _±_ 0 _._ 696
+1D random 4 _._ 92 _±_ 2 _._ 00 5 _._ 43 _±_ 3 _._ 02 5 _._ 76 _±_ 3 _._ 56 5 _._ 26 _±_ 3 _._ 25 4 _._ 65 _±_ 1 _._ 50
+1D high-res. 4 _._ 76 _±_ 1 _._ 53 5 _._ 49 _±_ 3 _._ 00 6 _._ 01 _±_ 3 _._ 53 5 _._ 59 _±_ 2 _._ 99 4 _._ 77 _±_ 1 _._ 49
+1D OOD 12 _._ 9 _±_ 4 _._ 13 14 _._ 3 _±_ 5 _._ 35 16 _._ 4 _±_ 6 _._ 01 14 _._ 9 _±_ 5 _._ 48 12 _._ 3 _±_ 3 _._ 94
+
+
+2D identity 6 _._ 50 _±_ 1 _._ 15 7 _._ 68 _±_ 0 _._ 915 7 _._ 69 _±_ 0 _._ 924 7 _._ 70 _±_ 0 _._ 889 6 _._ 42 _±_ 1 _._ 11
+2D random 6 _._ 59 _±_ 1 _._ 01 7 _._ 10 _±_ 0 _._ 869 7 _._ 13 _±_ 0 _._ 892 7 _._ 04 _±_ 0 _._ 780 6 _._ 33 _±_ 0 _._ 835
+2D high-res. 6 _._ 66 _±_ 0 _._ 766 7 _._ 71 _±_ 1 _._ 26 7 _._ 88 _±_ 1 _._ 21 7 _._ 59 _±_ 0 _._ 979 6 _._ 29 _±_ 0 _._ 723
+2D OOD 7 _._ 15 _±_ 0 _._ 985 7 _._ 82 _±_ 1 _._ 04 8 _._ 14 _±_ 1 _._ 33 7 _._ 96 _±_ 1 _._ 30 7 _._ 14 _±_ 0 _._ 882
+
+
+
+_̸_
+
+
+over domains of varying dimensions. We learn the Wasserstein geodesic mapping between two
+distributions of the form _µ_ _j_ ( _x_ ) = [�] _[k]_ _i_ =1 _[j]_ _[π]_ _[i]_ _[N]_ [(] _[x][|][u]_ _[i]_ _[,]_ [ Σ] _[i]_ [)][ subject to][ �] _[k]_ _i_ =1 _[j]_ _[π]_ _[i]_ [=] [1] [, where] _[ j]_ _[∈{]_ [0] _[,]_ [ 1] _[}]_
+
+
+
+_̸_
+
+
+_[k]_ _i_ =1 _[j]_ _[π]_ _[i]_ _[N]_ [(] _[x][|][u]_ _[i]_ _[,]_ [ Σ] _[i]_ [)][ subject to][ �] _[k]_ _i_ _[j]_
+
+
+
+_̸_
+
+
+_[j]_ _[j]_
+distributions of the form _µ_ _j_ ( _x_ ) = [�] _i_ =1 _[π]_ _[i]_ _[N]_ [(] _[x][|][u]_ _[i]_ _[,]_ [ Σ] _[i]_ [)][ subject to][ �] _i_ =1 _[π]_ _[i]_ [=] [1] [, where] _[ j]_ _[∈{]_ [0] _[,]_ [ 1] _[}]_
+
+corresponds to initial and terminal distributions _µ_ 0 _, µ_ 1, and _k_ _j_ denotes the number of components in
+the mixture. Here _u_ _i_ and Σ _i_ are the mean vectors and covariance matrices of individual Gaussian
+components respectively. Due to the space limit, we defer simulation setups, model training details
+and error metrics to Appendices H, I and J, respectively.
+
+
+We examine errors in regard to an identity geodesic (i.e., _µ_ 0 = _µ_ 1 ), a random test pairing, and
+an out-of-distribution (OOD) pairing. The mesh-invariant nature of the output of GeONet allows
+zero-shot super-resolution for adapting low-resolution data into high-resolution geodesics, which
+includes initial data at _t_ = 0 _,_ 1, while traditional OT solvers and non-operator learning based methods
+have no ability to do this, as they are confined to the original mesh. Thus, we also include a random
+test pairing on higher resolution than training data. The result is reported in Table 2.
+
+_̸_
+
+
+_̸_
+
+
+_̸_
+
+
+_̸_
+
+
+_̸_
+
+
+_̸_
+
+
+_̸_
+
+
+_̸_
+
+
+_̸_
+
+
+
+behaviour among the translocation of points.
+
+_̸_
+
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+GeONet is also suited for continuous densities made discrete. In scenarios with access to point clouds
+of data, we may use GeONet with discrete data made into empirical distributions. We test GeONet an
+an example Gaussian discrete data. Discrete particles in Ω _⊆_ R [2] are sampled from Gaussian data, as
+encompassed in (Liu et al., 2022). The sampled particles are represented by empirical densities, in
+which we compare upon the transition of densities in the non-particle setting using POT as a baseline.
+The process of turning sampled particles into an empirical density can be reversed by sampling
+particles according to the densities, which in its most simplified form is placing the particles exactly
+along the mesh, with the number corresponding to rounded density value. The result is reported in
+Table 3 and an estimated geodesic example is shown in Figure 4. We observe that RF and CFM have
+3-4 times comparably larger estimation errors than GeONet, except for the initial time _t_ = 0, because
+this initial data is given and learned directly for RF and CFM. GeONet is the only framework among
+the comparison which encapsulates the geodesic behavior to a considerable degree. Second, RF and
+CFM have the same fixed resolution as the input probability distribution pairing, while GeONet can
+be smoothed out for estimating the density flows on higher resolution than the input pairing (cf. the
+third row in Figure 4).
+
+
+Table 3: _L_ [1] error between GeONet, the conditional flow matching (CFM) library’s optimal transport
+solver Tong et al. (2023), and rectified flow (RF) Liu et al. (2022), using POT again as a baseline for
+comparison. All values are multiplied by 10 _[−]_ [2] to those of the table.
+
+
+_L_ [1] comparison error on 2D Gaussian mixture point clouds
+
+
+**Experiment** _**t**_ **= 0** _**t**_ **= 0** _**.**_ **25** _**t**_ **= 0** _**.**_ **5** _**t**_ **= 0** _**.**_ **75** _**t**_ **= 1**
+
+
+GeONet 22 _._ 9 _±_ 1 _._ 08 28 _._ 8 _±_ 1 _._ 01 30 _._ 0 _±_ 1 _._ 10 29 _._ 6 _±_ 0 _._ 877 22 _._ 6 _±_ 1 _._ 02
+
+CFM 0 _._ 0 _±_ 0 _._ 0 94 _._ 1 _±_ 3 _._ 68 98 _._ 9 _±_ 2 _._ 41 91 _._ 8 _±_ 4 _._ 15 75 _._ 9 _±_ 3 _._ 77
+
+RF 0 _._ 0 _±_ 0 _._ 0 103 _±_ 2 _._ 48 112 _±_ 3 _._ 61 112 _±_ 5 _._ 03 91 _._ 3 _±_ 3 _._ 79
+
+
+4.3 A REAL DATA APPLICATION
+
+
+encoded space, the geodesics in the encoded space, and the decoded geodesics as 28 _×_ 28 images. (a)
+and (b) correspond to two unique pairings.
+
+
+Our next experiment was upon the MNIST dataset of 28 _×_ 28 images of single-digit numbers. It is
+difficult for GeONet to capture the geodesics between digits: MNIST resembles jump-discontinuous
+data, and relatively piecewise constant otherwise, which is troublesome for the physics-informed term.
+To remedy our problems with MNIST, we use a pretrained autoencoder to encode the MNIST digits
+into a low-dimensional representation _v_ _∈_ R [32] with an encoder Φ and a decoder Φ _[−]_ [1] : _v_ _→_ R [28] _×_ R [28]
+mapping the encoded representation into newly-formed digits resembling that which was fed into
+the encoder. We institute GeONet upon the encoded representations, learning the geodesic between
+highly irregular encoded data. Table 4 reports the _L_ [1] errors for geodesic estimated in the encoded
+space and recovered images in the ambient space. As expected, the ambient-space error is much
+larger than the encoded-space error, meaning that the geodesics in the encoded space and ambient
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Table 4: _L_ [1] error of GeONet on 50 test pairings of encoded MNIST. All values are multiplied by
+10 _[−]_ [2] . Error was calculated upon the geodesic in both the shifted and ambient/original space.
+
+
+GeONet _L_ [1] error on encoded MNIST data
+
+
+**Test setting** _**t**_ **= 0** _**t**_ **= 0** _**.**_ **25** _**t**_ **= 0** _**.**_ **5** _**t**_ **= 0** _**.**_ **75** _**t**_ **= 1**
+
+
+Encoded, identity 0 _._ 923 _±_ 0 _._ 213 0 _._ 830 _±_ 0 _._ 166 0 _._ 825 _±_ 0 _._ 165 0 _._ 834 _±_ 0 _._ 173 0 _._ 931 _±_ 0 _._ 215
+Encoded, random 1 _._ 62 _±_ 0 _._ 333 2 _._ 14 _±_ 1 _._ 22 2 _._ 78 _±_ 1 _._ 62 2 _._ 11 _±_ 1 _._ 17 1 _._ 54 _±_ 0 _._ 282
+
+
+Ambient, identity 26 _._ 7 _±_ 11 _._ 2 34 _._ 0 _±_ 6 _._ 88 35 _._ 3 _±_ 8 _._ 32 36 _._ 4 _±_ 9 _._ 77 34 _._ 0 _±_ 13 _._ 2
+Ambient, random 32 _._ 1 _±_ 16 _._ 6 58 _._ 2 _±_ 15 _._ 0 68 _._ 1 _±_ 18 _._ 8 56 _._ 4 _±_ 14 _._ 3 24 _._ 7 _±_ 10 _._ 7
+
+
+image space do not coincide. Figure 5 shows the learnt geodesics in the encoded space and decoded
+images on the geodesics.
+
+
+4.4 R UNTIME COMPARISON
+
+
+Figure 6: We compare to GeONet to the classical POT library on 1D and 2D Gaussians in terms of
+mean and standard deviations of runtime on both an unmodified scale as well as one that is log-log
+using discretization length in one dimension as the x-axis, taken over 30 pairs. We use 20 time steps
+for 1D and 5 for 2D. Finer meshes are omitted for 2D for computational reasonableness.
+
+
+Our method is highlighted by the fact that it is near instantaneous: it is highly suitable when many
+geodesics are needed quickly, or over fine meshes. Traditional optimal transport solvers are greatly
+encumbered when evaluated over a fine grid, but the output mesh-invariant nature of GeONet
+bypasses this. In Figure 6, we illustrate GeONet versus POT, a traditional OT library. GeONet greatly
+outperforms POT for fine grids, especially if POT is used to compute an accurate solution. Even when
+POT is used to equivalent accuracy, GeONet still outperforms, most illustrated in the log-log plot.
+The log-log plot also demonstrates that our method speeds computation up to orders of magnitude.
+We restrict the accuracy of POT by employing a stopping threshold of 0 _._ 5 for 1D and 10 _._ 0 for 2D.
+We found these choices were comparable to GeONet, remarking a threshold of 10 _._ 0 in the 2D case is
+sufficiently large so that even larger thresholds have limited effect on error.
+
+
+4.5 L IMITATIONS
+
+
+There are several limitations we would like to point out. First, GeONet’s branch network input
+exponentially increases in spatial dimension, necessitating extensive input data even in moderately
+high-dimensional scenarios. One strategy to mitigate this is through leveraging low-dimensional data
+representations as in the MNIST experiment. While traditional geodesic solvers primarily handle one
+or two dimensions, GeONet offers a versatile alternative, accommodating any dimension at the cost
+of potential computational precision. Second, GeONet mandates predetermined evaluation points
+for branch input, a requisite grounded in the pairing of initial conditions. It is of interest to extend
+GeONet to include training input data pair on different resolutions. Third, given the regularity of the
+OT problem (Hütter and Rigollet, 2021; Caffarelli, 1996), developing a generalization error bound
+for assessing the predictive risk of GeONet is an important future work. Finally, the dynamical OT
+problem is closely connected to the mean-field planning with an extra interaction term (Fu et al.,
+2023). It would be interesting to extend the current operator learning perspective to such problems.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Jason Altschuler, Jonathan Weed, and Philippe Rigollet. Near-linear time approximation algorithms
+
+for optimal transport via sinkhorn iteration. In _Proceedings of the 31st International Conference on_
+_Neural Information Processing Systems_, NIPS’17, page 1961–1971, Red Hook, NY, USA, 2017.
+Curran Associates Inc. ISBN 9781510860964.
+
+
+Luigi Ambrosio, Nicola Gigli, and Giuseppe Savaré. _Gradient Flows in Metric Spaces and in the_
+
+_Space of Probability Measures_ . Lectures in Mathematics ETH Zürich. Birkhäuser Baseluser Basel,
+second edition, 2008.
+
+
+Brandon Amos, Samuel Cohen, Giulia Luise, and Ievgen Redko. Meta optimal transport. In _ICML_,
+
+2023.
+
+
+Martin Arjovsky, Soumith Chintala, and Léon Bottou. Wasserstein generative adversarial net
+works. In Doina Precup and Yee Whye Teh, editors, _Proceedings_ _of_ _the_ _34th_ _International_
+_Conference_ _on_ _Machine_ _Learning_, volume 70 of _Proceedings_ _of_ _Machine_ _Learning_ _Research_,
+pages 214–223. PMLR, 06–11 Aug 2017. URL [https://proceedings.mlr.press/](https://proceedings.mlr.press/v70/arjovsky17a.html)
+[v70/arjovsky17a.html.](https://proceedings.mlr.press/v70/arjovsky17a.html)
+
+
+Jean-David Benamou and Yann Brenier. A computational fluid mechanics solution to the monge
+kantorovich mass transfer problem. _Numerische Mathematik_, 84:375–393, 2000.
+
+
+Jean-David Benamou, Guillaume Carlier, Marco Cuturi, Luca Nenna, and Gabriel Peyré. Iterative bregman projections for regularized transportation problems. _SIAM_ _Journal_ _on_ _Sci-_
+_entific_ _Computing_, 37(2):A1111–A1138, 2015. doi: 10.1137/141000439. URL [https:](https://doi.org/10.1137/141000439)
+[//doi.org/10.1137/141000439.](https://doi.org/10.1137/141000439)
+
+
+Dimitri P. Bertsekas and David A. Castanon. The auction algorithm for the transportation problem.
+
+_Annals of Operations Research_, 20(1):67–96, December 1989. ISSN 0254-5330. doi: 10.1007/
+
+BF02216923.
+
+
+Yann Brenier. Polar factorization and monotone rearrangement of vector-valued functions. _Communi-_
+
+_cations on Pure and Applied Mathematics_, 44(4):375–417, 1991. doi: https://doi.org/10.1002/cpa.
+3160440402. URL [https://onlinelibrary.wiley.com/doi/abs/10.1002/cpa.](https://onlinelibrary.wiley.com/doi/abs/10.1002/cpa.3160440402)
+[3160440402.](https://onlinelibrary.wiley.com/doi/abs/10.1002/cpa.3160440402)
+
+
+Dmitri Burage, Yuri Burago, and Sergei Ivanov. _A Course in Metric Geometry_ . Graduate studies in
+
+mathematics. American mathematical society, Providence, Rhode Island, 2001.
+
+
+Luis A. Caffarelli. Boundary regularity of maps with convex potentials–ii. _Annals of Mathematics_, 144
+
+(3):453–496, 1996. ISSN 0003486X. [URL http://www.jstor.org/stable/2118564.](http://www.jstor.org/stable/2118564)
+
+
+Tianping Chen and Hong Chen. Universal approximation to nonlinear operators by neural networks
+
+with arbitrary activation functions and its application to dynamical systems. _IEEE Transactions on_
+_Neural Networks_, 6(4):911–917, 1995. doi: 10.1109/72.392253.
+
+
+Xiaohui Chen and Yun Yang. Cutoff for exact recovery of gaussian mixture models. _IEEE Transac-_
+
+_tions on Information Theory_, 67(6):4223–4238, 2021. doi: 10.1109/TIT.2021.3063155.
+
+
+Yongxin Chen, Tryphon T. Georgiou, and Michele Pavon. On the relation between optimal transport
+
+and schrödinger bridges: A stochastic control viewpoint. _Journal of Optimization Theory and_
+_Applications_, 169(2):671–691, 2016. doi: 10.1007/s10957-015-0803-z. URL [https://doi.](https://doi.org/10.1007/s10957-015-0803-z)
+
+[org/10.1007/s10957-015-0803-z.](https://doi.org/10.1007/s10957-015-0803-z)
+
+
+Yongxin Chen, Tryphon T. Georgiou, and Michele Pavon. Optimal transport in systems
+and control. _Annual_ _Review_ _of_ _Control,_ _Robotics,_ _and_ _Autonomous_ _Systems_, 4(1):89–113,
+2021. doi: 10.1146/annurev-control-070220-100858. URL [https://doi.org/10.1146/](https://doi.org/10.1146/annurev-control-070220-100858)
+[annurev-control-070220-100858.](https://doi.org/10.1146/annurev-control-070220-100858)
+
+
+Nicolas Courty, Rémi Flamary, Devis Tuia, and Alain Rakotomamonjy. Optimal transport for domain
+
+adaptation. _IEEE Transactions on Pattern Analysis and Machine Intelligence_, 39(9):1853–1865,
+2017. doi: 10.1109/TPAMI.2016.2615921.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Marco Cuturi. Sinkhorn distances: Lightspeed computation of optimal transport. In
+C.J. Burges, L. Bottou, M. Welling, Z. Ghahramani, and K.Q. Weinberger, editors, _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 26. Curran Associates, Inc., 2013. URL [https://proceedings.neurips.cc/paper/2013/file/](https://proceedings.neurips.cc/paper/2013/file/af21d0c97db2e27e13572cbf59eb343d-Paper.pdf)
+[af21d0c97db2e27e13572cbf59eb343d-Paper.pdf.](https://proceedings.neurips.cc/paper/2013/file/af21d0c97db2e27e13572cbf59eb343d-Paper.pdf)
+
+
+Pavel Dvurechensky, Alexander Gasnikov, and Alexey Kroshnin. Computational optimal transport:
+
+Complexity by accelerated gradient descent is better than by sinkhorn’s algorithm. In Jennifer
+Dy and Andreas Krause, editors, _Proceedings of the 35th International Conference on Machine_
+_Learning_, volume 80 of _Proceedings of Machine Learning Research_, pages 1367–1376. PMLR,
+10–15 Jul 2018.
+
+
+Lawrence C. Evans. _Partial Differential Equations_ . American Mathematical Society, Providence,
+
+R.I., 2010. ISBN 9780821849743 0821849743.
+
+
+Chris Finlay, Jörn-Henrik Jacobsen, Levon Nurbekyan, and Adam M Oberman. "how to train your
+
+neural ode: the world of jacobian and kinetic regularization". In _ICML_, 2020.
+
+
+Rémi Flamary, Nicolas Courty, Alexandre Gramfort, Mokhtar Z. Alaya, Aurélie Boisbunon, Stanislas
+
+Chambon, Laetitia Chapel, Adrien Corenflos, Kilian Fatras, Nemo Fournier, Léo Gautheron,
+Nathalie T.H. Gayraud, Hicham Janati, Alain Rakotomamonjy, Ievgen Redko, Antoine Rolet,
+Antony Schutz, Vivien Seguy, Danica J. Sutherland, Romain Tavenard, Alexander Tong, and
+Titouan Vayer. Pot: Python optimal transport. _Journal of Machine Learning Research_, 22(78):1–8,
+2021.
+
+
+Guosheng Fu, Siting Liu, Stanley Osher, and Wuchen Li. High order computation of optimal transport,
+
+mean field planning, and potential mean field games. _Journal of Computational Physics_, 491:
+112346, 2023. ISSN 0021-9991. doi: https://doi.org/10.1016/j.jcp.2023.112346. URL [https:](https://www.sciencedirect.com/science/article/pii/S0021999123004412)
+[//www.sciencedirect.com/science/article/pii/S0021999123004412.](https://www.sciencedirect.com/science/article/pii/S0021999123004412)
+
+
+Aude Genevay, Marco Cuturi, Gabriel Peyré, and Francis Bach. Stochastic optimization for large
+scale optimal transport. In _Proceedings of the 30th International Conference on Neural Information_
+_Processing Systems_, NIPS’16, page 3440–3448, Red Hook, NY, USA, 2016. Curran Associates
+Inc. ISBN 9781510838819.
+
+
+Samuel J. Gershman and Noah D. Goodman. Amortized inference in probabilistic reasoning.
+_Cognitive Science_, 36, 2014.
+
+
+Jan-Christian Hütter and Philippe Rigollet. Minimax estimation of smooth optimal transport maps.
+
+_The Annals of Statistics_, 49(2):1166–1194, 2021.
+
+
+Daisuke Inoue, Yuji Ito, and Hiroaki Yoshida. Optimal transport-based coverage control for swarm
+
+robot systems: Generalization of the voronoi tessellation-based method. In _2021 American Control_
+_Conference (ACC)_, pages 3032–3037, 2021. doi: 10.23919/ACC50511.2021.9483194.
+
+
+Marcel Klatt, Carla Tameling, and Axel Munk. Empirical regularized optimal transport: Statistical
+
+theory and applications. _SIAM Journal on Mathematics of Data Science_, 2(2):419–443, 2020. doi:
+10.1137/19M1278788.
+
+
+Nikola Kovachki, Zongyi Li, Burigede Liu, Kamyar Azizzadenesheli, Kaushik Bhattacharya, Andrew
+
+Stuart, and Anima Anandkumar. Neural operator: Learning maps between function spaces, 2021.
+[URL https://arxiv.org/abs/2108.08481.](https://arxiv.org/abs/2108.08481)
+
+
+Vishaal Krishnan and Sonia Martínez. Distributed optimal transport for the deployment of swarms.
+
+In _2018 IEEE Conference on Decision and Control (CDC)_, pages 4583–4588, 2018. doi: 10.1109/
+CDC.2018.8619816.
+
+
+H. W. Kuhn. The hungarian method for the assignment problem. _Naval_ _Research_ _Logistics_
+_Quarterly_, 2(1-2):83–97, 1955. doi: https://doi.org/10.1002/nav.3800020109. URL [https:](https://onlinelibrary.wiley.com/doi/abs/10.1002/nav.3800020109)
+[//onlinelibrary.wiley.com/doi/abs/10.1002/nav.3800020109.](https://onlinelibrary.wiley.com/doi/abs/10.1002/nav.3800020109)
+
+
+Matt J. Kusner, Yu Sun, Nicholas I. Kolkin, and Kilian Q. Weinberger. From word embeddings
+
+to document distances. In _Proceedings of the 32nd International Conference on International_
+_Conference on Machine Learning - Volume 37_, ICML’15, page 957–966. JMLR.org, 2015.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Julien Lacombe, Julie Digne, Nicolas Courty, and Nicolas Bonneel. Learning to generate wasserstein
+
+barycenters. _Journal of Mathematical Imaging and Vision_, 65(2):354–370, 2023. doi: 10.1007/
+s10851-022-01121-y. [URL https://doi.org/10.1007/s10851-022-01121-y.](https://doi.org/10.1007/s10851-022-01121-y)
+
+
+Zongyi Li, Nikola Kovachki, Kamyar Azizzadenesheli, Burigede Liu, Kaushik Bhattacharya, Andrew
+
+Stuart, and Anima Anandkumar. Neural operator: Graph kernel network for partial differential
+equations, 2020a. [URL https://arxiv.org/abs/2003.03485.](https://arxiv.org/abs/2003.03485)
+
+
+Zongyi Li, Nikola Kovachki, Kamyar Azizzadenesheli, Burigede Liu, Kaushik Bhattacharya, Andrew
+
+Stuart, and Anima Anandkumar. Fourier neural operator for parametric partial differential equations,
+2020b. [URL https://arxiv.org/abs/2010.08895.](https://arxiv.org/abs/2010.08895)
+
+
+Zongyi Li, Hongkai Zheng, Nikola Kovachki, David Jin, Haoxuan Chen, Burigede Liu, Kamyar
+
+Azizzadenesheli, and Anima Anandkumar. Physics-informed neural operator for learning partial
+differential equations, 2021. [URL https://arxiv.org/abs/2111.03794.](https://arxiv.org/abs/2111.03794)
+
+
+Shu Liu, Shaojun Ma, Yongxin Chen, Hongyuan Zha, and Haomin Zhou. Learning high dimensional
+
+wasserstein geodesics, 2021. [URL https://arxiv.org/abs/2102.02992.](https://arxiv.org/abs/2102.02992)
+
+
+Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and
+
+transfer data with rectified flow, 2022.
+
+
+Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and
+
+transfer data with rectified flow. In _ICLR_, 2023.
+
+
+Lu Lu, Pengzhan Jin, Guofei Pang, Zhongqiang Zhang, and George Em Karniadakis. Learning
+
+nonlinear operators via deeponet based on the universal approximation theorem of operators. _Nat_
+_Mach Intell_, 3:218–229, 2021.
+
+
+David G. Luenberger and Yinyu Ye. _Linear_ _and_ _Nonlinear_ _Programming_ . Springer Publishing
+
+Company, Incorporated, 2015. ISBN 3319188410.
+
+
+Robert J. McCann. A convexity principle for interacting gases. _Advances in Mathematics_, 128(1):
+
+153–179, 1997. URL [https://www.sciencedirect.com/science/article/pii/](https://www.sciencedirect.com/science/article/pii/S0001870897916340)
+[S0001870897916340.](https://www.sciencedirect.com/science/article/pii/S0001870897916340)
+
+
+Toshio Mikami. Monge’s problem with a quadratic cost by the zero-noise limit of h-path processes.
+
+_Probability Theory and Related Fields_, 129(2):245–260, 2004. doi: 10.1007/s00440-004-0340-4.
+[URL https://doi.org/10.1007/s00440-004-0340-4.](https://doi.org/10.1007/s00440-004-0340-4)
+
+
+T. Tin Nguyen, Hien D. Nguyen, Faicel Chamroukhi, and Geoffrey J. McLachlan. Approximation
+
+by finite mixtures of continuous density functions that vanish at infinity. _Cogent Mathematics &_
+_Statistics_, 7(1):1750861, 2020. doi: 10.1080/25742558.2020.1750861. URL [https://doi.](https://doi.org/10.1080/25742558.2020.1750861)
+[org/10.1080/25742558.2020.1750861.](https://doi.org/10.1080/25742558.2020.1750861)
+
+
+Gabriel Peyré and Marco Cuturi. Computational optimal transport. _Foundations_ _and_ _Trends_ _in_
+
+_Machine Learning_, 11(5-6):355–607, 2019.
+
+
+Aram-Alexandre Pooladian, Heli Ben-Hamu, Carles Domingo-Enrich, Brandon Amos, Yaron Lipman,
+
+and Ricky T. Q. Chen. Multisample flow matching: Straightening flows with minibatch couplings.
+In _ICML_, 2023.
+
+
+M. Raissi, P. Perdikaris, and G.E. Karniadakis. Physics-informed neural networks: A deep learning
+
+framework for solving forward and inverse problems involving nonlinear partial differential
+equations. _Journal of Computational Physics_, 378:686–707, 2019. ISSN 0021-9991. doi: https://
+doi.org/10.1016/j.jcp.2018.10.045. URL [https://www.sciencedirect.com/science/](https://www.sciencedirect.com/science/article/pii/S0021999118307125)
+[article/pii/S0021999118307125.](https://www.sciencedirect.com/science/article/pii/S0021999118307125)
+
+
+Filippo Santambrogio. _Optimal Transport for Applied Mathematicians. Calculus of Variations, PDEs_
+
+_and Modeling_ . Birkhäuser Basel, 1 edition, 2015. URL [https://www.math.u-psud.fr/](https://www.math.u-psud.fr/~filippo/OTAM-cvgmt.pdf)
+[~filippo/OTAM-cvgmt.pdf.](https://www.math.u-psud.fr/~filippo/OTAM-cvgmt.pdf)
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Assaf Shocher, Nadav Cohen Cohen, and Michal Irani. “zero-shot" super-resolution using deep
+
+internal learning. In _The IEEE Conference on Computer Vision and Pattern Recognition (CVPR)_,
+June 2018.
+
+
+Richard Sinkhorn. A Relationship Between Arbitrary Positive Matrices and Doubly Stochastic
+
+Matrices. _The_ _Annals_ _of_ _Mathematical_ _Statistics_, 35(2):876 – 879, 1964. doi: 10.1214/aoms/
+1177703591. [URL https://doi.org/10.1214/aoms/1177703591.](https://doi.org/10.1214/aoms/1177703591)
+
+
+Justin Solomon, Fernando de Goes, Gabriel Peyré, Marco Cuturi, Adrian Butscher, Andy Nguyen, Tao
+
+Du, and Leonidas Guibas. Convolutional wasserstein distances: Efficient optimal transportation on
+geometric domains. _ACM Trans. Graph._, 34(4), jul 2015. ISSN 0730-0301. doi: 10.1145/2766963.
+[URL https://doi.org/10.1145/2766963.](https://doi.org/10.1145/2766963)
+
+
+Lesley Tan and Liang Chen. Enhanced deeponet for modeling partial differential operators considering
+
+multiple input functions, 2022. [URL https://arxiv.org/abs/2202.08942.](https://arxiv.org/abs/2202.08942)
+
+
+Matthew Tancik, Pratul P. Srinivasan, Ben Mildenhall, Sara Fridovich-Keil, Nithin Raghavan, Utkarsh
+
+Singhal, Ravi Ramamoorthi, Jonathan T. Barron, and Ren Ng. Fourier features let networks learn
+high frequency functions in low dimensional domains, 2020.
+
+
+Alexander Tong, Nikolay Malkin, Guillaume Huguet, Yanlei Zhang, Jarrid Rector-Brooks, Kilian
+
+Fatras, Guy Wolf, and Yoshua Bengio. Improving and generalizing flow-based generative models
+with minibatch optimal transport, 2023.
+
+
+Cédric Villani. _Topics_ _in_ _optimal_ _transportation_ . Graduate studies in mathematics. American
+
+mathematical society, Providence, Rhode Island, 2003. ISBN 0-8218-3312-X.
+
+
+Sifan Wang, Hanwen Wang, and Paris Perdikaris. Learning the solution operator of parametric partial
+
+differential equations with physics-informed deeponets. _CoRR_, abs/2103.10974, 2021a. URL
+[https://arxiv.org/abs/2103.10974.](https://arxiv.org/abs/2103.10974)
+
+
+Sifan Wang, Hanwen Wang, and Paris Perdikaris. On the eigenvector bias of fourier feature networks:
+
+From regression to solving multi-scale pdes with physics-informed neural networks. _Computer_
+_Methods in Applied Mechanics and Engineering_, 384:113938, October 2021b. ISSN 0045-7825.
+doi: 10.1016/j.cma.2021.113938. URL [http://dx.doi.org/10.1016/j.cma.2021.](http://dx.doi.org/10.1016/j.cma.2021.113938)
+[113938.](http://dx.doi.org/10.1016/j.cma.2021.113938)
+
+
+Jeremy Yu, Lu Lu, Xuhui Meng, and George Em Karniadakis. Gradient-enhanced physics-informed
+
+neural networks for forward and inverse pde problems. _Computer Methods in Applied Mechan-_
+_ics and Engineering_, 393:114823, 2022. ISSN 0045-7825. doi: https://doi.org/10.1016/j.cma.
+2022.114823. URL [https://www.sciencedirect.com/science/article/pii/](https://www.sciencedirect.com/science/article/pii/S0045782522001438)
+[S0045782522001438.](https://www.sciencedirect.com/science/article/pii/S0045782522001438)
+
+
+13
+
+

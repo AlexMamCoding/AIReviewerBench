@@ -1,0 +1,1653 @@
+Under review as a conference paper at ICLR 2024
+
+# C ONTINUAL M EMORY N EURONS
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Learning with neural networks by continuously processing a stream of data is very
+related to the way humans learn from perceptual information. However, when data
+is not i.i.d., it is largely known that it is very hard to find a good trade-off between
+plasticity and stability, frequently resulting in catastrophic forgetting issues. In
+this paper we follow a novel route, tackling the problem at the lowest level of
+abstraction. We propose a neuron model, referred to as Continual Memory Neuron
+(CMN), which does not only compute a response to an input pattern, but also
+diversifies computations to preserve what was previously learned, while being
+plastic enough to adapt to new knowledge. The values attached to weights are
+computed as a function of the neuron input, which acts as a query in a key-value
+map, with the goal of selecting and blending a set of learnable memory units. We
+show that this computational scheme is motivated by and strongly related to the
+ones of popular models that perform computations relying on a set of samples stored
+in a memory buffer, including Kernel Machines and Transformers. Experiments on
+class-and-domain incremental streams processed in online and single-pass manner
+support CMNs’ capability to mitigate forgetting, while keeping competitive or
+better performance with respect to continual learning methods that explicitly store
+and replay data over time.
+
+
+1 I NTRODUCTION AND R ELATED W ORK
+
+
+Learning from a data stream which is continuously provided by a given source represents one of the
+most challenging learning settings for machines, despite it being very related to the way humans
+learn from perceptual information (Betti et al., 2022). Neural networks are known to suffer from
+catastrophic forgetting, being hard to find a good trade-off between plasticity and stability (Parisi
+et al., 2019). This problem is the subject of many scientific papers in the existing literature on
+continual/lifelong learning (Delange et al., 2021; Mai et al., 2022b). The variety of current existing
+approaches is significant (Delange et al., 2021; van de Ven et al., 2022), and many of them assume to
+work in very-specific experimental conditions, such as in problems in which data from different tasks
+is sequentially streamed in large batches (Li & Hoiem, 2017; Aljundi et al., 2018a), possibly having
+access to the task boundaries. When considering a general setting, it turns out that one of the most
+simple and effective strategies consists in buffering and appropriately re-using (during learning) a
+portion of the processed examples (Aljundi et al., 2019b; Zhang et al., 2022), either represented in the
+input space (Prabhu et al., 2020; Zhou et al., 2023) or in some latent spaces (Buzzega et al., 2020).
+
+
+In this paper, we face continual learning in its most essential form: we simply consider a stream
+of data which, at each time instant _t_, yields a data sample _x_ [(] _[t]_ [)], possibly paired with some label
+information _y_ [(] _[t]_ [)] . Samples are expected to be presented in a not i.i.d. manner, and no other information
+is available. Without any loss of generality, we focus on the most challenging setting, that is the one
+of continual single-pass online learning, where the model is updated after having processed each
+( _x_ [(] _[t]_ [)] _, y_ [(] _[t]_ [)] ) . Of course, we assume that storing data is not a viable option to solve the problem, since
+
+the data stream could be potentially infinite. Motivated by the aforementioned considerations on the
+performance of memory-buffer-based models (being them simple rehearsal strategies (Zhang et al.,
+2022) or structured architectures that also include memory buffers (Ermis et al., 2022; Wang et al.,
+2022)), we propose to follow a direction that is _orthogonal_ to the existing literature, to the best of our
+knowledge. In particular, we rethink the way neural networks operate at a very low level, proposing
+a novel _neuron model_, referred to as Continual Memory Neuron (CMN) which includes a special
+type of learnable memory. A CMN is explicitly designed to learn from information coming from a
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+non-stationary distribution, allowing the network to perform almost isolated computations in different
+regions of the input space, thus mitigating catastrophic forgetting but still keeping the capability of
+being plastic (Fig. 1). CMNs are a generalization of classic neurons, where the values of the weights
+entering the neuron become function of its input, and are obtained by blending internal memory units.
+Hence, a CMN does not only compute a response, but it also internally selects the process that leads
+to the response, i.e., what is the appropriate set of weights to use in a certain region of the input space.
+The learnable memory units represent values in a key-value learnable map, where the neuron input
+acts as a query to the map. When restricted to a single memory unit, CMNs degenerate to classic
+neurons (Fig. 1). In principle, every existing neural network can gain continual learning skills by
+replacing the neuron model with the one of CMNs (even if such an analysis goes beyond the scope of
+this paper). Similarly, also existing continual learning approaches based on neural networks could be
+revisited by exploiting CMNs. As a result, the goal of this paper is not to propose a state-of-the-art
+continual learning strategy, but to validate a novel direction that might open important perspectives to
+the scientific community. We show how this computational scheme is inspired by models that are
+specifically designed to compute a response in function of data belonging to a memory buffer, such as
+Kernel Machines (Scholkopf et al., 2002; Gnecco et al., 2015) (training data), Transformers (Vaswani ¨
+et al., 2017) (input tokens), and others. We evaluate CMNs in some carefully designed benchmarks
+and class-and-domain incremental problems, showing how CMNs can overcome common methods
+based on memory buffers and rehearsal, without storing or replaying past information.
+
+
+In summary, our contributions: (1) we propose a novel neuron model with memory units, explicitly
+designed for continual learning purposes and more general than classic neurons; (2) we show the
+connections between the proposed scheme and well-established models in Machine Learning; (3)
+we experimentally validate the quality of CMN-based networks, without any attempts to beat the
+state-of-the-art, but with the aim of paving the way for future investigation in this very novel direction.
+
+
+**Related Work.** In the context of continual learning, standard parameter isolation methods bypass task
+interference by allocating different parameters to each task (Aljundi et al., 2019c; Mai et al., 2022b),
+generally requiring task-related information to route the computations towards certain isolated model
+components, both in fixed and dynamic architectures (Delange et al., 2021). Some works leverage
+learned gating mechanisms implemented as autoencoders that route the computation toward different
+experts (Aljundi et al., 2017). Our work shares with _conditional computation_ (Lin et al., 2019; Abati
+et al., 2020; Shazeer et al., 2017) the idea of making the parameters of the neural network a function
+of the input. Lin et al. (2019) proposed a clipped version of maxout nets with partial conditional
+computation. Parameters are partially shared among examples, with the purpose of locating a set
+of examples to be replayed that interfere with the currently processed sample. Differently, in our
+work we propose a general model of the neuron with a rich computational capability (keys and
+memory units) completely avoiding any kind of exemplar replay. Abati et al. (2020) deal with
+class-incremental continual learning by shifting the complexity from a class prediction to a task
+prediction level. The requirement of clear task distinction holds in order to gain any benefit from this
+architectural design. Conversely, our approach is general and completely agnostic of task boundaries.
+Out of the scope of continual learning, Shazeer et al. (2017) trained gating mechanisms by gradient
+descent, learning to route the computations towards different model components. Conversely, CMNs
+build a natural parameter isolation scheme by leveraging a query-key-value mechanism. Several
+works investigated the algorithmic side of continual learning keeping the architecture fixed (Mittal
+et al., 2021; Rolnick et al., 2019; Zhang et al., 2020; Zhou et al., 2022), or evaluating the role of
+standard architecture components (pooling, batch norm, etc.) and net structure (Mirzadeh et al.,
+2022a;b), for example highlighting the role of width and depth of the neural layers. CMNs follow a
+direction that is orthogonal to such literature, rethinking the way neural networks operate at a very
+low level, being them novel neuron models explicitly designed to learn from information coming
+from a non-stationary distribution. The key management of CMNs is also different from models that
+cluster the network-input data, strongly depending on class-label information to organize an internal
+storage of centroids (Ayub & Wagner, 2020). Ren et al. (2021) use a prototype-oriented memory
+module based on similarity to input and probabilistic clustering, with additional loss terms to favour
+cluster development. CMNs shares some intuitions with works based on winner-take-all strategies
+(or on top- _k_ sparsity (Bricken et al., 2023)) for continual learning (Aljundi et al., 2018b; Iyer et al.,
+2022). Srivastava et al. (2013) used a local version of top- _k_, defining disjoint subsets of neurons in
+each layer and applying top- _k_ locally to each. Recently (Bricken et al., 2023) introduced a number of
+modifications to MLPs resulting in a model capable of continual learning. While these method require
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+**Figure** **1:** Classic neuron, computing the dot product between weights _w_ and input _x_ . (a-right) Continual
+Memory Neuron, composed of learnable keys _K_ and memory units _M_, returning _w_ as the outcome of blending
+(weighted average–avg) multiple memories in function of the input _x_ .
+
+
+to condition the top- _k_ selection on an external signal (e.g., task-ID), our sparse routing mechanism is
+implicitly implemented by a query-key-value mechanism completely agnostic of task-related info.
+
+
+2 N EURON M ODEL
+
+
+Each neuron in a neural network is an elementary unit computing a scalar value given an input
+_x ∈_ R _[u]_, _u >_ 0 . A neuron is characterized by _n_ learnable parameters _w_ _∈_ R _[u]_, a learnable scalar bias
+_b_, and a usually non-linear activation function _σ_ . For the sake of simplicity, and without any loss of
+generality, we avoid explicitly indicating _σ_ and _b_, thus the output function of the neuron is
+
+
+_f_ ( _x, w_ ) = _w_ _[′]_ _x,_ (1)
+
+
+being _w_ _[′]_ the transpose of the weight vector _w_ . Such a vector defines the way the neuron responds to
+its input, and it is progressively developed during the learning process, i.e., it is the _memory unit_ of
+the neuron (Fig. 1, left).
+
+
+A Continual Memory Neuron (CMN) is a novel model of neuron, designed with the idea of augmenting the computational mechanism of Eq. 1 with increased memorization capabilities. It is motivated
+by the idea of making neurons better suited to deal with continual learning problems, where learning
+from the currently streamed data should not destroy what was learned in the past (i.e., avoid strong
+forgetting). In detail, a CMN generalizes the classic notion of neuron, introducing ( _a_ ) a set of
+_m ≥_ 1 learnable _memory units_ that are appropriately blended to yield the weight vector _w_, and ( _b_ ) an
+additional computational mechanism that determines what memories to blend (and how) in function
+of the neuron input _x_ . In order to reach this goal, each memory unit is paired with a learnable _u_ -sized
+key, and an attention mechanism compares _x_ with such keys, yielding stronger attention scores for
+keys whose memories will have a stronger contribution in defining the weight vector (Fig. 1, right).
+Formally, memory units are collected row-wise into the _m × u_ matrix _M_, while the _m × u_ matrix _K_
+collects (row-wise) _m_ keys. Eq. 1 becomes
+
+
+_f_ ( _x, K, M_ ) = _w_ ˆ( _x, K, M_ ) _[′]_ _x,_ (2)
+
+
+where function _w_ ˆ returns a weight vector _∈_ R _[u]_ depending on the current input _x_, keys and memories,
+
+
+_w_ ˆ( _x, K, M_ ) = _M_ _[′]_ _α_ ( _x, K, δ_ ) _._ (3)
+
+
+while _α_ determines the relevance of each memory unit according to the similarity between _x_ and the
+keys in _K_ ( _δ_ will be described shortly). Notice the two-fold dependence on _x_ in Eq. 2. Function
+_α_ returns a vector of _m_ positive (attention) scores that sum to one, and it is characterized by three
+main properties suitable for continual learning purposes. ( _i._ ) Attention scores are constrained to be
+sparse, with the parameter _δ_ _∈_ [1 _, m_ ) defining the maximum number of non-zero entries. Sparsity is
+a crucial feature to implement a natural form of parameter isolation, that is typical of a large category
+of continual learning methods (Delange et al., 2021). In fact, it guarantees that the excluded _m −_ _δ_
+memories will not be altered by the learning process, since the neuron output is not function of them,
+preserving the information they store and mitigating catastrophic forgetting. ( _ii._ ) Moreover, _α_ is
+expected to return high values for keys “close” to _x_, in the sense inducted by the way such similarity
+function is implemented. This means that similar neuron inputs will trigger the same memory units
+and yield similar attention scores, while significantly different inputs will trigger different memories.
+Two inputs that are not close and not distant might trigger sets of memory units that intersect, giving
+the same or different emphasis to the shared units, thus favoring a transfer of information between
+nearby regions of the input space, which is another important property in continual learning. ( _iii._ )
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Ideally, _α_ should be computationally simple in practical implementations. Additionally, it is easy to
+verify that CMNs formally extends vanilla neurons with augmented memory.
+
+
+**Theorem 1.** _Neurons in artificial neural networks are CMNs with a single memory unit._
+
+
+_Proof._ When the number _m_ of memory units is 1, _α_ necessarily returns 1 for all _x_ and _K_, due to the
+constraint of returning _m_ positive values that sum to 1, thus making _w_ ˆ independent on _x_ and _K_ . _M_
+is a single-row matrix, thus _w_ ˆ( _x, K, M_ ) = _M_ _[′]_ 1 is a column vector that corresponds to _w_ in Eq. 1,
+making Eq. 1 and Eq. 2 equivalent.
+
+
+**Implementation.** Referring to the three aforementioned requirements _i._, _ii._, and _iii._, we define _α_ by
+means of softmax _[δ]_, which is the softmax function restricted to the top- _δ_ logits, setting to 0 all the
+excluded components in the output of softmax _[δ]_, thus ensuring the _δ_ -sparsity requirement ( _i._ ),
+
+
+_α_ ( _x, K, δ_ ) = softmax _[δ]_ ( _γ ·_ sim( _ψ_ ( _x_ ) _, K_ )) _,_ (4)
+
+
+where _γ_ _>_ 0 is a temperature parameter that tunes its sharpness and sim( _·_ ) is a similarity function
+( _ii._ ) comparing _ψ_ ( _x_ ), which is a simplified representation of _x_, with the keys in _K_, and returning
+_m_ similarity scores. The function _ψ_ is a fixed transformation that maps _x_ toward a customizable
+space in which it might be easier to compute similarities ( _iii._ ). It is desirable to select _ψ_ so that
+it will not be particularly sensitive to small variations of _x_, to promote stability in the matching
+process, but nothing prevents _ψ_ to be the identity function. [1] There exist several different ways of
+implementing sim, such as the dot product (scaled by the square root of the key size), the cosine
+similarity, RBF kernels �exp � _−_ [1] _[∥][ψ]_ [(] _[x]_ [)] _[ −]_ _[K]_ _[i]_ _[∥]_ [2] [��] _[m]_ [, being] _[ ∥· ∥]_ [the] _[ L]_ [2] [ norm, and others.] [In our]
+
+
+
+similarity, RBF kernels �exp � _−_ 2˜ [1] _σ_ _[∥][ψ]_ [(] _[x]_ [)] _[ −]_ _[K]_ _[i]_ _[∥]_ [2] [��] _[m]_ _i_ =1 [, being] _[ ∥· ∥]_ [the] _[ L]_ [2] [ norm, and others.] [In our]
+
+experience, we used the RBF implementation in 2 -dim cases, while the the cosine similarity in all the
+other experiments of this paper. When CMNs belong to the same layer, sharing the exact same input
+_x_, it is convenient to share _K_ among them, since the key-update operations only depend on _x_ . This is
+not only useful to save memory and computational time, but also to keep learning more stable.
+
+
+
+�exp
+
+
+
+� _−_ [1]
+
+
+
+2.1 I NSIGHTS ON THE C OMPUTATIONAL S CHEME
+
+
+The foundations of the proposed neuron stands on two widely known topics in the field of machine
+learning, that are Kernel Methods (Scholkopf et al., 2002) and Attention Models (Vaswani et al., ¨
+2017). CMNs also share interesting analogies with Ensemble Methods (Zhou, 2012) and ReLUs
+(Hara et al., 2015; Xu et al., 2015).
+
+
+**Kernel Machines.** Let us consider a set of training samples _{x_ 1 _, . . ., x_ _h_ _}_, stored (row-wise) into
+matrix _X_ . The popular Representation Theorem (Scholkopf et al., 2002) in Kernel Methods indicates ¨
+the form of the optimal solution to a learning problem defined by pointwise constrains (Gnecco et al.,
+2015) evaluated on the training samples, and regularized in a Reproducing Kernel Hilbert Space
+induced by the selected kernel function _k_ ( _·, ·_ ), i.e., _f_ ( _x, X_ ) = [�] _[h]_ _i_ =1 _[ξ]_ _[i]_ _[k]_ [(] _[x, x]_ _[i]_ [)] _[.]_ [ This form clearly]
+
+shows _how_ _f_ depends on the given training examples. In turn, since _k_ ( _a, b_ ) := _⟨ϕ_ ( _a_ ) _, ϕ_ ( _b_ ) _⟩_, being _ϕ_
+the implicit (usually unknown) feature map of the selected kernel (Scholkopf et al., 2002), we get ¨
+_f_ ( _x, ξ, X_ ) = [�] _[h]_ _i_ =1 _[ξ]_ _[i]_ _[⟨][ϕ]_ [(] _[x]_ [)] _[, ϕ]_ [(] _[x]_ _[i]_ [)] _[⟩]_ [=] _[⟨][ϕ]_ [(] _[x]_ [)] _[,]_ [ �] _[h]_ _i_ =1 _[ξ]_ _[i]_ _[ϕ]_ [(] _[x]_ _[i]_ [)] _[⟩][,]_ [ being] _[ ξ]_ [the vector collecting all the]
+
+learnable coefficients _ξ_ _i_ ’s. In the case of a linear kernel _k_ ( _a, b_ ) = _⟨a, b⟩_ = _a_ _[′]_ _b_, we have that _ϕ_ is the
+identity function, and
+
+
+
+_h_
+
+_f_ ( _x, ξ, X_ ) = _⟨ϕ_ ( _x_ ) _,_ �
+
+
+_i_ =1
+
+
+
+_ξ_ _i_ _ϕ_ ( _x_ _[′]_ _i_
+
+
+
+_h_
+�
+
+
+_i_ =1
+
+
+
+
+_[′]_ _i_ [)] _[⟩]_ [=] _[ ⟨][x,]_
+
+
+
+_ξ_ _i_ _x_ _i_ _⟩_ = ( _X_ _[′]_ _ξ_ ) _[′]_ _x._ (5)
+
+
+
+Eq. 5 shows that training examples are blended by means of a weighted sum, and then multiplied (dot
+product) with the input _x_ . This is the same form of the computational model used in CMNs, where
+memories are treated as the training examples in Kernel Methods. In fact, once we replace _X_ _←_ _M_
+and we set _ξ_ _←_ _α_ ( _x, K, δ_ ) in Eq. 5, we get back the CMN model of Eq. 2. In Kernel Methods, _ξ_ is
+learnable, and _X_ is given and fixed. CMNs relax the previous statement in two different manners.
+First of all, we let the neuron learn to adapt _X_ ( _M_ ) and, second, we let the _ξ_ be the outcome of a
+function _α_ that depends on _x_ .
+
+
+1 That is what we did in our experiments. There is room for investigating the way _ψ_ could be defined—beyond
+the scope of this paper. For example, if _x_ is an image/feature map, _ψ_ ( _x_ ) could be a down-scaling operation.
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Attention & Transformers.** The attentive function _α_ clearly traces the connection with Attention
+Models, that are frequently described by means of key-value maps, mapping a query to a certain output
+(Vaswani et al., 2017). The neuron input _x_ represents a query, while memory units in _M_ are the values
+associated to the set of keys in _K_ . Transformers (Vaswani et al., 2017) use (self-)attention to process
+the information starting from a set of learnable embeddings. Each input embedding is transformed
+into a new representation, that is further elaborated (usually projected again, normalized, etc.) and
+passed to the next attention-based encoding block. CMNs borrow the idea of exploiting learnable
+embeddings blended through an attention mechanism to elaborate the information. Differently from
+Transformers, CMNs do not use attention to map _x_ onto a novel representation, while they use it to
+
+ˆ
+determine _what is the weight vector w_ = _w_ ( _x, K, M_ ) that projects _x_ toward the neuron output.
+
+
+**Ensemble Methods & ReLUs.** Another interesting connection exists between CMNs and Ensemble
+Methods (Zhou, 2012), where the outputs of a pool of classifiers are combined. Replacing _w_ ˆ of Eq. 2
+with its definition in Eq. 3, we get
+
+
+
+_f_ ( _x, K, M_ ) = _α_ ( _x, K, δ_ ) _[′]_ _Mx_ = _α_ ( _x, K, δ_ ) _[′]_ [ _M_ _i_ _x_ ] _[m]_ _i_ =1 _[,]_
+
+that shows how a CMN is virtually a combination (weighted by _α_ ) of the output of _m_ classic neurons
+
+[ _M_ _i_ _x_ ] _[m]_ _i_ =1 [, even though the way they are combined is continual learning-oriented due to the way] _[ α]_
+
+is defined. Sparse Mixture of Experts can be described following the same notation, where _α_ is
+implemented by a learnable gating mechanism that selects only _δ_ experts at once, propagating the
+gradients towards all of them. The general form of CMNs also intersects the one of classic neurons
+that exploit the largely known Rectifier Linear Units (ReLUs) (Hara et al., 2015), although in a
+degenerate case. The output of a ReLU-based neuron is either _w_ _[′]_ _x_ (when _w_ _[′]_ _x >_ 0 ) or 0 (otherwise).
+Let us consider a CMN with _m_ = 2 memory units, where _M_ 1 = _w_ and _M_ 2 = 0, i.e., a vector of
+zeros. Let _K_ 1 = _w_ and _K_ 2 = _−w_, and let _γ_ _→∞_, forcing the softmax function in _α_ to return 1 -hot
+scores only. This implies that _α_ will return [1 _,_ 0] _[′]_ if _w_ _[′]_ _x >_ 0 and [0 _,_ 1] _[′]_ otherwise, [2] that will trigger
+_M_ 1 = _w_ or _M_ 2 = 0, respectively. It is trivial to see that such CMN, without any additional activation
+function, is equivalent to a a ReLU-based classic neuron. Similar arguments can be used to show the
+CMN counterpart of leaky-ReLUs (Xu et al., 2015).
+
+
+3 C ONTINUAL L EARNING
+
+
+We consider a stream of data which, at each time instant _t_, yields a data sample _x_ [(] _[t]_ [)], possibly paired
+with some label information _y_ [(] _[t]_ [)] . In principle, gradient-based online continual learning with CMNs
+is immediately possible once we replace the classic neuron model with the one of Eq. 2. However, in
+CMNs multiple memory units (up to _δ_ ) are blended to generate a weight vector. On one hand, this is
+important in terms of transfer of information, on the other hand, this might have drawbacks in terms
+of catastrophic forgetting, since making a gradient step during the latter task will alter all the involved
+units, and it is hard to say in advance what will be the impact on the previously learned information.
+Moreover, limiting the computations to the top _δ_ memory units (Eq. 3) could end up emphasizing just
+a few common keys, and not using the other ones in _K_ .
+
+
+**Blended** **Inference,** **WTA** **Updates.** In order to overcome the first issue, we follow the most
+conservative route, updating only the memory unit (and key) associated to the largest attention score,
+in a Winner-Take-All (WTA) fashion. In this way, CMNs still benefit from the transfer of information
+at inference stage, while they will focus on specializing only the “winning” memory unit (key) when
+learning from data. The second issue suggests rethinking the procedure to update _K_, not only in
+order to avoid degenerate cases (where a single key is used) but also to bias the update dynamics
+in function of the requirements of continual learning. As a matter of fact, keys can be interpreted
+as “representatives” that should be located in different regions of the neuron input space, so that
+they will blend different subsets of memory units, allowing the neuron to eventually behave in a
+different/specialized manner. For example, when the properties of the streamed data change, a
+different key is expected to receive large attention, generating a weight vector that mostly depends on
+a different memory unit. We propose to update the keys in _K_ with an online WTA procedure that is
+inspired by online K-Means (Zhong, 2005). Consistently with the selected implementation of the
+similarity function in Eq. 4, if _K_ _†_ is the winning key for the current _x_, then
+
+_K_ _†_ = _K_ _†_ + _β∇_ sim( _ψ_ ( _x_ ) _, K_ _†_ ) _,_ (6)
+
+
+2 _′_
+The case in which _w_ _x_ is zero must be specifically handled. As a matter of fact, it is the point which requires
+a special handling also in ReLUs, to deal with the discontinuity in the first derivative.
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+where _β_ _>_ 0 tunes the strength of the update operation. Eq. 6 is a gradient step in the direction that
+maximizes the similarity between _ψ_ ( _x_ ) and the winning key, so that the winning key _K_ _†_ is slightly
+moved toward the current _ψ_ ( _x_ ). Attention scores are refreshed according to the updated _K_ .
+
+
+**Avoiding** **Weak** **Keys.** In order to favour the development of all the available keys, each CMN
+computes basic statistical quantities about the way keys are exploited, namely the _absolute usage_
+_µ_ and the _absolute age_ _η_, that are vectors with _m_ components (one-per-key). The former counts
+how many times each key turned out to be a winning key (usage), while the latter counts how many
+time steps have passed since the last time a specific key was the winning one (age). The _i_ -th key
+is marked as not used enough if _µ_ _i_ _< τ_ _[µ]_, while it is too old if _η_ _i_ _≥_ _τ_ _[η]_, given two custom positive
+thresholds _τ_ _[µ]_ and _τ_ _[η]_ . We label as _weak_ a key that fulfills both the conditions. Vector _µ_ is initialized
+with zeros, while the entries in _η_ are set to _τ_ _[η]_, so that, at the beginning, all keys are weak. Before
+updating keys with Eq. 6, if there exists at least a weak key and _x_ falls “far away” from _K_ _†_, i.e.,
+the maximum similarity score returned by sim is smaller than _τ_ _[α]_ (indicating that _x_ is somewhat
+different from all the entries of _K_ ), the CMN replaces the weak key with _x_ itself (actually _ψ_ ( _x_ ) ),
+zeroing its usage counter. [3] Moreover, instead of randomly re-initializing the memory unit associated
+to the replaced key, the CMN initializes it to _M_ _†_, to favour a warm-start of the memory values.
+Algorithm 1 summarizes continual learning in a CMN (see Appendix A for the case of mini-batches).
+
+
+**Algorithm 1** Learning with a Continual Memory Neuron: WTA updates of memory units and keys.
+
+
+
+**Require:** Stream _S_ ; generic loss function loss( _. . ._ ) ; learning rates _ρ_, _β_ ; _K_ _←_ rand, _M_ _←_
+
+rand, _µ_ _←_ 0’s, _η_ _←_ _τ_ _[η]_ ’s.
+
+**while** _true_ **do**
+
+_x_ _←_ next neuron input( _S_ )
+_a, s_ _←_ _α_ ( _x, K, δ_ ) _▷_ Attn. scores (Eq. 4) and similarities
+
+_†_ _←_ arg max _j∈{_ 1 _,...,m}_ _{a_ _j_ _}_ _▷_ Index of the winning key
+_K_, _M_, _†_, _µ ←_
+
+S CRAMBLE ( _x, K, M, s, †, µ, η_ ) _▷_ Possibly replace a key
+_K_ _†_ _←_ _K_ _†_ + _β∇_ sim( _ψ_ ( _x_ ) _, K_ _†_ ) _▷_ Upd. winning key, Eq. 6
+_a_ _←_ R EFRESH ( _x, s, K_ _†_ _, †_ ) _▷_ Refresh _a_ (dummy)
+_µ_ _†_ _←_ _µ_ _†_ + 1, _η_ _†_ _←_ 0 _▷_ Increase _K_ _†_ usage, reset its age
+_η_ = _η_ + 1 _▷_ Increase _all_ ages
+_w_ _←_ _M_ _[′]_ _a_ _▷_ Generate weights, Eq. 3
+_o_ _←_ _w_ _[′]_ _x_ _▷_ Compute neuron output, Eq. 2
+_M_ _†_ _←_ _M_ _†_ _−_ _ρ∇_ _M†_ loss(o) _▷_ Upd. winning memory unit
+**end while**
+
+**function** S CRAMBLE ( _x_, _K_, _M_, _s_, _†_, _µ_, _η_ )
+
+_W_ _←{z_ : _µ_ _z_ _<_ _τ_ _[µ]_ _∧_ _η_ _z_ _≥_ _τ_ _[η]_ _}_ _▷_ Indices of weak keys
+**if** _s_ _†_ _<_ _τ_ _[α]_ _∧W̸_ = _∅_ **then** _▷_ If the current match is loose
+_j_ _←_ arg max _z∈W_ _{η_ _z_ _}_ _▷_ The weakest key is the oldest
+_K_ _j_ _←_ _ψ_ ( _x_ ) _▷_ Replace weakest key
+_M_ _j_ _←_ _M_ _†_ _▷_ Warm-start for replaced memory unit
+_µ_ _j_ _←_ 0 _▷_ Reset usage counter
+
+_†_ _←_ _j_ _▷_ Update winning key index
+**end if**
+**return** _K_, _M_, _†_, _µ_
+**end function**
+
+
+4 E XPERIMENTS
+
+
+
+Original nf: 0.25 nf: 0.5
+
+
+Original _σ_ : 0.1 _σ_ : 0.2
+
+
+**Figure** **2:** Samples from
+the NS - IMAGENET dataset.
+Samples are perturbed to
+create different distributions
+by adding Gaussian noise
+with noise factor nf and
+
+standard deviation _σ_ .
+
+
+
+**Setup.** CMNs do not introduce any constraints on the specific type of continual learning problem
+to be faced, differently from what it is indeed common in the existing literature (task incremental,
+class incremental, domain incremental, etc. (van de Ven et al., 2022; Delange et al., 2021)). For
+experimental purposes, we consider a setting that is structured to make it more controllable, but
+_without_ _using_ _any_ _of_ _its_ _properties_ _for_ _learning_ _purposes_ . Data is continuously streamed from a
+source _S_, that, at each time instant _t_, yields a single example _x_ [(] _[t]_ [)] and its class label information _y_ [(] _[t]_ [)],
+learning in a single-pass online manner. The lifetime [1 _, T_ ] of the learning agent is partitioned into
+_N_ non-overlapping ranges, [1 _, T_ ] = _∪_ _[N]_ _j_ =1 _[I]_ _[j]_ [, with] _[ I]_ _[j]_ _[∩]_ _[I]_ _[r]_ [=] _[∅]_ [,] _[ ∀][j, r]_ [, featuring data sampled from]
+
+different distributions. We simulate three types of experiences, namely CI ( _class incremental_ ), CDI
+( _class and domain incremental_ ), CDID ( _class and domain incremental with dependent sampling_ ),
+exploiting data belonging to _c_ classes, as we describe in the following. In CI, each time interval is
+about data from one class, _N_ = _c_ . Data is sampled in an independent manner within each interval.
+
+
+3 There might be multiple weak keys. We select the oldest one.
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+CDI provides one class after the other for _c_ contiguous intervals, then the class distributions changes
+and the process is repeated multiple times over the same classes. We consider _q_ different distributions
+per class, thus _N_ = _cq_ . CDID is the same as CDI, but data is sampled in a _dependent_ manner
+within each interval. In all the experiments of this paper, we selected the optimal values of the hyperparameters by maximizing the average accuracy on a held-out validation set after having processed
+_N/_ 2 intervals–coherently with recent work (Cai et al., 2021) and differently from approaches that
+identify the best models on test data (Lopez-Paz & Ranzato, 2017; De Lange & Tuytelaars, 2021).
+
+
+**Data, Metrics.** We sampled 2D data, referred to as MODES, belonging to _c_ = 4 mutually exclusive
+categories, where each class involves data distributed as a bi-modal distribution (the two modes are
+jointly used in CI, while separately sampled to simulate the CDI, _q_ = 2 ), while the CDID setting is
+implemented by sorting data samples for ascending values of their first coordinate. The case in which
+the two Gaussian modes are replaced with two arc-shaped distributions is also considered, named
+MOONS (Fig. 4-left). Additionally, we performed experiments on two standard CL benchmarks,
+hereinafter referred to as MNIST - CI and CIFAR 10- CI, that follow the CI setting. Both the experiences
+were characterized by _c_ = 10 and _q_ = 1 . We also considered a real-world dataset proposed for
+continual online learning in (Mai et al., 2022b), NonStationary-MiniImageNet, indicated with NS IMAGENET, designed for the challenging CDI scenario. It is composed of images belonging to
+_c_ = 100 classes, at the resolution of 84 _×_ 84 . We considered _q_ = 3 domains, sampling data from
+the original distribution plus two perturbed distributions adding Gaussian noise (see Fig. 2). In total,
+we obtain 180K images, 20% of which are used for testing and 10% for validating. Coherently with
+the other experiences of this paper, we used validation data only from the first _N/_ 2 intervals (recall
+_N_ = _cq_ ). For all experiments, performance is measured using common metrics, as defined in (Mai
+et al., 2022b): average accuracy at time _T_, average forgetting at time _T_, as well as forward transfer
+(backward transfer was not significant in our comparisons). See Appendix B.
+
+
+**Compared Models.** We compared a CMN net equipped with a layer of CMNs with architectures
+that store samples in a memory buffer (one hidden layer with _h_ hidden neurons, hyperbolic tangent
+activation). Buffers are either used for continuous replay purposes, such as Experience Replay
+( ER ) (Rolnick et al., 2019), using Random Sampling ( RND ) or the more advanced Reservoir ( RES )
+Sampling (Chrysakis & Moens, 2020), or to set up the GDUMB approach (Prabhu et al., 2020), that
+is focused on retraining the network from the buffer data only, keeping it balanced with respect to
+the class labels. We also compared to state-of-the-art continual learning approaches such as MIR
+(Aljundi et al., 2019a), that features specifically designed retrieval operations on the buffer, and A 
+GEM (Chaudhry et al., 2019), with gradient-based memories, ASER (Shim et al., 2021), BIC -inspired
+Knowledge Distillation (Mai et al., 2022a), DER and DER ++ (Buzzega et al., 2020). These methods
+have been proven to represent the SOTA in online continual learning without explicit task boundaries
+(Mai et al., 2022a; Wang et al., 2023). We also considered ENSEMBLE models (Zhou, 2012), where
+the outputs of 10 networks are combined either by averaging them or learning a gating function
+(Mixture of Experts ( MOE ) (Shazeer et al., 2017)), and VANILLA networks with classic neurons.
+
+
+In Appendix C we formally analyze and compare the memory and computational burden of CMNnetworks vs. classic-nets, to setup a fair comparison (Zhou et al., 2023). In MODES and MOONS we
+set _m_ = 8 memory units (the max number of intervals _N_ ), and we equipped competitors with a buffer
+of size 8, _h ∈{_ 5 _,_ 25 _}_ . Notice that even when replaying only a sample per step, the computational
+burden of the competitors is always larger than the CMN-net. In MNIST - CI, CIFAR 10- CI, and
+NS - IMAGENET we considered _m ∈{_ 10 _,_ 25 _,_ 50 _,_ 100 _}_, while competitors leverage a 10 _c_ -exemplars
+buffer (i.e., 100, 100, and 1000 exemplars, respectively) sampled with a batch size of 10 samples,
+following the experience of Mai et al. (2022b), and an architecture with _h_ _∈{_ 50 _,_ 100 _}_ . In NS IMAGENET, a ResNet50 backbone processed the images, extracting representations of size _u_ = 512 .
+See Appendix D for a detailed description of the grid of values for each hyper-parameter and the
+resulting optimal values. [The code of CMNs can be found at http://see-attached-code.](http://see-attached-code)
+
+
+**Results.** We first compare the average test accuracy at time _T_ on the 2D datasets, MODES and MOONS
+in Fig. 3. Our CMN net, thanks to its pool of weights, is able to effectively separate the data, achieving
+an average accuracy that doubles the performance of most competitors on the MODES dataset. A
+similar behavior is observable for the MOONS dataset, although the gap between CMN and other replay
+memory is thinner. It can be noted how the vanilla networks are not able to capture the non-stationary
+nature of the data distributions, while some competitors equipped with memory buffers can almost
+double its performance. CMN is able to overcome all of them both in the CDI and CI settings,
+confirming its capability of driving the memorization of the properties of the data distributions in
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Table 1:** MNIST  - CI, CIFAR 10- CI, NS  - IMAGENET . Performance on the test data ( **1st-best**, 2nd/3rd-best).
+
+|MODEL|MNIST-CI<br>ACC ↑ FORGET ↓ FWD. T ↑<br>. .|CIFAR10-CI<br>ACC ↑ FORGET ↓ FWD. T ↑<br>. .|NS-IMAGENET<br>ACC ↑ FORGET ↓ FWD. T ↑<br>. .|
+|---|---|---|---|
+|VANILLA<br>AGEM<br>ASER<br>BIC-KD<br>DER<br>DER++<br>ER-RANDOM<br>ER-RESERVOIR<br>ENSEMBLE<br>GDUMB<br>MIR<br>MOE<br>CMN (Ours)|31.5 ± 1.5<br>23.2 ± 8.1<br>0.4 ± 0.7<br> <br>35.5 ± 1.9<br>15.8± 9.2<br>0.4 ± 0.7<br> <br>70.2 ± 0.4<br>30.7 ± 0.4<br>0.0 ± 0.0<br> <br>46.6 ± 0.9<br>**3.9** ± 0.6<br>0.0 ± 0.0<br> <br>77.6± 0.8<br>23.8 ± 0.9<br>0.0 ± 0.0<br> <br>78.2± 1.2<br>23.0 ± 1.4<br>0.0 ± 0.0<br> <br>21.0 ± 5.6<br>73.3 ± 8.3<br>0.1 ± 0.1<br> <br>70.3 ± 0.6<br>32.0 ± 0.7<br>0.0 ± 0.0<br> <br>49.8 ± 9.3<br>40.8 ± 9.6<br>0.0 ± 0.0<br> <br>14.3 ± 1.7<br>43.3 ± 7.2<br>**0.9** ± 0.7<br> <br>70.9 ± 0.3<br>31.4 ± 0.4<br>0.0 ± 0.0<br> <br>23.2 ± 10.1<br>64.4 ± 15.2<br>0.7 ± 0.3<br> <br>**78.8** ± 0.2<br>13.9± 0.2<br>0.5 ± 0.4<br>|19.8 ± 0.8<br>60.1 ± 1.3<br>1.4 ± 0.2<br>20.5 ± 0.7<br>58.0 ± 1.4<br>1.4 ± 0.2<br>25.2 ± 1.4<br>40.0 ± 3.4<br>1.0 ± 0.3<br>24.7 ± 0.6<br>**4.3** ± 0.1<br>2.2 ± 0.4<br>26.1± 1.0<br>58.3 ± 2.1<br>2.1 ± 0.3<br>26.9± 0.9<br>51.9 ± 2.2<br>**2.3** ± 0.3<br>17.3 ± 1.4<br>79.4 ± 3.9<br>1.0 ± 0.4<br>24.0 ± 1.3<br>46.4 ± 0.4<br>0.9 ± 0.1<br>20.5 ± 0.4<br>63.9 ± 0.4<br>1.0 ± 0.2<br>18.1 ± 1.0<br>28.2± 2.8<br>1.5 ± 0.5<br>23.8 ± 1.5<br>46.6 ± 0.4<br>0.9 ± 0.1<br>18.4 ± 0.3<br>59.6 ± 2.9<br>1.4 ± 0.5<br>**27.9** ± 0.3<br>26.3± 0.4<br>1.8 ± 0.2|6.8 ± 0.6<br>13.2± 0.6<br>1.6 ± 0.1<br>6.4 ± 0.3<br>93.9 ± 0.3<br>2.0 ± 0.1<br>54.0± 0.2<br>32.3 ± 0.4<br>21.0 ± 0.3<br>13.0 ± 0.6<br>**1.1** ± 0.1<br>4.6 ± 0.3<br>46.5 ± 4.9<br>53.5 ± 5.0<br>15.6 ± 2.1<br>55.9± 1.0<br>43.4 ± 1.1<br>**25.0** ± 0.4<br>22.4 ± 0.1<br>76.8 ± 0.3<br>9.0 ± 0.1<br>49.9 ± 0.3<br>49.4 ± 0.3<br>21.5 ± 0.0<br>22.9 ± 2.2<br>35.2 ± 1.5<br>4.1 ± 0.4<br>6.0 ± 0.6<br>61.4 ± 1.3<br>4.7 ± 0.0<br>53.7 ± 0.3<br>45.8 ± 0.3<br>24.4 ± 0.2<br>1.7 ± 0.7<br>86.3 ± 1.7<br>1.2 ± 0.0<br>**57.8** ± 0.1<br>24.3± 0.1<br>24.2± 0.1|
+
+
+
+MODES MOONS
+
+1 _._ 0
+
+
+0 _._ 8
+
+
+
+
+
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+
+
+ci cdi cdid
+
+
+
+ci cdi cdid
+
+
+
+**Figure 3:** MODES and MOONS data, test accuracy and std in the three setting we analyzed (CI, CDI, CDID).
+
+
+an effective manner. For completeness, in Appendix F we show that even when selecting the best
+hyper-parameters according to the test set, the CMN net still overcomes the competitors. Switching to
+the more demanding datasets ( MNIST - CI, CIFAR 10- CI, NS - IMAGENET ), results in Tab. 1 show that we
+achieve the highest accuracy across all competitors. Interestingly, in the case of the NS - IMAGENET
+and across all the models, only CMN, MIR, DER ~~,~~ ASER ~~,~~ ~~and~~ ER ~~-~~ RESERVOIR ~~are~~ ~~able~~ to provide
+appreciable forward transfer capabilities, confirming that the weights learned by our method can
+indeed be shared across distributions and effecti ~~vely used throughout training.~~ ~~More i~~ mportantly,
+CMN is among the few methods that do not dramatically suffer from forgetting issues. Only VANILLA
+yields less forgetting, paired with lower accuracy ~~(coherently with (Mai et al., 2022b)).~~
+
+
+**Insights.** Since MODES and MOONS are two-dimensional datasets, we can inspect what the network is
+
+|ndix F w|we show that|Col3|even when|n selecti|
+|---|---|---|---|---|
+|ndix F w<br>N net sti<br>|e show that<br> ll overcomes<br>|e show that<br> ll overcomes<br>|even whe<br>  the comp<br>|n select<br>   etitors. S<br>|
+|-CI, NS-<br>   rs. Inter<br>ASER|IMAGENET)<br>estingly, in t<br>~~and~~ER~~-~~RE|IMAGENET)<br>estingly, in t<br>~~and~~ER~~-~~RE|, results in<br> he case of<br>SERVOIR|Tab. 1 s<br>   the NS-<br>~~areabl~~|
+|~~,~~ <br>ming tha<br>|~~, ~~ <br> t the weight<br>|~~, ~~ <br> t the weight<br>|<br>  s learned<br>|<br>   by our<br>|
+|~~vely use~~<br>     ically su<br> ~~h~~|~~ d thro~~<br>     ffer fro<br>~~l i~~|~~ ughou~~<br>      m for<br>~~ h~~|~~ t training.~~<br>      getting iss<br>~~ i l 2~~|~~More i~~<br>       ues. On<br>~~   22b~~|
+|~~(coere~~<br> nsional d|~~nty w~~<br>atasets|~~ (~~<br>, we c|~~ a et a.,~~<br>an inspect|~~   )).~~<br> what th|
+
+learning. In Fig. 4-left we show how the decision boundaries are shifting during training. Interestingly,
+the CMN model is adapting portions of the space to different distributions, incrementally as they are
+observed. At the same time, the VANILLA counterpart forgets previously learned boundaries in favor
+of the last distributions that are shown to the model. We also plot the keys of the continual memory
+neurons in the 2D-plane. As expected, keys shift during training to effectively cover the modes of
+the distributions, ignoring empty regions. In fact, we can trace which keys are used throughout the
+learning process. In Fig. 4-right we show a histogram of winning key activations for each interval
+in the lifespan of the agent, i.e. when data of a certain distribution is presented to the model. Keys
+are mostly non-overlapping across distributions ( MOONS data are less spread over the input space),
+supporting the hypothesis of parameter isolation that we aimed to achieve with CMNs.
+
+
+**Ablations.** We perform an ablation study to quantify the importance of the components of the
+proposed approach, focusing on the strategies presented in Section 2: WTA updates and the key
+update strategy of Eq. 6. In Fig. 5 (a-b) we compare our proposed approach against modified versions
+of CMN . We denote with _a_ _M_ a global update involving memories corresponding to _a_ ll the top- _δ_ keys
+instead of the best-scoring one (as in the WTA approach). Similarly, _g_ _K_ indicates a _g_ radient-based
+update of the keys instead of using the proposed update strategy. It can be seen how switching off
+WTA updates on memories ( _a_ _M_ ) has the effect of favoring forgetting since multiple sets of memories
+are updated at the same time, leading to lower accuracies. Gradient-based updates of keys instead
+yield an even worse drop in accuracy consistently across all datasets with a more pronounced amount
+of forgetting. We attribute this result to a less predictable behavior of keys when using gradient-based
+updates. In fact, the amount of update for a key is modulated by the quality of the predictions since
+gradients scale with the loss. This can lead to unwanted behaviors with respect to Eq 6, such as too
+big updates or no update at all, depending on the fitting quality of each individual sample. As one
+would expect, combining both _g_ _K_ and _a_ _M_ does not help. In Figure 5 (c-d) we investigated the role
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+MODES
+
+
+MOONS
+
+
+Class 0 Class 1 Class 2 Class 3 Keys
+
+
+
+MODES
+
+
+0 1 2 3 4 5 6 7
+Keys
+
+
+MOONS
+
+
+0 1 2 3 4 5 6 7
+Keys
+
+
+
+100
+
+
+75
+
+
+50
+
+
+25
+
+
+0
+
+
+75
+
+
+50
+
+
+25
+
+
+0
+
+
+
+|oundaries over time (left-to-right) wi<br>ed one-by-one and each picture is rel<br>afterhavingprocessedthelastsampl<br>distributionsofMODESandMOONS<br>nthelifespanoftheagent(correspon<br>meterisolation<br>.|thdifferentlearningsettings inMODESan<br>,<br>ativetothetimestepwhereanewdistributio<br>eineachdistribution) WecompareCMNwit<br>.<br>alongwithkeyactivationsduringtrainingin<br>dingtoadifferentdatadistribution)activate|Col3|Col4|
+|---|---|---|---|
+|oundaries over time (left-to-right) wi<br> ed one-by-one and each pictu~~re ~~is rel<br>  after having processed the lasts~~am~~pl<br> distributions of MODES and MOO~~NS ~~ <br> n the lifespan of the agent (correspo~~n~~<br>  meter isolation.||||
+|||||
+
+
+(a-Accuracy) (b-Forgetting) (c-Accuracy) (d-Forgetting)
+
+
+**Figure 5:** Ablation studies. (a-b): proposed approach against modified versions of CMN . _a_ _M_ is a global update
+that involves the _M_ emories corresponding to _a_ ll the top- _δ_ keys instead of the winning one only; _g_ _K_ indicates a
+_g_ radient-based update of the _K_ eys instead of the proposed update strategy. (c-d): Similarity function. In both the
+cases, we report the average accuracy at _T_ (a-c, **higher** is better) and forgetting at _T_ (b-d, **lower** is better).
+
+
+of the similarity function sim (Eq. 4). In 2-dim datasets, the RBF kernel implementation is the one
+that provides the best performance, as expected. In real-world experiences, by leveraging cosine
+similarity the keys can better disentangle the high-dimensional data representation.
+
+
+5 C ONCLUSIONS AND F UTURE W ORK
+
+
+We proposed a novel model of neuron for continual learning purposes, named Continual Memory
+Neuron (CMN). CMNs are memory-equipped neurons that can generate their own weights based on
+the current input, aiming for plasticity but less subject to catastrophic forgetting issues. We evaluated
+CMNs in continual learning benchmarks, showing that CMN-based nets overcomes classic-neuronbased nets, even when they exploit additional memory buffers and replays. These results open to
+a novel research perspective, since, to our best knowledge, focusing on a novel neuron model is
+different to what is commonly done in related works. In principle, CMNs can be plugged into any
+neural architecture. Their interactions in different classes of deep networks and the way they behave
+with other learning approaches will be the subject of future work.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Davide Abati, Jakub Tomczak, Tijmen Blankevoort, Simone Calderara, Rita Cucchiara, and
+
+Babak Ehteshami Bejnordi. Conditional channel gated networks for task-aware continual learning.
+In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp.
+3931–3940, 2020.
+
+
+Rahaf Aljundi, Punarjay Chakravarty, and Tinne Tuytelaars. Expert gate: Lifelong learning with
+
+a network of experts. In _Proceedings_ _of_ _the_ _IEEE_ _conference_ _on_ _computer_ _vision_ _and_ _pattern_
+_recognition_, pp. 3366–3375, 2017.
+
+
+Rahaf Aljundi, Francesca Babiloni, Mohamed Elhoseiny, Marcus Rohrbach, and Tinne Tuytelaars.
+
+Memory aware synapses: Learning what (not) to forget. In _Proceedings of the European conference_
+_on computer vision (ECCV)_, pp. 139–154, 2018a.
+
+
+Rahaf Aljundi, Marcus Rohrbach, and Tinne Tuytelaars. Selfless sequential learning. _arXiv preprint_
+
+_arXiv:1806.05421_, 2018b.
+
+
+Rahaf Aljundi, Eugene Belilovsky, Tinne Tuytelaars, Laurent Charlin, Massimo Caccia, Min Lin,
+
+and Lucas Page-Caccia. Online continual learning with maximal interfered retrieval. In _Advances_
+_in Neural Information Processing Systems_, volume 32. Curran Associates, Inc., 2019a.
+
+
+Rahaf Aljundi, Klaas Kelchtermans, and Tinne Tuytelaars. Task-free continual learning. In _Proceed-_
+
+_ings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)_, June
+2019b.
+
+
+Rahaf Aljundi, Min Lin, Baptiste Goujaud, and Yoshua Bengio. Gradient based sample selection for
+
+online continual learning. _Advances in neural information processing systems_, 32, 2019c.
+
+
+Ali Ayub and Alan R Wagner. Cognitively-inspired model for incremental learning using a few ex
+amples. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_
+_Workshops_, pp. 222–223, 2020.
+
+
+Alessandro Betti, Marco Gori, and Stefano Melacci. _Deep Learning to See: Towards New Foundations_
+
+_of Computer Vision_ . Springer, 2022.
+
+
+Trenton Bricken, Xander Davies, Deepak Singh, Dmitry Krotov, and Gabriel Kreiman. Sparse
+
+distributed memory is a continual learner. _arXiv preprint arXiv:2303.11934_, 2023.
+
+
+Pietro Buzzega, Matteo Boschini, Angelo Porrello, Davide Abati, and Simone Calderara. Dark
+
+experience for general continual learning: a strong, simple baseline. _Advances in neural information_
+_processing systems_, 33:15920–15930, 2020.
+
+
+Zhipeng Cai, Ozan Sener, and Vladlen Koltun. Online continual learning with natural distribution
+
+shifts: An empirical study with visual data. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _International_
+_Conference on Computer Vision_, pp. 8281–8290, 2021.
+
+
+Arslan Chaudhry, Marc’Aurelio Ranzato, Marcus Rohrbach, and Mohamed Elhoseiny. Efficient
+
+lifelong learning with a-gem. In _International Conference on Learning Representations_, 2019.
+
+
+Aristotelis Chrysakis and Marie-Francine Moens. Online continual learning from imbalanced data.
+
+In _International Conference on Machine Learning_, pp. 1952–1961. PMLR, 2020.
+
+
+Matthias De Lange and Tinne Tuytelaars. Continual prototype evolution: Learning online from non
+stationary data streams. In _Proceedings of the IEEE/CVF International Conference on Computer_
+_Vision (ICCV)_, pp. 8250–8259, October 2021.
+
+
+M. Delange, R. Aljundi, M. Masana, S. Parisot, X. Jia, A. Leonardis, G. Slabaugh, and T. Tuytelaars.
+
+A continual learning survey: Defying forgetting in classification tasks. _IEEE_ _Transactions_ _on_
+_Pattern Analysis and Machine Intelligence_, pp. 1–1, 2021. doi: 10.1109/TPAMI.2021.3057446.
+
+
+Beyza Ermis, Giovanni Zappella, Martin Wistuba, Aditya Rawal, and Cedric Archambeau. Memory
+
+efficient continual learning with transformers. _Advances in Neural Information Processing Systems_,
+35:10629–10642, 2022.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Giorgio Gnecco, Marco Gori, Stefano Melacci, and Marcello Sanguineti. Foundations of support
+
+constraint machines. _Neural computation_, 27(2):388–480, 2015.
+
+
+Kazuyuki Hara, Daisuke Saito, and Hayaru Shouno. Analysis of function of rectified linear unit used
+
+in deep learning. In _2015 international joint conference on neural networks (IJCNN)_, pp. 1–8.
+IEEE, 2015.
+
+
+Abhiram Iyer, Karan Grewal, Akash Velu, Lucas Oliveira Souza, Jeremy Forest, and Subutai Ahmad.
+
+Avoiding catastrophe: Active dendrites enable multi-task learning in dynamic environments.
+_Frontiers in neurorobotics_, 16:846219, 2022.
+
+
+Zhizhong Li and Derek Hoiem. Learning without forgetting. _IEEE Transactions on Pattern Analysis_
+
+_and Machine Intelligence_, 2017.
+
+
+Min Lin, Jie Fu, and Yoshua Bengio. Conditional computation for continual learning. _arXiv preprint_
+
+_arXiv:1906.06635_, 2019.
+
+
+David Lopez-Paz and Marc’Aurelio Ranzato. Gradient episodic memory for continual learning.
+
+_Advances in neural information processing systems_, 30, 2017.
+
+
+Zheda Mai, Ruiwen Li, Jihwan Jeong, David Quispe, Hyunwoo Kim, and Scott Sanner. Online
+
+continual learning in image classification: An empirical survey. _Neurocomputing_, 469:28–51,
+2022a. ISSN 0925-2312. doi: https://doi.org/10.1016/j.neucom.2021.10.021. URL [https:](https://www.sciencedirect.com/science/article/pii/S0925231221014995)
+[//www.sciencedirect.com/science/article/pii/S0925231221014995.](https://www.sciencedirect.com/science/article/pii/S0925231221014995)
+
+
+Zheda Mai, Ruiwen Li, Jihwan Jeong, David Quispe, Hyunwoo Kim, and Scott Sanner. Online
+
+continual learning in image classification: An empirical survey. _Neurocomputing_, 469:28–51,
+2022b.
+
+
+Seyed Iman Mirzadeh, Arslan Chaudhry, Dong Yin, Huiyi Hu, Razvan Pascanu, Dilan Gorur, and
+
+Mehrdad Farajtabar. Wide neural networks forget less catastrophically. In _International Conference_
+_on Machine Learning_, pp. 15699–15717. PMLR, 2022a.
+
+
+Seyed Iman Mirzadeh, Arslan Chaudhry, Dong Yin, Timothy Nguyen, Razvan Pascanu, Dilan
+
+Gorur, and Mehrdad Farajtabar. Architecture matters in continual learning. _arXiv_ _preprint_
+_arXiv:2202.00275_, 2022b.
+
+
+Sudhanshu Mittal, Silvio Galesso, and Thomas Brox. Essentials for class incremental learning.
+
+In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp.
+3513–3522, 2021.
+
+
+German I. Parisi, Ronald Kemker, Jose L. Part, Christopher Kanan, and Stefan Wermter. Continual
+
+lifelong learning with neural networks: A review. _Neural Networks_, 2019.
+
+
+Ameya Prabhu, Philip HS Torr, and Puneet K Dokania. Gdumb: A simple approach that questions
+
+our progress in continual learning. In _Computer Vision–ECCV 2020:_ _16th European Conference,_
+_Glasgow, UK, August 23–28, 2020, Proceedings, Part II 16_, pp. 524–540. Springer, 2020.
+
+
+Mengye Ren, Tyler R Scott, Michael L Iuzzolino, Michael C Mozer, and Richard Zemel. Online
+
+unsupervised learning of visual representations and categories. _arXiv preprint arXiv:2109.05675_,
+2021.
+
+
+David Rolnick, Arun Ahuja, Jonathan Schwarz, Timothy Lillicrap, and Gregory Wayne. Experience
+
+replay for continual learning. _Advances in Neural Information Processing Systems_, 32, 2019.
+
+
+Bernhard Scholkopf, Alexander J Smola, Francis Bach, et al. ¨ _Learning with kernels:_ _support vector_
+
+_machines, regularization, optimization, and beyond_ . MIT press, 2002.
+
+
+Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy Davis, Quoc V. Le, Geoffrey E. Hinton,
+
+and Jeff Dean. Outrageously large neural networks: The sparsely-gated mixture-of-experts layer. In
+_5th International Conference on Learning Representations, ICLR 2017, Toulon, France, April 24-_
+_26, 2017, Conference Track Proceedings_ . OpenReview.net, 2017. URL [https://openreview.](https://openreview.net/forum?id=B1ckMDqlg)
+[net/forum?id=B1ckMDqlg.](https://openreview.net/forum?id=B1ckMDqlg)
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Dongsub Shim, Zheda Mai, Jihwan Jeong, Scott Sanner, Hyunwoo Kim, and Jongseong Jang. Online
+
+class-incremental continual learning with adversarial shapley value. In _Proceedings of the AAAI_
+_Conference on Artificial Intelligence_, volume 35, pp. 9630–9638, 2021.
+
+
+Rupesh K Srivastava, Jonathan Masci, Sohrob Kazerounian, Faustino Gomez, and Jurgen Schmidhu- ¨
+
+ber. Compete to compute. _Advances in neural information processing systems_, 26, 2013.
+
+
+Gido M van de Ven, Tinne Tuytelaars, and Andreas S Tolias. Three types of incremental learning.
+
+_Nature Machine Intelligence_, pp. 1–13, 2022.
+
+
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N Gomez, Ł ukasz
+
+Kaiser, and Illia Polosukhin. Attention is all you need. In _Advances_ _in_ _Neural_ _Information_
+_Processing Systems_, 2017.
+
+
+Liyuan Wang, Xingxing Zhang, Hang Su, and Jun Zhu. A comprehensive survey of continual learning:
+
+Theory, method and application. _arXiv preprint arXiv:2302.00487_, 2023.
+
+
+Zifeng Wang, Zizhao Zhang, Chen-Yu Lee, Han Zhang, Ruoxi Sun, Xiaoqi Ren, Guolong Su, Vincent
+
+Perot, Jennifer Dy, and Tomas Pfister. Learning to prompt for continual learning. In _Proceedings_
+_of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 139–149, 2022.
+
+
+Bing Xu, Naiyan Wang, Tianqi Chen, and Mu Li. Empirical evaluation of rectified activations in
+
+convolutional network. _arXiv preprint arXiv:1505.00853_, 2015.
+
+
+Jingfeng Zhang, Xilie Xu, Bo Han, Gang Niu, Lizhen Cui, Masashi Sugiyama, and Mohan Kankan
+halli. Attacks which do not kill training make adversarial learning stronger. In _International_
+_conference on machine learning_ . PMLR, 2020.
+
+
+Yaqian Zhang, Bernhard Pfahringer, Eibe Frank, Albert Bifet, Nick Jin Sean Lim, and Alvin Jia.
+
+A simple but strong baseline for online continual learning: Repeated augmented rehearsal. In
+Alice H. Oh, Alekh Agarwal, Danielle Belgrave, and Kyunghyun Cho (eds.), _Advances in Neural_
+_Information Processing Systems_, 2022.
+
+
+Shi Zhong. Efficient online spherical k-means clustering. In _Proceedings. 2005 IEEE International_
+
+_Joint Conference on Neural Networks, 2005._, volume 5, pp. 3180–3185. IEEE, 2005.
+
+
+Da-Wei Zhou, Qi-Wei Wang, Han-Jia Ye, and De-Chuan Zhan. A model or 603 exemplars:
+Towards memory-efficient class-incremental learning. In _The_ _Eleventh_ _International_ _Confer-_
+_ence on Learning Representations_, 2023. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=S07feAlQHgM)
+[S07feAlQHgM.](https://openreview.net/forum?id=S07feAlQHgM)
+
+
+Kaiyang Zhou, Jingkang Yang, Chen Change Loy, and Ziwei Liu. Learning to prompt for vision
+language models, 2022. [URL https://openreview.net/forum?id=OgCcfc1m0TO.](https://openreview.net/forum?id=OgCcfc1m0TO)
+
+
+Zhi-Hua Zhou. _Ensemble methods:_ _foundations and algorithms_ . CRC press, 2012.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A B ATCHED C OMPUTATIONS
+
+
+In Algorithm 2 we report the same operations of Algorithm 1 when a mini-batch of size _b_ is provided
+by the stream at each time instant. The case of batched computations is pretty straightforward, with
+a major difference in the key scrambling routine. As a matter of fact, scrambling would require to
+serialize the processing of the element in the mini-batch, that is not a desirable feature. For this
+reason, we restrict to 1 the number of weak keys that can be potentially replaced for each mini-batch,
+selecting the one associated to the batch element that is returning the smallest similarity score with
+respect to _K_ .
+
+
+**Algorithm 2** Learning with a Continual Memory Neuron when a batch of _b_ samples is provided
+at each time instant by the stream. Notice that _X_ is the mini-batch matrix ( _b × d_ ), function _α_ is
+intended to compute attention scores for each element of the batch, _†_ and _o_ are now arrays of length _b_ .
+Scrambling involves up to 1 key for each mini-batch (function S CRAMBLE O NE ).
+
+
+**Require:** Stream _S_ ; generic loss function loss( _. . ._ ), learning rates _ρ, β_ ; _K_ _←_ rand, _M_ _←_ rand, _µ_ _←_ 0 ’s,
+
+_η_ _←_ _τ_ _[η]_ ’s.
+**while** _true_ **do**
+
+_X_ _←_ next ~~n~~ euron ~~i~~ nputs( _S_ ) _▷X_ is a _b × d_ matrix
+_A, S_ _←_ _α_ ( _X, K, δ_ ) _▷A_ and _S_ are _b × m_ matrices
+
+_†_ _h_ _←_ arg max _j∈{_ 1 _,...,m}_ _{A_ _hj_ _},_ _h_ = 1 _, . . ., b_
+
+_▷_ Indices of the winning keys
+_K_, _M_, _†_, _µ ←_ S CRAMBLE O NE ( _X, K, M, S, †, µ, η_ )
+
+_▷_ Possibly replace a weak key
+_K_ _†_ _h_ _←_ _K_ _†_ _h_ + _β∇_ sim( _ψ_ ( _X_ _h_ ) _, K_ _†_ _h_ ) _,_ _h_ = 1 _, . . ., b_,
+
+_▷_ Upd. winning keys, Eq. 6
+_A ←_ _α_ ( _X, K, δ_ ) _▷_ Refresh attention (from scratch)
+_µ_ _†_ _h_ _←_ _µ_ _†_ _h_ + 1, _η_ _†_ _h_ _←_ 0 _,_ _h_ = 1 _, . . ., b_
+
+_▷_ Increase winning keys usages, reset ages
+_η_ = _η_ + _b_ _▷_ Increase _all_ ages
+_W_ _←_ _AM_ _▷_ Generate weights, Eq. 3, _W_ is a _b × d_ matrix
+_o_ _h_ _←_ _W_ _h_ _X_ _h_ _[′]_ _[,]_ _h_ = 1 _, . . ., b_ _▷_ Compute output, Eq. 2
+
+_M_ _†_ _←_ _M_ _†_ _−_ _ρ∇_ _M_ _†_ loss(o) _▷_ Upd. winning memory unit
+**end while**
+
+
+**function** S CRAMBLE O NE ( _X_, _K_, _M_, _S_, _†_, _µ_, _η_ )
+
+_W_ _←{z_ : _µ_ _z_ _< τ_ _[µ]_ _∧_ _η_ _z_ _≥_ _τ_ _[η]_ _}_ _▷_ Set of weak keys (if any)
+_k_ _←_ arg min _h∈{_ 1 _,...,b}_ _{S_ _h_ _†h_ _}_
+
+_▷_ Idx of the sample with lowest similarity to its winning key
+**if** _S_ _k†_ _k_ _< τ_ _[α]_ _∧W̸_ = _∅_ **then** _▷_ If the current match is loose
+_j_ _←_ arg max _z∈W_ _{η_ _z_ _}_ _▷_ The weakest key is the oldest
+_K_ _j_ _←_ _ψ_ ( _X_ _k_ ) _▷_ Replace weakest key with data sample
+_M_ _j_ _←_ _M_ _†_ _▷_ Warm-start for replaced memory unit
+_µ_ _j_ _←_ 0 _▷_ Reset usage counter
+
+_†_ _k_ _←_ _j_ _▷_ Update winning key index
+**end if**
+**return** _K_, _M_, _†_, _µ_
+**end function**
+
+
+B M ETRICS
+
+
+Following the notation of Section 4, we are given a data stream _S_ partitioned into non-overlapping
+time intervals, and we indicate with _t_ _j_ the last time instant of the _j_ -th interval _I_ _j_, with _t_ _N_ = _T_ . In the
+following description, we assume class indices to be ordered with respect to the time in which they
+become available, to keep the notation simple. We indicate with _p_ ( _x|I_ _i_ ) the data distribution in the
+_i_ -th interval, with _θ_ _j_ is the model developed up to _t_ _j_ (being it a CMN-based network or the network
+of another competitor), while _D_ _i_ is an held out test set with data sampled from _p_ ( _x|I_ _i_ ) . Then, we
+indicate with
+
+
+acc _[θ]_ _i_ _[j]_ [= accuracy(] _[D]_ _[i]_ _[, θ]_ _[j]_ [)]
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+the accuracy on data sampled from _p_ ( _x|I_ _i_ ) computed using the model parameters at _t_ _j_, i.e., _θ_ _j_ . We
+collect the following matrix of accuracies during the learning procedure,
+
+
+
+
+
+
+
+
+
+Model _/_ Test Data _D_ 1 _D_ 2 _. . ._ _D_ _j_ _. . ._ _D_ _N_
+_θ_ 1 acc _[θ]_ [1] acc _[θ]_ [1] _. . ._ acc _[θ]_ [1] _. . ._ acc _[θ]_
+
+
+
+
+_[θ]_ 1 _[N]_ acc _[θ]_ 2 _[N]_
+
+
+
+
+_[θ]_ 2 _[N]_ _. . ._ acc _[θ]_ _[N]_
+
+
+
+
+_[θ]_ 1 [1] acc _[θ]_ 2 [1]
+
+_[θ]_ 1 [2] acc _[θ]_ 2 [2]
+
+
+
+
+_[θ]_ 2 [1] _. . ._ acc _[θ]_ _h_ [1]
+
+_[θ]_ 2 [2] _. . ._ acc _[θ]_ [2]
+
+
+
+
+_[θ]_ _h_ [1] _. . ._ acc _[θ]_ _N_ [1]
+
+_[θ]_ _j_ [2] _. . ._ acc _[θ]_ _N_ [2]
+
+
+
+1 2 _. . ._ _h_ _. . ._ _N_
+
+_θ_ 2 acc _[θ]_ 1 [2] acc _[θ]_ 2 [2] _. . ._ acc _[θ]_ _j_ [2] _. . ._ acc _[θ]_ _N_ [2]
+
+
+_. . ._ _. . ._ _. . ._ _. . ._ _. . ._ _. . ._ _. . ._
+_θ_ _j_ acc _[θ]_ 1 _[j]_ acc _[θ]_ 2 _[j]_ _. . ._ acc _[θ]_ _j_ _[j]_ _. . ._ acc _[θ]_ _N_ _[j]_
+
+
+_. . ._ _. . ._ _. . ._ _. . ._ _. . ._ _. . ._ _. . ._
+_θ_ _N_ acc _[θ]_ _[N]_ acc _[θ]_ _[N]_ _. . ._ acc _[θ]_ _[N]_ _. . ._ acc _[θ]_ _[N]_
+
+
+
+
+_[θ]_ 1 _[j]_ acc _[θ]_ 2 _[j]_
+
+
+
+
+_[θ]_ 2 _[j]_ _. . ._ acc _[θ]_ _[j]_
+
+
+
+
+_[θ]_ _j_ _[j]_ _. . ._ acc _[θ]_ _N_ _[j]_
+
+
+
+
+_[θ]_ _j_ _[N]_ _. . ._ acc _[θ]_ _N_ _[N]_
+
+
+
+_N_
+
+
+
+
+
+
+
+
+
+that we indicate as continual confusion matrix ( CCM, being CCM _j_ the matrix up to _t_ _j_ ), and we
+exploit it to compute the following measures. Notice that it is a square matrix.
+
+
+    - The average accuracy at _t_ _z_ is defined as the average of the _z_ -th row of the CCM, up to the
+_z_ -th column (included),
+
+
+
+avg ~~a~~ ccuracy(CCM _z_ ) = [1]
+
+_z_
+
+
+
+_z_
+�
+
+
+_i_ =1
+
+
+
+acc _[θ]_ _i_ _[z]_ _[,]_
+
+
+
+and we commonly measure the average accuracy (A CC of Section 4) at the end of training,
+_t_ _z_ = _t_ _N_ .
+
+- The average forgetting at _t_ _z_ can be defined as
+
+
+
+1
+avg ~~f~~ orgetting(CCM _z_ ) =
+_z −_ 1
+
+
+
+_z−_ 1
+�
+
+
+_i_ =1
+
+
+
+acc _[⋆]_ _i_
+�
+
+
+
+
+_[⋆]_ _i_ _[−]_ [acc] _[θ]_ _i_ _[z]_
+
+
+
+_,_
+�
+
+
+
+_i_
+
+
+
+
+_[⋆]_ _i_ [is the best accuracy obtained on data] _[ D]_ _[i]_ [so far, i.e.,] [ max] _[θ]_ _k_ _[∈{][θ]_ 1 _[,...,θ]_ _z−_ 1 _[}]_ [acc] _[θ]_ _i_ _[k]_
+
+
+
+where acc _[⋆]_
+
+
+
+_i_ _k_ 1 _z−_ 1 _i_
+
+(maximum of the _i_ -th column up to row _z_ _−_ 1 ). We commonly measure the average forgetting
+(F ORG of Section 4) at the end of training, _t_ _z_ = _t_ _N_ .
+
+- Forward transfer measures how learning at checkpoint _t_ _z_ (positively) influences predictions
+on data introduced in future intervals,
+
+
+
+2
+forward(CCM _z_ ) =
+_z_ ( _z −_ 1)
+
+
+
+_z−_ 1 _z_
+� �
+
+_i_ =1 _j_ = _i_ +1
+
+
+
+acc _[θ]_ _i_ _[j]_ _[,]_
+
+
+
+i.e., it is the average of the upper-triangular portion of the CCM (excluding the diagonal).
+Similarly to the previous cases, we commonly measure it at _t_ _z_ = _t_ _N_, yielding F WD of
+Section 4.
+
+
+C C OMPUTATIONAL C OST
+
+
+A classic neuron model in a neural network requires _u_ products to compute the output score, being _u_
+the size of the input, Eq. 1. We compare this cost in terms of the operations performed by CMNs,
+still using products as a reference. Computing the output of a CMN involves three main operations:
+(1) evaluating being _u_ ˜ the size of the _ψ_ ( _x_ ), whose cost is _ψ_ -output; (2) computing the attention scores by _C_ ( _ψ_ ), that transforms the neuron input in a customizable manner, _α_, Eq. 4, with cost _mu_ ˜ plus
+the cost of the softmax _[δ]_ operation, that is _δ_ ; (3) blending memories, _δu_ products, due to the sparsity
+of the attention scores; (4) computing the usual output function as in a classic neuron, _u_ products. In
+total, we have _C_ ( _ψ_ ) + _mu_ ˜ + _δ_ + _δu_ + _u._ The cost of a layer of _n_ classic neurons trivially becomes
+_un_, while the cost of a layer of CMNs that share the same _K_ is
+
+
+_C_ ( _ψ_ ) + _mu_ ˜ + _δ_ + _δun_ + _un,_ (7)
+
+
+where only the last two terms depends on _n_, since the first three ones are about operations that are
+performed only once, being _K_ shared. In order to reasonable relate the cost of classic and CM
+neurons, some basic considerations must be introduced. First of all, the cost _C_ ( _ψ_ ) is expected
+to be way smaller than the cost of the whole layer. For example, when _ψ_ is just limited to the
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_L_ 2 normalization of _x_ . Moreover, depending on the considered problem, there could be room for
+designing _ψ_ such that _u_ ˜ is smaller than _u_ . Of course, this does not always hold. It is reasonable to
+assume the term _δ_ in Eq. 7 to be way smaller than the other ones (being it a strong sparsity index,
+always _< m_ ), thus we discard it. As a result, we can compute the ratio _R_ between the cost of a CMN
+layer and the corresponding classic layer,
+
+
+
+_R_ _C_ = _mu_ ˜ + ( _δ_ + 1) _un_
+
+
+
+_nu_ [+] _[ δ]_ [ + 1] _[.]_ (8)
+
+
+
+_δ_ + 1) _un_ = _[m][u]_ [˜]
+
+
+_un_ _nu_
+
+
+
+In case of multi-layer nets, with _ℓ_ layers, we have
+
+
+
+_R_ _C_ =
+
+
+
+� _ℓi_ =1 _[m]_ [(] _[i]_ [)] _[u]_ [˜] [(] _[i]_ [)] [ + ][(] _[δ]_ [(] _[i]_ [)] [ + 1][)] _[d]_ [(] _[i]_ [)] _[n]_ [(] _[i]_ [)]
+� _ℓi_ =1 _[d]_ [(] _[i]_ [)] _[n]_ [(] _[i]_ [)]
+
+
+
+_,_ (9)
+
+
+
+being _i_ the layer index. In terms of memory consumption, a layer of _n_ CMNs stores matrix _K_ and _n_
+matrices of memory units ( _M_ ), that is a total of _mu_ ˜ + _mun_ floating point numbers, while in a classic
+layer only the weight matrix is stored ( _un_ floating point values). The ratio _R_ _M_ for _ℓ_ layer is then,
+
+
+
+_R_ _M_ =
+
+
+
+� _ℓi_ =1 _[m]_ [(] _[i]_ [)] _[u]_ [˜] [(] _[i]_ [)] [ +] _[ m]_ [(] _[i]_ [)] _[u]_ [(] _[i]_ [)] _[n]_ [(] _[i]_ [)]
+
+
+_u_ ( _i_ ) _n_ ( _i_ )
+
+
+
+(10)
+
+
+
+while the additional memory usage introduced by _ℓ_ CMN layers is
+
+_U_ _M_ = _m_ ( _i_ ) _u_ ˜ ( _i_ ) + ( _m_ ( _i_ ) _−_ 1) _u_ ( _i_ ) _n_ ( _i_ ) _._ (11)
+
+
+A candidate way to compare CMN-based net with models that replay data from memory buffers, is to
+use the exact same network architecture, using classic neurons in place of CMNs. Then, we allow
+replay-based methods to sample _R_ _C_ _−_ 1 examples from the buffer at each time step. In fact, these
+buffer-based models make a prediction on a mini-batch of buffer data in addition to the currently
+streamed sample, according to the continual online learning setting experimented in this paper. Of
+course, when comparing with models that have more layers that the CMN-net, it is harder to keep
+a perfect balance in term of computational cost, so we allowed competitors to have a cost that is
+slightly larger than the one of the CMN-net, making the comparison more challenging. Moreover, we
+recall that the replay-based methods learn by exploiting the label-related information they store on
+the replay-buffer, while no-label-information is stored by the CMN-net (this the comparison becomes
+unfair when using very large replay buffers).
+
+
+D H YPER - PARAMETERS
+
+
+We evaluated multiple combinations of values for the main hyper-parameters of CMNs and competitors, that we summarize in the following, in addition to the already described parameter values of the
+main paper. In the case of CMN-based nets, in MODES and MOONS, we selected _m_ = 8 memory
+units with _δ_ = 2, while we tested _β_ _∈{_ 10 _[−]_ [4] _,_ 10 _[−]_ [3] _,_ 10 _[−]_ [2] _,_ 1 _}_, _τ_ _µ_ _∈{_ 50 _,_ 200 _}_, _τ_ _η_ _∈{_ 50 _,_ 200 _}_,
+_τ_ _α_ _∈{_ 0 _._ 85 _,_ 0 _._ 95 _}_, _γ_ _∈{_ 1 _,_ 5 _,_ 25 _}_ . In NS - IMAGENET we considered _m_ _∈{_ 10 _,_ 25 _,_ 50 _,_ 100 _}_,
+_δ_ _∈{_ 2 _,_ 5 _}_, _β_ _∈{_ 10 _[−]_ [3] _,_ 10 _[−]_ [2] _}_, _τ_ _µ_ _∈{_ 50 _,_ 500 _,_ 5000 _}_, _τ_ _η_ _∈{_ 50 _,_ 500 _,_ 5000 _}_, _τ_ _α_ _∈{_ 0 _._ 7 _,_ 0 _._ 85 _,_ 0 _._ 95 _}_,
+_γ_ _∈{_ 1 _,_ 5 _,_ 25 _}_ . The hidden layer size has been evaluated in _h_ _∈{_ 5 _,_ 25 _}_ for 2D data, while
+in _h_ _∈{_ 50 _,_ 100 _}_ for NS - IMAGENET . In all the models, we considered a learning rate _ρ_ _∈_
+_{_ 10 _[−]_ [4] _,_ 10 _[−]_ [3] _,_ 10 _[−]_ [2] _,_ 1 _}_, and trained with fixed-step-size gradient descent. We also evaluated the
+case of Adam, which yielded lower results on average. Indeed, adopting optimizers with memory
+such as Adam may be tricky: at every step, the model might select a different set of weights to be
+updated, making the statistics of the optimizer invalid. We leave the investigation about the effect
+of such optimizers for future work, restricting our analysis to memoryless optimizers, which do
+not suffer from this issue. We also considered a weight decay factor DECAY for the optimizers
+_∈{_ 10 _[−]_ [4] _,_ 10 _[−]_ [3] _,_ 0 _}_ . We trained GDumb for 10 epochs on the buffer data. Other minor internal parameters of the competitors were set to the values suggested in the respective papers. The results reported
+in the main paper are averaged over three runs with different seeds in _{_ 1234 _,_ 123456 _,_ 12346578 _}_ .
+For all the experiments in this work we used PyTorch, running on a Linux machine–NVIDIA GeForce
+RTX 3090 GPU (24 GB).
+
+
+D.1 O PTIMAL H YPER - PARAMETERS
+
+
+We report in Table 2 the best selected hyperparameters for the CMN model in all the considered
+datasets and settings described in the main paper.
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Table 2:** Optimal parameters. The best selected hyperparameters for the proposed CMN model, drawn from the
+grids described in the text, for the datasets. See the code for further details.
+
+
+MODES MOONS NS               - IMAGENET
+
+
+Parameters CI CDI CDID CI CDI CDID            
+
+_δ_ 2 2 2 2 2 2 5
+_β_ 10 _[−]_ [2] 10 _[−]_ [2] 10 _[−]_ [2] 10 _[−]_ [2] 10 _[−]_ [2] 10 _[−]_ [1] 10 _[−]_ [3]
+
+_ρ_ 10 _[−]_ [2] 10 _[−]_ [1] 10 _[−]_ [2] 10 _[−]_ [1] 10 _[−]_ [2] 10 _[−]_ [2] 10 _[−]_ [4]
+
+_γ_ 25 25 25 25 25 5 1
+_m_ 8 8 8 8 8 8 100
+_τ_ _α_ 0.95 0.95 0.95 0.95 0.95 0.85 0.7
+_τ_ _η_ 50 50 50 50 200 200 5000
+_τ_ _µ_ 50 50 50 50 50 50 500
+DECAY 0. 0 _._ 0 _._ 0. 0. 10 _[−]_ [3] 10 _[−]_ [3]
+
+
+MODES MOONS
+
+
+
+1 _._ 0
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+1 _._ 0
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+0 _._ 4
+
+
+0 _._ 2
+
+
+
+ci cdi cdid
+
+
+
+ci cdi cdid
+
+
+
+
+
+
+
+
+
+
+
+
+
+(CI, CDI, CDID).
+
+
+E N ETWORKS OF CMN S
+
+
+the same weights/filter, thus the key-attention scores should be the same for all of them, in order to
+coherently blend memories and generate the same filter. In this case, it is convenient to go back to
+the standard definition of convolution operation, where the whole input map of the layer is one of
+its operands, thus _ψ_ ( _x_ ) is a projection of the whole input of the layer, and it is the same for all the
+neurons. As a result, the attention scores are computed only once per layer, independently of the
+resolution of the input map.
+
+
+Layers of CMNs can be stacked into multi-layer networks, as usual. However, while the input of
+the first layer is not affected by CMN dynamics, the input of any other layer comes from the CMNs
+of the layer below. The proposed WTA key update scheme is not gradient-based, so that we also
+avoid gradients to propagate through the key-matching process, i.e., we consider _w_ ˆ( _x, K, M_ ) of
+Eq. 2 to not depend on _x_ for gradient computation purposes. As a result, gradients flow from the
+
+
+4 We consider a single filter/output-feature-map in this description, for simplicity. For the same reason, and
+without any loss of generality, we describe infinitely supported filters.
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+output layer down to the output of the layer below, as usual, and not through _w_ ˆ . Another intuition
+that we followed is that CMNs belonging to the lower layers in a deep convolutional network should
+have a smaller number of memory units than CMNs on the top layers, since lower-level features are
+likely to be more shared across inputs than the higher-level ones, where the semantics emerge (e.g.,
+edge-like filters in the lowest levels vs. objects/object-parts related filters in the highest ones). Of
+course, in non-convolutional nets this is harder to say in advance, but we still follow the same intuition
+motivated by the need of reducing the variability in the outputs of the lower layers, to favor stability
+in the learning process of the upper layers. Investigating the interaction among layer requires specific
+studies that go beyond the scope of this paper. Indeed, we focused on networks in which the input of
+the CMNs was not affected by the learning dynamics, both when using backbones with several layers
+or when directly classifying data in their original representations. Each CMN virtually and softly
+partitions its input space, dynamically learning how to do it and how to behave in each partition. In
+multiple layers of CMNs, the progressive-compositional development of such partitions can lead to
+instabilities or difficulties in quickly learning in an online manner. Preliminary investigations on fully
+connected networks, obtained by stacking multiple layers of CMNs, did not result in significant gain
+with respect to shallow architectures. Interestingly, when multiple layers are stacked, on average
+we observe a slight decrease in accuracy, both for our method and for the competitors. This finding
+confirms that larger models tend to perform better than deeper models for continual learning, due
+to exploding gradients leading to forgetting in the earliest layers, as discussed in Mirzadeh et al.
+(2022a;b).
+
+
+F A DDITIONAL E XPERIMENTAL R ESULTS
+
+
+In Fig. 6 we report the upper-bound of the results presented in the main paper, obtained by selecting
+the best-performing model on the test data. Of course, these results are only intended to be a
+reference to understand the maximum performance each model could achieve, and not a way to make
+comparisons across different approaches. We remark that this is different from what we did in the
+main paper (Fig. 3), where we cross-validated the hyper-parameter values on the validation part of
+the stream and evaluated performance on the out-of-sample test sets.
+
+
+Comparing Fig. 6 with Fig. 3, we notice that the CMN-based net is actually able to reach similar
+performance, thus being able to make the most out of the validation procedure. Since the validation
+set is limited to the first part of the streamed data, this results is very promising in terms of what can
+be achieved when working on longer streams with limited time-span dedicated to the validation of
+the parameters.
+
+
+
+
+
+**Figure 7:** Larger instance of the contents of Fig. 1, for better readability.
+
+
+17
+
+

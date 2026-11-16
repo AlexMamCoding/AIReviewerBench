@@ -1,0 +1,1102 @@
+Published as a conference paper at ICLR 2024
+
+# - - E XPLORING D IFFUSION T IME STEPS FOR U NSUPER VISED R EPRESENTATION L EARNING
+
+
+**Zhongqi Yue** **[1]** **, Jiankun Wang** **[1]** **, Qianru Sun** **[2]** **, Lei Ji** **[3]** **, Eric I-Chao Chang** **[3]** **, Hanwang Zhang** **[1,4]**
+
+1 Nanyang Technological University, 2 Singapore Management University, 3 Microsoft Research Asia, 4 Skywork AI
+zhongqi.yue@ntu.edu.sg, jiankun001@e.ntu.edu.sg, qianrusun@smu.edu.sg,
+
+leiji@microsoft.com, eric.i.chang@outlook.com, hanwangzhang@ntu.edu.sg
+
+
+A BSTRACT
+
+
+Representation learning is all about discovering the hidden modular attributes that
+generate the data faithfully. We explore the potential of Denoising Diffusion Probabilistic Model (DM) in unsupervised learning of the modular attributes. We build
+a theoretical framework that connects the diffusion time-steps and the hidden attributes, which serves as an effective inductive bias for unsupervised learning.
+Specifically, the forward diffusion process incrementally adds Gaussian noise to
+samples at each time-step, which essentially collapses different samples into similar ones by losing attributes, _e.g._, fine-grained attributes such as texture are lost
+with less noise added ( _i.e._, early time-steps), while coarse-grained ones such as
+shape are lost by adding more noise ( _i.e._, late time-steps). To disentangle the
+modular attributes, at each time-step _t_, we learn a _t_ -specific feature to compensate
+for the newly lost attribute, and the set of all _{_ 1 _, . . ., t}_ -specific features, corresponding to the cumulative set of lost attributes, are trained to make up for the
+reconstruction error of a pre-trained DM at time-step _t_ . On CelebA, FFHQ, and
+Bedroom datasets, the learned feature significantly improves attribute classification and enables faithful counterfactual generation, _e.g._, interpolating only one
+specified attribute between two images, validating the disentanglement quality.
+[Codes are in https://github.com/yue-zhongqi/diti.](https://github.com/yue-zhongqi/diti)
+
+
+1 I NTRODUCTION
+
+
+A good feature representation should faithfully capture the underlying generative attributes in a
+compact and modular vector space Bengio et al. (2013), enabling not only sample inference ( _e.g._,
+image classification) but also counterfactual generation Besserve et al. (2020) ( _e.g._, image synthesis
+of unseen attribute combinations). Over the past decade, discriminative training has been the feature
+learning mainstream with exceptional performance in inference tasks He et al. (2016; 2020). However, it hardly achieves faithful generation due to the deliberate discard of certain attributes, _e.g._,
+class-irrelevant ones in supervised learning or augmentation-related ones in contrastive learning.
+
+
+On the other hand, generative Denoising Diffusion Probabilistic Model (DM) Sohl-Dickstein et al.
+(2015); Song et al. (2021) can retain all the underlying attributes for faithful generation Dhariwal &
+Nichol (2021), or even extrapolate novel attribute combinations by textual control Rombach et al.
+(2022) ( _e.g._, “Teddy bear skating in Time Square”), outperforming other generative models like
+VAE Kingma & Welling (2014) and GAN Creswell et al. (2018). This implies that DM effectively
+captures the modularity of hidden attributes Yue et al. (2021). However, as DM’s formulation has
+no explicit encoders that transform samples into feature vectors, the conventional encoder-decoder
+feature learning paradigm via reconstruction Higgins et al. (2017) is no longer applicable.
+
+
+Can we extract DM’s knowledge about the modular attributes as a compact feature vector? To answer the question, we start by revealing a natural connection between the diffusion time-steps and
+the hidden attributes. In the forward diffusion process, given an initial sample **x** 0, a small amount
+of Gaussian noise _N_ ( **0** _,_ **I** ) is incrementally added to the sample across _T_ time-steps, resulting in a
+sequence of noisy samples **x** 1 _, . . .,_ **x** _T_ . In particular, each **x** _t_ adheres to its noisy sample distribution
+_q_ ( **x** _t_ _|_ **x** 0 ), whose mean and covariance matrix _σ_ [2] **I** is denoted as a dot and a circle with radius _σ_ in
+Figure 1a, respectively. As _t_ increases, _q_ ( **x** _t_ _|_ **x** 0 ) progressively collapses towards a pure noise by
+
+
+1
+
+
+|Col1|Col2|
+|---|---|
+|||
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|𝑡 𝑇<br>𝐱<br>𝑡=𝑇𝑇<br>𝐱𝑇 …|𝑡 𝑇<br>𝑡=𝑇|Col3|Col4|Col5|Col6|𝑡 𝑡<br>𝑡= 𝑡2|𝐱 𝐱 𝐱 𝐱<br>𝑇 reconstruct 𝑡 𝑡<br>𝐱𝑇 … 𝐱𝑡2 … 𝐱𝑡1 … 𝐱0|
+|---|---|---|---|---|---|---|---|
+|𝐱𝑇<br>…<br>𝑡= 𝑇|𝑡= 𝑇|𝑡= 𝑇||||𝐱𝑡2<br>|𝐱𝑡2<br>|
+|**B**<br>**A**<br>**B**<br>**C**<br>**D**<br>**gender lost**<br><br><br><br><br><br><br><br><br>ො𝐱𝟎**from**𝐱𝒕<br>𝐱0<br>**expression**<br>**newly lost**<br>**expression lost**<br>**others lost**<br>**A**<br>**C**<br>**D**<br>**cumulatively lost**<br>**gender**<br>**others**<br>**initial samples**|**B**<br>**A**<br>**B**<br>**C**<br>**D**<br>**gender lost**<br><br><br><br><br><br><br><br><br>ො𝐱𝟎**from**𝐱𝒕<br>𝐱0<br>**expression**<br>**newly lost**<br>**expression lost**<br>**others lost**<br>**A**<br>**C**<br>**D**<br>**cumulatively lost**<br>**gender**<br>**others**<br>**initial samples**|**B**<br>**A**<br>**B**<br>**C**<br>**D**<br>**gender lost**<br><br><br><br><br><br><br><br><br>ො𝐱𝟎**from**𝐱𝒕<br>𝐱0<br>**expression**<br>**newly lost**<br>**expression lost**<br>**others lost**<br>**A**<br>**C**<br>**D**<br>**cumulatively lost**<br>**gender**<br>**others**<br>**initial samples**|**B**<br>**A**<br>**B**<br>**C**<br>**D**<br>**gender lost**<br><br><br><br><br><br><br><br><br>ො𝐱𝟎**from**𝐱𝒕<br>𝐱0<br>**expression**<br>**newly lost**<br>**expression lost**<br>**others lost**<br>**A**<br>**C**<br>**D**<br>**cumulatively lost**<br>**gender**<br>**others**<br>**initial samples**|**B**<br>**A**<br>**B**<br>**C**<br>**D**<br>**gender lost**<br><br><br><br><br><br><br><br><br>ො𝐱𝟎**from**𝐱𝒕<br>𝐱0<br>**expression**<br>**newly lost**<br>**expression lost**<br>**others lost**<br>**A**<br>**C**<br>**D**<br>**cumulatively lost**<br>**gender**<br>**others**<br>**initial samples**|**B**<br>**A**<br>**B**<br>**C**<br>**D**<br>**gender lost**<br><br><br><br><br><br><br><br><br>ො𝐱𝟎**from**𝐱𝒕<br>𝐱0<br>**expression**<br>**newly lost**<br>**expression lost**<br>**others lost**<br>**A**<br>**C**<br>**D**<br>**cumulatively lost**<br>**gender**<br>**others**<br>**initial samples**|**B**<br>**A**<br>**B**<br>**C**<br>**D**<br>**gender lost**<br><br><br><br><br><br><br><br><br>ො𝐱𝟎**from**𝐱𝒕<br>𝐱0<br>**expression**<br>**newly lost**<br>**expression lost**<br>**others lost**<br>**A**<br>**C**<br>**D**<br>**cumulatively lost**<br>**gender**<br>**others**<br>**initial samples**|**B**<br>**A**<br>**B**<br>**C**<br>**D**<br>**gender lost**<br><br><br><br><br><br><br><br><br>ො𝐱𝟎**from**𝐱𝒕<br>𝐱0<br>**expression**<br>**newly lost**<br>**expression lost**<br>**others lost**<br>**A**<br>**C**<br>**D**<br>**cumulatively lost**<br>**gender**<br>**others**<br>**initial samples**|
+|**A**|**A**|**B**|**B**|**B**|**C**|**D**|**D**|
+
+
+
+**(a)** **(b)**
+
+
+Figure 1: (a) Illustration of attribute loss as time-step _t_ increases in the forward diffusion process. The two axes
+depict a two-dimensional sample space. (b) DM reconstructed **x** 0, denoted as **x** ˆ 0, from randomly sampled **x** _t_
+at various _t_ . DM is pre-trained on CelebA, from where **x** 0 is drawn.
+
+
+
+reducing mean ( _i.e._, dots moving closer to the origin), and increasing _σ_ ( _i.e._, larger radii), which enlarges the overlapping area (OVL) of the probability density function of noisy sample distributions.
+In particular, we theoretically show in Section 4.1 that OVL is correlated with DM’s ambiguous
+reconstruction of different samples, _e.g._, due to the large overlap between the red circles at _t_ 1, noisy
+samples drawn from the two distributions are reconstructed ambiguously as either A or B, losing
+the attribute “expression” [1] that distinguishes them. As _t_ increases, more noisy sample distributions
+exhibit significant overlaps, inducing additional attribute loss, _e.g._, further losing “gender” at _t_ 2 that
+confuses the identities of A/B and C/D. Eventually, with a large enough _T_, **x** _T_ becomes pure noise
+and all attributes are lost—the reconstruction can be any sample.
+
+
+This intrinsic connection between diffusion time-steps and modular attributes can act as an effective
+inductive bias for unsupervised learning. Specifically, DM training can be viewed as learning to
+reconstruct **x** 0 given **x** _t_ at each _t_ (Section 3.2). However, due to the aforementioned attribute loss,
+perfect DM reconstruction is impossible, _e.g._, in Figure 1b, reconstructions exhibit variations in the
+cumulatively lost attributes. Hence, by contraposition, if a feature enables perfect reconstruction, it
+must capture the cumulatively lost attributes. This motivates us to learn an _expanding_ set of features
+to supplement the _expanding_ lost attributes as _t_ increases. Specifically, we first map **x** 0 to a feature
+**z** = _f_ ( **x** 0 ) using an encoder _f_ . Then we partition **z** into _T_ disjoint subsets _{_ **z** _i_ _}_ _[T]_ _i_ =1 [.] [At] [each] _[t]_ [,]
+
+we optimize _f_ so that _{_ **z** _i_ _}_ _[t]_ _i_ =1 [compensates for a pre-trained DM’s reconstruction error.] [Intuitively]
+
+by induction, starting from _t_ = 0 with no lost attribute; if _{_ **z** _i_ _}_ _[t]_ _i_ =1 [captures] [the] [cumulatively] [lost]
+
+attributes till _t_, **z** _t_ +1 must capture the newly lost attribute to enable perfect reconstruction at _t_ + 1;
+until _t_ = _T_ _−_ 1, _{_ **z** _i_ _}_ _[T]_ _i_ =1 _[ −]_ [1] _[∪]_ **[z]** _[T]_ [learns all hidden attributes in a compact and modular vector space.]
+
+
+We term our approach as **DiTi** to highlight our leverage of Diffusion Time-step as an inductive bias
+for feature learning. We summarize the paper structure and our contributions below:
+
+
+  - In Section 3.1, we formalize the notion of good feature with a definition of disentangled representation Higgins et al. (2018) and provide a preliminary introduction to DM in Section 3.2.
+
+  - In Section 4.1, we build a theoretical framework that connects diffusion time-steps and the
+hidden modular attributes, which motivates a simple and practical approach for unsupervised
+disentangled representation learning, discussed in Section 4.2.
+
+  - In Section 5, by extensive experiments on CelebA Liu et al. (2015), FFHQ Karras et al. (2019)
+and Bedroom Yu et al. (2015), our DiTi feature brings significant improvements in attribute
+inference accuracy and enables counterfactual generation, verifying its disentanglement quality.
+
+
+2 R ELATED W ORKS
+
+
+**DM for Representation Learning** . There are three main approaches: 1) DDIM Song et al. (2020)
+inversion aims to find a latent **x** _T_ as feature, by DDIM sampling with the learned DM, can reconstruct the image **x** 0 . However, this process is time-consuming, and the resulting latent is difficult
+to interpret Hertz et al. (2022). 2) Kwon et al. (2022) uses the bottleneck feature of the U-Net
+at all time-steps. However, the feature is not compact and difficult for downstream leverage. 3)
+
+
+1 Attribute name is illustrative. Our method uses no attribute supervision, nor explicitly names them.
+
+
+2
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+12000 **𝐏** **𝐀** **𝟔**
+
+
+
+12000 **Classifier of 40 attributes on CelebA** **𝐏** **𝐀** **𝟔**
+
+
+
+
+
+
+
+
+
+
+
+10000
+
+
+8000 **𝐏** **𝐀** **𝟔**
+
+
+6000
+
+
+4000
+
+
+2000
+
+
+0
+
+
+
+
+|Col1|Col2|
+|---|---|
+|||
+
+
+|Col1|Col2|𝐏 𝐀 𝐀 𝟔 𝟐<br>𝐃 𝐀 𝐀 𝟔 𝟑<br>𝐏 𝐏 (𝐀 𝐀. 𝟔 . 𝟐)<br>𝐃𝐃 (𝐀 𝐀. 𝟔 . 𝟑)<br>208<br>154<br>126<br>82<br>44 58<br>13<br>2|
+|---|---|---|
+||||
+
+
+
+0.02
+
+
+
+0.06 0.10 0.14 0.18
+Classifier weight value
+
+
+
+
+
+**(a) Examples of counterfactual generation** **(b) Histogram of classifier weight value**
+
+
+Figure 2: (a) Counterfactual generations on CelebA by manipulating 16 out of 512 feature dimensions ( _i.e._,
+simulating the edit of a single **z** _i_ ). A disentangled representation enables editing a single attribute ( _e.g._, gender)
+without affecting others ( _e.g._, lighting) and promotes faithful extrapolation ( _e.g._, no artifacts). (b) Histogram of
+the classifier weight value. More dimensions of DiTi weights are closed to 1 and 0 (explanations in the text).
+
+
+The closest to our works are Preechakul et al. (2022); Zhang et al. (2022). However, they learn a
+_time-step-independent_ **z** to supplement DM reconstruction error. Without explicit design to enforce
+
+modularity, the learned feature entangles all the attributes. At time-step _t_, it leaks information about
+attributes lost at a later time-step ( _i.e._, _t_ + 1 _, . . ., T_ ). Hence, instead of learning the lost attribute **z** _t_,
+the reconstruction may digress to use the spurious correlation between leaked information and lost
+attribute. In Section 5, we validate this deficiency by observing failed counterfactual generation and
+lower attribute prediction accuracy.
+
+
+**Disentangled** **Representation** separates the modular hidden attributes that generate data, which
+can be formally defined from a group-theoretical view Higgins et al. (2018). Our work focuses on
+the unsupervised learning setting. Existing methods typically learn a VAE Burgess et al. (2017)
+or GAN Jeon et al. (2021) with information bottleneck. Yet they lack explicit inductive bias that
+is necessary for unsupervised disentanglement Locatello et al. (2019). Our work reveals that the
+connection between hidden attributes and diffusion time-steps is an effective inductive bias towards
+disentanglement (Section 4.1).
+
+
+3 P RELIMINARIES
+
+
+3.1 D ISENTANGLED R EPRESENTATION
+
+
+A good feature can be formally defined by the classic notion of disentangled representation. We aim
+to provide a preliminary introduction below, and refer interesting readers to Higgins et al. (2018);
+Wang et al. (2021) for more formal details. Each sample **x** _∈X_ in the image space _X_ is generated from a hidden attribute vector **z** _∈Z_ in the vector space _Z_ through an injective mapping
+Φ : _Z_ _→X_ ( _i.e._, different samples are generated by different attributes). In particular, _Z_ can be
+decomposed into the Cartesian product of _N_ subspaces _Z_ = _Z_ 1 _×_ _. . ._ _×Z_ _N_, where each _Z_ _i_ is called
+a _modular_ attribute, as its value can be locally intervened without affecting other modular attributes
+( _e.g._, changing “expression” without affecting “gender” or “age”). A disentangled representation
+is a mapping _f_ : _X_ _→Z_ that inverses Φ, _i.e._, given each image **x**, _f_ ( **x** ) recovers the modular
+attributes as a feature vector **z** = [ **z** 1 _, . . .,_ **z** _N_ ], which possesses desired properties of a good feature
+in the following common views:
+
+
+**Counterfactual generation** . A counterfactual image of **x** by intervening the _i_ -th modular attribute
+with _g_ _i_ ( _e.g._, _aging_ ) is denoted as _g_ _i_ _·_ **x** _∈X_ ( _e.g._, an _older_ **x** ). Specifically, _g_ _i_ _·_ **x** is generated by
+first mapping **x** to **z** by _f_, editing **z** _i_ according to _g_ _i_ without changing other attributes, and finally
+feeding the modified **z** to Φ. In fact, _g_ _i_ _·_ **x** is formally known as group action Judson (1994). Figure 2
+shows counterfactual images generated by editing three attributes.
+
+
+**Sample** **inference** . A modular feature facilitates robust inference in downstream tasks about _any_
+subset of _{_ **z** _i_ _}_ _[N]_ _i_ =1 [,] _[e.g.]_ [,] [a] [linear] [classifier] [can] [eliminate] [task-irrelevant] [environmental] [attributes] [by]
+
+assigning larger values to the dimensions corresponding to **z** _i_ and 0 to other dimensions. In Figure 2,
+by explicitly disentangling the modular attributes (Section 4), our DiTi achieves higher accuracy in
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+attribute prediction than PDAE Zhang et al. (2022) (without disentangling), while more dimensions
+of our classifier weight are closed to 1 (corresponding to **z** _i_ ) and 0 (environmental attributes).
+
+
+3.2 D ENOISING D IFFUSION P ROBABILISTIC M ODEL
+
+
+Denoising Diffusion Probabilistic Model Ho et al. (2020) (DM) is a latent variable model with a
+fixed _forward process_, and a learnable _reverse process_ . Details are given below.
+
+
+**Forward** **Process** . It is fixed to a Markov chain that incrementally adds Gaussian noise to each
+sample **x** 0 in _T_ time-steps, producing a sequence of noisy samples **x** 1 _, . . .,_ **x** _T_ as latents of the same
+dimensionality as the original sample **x** 0 . Given **x** 0 and a variance schedule _β_ 1 _, . . ., β_ _T_ ( _i.e._, how
+much noise is added at each time-step), each **x** _t_ adheres to the following noisy sample distribution:
+
+
+
+_q_ ( **x** _t_ _|_ **x** 0 ) = _N_ ( **x** _t_ ; _[√]_ _α_ ¯ _t_ **x** 0 _,_ (1 _−_ _α_ ¯ _t_ ) **I** ) _,_ where _α_ _t_ := 1 _−_ _β_ _t_ _,_ _α_ ¯ _t_ :=
+
+
+
+_t_
+�
+
+
+_s_ =1
+
+
+
+_α_ _s_ _._ (1)
+
+
+
+**Reverse** **Process** . It corresponds to a learned Gaussian transition _p_ _θ_ ( **x** _t−_ 1 _|_ **x** _t_ ) parameterized by
+_θ_, starting at _p_ ( **x** _T_ ) := _N_ ( **x** _T_ ; **0** _,_ **I** ). Each _p_ _θ_ ( **x** _t−_ 1 _|_ **x** _t_ ) is computed in two steps: 1) Reconstruct
+**x** 0 from **x** _t_ with _u_ _θ_ ( **x** _t_ _, t_ ), where _u_ _θ_ is a learnable U-Net Ronneberger et al. (2015). 2) Compute
+_q_ ( **x** _t−_ 1 _|_ **x** _t_ _, u_ _θ_ ( **x** _t_ _, t_ )), which has a closed-form solution given in Appendix. Training is performed
+by minimizing the reconstruction error made by _u_ _θ_ ( **x** _t_ _, t_ ) at each time-step _t_ :
+
+
+
+1 _−_ _α_ ¯ _t_ _ϵ, t_ ) _∥_ [2] _,_ (2)
+�
+
+
+
+_L_ _DM_ = E
+_t,_ **x** 0 _,ϵ_
+
+
+
+_α_ ¯ _t_ ¯
+¯ _∥_ **x** 0 _−_ _u_ _θ_ ( _[√]_ _α_ _t_ **x** 0 +
+� 1 _−_ _α_ _t_
+
+
+
+_√_
+
+
+
+where _ϵ_ _∼N_ ( **0** _,_ **I** ) is a random noise. Note that we formulate the U-Net to predict **x** 0 (equivalent
+to the _ϵ_ -formulation in Ho et al. (2020)). As DM has no explicit feature encoder, we learn one to
+capture the modular attributes by leveraging the inductive bias in the diffusion time-steps.
+
+
+4 M ETHOD
+
+
+4.1 T HEORY
+
+
+We reveal that in the forward diffusion process, fine-grained attributes are lost at an earlier time-step
+compared to coarse-grained ones, where the granularity is defined by the pixel-level changes when
+altering an attribute. We first formalize the notion of attribute loss, _i.e._, when DM fails to distinguish
+the noisy samples drawn from two overlapping noisy sample distributions _q_ ( **x** _t_ _|_ **x** 0 ) and _q_ ( **y** _t_ _|_ **y** 0 ).
+
+
+**Definition** . (Attribute Loss) _Given a θ-parameterized DM optimized by Eq. 2, we say that attribute_
+_Z_ _i_ _is lost with degree τ_ _at t when_ E **x** 0 _∈X_ [Err( **x** 0 _,_ **y** 0 = _g_ _i_ _·_ **x** 0 _, t_ )] _≥_ _τ_ _, where_ Err( **x** 0 _,_ **y** 0 _, t_ ) :=
+
+
+
+_,_ (3)
+�
+
+
+
+1
+
+2
+
+
+
+�
+
+
+
+E E
+_q_ ( **x** _t_ _|_ **x** 0 ) [[] [1] [ (] _[∥]_ **[x]** [ˆ] [0] _[ −]_ **[x]** [0] _[∥]_ _[>][ ∥]_ **[x]** [ˆ] [0] _[ −]_ **[y]** [0] _[∥]_ [)] +] _q_ ( **y** _t_ _|_ **y** 0 ) [[] [1] [ (] _[∥]_ **[y]** [ˆ] [0] _[ −]_ **[x]** [0] _[∥]_ _[<][ ∥]_ **[y]** [ˆ] [0] _[ −]_ **[y]** [0] _[∥]_ [)]]
+
+
+
+ˆ
+_with_ 1 ( _·_ ) _denoting the indicator function and_ **x** 0 = _u_ _θ_ ( **x** _t_ ) _,_ ˆ **y** 0 = _u_ _θ_ ( **y** _t_ ) _denoting the DM recon-_
+_structed samples from_ **x** _t_ _,_ **y** _t_ _, respectively._
+
+
+Intuitively, Err( **x** 0 _,_ **y** 0 _, t_ ) measures attribute loss degree by how likely a DM falsely reconstructs
+**x** _t_ drawn from _q_ ( **x** _t_ _|_ **x** 0 ) closer to **y** 0 instead of **x** 0 (vice versa). Hence, when **x** 0 and **y** 0 differ in
+attribute **z** _i_ modified by _g_ _i_, a larger Err( **x** 0 _,_ **y** 0 _, t_ ) means that the attribute is more likely lost.
+
+
+**Theorem** . (Attribute Loss and Time-step) _1)_ _For_ _each_ _Z_ _i_ _,_ _there_ _exists_ _a_ _smallest_ _time-step_ _t_ ( _Z_ _i_ ) _,_
+_such that Z_ _i_ _is lost with degree τ_ _at each t ∈{t_ ( _Z_ _i_ ) _, . . ., T_ _}._ _2) ∃{β_ _i_ _}_ _[T]_ _i_ =1 _[such that][ t]_ [(] _[Z]_ _[i]_ [)] _[ > t]_ [(] _[Z]_ _[j]_ [)]
+
+_whenever ∥_ **x** 0 _−g_ _i_ _·_ **x** 0 _∥_ _is first-order stochastic dominant over ∥_ **x** 0 _−g_ _j_ _·_ **x** 0 _∥_ _with_ **x** 0 _∼X_ _uniformly._
+
+
+Intuitively, the first part of the theorem states that a lost attribute will not be regained as time-step
+_t_ increases, and there is a time-step _t_ ( _Z_ _i_ ) when _Z_ _i_ becomes lost (with degree _tau_ ) for the first
+time. The second part states that when _∥_ **x** 0 _−_ _g_ _i_ _·_ **x** 0 _∥_ is more likely to take on a larger value than
+_∥_ **x** 0 _−_ _g_ _j_ _·_ **x** 0 _∥_, the attribute _Z_ _i_ ( _i.e._, a coarse-grained attribute) is lost at a larger time-step compared
+to _Z_ _j_ ( _i.e._, a fine-grained attribute). We have the following proof sketch:
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|Col1|𝐱<br>𝐱𝒕|Col3|Col4|
+|---|---|---|---|
+||𝐱𝒕|||
+||𝐱𝒕|||
+||𝐱𝒕|𝑡<br>|𝑡<br>|
+|**Decoder**𝒈|**Decoder**𝒈|**Decoder**𝒈|**Decoder**𝒈|
+|**Decoder**𝒈|**Decoder**𝒈|ത𝒛𝒕<br>|ത𝒛𝒕<br>|
+
+
+
+Figure 3: Illustration of our DiTi. We break down Eq. 5 at each time-step. On the right, we show
+the detailed network design, where **x** ˆ 0 denotes the reconstructed **x** 0 by the pre-trained DM.
+
+
+
+_1)_ _Increasing_ _t_ _induces_ _further_ _attribute_ _loss._ We show in Appendix that Err( **x** 0 _,_ **y** 0 _, t_ ) =
+1
+2 [OVL (] _[q]_ [(] **[x]** _[t]_ _[|]_ **[x]** [0] [)] _[, q]_ [(] **[y]** _[t]_ _[|]_ **[y]** [0] [))][ for an optimal DM, where][ OVL][ is the overlapping coefficient Inman &]
+Bradley Jr (1989), _i.e._, overlapping area of probability density functions (PDFs). In particular,
+
+
+
+��
+
+
+
+Err( **x** 0 _,_ **y** 0 _, t_ ) = [1] [1]
+
+2 [OVL (] _[q]_ [(] **[x]** _[t]_ _[|]_ **[x]** [0] [)] _[, q]_ [(] **[y]** _[t]_ _[|]_ **[y]** [0] [)) =] 2
+
+
+
+�
+
+
+
+1 _−_ erf
+
+
+
+_∥_ _[√]_ _α_ ¯ _t_ ( **y** 0 _−_ **x** 0 ) _∥_
+� 2�2(1 _−_ _α_ ¯ _t_ )
+
+
+
+_._ (4)
+
+
+
+As _α_ ¯ _t_ decreases with an increasing _t_ from Eq. 1, and the error function erf( _·_ ) is strictly increasing,
+Err( **x** 0 _,_ **y** 0 _, t_ ) is strictly increasing in _t_ given any **x** 0 _,_ **y** 0 . Hence E **x** 0 _∈X_ [Err( **x** 0 _,_ **y** 0 = _g_ _i_ _·_ **x** 0 _, t_ )] _≥_
+E **x** 0 _∈X_ [Err( **x** 0 _,_ **y** 0 = _g_ _i_ _·_ **x** 0 _, t_ ( _Z_ _i_ ))] for every _t ≥_ _t_ ( _Z_ _i_ ), which completes the proof.
+
+
+_2) Coarse-grained attributes are lost at a larger t._ Given that erf( _·_ ) is strictly increasing and _∥_ **x** 0 _−_
+_g_ _i_ _·_ **x** 0 _∥_ is first-order stochastic dominant over _∥_ **x** 0 _−_ _g_ _j_ _·_ **x** 0 _∥_, we have E **x** 0 _∈X_ [Err( **x** 0 _, g_ _i_ _·_ **x** 0 _, t_ )] _>_
+E **x** 0 _∈X_ [Err( **x** 0 _, g_ _j_ _·_ **x** 0 _, t_ )] at every time-step _t_ using Eq. 4. Hence _t_ ( _Z_ _i_ ) _>_ _t_ ( _Z_ _j_ ) under any variance schedule _{β_ _i_ _}_ _[T]_ _i_ =1 [such that] _[ Z]_ _[i]_ [is] _[ not]_ [ lost at] _[ t]_ [(] _[Z]_ _[j]_ [)][, completing the proof.] [Note that in practice,]
+
+DM leverages a large _T_ with small _{β_ _i_ _}_ _[T]_ _i_ =1 [.] [This ensures that][ Err(] **[x]** [0] _[,]_ **[ y]** [0] _[, t]_ [)][ slows increases with] _[ t]_
+
+according to Eq. 4. Hence empirically, this theorem tends to hold.
+
+
+4.2 P ROPOSED A PPROACH
+
+
+The previous theoretical analysis leads to two interesting groundings: 1) Attribute loss is linked with
+the error of reconstructing **x** 0 from the noisy **x** _t_ . 2) Increasing time-step _t_ in forward diffusion process causes an expanding cumulative loss of attributes, with fine-grained attributes lost at a smaller _t_
+and coarse-grained ones lost at a larger _t_ . They serve as an effective inductive bias for unsupervised
+learning: 1) making up for the reconstruction error can retrieve lost attributes, 2) an expanding set
+of features captures the expanding cumulatively lost attributes. This motivates our approach below.
+
+
+As illustrated in Figure 3, our model includes a frozen DM U-Net _u_ _θ_ pre-trained on _D_ using Eq. 2
+until convergence, a trainable encoder _f_ (trained to become a disentangled representation) that maps
+each image (without noise) to a _d_ -dimensional feature **z** _∈_ R _[d]_, and a trainable decoder _g_ that maps
+**z** back to image space given _t_ . In training, given **z** = _f_ ( **x** 0 ), we partition it into _T_ disjoint subsets
+_{_ **z** _i_ _}_ _[T]_ _i_ =1 [.] [At each time-step] _[ t]_ [, we construct a new feature][ ¯] **[z]** _[t]_ [=] [[] **[z]** [1] _[, . . .,]_ **[ z]** _[t]_ _[,]_ **[ 0]** _[, . . .,]_ **[ 0]** []][, which is only]
+
+about _{_ **z** _i_ _}_ _[t]_ _i_ =1 [by] [masking] **[z]** _[t]_ [+1] _[, . . .,]_ **[ z]** _[T]_ [as] **[0]** [.] [Our] [training] [loss] [requires] **[z]** [¯] _[t]_ [to] [compensate] [for] [the]
+
+reconstruction error made by _u_ _θ_ at each time-step _t_, given by:
+
+
+
+� _u_ _θ_ ( _[√]_ _α_ ¯ _t_ **x** 0 +
+
+
+
+1 _−_ _α_ ¯ _t_ _ϵ, t_ ) + _w_ _t_ _g_ (¯ **z** _t_ _, t_ )� _∥_ [2] [�] _,_ (5)
+
+
+
+_L_ = E
+_t,_ **x** 0 _,ϵ_
+
+
+
+� _λ_ _t_ _∥_ **x** 0 _−_
+
+
+
+� �� �
+_L_ _t_
+
+
+
+_√_
+
+
+
+where _λ_ _t_ _, w_ _t_ are time-step weight and compensate strength. We follow PDAE Zhang et al. (2022)
+to use fixed values computed from the variance schedule _{β_ _t_ _}_ _[T]_ _t_ =1 [(details in Appendix).]
+
+
+To see the effect of Eq. 5, consider _t_ = 1, only **z** 1 is used to compensate for reconstruction error,
+hence **z** 1 effectively captures a (fine-grained) modular attribute _Z_ _i_ with _t_ ( _Z_ _i_ ) = 1 (lost at _t_ = 1)
+(such _Z_ _i_ always exists for some threshold _τ_ in our definition). At _t_ = 2, the cumulatively lost
+attributes correspond to _Z_ _i_ and _Z_ _j_, where _t_ ( _Z_ _j_ ) = 2. As **z** 1 already captures the attribute _Z_ _i_,
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+**z** 2 is encouraged to further learn the attribute _Z_ _j_ to minimize the reconstruction error at _t_ = 2.
+Eventually with a large enough _T_, **x** _T_ becomes pure noise and all attributes are lost. By the above
+induction, _{_ **z** _i_ _}_ _[T]_ _i_ =1 [captures] [all] [the] [hidden] [attributes] [as] [a] [modular] [feature.] [In] [contrast,] [the] [most]
+
+related work PDAE differs from Eq. 5 by replacing _g_ (¯ **z** _t_ ) with _g_ (¯ **z** ). This means that PDAE uses
+the full-dimensional feature **z** to compensate the reconstruction error at all time-steps, which fails to
+leverage the inductive bias discussed in Section 4.1. We show in Section 5 that this simple change
+leads to drastic differences in both inference and generation tasks.
+
+
+**Implementation Details** . We highlight some design considerations with ablations in Section 5.2.
+
+
+  - Number of Subsets _k_ . In practice, the number of subsets for partitioning **z** can be smaller than
+_T_, _e.g._, we use feature dimension _d_ = 512 that is smaller than _T_ = 1 _,_ 000. This means that
+adjacent time-steps may share a modular feature **z** _i_ . We compare the choice of _k_ later.
+
+  - Partition Strategy. The simplest way is to use the same number of feature dimensions for all
+modular features **z** _i_ ( _i.e._, balanced). However, we empirically find that features corresponding
+to time-step 100-300 requires more dimensions to improve convergence of Eq. 5. We design an
+imbalanced partition strategy and compare it with the balanced one.
+
+  - Optimization Strategy. In training, we experiment detaching the gradient of **z** 1 _, . . .,_ **z** _t−_ 1 to
+form ¯ **z** _t_, _i.e._, training only **z** _t_ at time-step _t_ . We find that it leads to improved disentanglement
+quality at the cost of slower convergence.
+
+
+5 E XPERIMENTS
+
+
+5.1 S ETTINGS
+
+
+**Datasets** . We choose real-world datasets to validate if DiTi learns a disentangled representation of
+the generative attributes: 1) Celebrity Faces Attributes (CelebA) Liu et al. (2015) is a large-scale
+face attributes dataset. Each face image has 40 binary attribute labels, delineating facial features
+and characteristics, such as expressions, accessories, and lighting conditions. 2) Flickr-Faces-HQ
+(FFHQ) Karras et al. (2019) contains 70,000 high-quality face images obtained from Flickr. 3) We
+additionally used the Labeled Faces in the Wild (LFW) dataset Huang et al. (2007) that provides
+continuous attribute labels. 4) Bedroom is part of the Large-scale Scene UNderstanding (LSUN)
+dataset Yu et al. (2015) that contains around 3 million images. We apply off-the-shelf image classifiers following Yang et al. (2021) to determine scene attribute labels.
+
+
+**Evaluation** **Protocols** . Our evaluation is based on the properties of a disentangled representation
+(Section 3.1). For **inference**, we perform unsupervised learning on CelebA train split or FFHQ and
+test the linear-probe attribute prediction accuracy on CelebA test split, measured by Average Precision (AP). We also evaluate the challenging attribute regression task using LFW, where the metrics
+are Pearson correlation coefficient (Pearson’s r) and Mean Squared Error (MSE). For **counterfac-**
+**tual generation**, we extend the conventional interpolation and manipulation technique Preechakul
+et al. (2022) to tailor for our needs: 1) Instead of interpolating the whole features of an image pair,
+we interpolate only a feature subset while keeping its complement fixed. With a disentangled representation, only the attribute captured by the subset will change in the generated counterfactuals, _e.g._,
+changing only expression between two faces. 2) In manipulation, an image is edited by altering its
+feature along the direction of an attribute classifier weight, where the classifier is trained on whole
+features. We constrain the classifier by ProbMask Zhou et al. (2021) to use a small subset of the
+most discriminative feature dimensions (32 out of 512 dimensions). For a disentangled representation, this should have minimal impact on the generation quality, as each single attribute is encoded
+in a compact feature subset. Detailed algorithms are in Appendix.
+
+
+**Baselines** include 3 representative lineups: 1) Conventional unsupervised disentanglement methods
+_β_ -TCVAE Chen et al. (2018) and IB-GAN Jeon et al. (2021); 2) Self-supervised learning methods SimCLR Chen et al. (2020); 3) The most related works Diff-AE Preechakul et al. (2022) and
+PDAE Zhang et al. (2022) that also learn a representation by making up DM’s reconstruction errors.
+
+
+**Implementation Details** . We followed the network design of encoder _f_ and decoder _g_ in PDAE and
+adopted its hyper-parameter settings ( _e.g._, _λ_ _t_ _, w_ _t_ in Eq. 4, details in Appendix). This ensures that
+any emerged property of disentangled representation is solely from our leverage of the inductive bias
+in Section 4.1. We also used the same training iterations as PDAE, _i.e._, 290k iterations on CelebA,
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+**CelebA** **FFHQ**
+**Method**
+
+AP _↑_ Pearson’s r _↑_ MSE _↓_ AP _↑_ Pearson’s r _↑_ MSE _↓_
+_β_ -TCVAE Chen et al. (2018) 45.0 0.378 0.573 43.2 0.335 0.608
+IB-GAN Jeon et al. (2021) 44.2 0.307 0.597 42.8 0.260 0.644
+
+Diff-AE Preechakul et al. (2022) 60.3 0.598 0.421 60.5 0.606 0.410
+PDAE Zhang et al. (2022) 60.2 0.596 0.410 59.7 0.603 0.416
+
+SimCLR Chen et al. (2020) 59.7 0.474 0.603 60.8 0.481 0.638
+**DiTi (Ours)** **62.3** **0.617** **0.392** **61.4** **0.622** **0.384**
+
+
+Table 1: AP (%) on CelebA attribute classification and Pearson’s r, MSE on LFW attribute regression. The first
+column shows the training dataset.
+
+
+
+
+
+
+
+
+
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+||**DiTi Acc. – PDAE Acc.**<br>**DiTi Acc. – SimCLR Acc.**|**DiTi Acc. – PDAE Acc.**<br>**DiTi Acc. – SimCLR Acc.**||
+
+
+
+(top). Improvements more than 2% are highlighted with red bars. Negative values are marked with blue bars.
+
+
+500k iterations on FFHQ, and 540k iterations on Bedroom. Hence our DiTi training is as efficient
+as PDAE. Our experiments were performed on 4 NVIDIA A100 GPUs.
+
+
+5.2 I NFERENCE
+
+
+**Comparison with Diff-AE and PDAE** . In Table 1, our proposed DiTi significantly outperforms the
+two related works. We break down the improved accuracy over PDAE on each attribute in Figure 4
+bottom, where DiTi is consistently better on all attributes. The result, together with the previous
+analysis of Figure 2b, validates that DiTi exhibits the sample inference property of a disentangled
+representation. It also supports our analysis on the baselines’ deficiency in Section 2, _i.e._, they
+may digress to use spurious correlation to supplement reconstruction error. For example, the most
+improved attribute is “Brown Hair”, which strongly correlates with the female gender.
+
+
+**Comparison with SimCLR** . SimCLR does not perform well in attribute inference, surpassed even
+by PDAE. This is because SimCLR learns a representation invariant to augmentations ( _e.g._, color
+jittering), which disregards its related attributes, such as hair or skin color. This is verified by the
+large improvements of DiTi over SimCLR on “Pale Skin” accuracy in Figure 4 top. The deficiency
+cannot be addressed by simply removing augmentations, which leads to severe performance degradation (see Appendix). Note that SimCLR slightly outperforms DiTi on some unnoticeable attributes
+( _e.g._, earrings). This suggests that some fine-grained attributes are not well disentangled. To tackle
+this, we will improve model expressiveness ( _e.g._, using Stable Diffusion Rombach et al. (2022) as
+the frozen DM) and explore more advanced training objectives Song et al. (2023) as future work.
+
+
+
+**Comparison** **with** _β_ **-TCVAE** **and** **IB-**
+**GAN** . It is perhaps not surprising that
+existing unsupervised disentanglement
+methods perform poorly. Their previous successes are limited to synthetic
+datasets, and their models are far less
+expressive compared to DM. In fact, their
+pursuit of a disentangled representation
+by information bottleneck proves to be
+ever-elusive Locatello et al. (2019).
+
+
+
+**Imbalance** **Detach** _k_ **AP** _↑_ **Pearson’s r** _↑_ **MSE** _↓_
+✓ 16 62.1 0.619 0.389
+
+✓ 32 62.0 0.615 0.392
+
+✓ 64 62.3 0.617 0.392
+
+✓ 128 61.9 0.616 0.391
+
+64 61.9 0.604 0.410
+
+✓ 64 62.5 0.590 0.422
+
+✓ ✓ 64 62.4 0.604 0.405
+
+
+Table 2: Ablations on DiTi designs on CelebA. _Imbalance_
+and _Detach_ : using our partition and optimization strategy.
+
+
+
+**Ablation** **on** **#Subsets** _k_ . From Table 2 first 4 lines, we observe that inference results are not
+sensitive to the subset number _k_ (details in Section 4.2). We choose _k_ = 64 with the highest AP.
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+𝐱𝐱 𝐲𝐲
+
+
+
+**Early** 𝒕 **Middle** 𝒕 **Late** 𝒕
+
+
+
+Figure 5: Counterfactual generations on FFHQ by interpolating a feature subset of 3 image pairs ( **x** _,_ **y** ). We
+partition _{_ **z** _i_ _}_ _i_ _[T]_ =1 [according to early] _[ t]_ _[∈]_ [(0] _[, T/]_ [3]][, middle] _[ t]_ _[∈]_ [(] _[T/]_ [3] _[,]_ [ 2] _[T/]_ [3]][ and late] _[ t]_ _[∈]_ [(2] _[T/]_ [3] _[, T]_ []][.] [For each]
+
+subset, we show results in 2 directions ( **x** _→_ **y**, **y** _→_ **x** ) under 3 interpolation scales (color gradient _↑_, scale _↑_ ).
+
+
+This means that our model can learn up to 64 hidden attributes, whose combinations are certainly
+diverse enough for our chosen datasets.
+
+
+**Ablation** **on** **Partition** **&** **Optimization** **Strategy** . We devise an imbalanced partition strategy to
+allocate more feature dimensions for **z** _i_ corresponding to _t ∈{_ 100 _, . . .,_ 300 _}_, as this time-step range
+contributes the most to the overall loss (Figure A9). This leads to faster convergence and improved
+performance in Table 2 (line 3 vs. line 5). For optimization strategy, we tried detaching the gradient
+of **z** 1 _, . . .,_ **z** _t−_ 1 at time-step _t_ to prevent them from capturing the lost attribute at _t_ . Yet it leads to
+slower convergence, which especially hurts the challenging regression task. We leave it as future
+work to explore more principled ways of improving feature modularity.
+
+
+5.3 C OUNTERFACTUAL G ENERATION
+
+
+**FFHQ Results** . Figure 5 shows DiTi generations by interpolating a feature subset while fixing its
+complement. Different from full-feature interpolation (Figure 7), there are two directions: **x** _→_ **y**
+fixes the complement to the corresponding feature values of **x**, and **y** _→_ **x** fixes it to those of **y** .
+By identifying how images are changing during interpolation (left to right for top, right to left for
+bottom) and comparing the changes across the 3 columns, we have several observations:
+
+
+1. Interpolating different subsets modifies different attributes. For example, subset of early _t_ mainly
+controls micro-expressions, such as mouth corners, cheeks, or eye details. The interpolation
+hardly changes a person’s identity, but certainly moves one’s temperament towards the other
+person. In contrast, subset of middle _t_ is more responsible for identity-related attributes ( _e.g._,
+proportion of facial features) and accessories ( _e.g._, eyeglasses). Finally, late _t_ controls attributes
+such as hairstyle, pose, and even position of the face in the image ( _e.g._, the bottom right face
+moves towards center).
+2. From early to late _t_, the corresponding feature subset controls a more coarse-grained feature,
+where the granularity is defined based on the pixel-level changes. For example, changing hairstyle
+or removing hat (subset of late _t_ ) modifies more pixels than changing facial feature proportions
+(subset of middle _t_ ). This is in line with our theoretical analysis in Section 4.1. Notably, both
+our feature subset partition and the correspondence between subsets and attributes granularity are
+known a priori, without relying on manual discovery techniques such as latent traversal.
+3. Our generated counterfactuals have minimal distortion or artifact, and demonstrate modular properties ( _e.g._, subset of late _t_ controls pose with minimal impact on facial features and accessories).
+These are strong proofs that DiTi learns a disentangled representation Besserve et al. (2020). We
+show in Appendix that all generative baselines do not exhibit these traits.
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+Figure 6: Counterfactual generations on Bedroom by manipulating 32 out of 512 feature dimensions.
+
+
+**Diff-AE**
+
+
+**PDAE**
+
+
+**DiTi**
+
+
+Figure 7: Results of interpolating the whole feature on FFHQ. Baselines have distortions during interpolation.
+
+
+**Bedroom** **Manipulation** . Bedroom is a more challenging dataset, where room scenes are much
+more complex than facial images ( _e.g._, various layouts, decorations, objects). As shown in Figure 6,
+DiTi is the only method that generates faithful counterfactuals. 1st row: only DiTi can alter lighting
+without making significant changes to room furniture. 2nd row: baselines fail to modify the rustic
+
+feeling without artifacts or changing room layouts. 3rd row: DiTi makes the room more cluttered
+by introducing additional objects. Last row: only DiTi adds an additional carpet.
+
+
+**Whole-feature** **Interpolation** . Under this conventional setting, as shown in Figure 7, only DiTi
+smoothly interpolates between the attributes of each image pair, with minimal distortion and artifact
+along the trajectories. This means that our DiTi can generate faithful counterfactuals ( _i.e._, valid images in the support of data distribution), which validates our disentanglement quality Besserve et al.
+(2020). For example, if a feature only captures the attribute “smile” ( _i.e._, disentangled), interpolating this feature between a smiling person and a non-smiling one leads to the gradual transition of
+expression. However, if a feature entangles multiple attributes, such interpolation will alter all of
+them or even cause distortion when the interpolated feature is out of the data distribution.
+
+
+6 C ONCLUSION
+
+
+We presented a novel unsupervised method to learn a disentangled representation, which leverages
+the inductive bias of diffusion time-steps. In particular, we reveal an inherent connection between
+time-step and hidden modular attributes that generate data faithfully, enabling a simple and effective
+approach to disentangle the attributes by learning a time-step-specific feature. The learned feature
+improves downstream inference and enables counterfactual generation, validating its disentanglement quality. As future work, we will seek additional inductive bias to improve disentanglement,
+_e.g._, using text as a disentangled template by exploring text-to-image diffusion models, and devise
+practical optimization techniques to enable faster convergence.
+
+
+7 A CKNOWLEDGEMENT
+
+
+This research is supported by Microsoft Research Asia, the National Research Foundation, Singapore under its AI Singapore Programme (AISG Award No: AISG2-RP-2021-022), MOE AcRF
+Tier 2 (MOE2019-T2-2-062), Wallenberg-NTU Presidential Postdoctoral Fellowship, the Lee Kong
+Chian (LKC) Fellowship fund awarded by Singapore Management University, and the DSO Research Grant (Fund Code MG22C03).
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Yoshua Bengio, Aaron Courville, and Pascal Vincent. Representation learning: A review and new
+
+perspectives. _IEEE transactions on pattern analysis and machine intelligence_, 35(8):1798–1828,
+2013.
+
+
+Michel Besserve, Arash Mehrjou, R´emy Sun, and Bernhard Sch¨olkopf. Counterfactuals uncover the
+
+modular structure of deep generative models. _ICLR_, 2020.
+
+
+Christopher P Burgess, Irina Higgins, Arka Pal, Loic Matthey, Nick Watters, Guillaume Desjardins,
+
+and Alexander Lerchner. Understanding disentangling in beta-vae. _ICLR_, 2017.
+
+
+Ricky TQ Chen, Xuechen Li, Roger B Grosse, and David K Duvenaud. Isolating sources of disen
+tanglement in variational autoencoders. _NeurIPS_, 2018.
+
+
+Ting Chen, Simon Kornblith, Mohammad Norouzi, and Geoffrey Hinton. A simple framework for
+
+contrastive learning of visual representations. In _International conference on machine learning_,
+pp. 1597–1607. PMLR, 2020.
+
+
+Antonia Creswell, Tom White, Vincent Dumoulin, Kai Arulkumaran, Biswa Sengupta, and Anil A
+
+Bharath. Generative adversarial networks: An overview. _IEEE_ _signal_ _processing_ _magazine_, 35
+(1):53–65, 2018.
+
+
+Prafulla Dhariwal and Alexander Nichol. Diffusion models beat gans on image synthesis. _Advances_
+
+_in Neural Information Processing Systems_, 34:8780–8794, 2021.
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recog
+nition. In _Proceedings_ _of_ _the_ _IEEE_ _conference_ _on_ _computer_ _vision_ _and_ _pattern_ _recognition_, pp.
+770–778, 2016.
+
+
+Kaiming He, Haoqi Fan, Yuxin Wu, Saining Xie, and Ross Girshick. Momentum contrast for
+unsupervised visual representation learning. In _Proceedings_ _of_ _the_ _IEEE/CVF_ _conference_ _on_
+_computer vision and pattern recognition_, pp. 9729–9738, 2020.
+
+
+Amir Hertz, Ron Mokady, Jay Tenenbaum, Kfir Aberman, Yael Pritch, and Daniel Cohen-Or.
+
+Prompt-to-prompt image editing with cross attention control. _arXiv preprint arXiv:2208.01626_,
+2022.
+
+
+Irina Higgins, Loic Matthey, Arka Pal, Christopher Burgess, Xavier Glorot, Matthew Botvinick,
+
+Shakir Mohamed, and Alexander Lerchner. beta-vae: Learning basic visual concepts with a
+constrained variational framework. In _International conference on learning representations_, 2017.
+
+
+Irina Higgins, David Amos, David Pfau, Sebastien Racaniere, Loic Matthey, Danilo Rezende,
+
+and Alexander Lerchner. Towards a definition of disentangled representations. _arXiv_ _preprint_
+_arXiv:1812.02230_, 2018.
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. _Advances in_
+
+_Neural Information Processing Systems_, 33:6840–6851, 2020.
+
+
+Gary B. Huang, Vidit Jain, and Erik Learned-Miller. Unsupervised joint alignment of complex
+
+images. In _ICCV_, 2007.
+
+
+Henry F Inman and Edwin L Bradley Jr. The overlapping coefficient as a measure of agreement
+
+between probability distributions and point estimation of the overlap of two normal densities.
+_Communications in Statistics-theory and Methods_, 18(10):3851–3874, 1989.
+
+
+Insu Jeon, Wonkwang Lee, Myeongjang Pyeon, and Gunhee Kim. Ib-gan: Disentangled represen
+tation learning with information bottleneck generative adversarial networks. In _AAAI_, 2021.
+
+
+Thomas W. Judson. _Abstract_ _Algebra:_ _Theory_ _and_ _Applications_ _(The_ _Prindle,_ _Weber_ _&_ _Schmidt_
+
+_Series in Advanced Mathematics)_ . Prindle Weber & Schmidt, 1994.
+
+
+Tero Karras, Samuli Laine, and Timo Aila. A style-based generator architecture for generative
+
+adversarial networks. In _CVPR_, 2019.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Diederik Kingma and Max Welling. Auto-encoding variational bayes. In _ICLR_, 2014.
+
+
+Mingi Kwon, Jaeseok Jeong, and Youngjung Uh. Diffusion models already have a semantic latent
+
+space. _ICLR_, 2022.
+
+
+Ziwei Liu, Ping Luo, Xiaogang Wang, and Xiaoou Tang. Deep learning face attributes in the wild.
+
+In _Proceedings of International Conference on Computer Vision (ICCV)_, December 2015.
+
+
+Francesco Locatello, Stefan Bauer, Mario Lucic, Gunnar Raetsch, Sylvain Gelly, Bernhard
+
+Sch¨olkopf, and Olivier Bachem. Challenging common assumptions in the unsupervised learning of disentangled representations. In _international conference on machine learning_, 2019.
+
+
+Konpat Preechakul, Nattanat Chatthee, Suttisak Wizadwongsa, and Supasorn Suwajanakorn. Diffu
+sion autoencoders: Toward a meaningful and decodable representation. In _CVPR_, 2022.
+
+
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Bj¨orn Ommer. High
+resolution image synthesis with latent diffusion models. In _Proceedings of the IEEE/CVF Con-_
+_ference on Computer Vision and Pattern Recognition_, pp. 10684–10695, 2022.
+
+
+Olaf Ronneberger, Philipp Fischer, and Thomas Brox. U-net: Convolutional networks for biomed
+ical image segmentation. In _Medical_ _Image_ _Computing_ _and_ _Computer-Assisted_ _Intervention–_
+_MICCAI 2015:_ _18th International Conference,_ _Munich,_ _Germany,_ _October 5-9,_ _2015,_ _Proceed-_
+_ings, Part III 18_, pp. 234–241. Springer, 2015.
+
+
+Jascha Sohl-Dickstein, Eric Weiss, Niru Maheswaranathan, and Surya Ganguli. Deep unsupervised
+
+learning using nonequilibrium thermodynamics. In _International Conference on Machine Learn-_
+_ing_, pp. 2256–2265. PMLR, 2015.
+
+
+Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models. _arXiv_
+
+_preprint arXiv:2010.02502_, 2020.
+
+
+Yang Song, Jascha Sohl-Dickstein, Diederik P Kingma, Abhishek Kumar, Stefano Ermon, and Ben
+
+Poole. Score-based generative modeling through stochastic differential equations. _ICLR_, 2021.
+
+
+Yang Song, Prafulla Dhariwal, Mark Chen, and Ilya Sutskever. Consistency models. In _Proceedings_
+
+_of the 40th International Conference on Machine Learning_, 2023.
+
+
+Tan Wang, Zhongqi Yue, Jianqiang Huang, Qianru Sun, and Hanwang Zhang. Self-supervised
+learning disentangled group representation as feature. _Advances in Neural Information Processing_
+_Systems_, 34:18225–18240, 2021.
+
+
+Ceyuan Yang, Yujun Shen, and Bolei Zhou. Semantic hierarchy emerges in deep generative repre
+sentations for scene synthesis. _International Journal of Computer Vision_, 129:1451–1466, 2021.
+
+
+Fisher Yu, Ari Seff, Yinda Zhang, Shuran Song, Thomas Funkhouser, and Jianxiong Xiao. Lsun:
+
+Construction of a large-scale image dataset using deep learning with humans in the loop. _arXiv_
+_preprint arXiv:1506.03365_, 2015.
+
+
+Zhongqi Yue, Tan Wang, Hanwang Zhang, Qianru Sun, and Xian-Sheng Hua. Counterfactual zero
+shot and open-set visual recognition. In _CVPR_, 2021.
+
+
+Zijian Zhang, Zhou Zhao, and Zhijie Lin. Unsupervised representation learning from pre-trained
+
+diffusion probabilistic models. _Advances in Neural Information Processing Systems_, 35:22117–
+22130, 2022.
+
+
+Xiao Zhou, Weizhong Zhang, Hang Xu, and Tong Zhang. Effective sparsification of neural networks
+
+with global sparsity constraint. In _CVPR_, 2021.
+
+
+11
+
+

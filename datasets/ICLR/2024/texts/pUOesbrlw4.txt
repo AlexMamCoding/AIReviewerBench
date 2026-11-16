@@ -1,0 +1,1914 @@
+Under review as a conference paper at ICLR 2024
+
+# - D EEP U NLEARNING : F AST AND E FFICIENT T RAINING FREE A PPROACH TO C ONTROLLED F ORGETTING
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Machine _unlearning_ has emerged as a prominent and challenging area of interest,
+driven in large part by the rising regulatory demands for industries to delete user
+data upon request and the heightened awareness of privacy. Existing approaches
+either retrain models from scratch or use several finetuning steps for every deletion
+request, often constrained by computational resource limitations and restricted
+access to the original training data. In this work, we introduce a novel class unlearning algorithm designed to strategically eliminate an entire class or a group of
+classes from the learned model. To that end, our algorithm first estimates the Retain Space and the Forget Space, representing the feature or activation spaces for
+samples from classes to be retained and unlearned, respectively. To obtain these
+spaces, we propose a novel singular value decomposition-based technique that
+requires layer wise collection of network activations from a few forward passes
+through the network. We then compute the shared information between these
+spaces and remove it from the forget space to isolate class-discriminatory feature
+space for unlearning. Finally, we project the model weights in the orthogonal
+direction of the class-discriminatory space to obtain the unlearned model. We
+demonstrate our algorithm’s efficacy on ImageNet using a Vision Transformer
+with only _∼_ 1 _._ 5% drop in retain accuracy compared to the original model while
+maintaining under 1% accuracy on the unlearned class samples. Further, our algorithm consistently performs well when subject to Membership Inference Attacks
+showing 7 _._ 8% improvement on average across a variety of image classification
+datasets and network architectures, as compared to other baselines while being
+_∼_ 6 _×_ more computationally efficient. Additionally, we investigate the impact of
+unlearning on network decision boundaries and conduct saliency-based analysis to
+illustrate that the post-unlearning model struggles to identify class-discriminatory
+features from the forgotten classes.
+
+
+1 I NTRODUCTION
+
+
+Machine learning has automated numerous applications in various domains, including image processing, language processing, and many others, often surpassing human performance. Nevertheless,
+the inherent strength of these algorithms, which lies in their extensive reliance on training data, paradoxically presents potential limitations. The literature has shed light on how these models behave
+as highly efficient data compressors (Tishby & Zaslavsky, 2015; Schelter, 2020), often exhibiting
+tendencies toward the memorization of full or partial training samples (Arpit, 2017; Bai et al., 2021).
+Such characteristics of these algorithms raise significant concerns about the privacy and safety of the
+general population. This is particularly concerning given that the vast training data, typically collected through various means like web scraping, crowdsourcing, user data collection through apps
+and services, and more, is not immune to personal and sensitive information. The growing awareness of these privacy concerns and the increasing need for safe deployment of these models have
+ignited discussions within the community and, ultimately, led to some regulations on data privacy,
+such as Voigt & Von dem Bussche (2017); Goldman (2020). These regulations allow the use of the
+data with the mandate to delete personal information pertaining to a user if they choose to opt-out
+from sharing their data. The mere deletion of data from archives is not sufficient due to the memorization behavior of these models. This necessitates machine unlearning algorithms that can remove
+the influence of requested data or unlearn those samples from the model. A naive approach, involving the retraining of models from scratch, guarantees the absence of information from sensitive
+samples but is often impractical, especially when dealing with compute intensive State-of-The-Art
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+3.0
+
+
+1.5
+
+
+0.0
+
+
+-1.5
+
+
+-3.0
+
+-3.0 -1.0 1.0 3.0
+Feature 1
+
+
+(a) original model
+
+
+
+3.0
+
+
+1.5
+
+
+0.0
+
+
+-1.5
+
+
+-3.0
+
+-3.0 -1.0 1.0 3.0
+Feature 1
+
+
+(b) model forgetting Red
+Class
+
+
+
+3.0
+
+
+1.5
+
+
+0.0
+
+
+-1.5
+
+
+-3.0
+
+-3.0 -1.0 1.0 3.0
+Feature 1
+
+
+(c) Retrained model
+
+
+
+**Figure 1:** Illustration of the unlearning algorithm on a simple 4 class classification problem. Figure shows the
+decision boundary for (a) original model, (b) our unlearnt model redistributing the space to nearby classes and
+(c) Retrained model without red class.
+
+
+(SoTA) models like ViT(Dosovitskiy et al., 2020). Further, efficient unlearning poses considerable
+challenges, as the model parameters do not exhibit a straightforward connection to the training data
+(Shwartz-Ziv & Tishby, 2017). Moreover, these unlearning algorithms may only have access to a
+fraction of the original training data, further complicating the unlearning process.
+
+
+Our work focuses on challenging scenarios of class unlearning and multi-class unlearning (task
+unlearning) (Golatkar et al., 2020a; 2021). For a class unlearning setup, the primary goal of the unlearning algorithm is to eliminate information associated with a target class from a pretrained model.
+This target class is referred to as the forget class, while the other classes are called the retain classes.
+The unlearning algorithm should produce parameters that are functionally indistinguishable to those
+of a model trained without the target class. The key challenges in such unlearning is three folds (i)
+pinpointing class-specific information within the model parameters, (ii) updating the weights in a
+way that effectively removes target class information without compromising the model’s usability
+on other classes and (iii) demonstrating scalability on large scale dataset with well trained models.
+The current SoTA for class unlearning (Tarun et al., 2023) shows acceptable accuracy on the retained
+classes compared to the original model, achieving minimal unlearning times. However, the authors
+present their results on undertrained models having _∼_ 10% lower accuracy for the original model on
+the entire dataset. The memorization behavior of the model is generally exhibited during the later
+training stages where the model overfits the training data (Feldman & Zhang, 2020) and it might not
+be fair to evaluate unlearning when the model is not trained to convergence. Additionally, the results
+of this work are presented only on small datasets like CIFAR10 and CIFAR100 (Krizhevsky et al.,
+2009). The practical use of such algorithms may be limited by their performance when applied to
+well-trained models on large-scale datasets. In this work, we ask the question _“Can we unlearn class_
+_(or multiple classes) from a well trained model given access to few samples from the training data_
+_on a large dataset?”_ . Having a few samples is particularly interesting if the unlearning algorithms
+have to efficiently scale to large datasets having many classes to ensure fast and resource efficient
+unlearning algorithm.
+
+
+We draw insights from work by Saha et al. (2021) in the domain of continual learning, where the
+authors use the Singular Value Decomposition (SVD) technique to estimate the gradient space essential for the previous task and restrict future updates in this space to maintain good performance
+on previous learning tasks. This work demonstrates a few samples ( about 125 samples per task ) are
+sufficient to obtain a good representation of the gradient space. Our work proposes to strategically
+eliminate the class discriminatory information by updating the model weights to maximally suppress the activations of the samples belonging to unlearn class. We first estimate the Retain Space
+and the Forget Space, representing the feature or activation spaces for samples from classes to be
+retained and unlearned, respectively. We propose a novel singular value decomposition-based technique to obtain these spaces, which requires layer wise collection of network activations from a few
+samples through the network. We then compute the shared information between these spaces and
+remove it from the forget space to isolate class-discriminatory feature space for unlearning. Finally,
+we project the model weights in the orthogonal direction of the class-discriminatory space to obtain
+the unlearned model. We demonstrate our algorithm on a simple 4 way classification problem with
+input containing 2 features as shown in Figure 1. The decision boundary learnt by the trained model
+is shown in Figure 1(a) while the model unlearning the red class exhibits the decision boundary
+depicted in Figure 1(b). The decision boundary for a retrained model is shown if Figure 1(c) This
+illustration shows that the proposed algorithm redistributes the input space of the class to be unlearnt
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+to the closest classes. The experimental details of this demonstration are provided in Appendix A.1.
+Our algorithm demonstrates SOTA performance in class unlearning setup with access to very few
+samples from the training dataset ( less than 4% for all our experiments). As our algorithm relies on very few samples from the train dataset it efficiently scales to large datasets like ImageNet
+(Deng et al., 2009), where we demonstrate the results using 1500 samples (0 _._ 00117% of the training
+dataset).
+
+
+In summary, the contributions of this work are listed as follows,
+
+
+- We propose a novel Singular Value decomposition based class unlearning algorithm which uses
+very few samples from the training data and does not rely on gradient based optimization steps.
+To the best of our knowledge, our work is the first to demonstrate class unlearning results on
+ImageNet for SoTA transformer based models.
+
+- We evaluate our algorithm on various datasets and with a variety of models and show our algorithm
+consistently outperforms the State of the Art methods. Additionally, we provide evidence that our
+model’s behavior aligns with that of a model trained without the forget class samples through
+membership inference attacks, saliency-based feature analyses and confusion matrix analyses.
+
+- We demonstrate the applicability of our algorithm to two practical scenarios in multi-class unlearning: (i) One-shot Multi-Class unlearning ( or task unlearning) through a single step of multiclass unlearning and (ii) Sequential Multi-Class unlearning through multiple steps of single class
+unlearning, demonstrating the capability of processing multiple unlearning requests over time.
+
+
+2 R ELATED W ORKS
+
+
+**Unlearning:** Many unlearning algorithms have been introduced in the literature, addressing various
+unlearning scenarios, including item unlearning (Bourtoule et al., 2021), feature unlearning (Warnecke et al., 2021), class unlearning (Tarun et al., 2023), and task unlearning (Parisi et al., 2019).
+Some of these solutions make simplifying assumptions on the learning algorithm. For instance, Ginart et al. (2019) demonstrate unlearning within the context of k-mean clustering, Brophy & Lowd
+(2021) present their algorithm for random forests, Mahadevan & Mathioudakis (2021) and Izzo
+et al. (2021) propose an algorithm in the context of linear/logistic regression. Further, there have
+been efforts in literature, to scale these algorithms for convolution layers Golatkar et al. (2020a;b).
+Note, however, the algorithms have been only demonstrated on small scale problems. In contrast,
+other works, such as Bourtoule et al. (2021), suggest altering the training process to enable efficient
+unlearning. This approach requires saving multiple snapshots of the model from different stages
+of training and involves retraining the model for a subset of the training data, effectively trading
+off compute and memory for good accuracy on retain samples. Unlike these works our proposed
+algorithm does not make any assumptions on the training process or the algorithm used for training
+the original model.
+
+
+**Class** **Unlearning:** The current State-of-the-Art (SoTA) for class unlearning is claimed by Tarun
+et al. (2023). In their work, the authors propose a three stage unlearning process, where the first
+stage learns a noise pattern that maximizes the loss for each of the classes to be unlearnt. The
+Second stage (also called the impair stage) unlearns the class by mapping the noise to the forget
+class. Finally, if the impair stage is seen to reduce the accuracy on the retained classes, the authors
+propose to finetune the impaired model on the subset of training data in the repair stage (the third
+stage). This work presents the results on small datasets with undertrained models and utilizes up to
+20% of the training data for the unlearning process. Further, the work by Chundawat et al. (2023)
+proposes two algorithms which assumes no access to the training samples. Additionally, authors
+of Baumhauer et al. (2022) propose a linear filtration operator to shift the classification of samples
+from unlearn class to other classes. These works lose considerable accuracy on the retain class
+samples and have been demonstrated on small scale datasets like MNIST and CIFAR10. Our work
+demonstrates results on SoTA Vision transformer models for the ImageNet dataset, showing the
+effective scaling of our algorithm on large dataset with the model trained to convergence.
+
+
+**Other Related Algorithms :** SVD is a well known technique used to constrain the learning in the
+direction of previously learnt tasks in the continual learning setup Saha et al. (2021); Chen et al.
+(2022); Saha & Roy (2023). These methods are sample efficient in estimating the gradient space
+relevant to a task. Recent work by Li et al. (2023) proposes subspace based federated unlearning
+using SVD. The authors perform gradient ascent in the orthogonal space of input gradient spaces
+formed by other clients to eliminate the target client’s contribution in a federated learning setup.
+
+
+3
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Such ascent based unlearning is generally sensitive to hyperparameters and is susceptible to catastrophic forgetting on retain samples. As our proposed approach does not rely on such gradient based
+training steps it is less sensitive to the hyperparameters. Moreover, the techniques could be used on
+top of our method to further enhance the unlearning performance.
+
+
+3 P RELIMINARIES
+
+
+_̸_
+
+
+_̸_
+
+
+
+**Class Unlearning:** Let the training dataset be denoted by _D_ _train_ = _{_ ( _x_ _i_ _, y_ _i_ ) _}_ _[N]_ _i_ =1 _[train]_
+
+
+_̸_
+
+
+_̸_
+
+
+
+
+_[train]_
+**Class Unlearning:** Let the training dataset be denoted by _D_ _train_ = _{_ ( _x_ _i_ _, y_ _i_ ) _}_ _i_ =1 consisting of
+
+_N_ _train_ training samples where _x_ _i_ represents the network input and _y_ _i_ is the corresponding label. The
+test dataset be _D_ _test_ = _{_ ( _x_ _i_ _, y_ _i_ ) _}_ _[N]_ _i_ =1 _[test]_ containing _N_ _test_ samples. Consider a function _y_ = _f_ ( _x_ _i_ _, θ_ )
+
+with the parameters _θ_ that approximates the mapping of the inputs _x_ _i_ to their respective labels _y_ _i_ . In
+the case of a well-trained deep learning model with parameters _θ_, there would be numerous samples
+( _x_ _i_ _, y_ _i_ ) _∈D_ _test_ for which the relationship _y_ _i_ = _f_ ( _x_ _i_ _, θ_ ) holds. For a class unlearning task aimed
+at removing the target class _t_, the training dataset can be split into two partitions, namely the retain dataset _D_ _train_ ~~_r_~~ = _{_ ( _x_ _i_ _, y_ _i_ ) _}_ _[N]_ _i_ =1; _y_ _i_ _̸_ = _t_ [and] [the] [forget] [dataset] _[D]_ _[train]_ ~~_[f]_~~ [=] _[{]_ [(] _[x]_ _[i]_ _[, y]_ _[i]_ [)] _[}]_ _[N]_ _i_ =1; _y_ _i_ = _t_ [.]
+
+Similarly the test dataset can be split into these partitions as _D_ _test_ ~~_r_~~ = _{_ ( _x_ _i_ _, y_ _i_ ) _}_ _[N]_ _i_ =1; _y_ _i_ _̸_ = _t_ [and]
+
+_D_ _test_ _f_ = _{_ ( _x_ _i_ _, y_ _i_ ) _}_ _[N]_ _i_ =1; _y_ _i_ = _t_ [.] [The objective of the class unlearning algorithm is to derive unlearnt]
+
+parameters _θ_ _f_ _[∗]_ [based on] _[ θ]_ [, a subset of the retain partition] _[ D]_ _[train]_ ~~_[s]_~~ _[ub]_ ~~_[r]_~~ _[⊂D]_ _[train]_ ~~_[r]_~~ [, and a subset of the]
+
+forget partition _D_ _train_ _sub_ _f_ _⊂D_ _train_ ~~_f_~~ . The parameters _θ_ _f_ _[∗]_ [must be functionally indistinguishable]
+
+from a network with parameters _θ_ _[∗]_, which is retrained from scratch on the samples of _D_ train ~~r~~ in the
+output space. In other words, these parameters must satisfy _f_ ( _x_ _i_ _, θ_ _[∗]_ ) _≃_ _f_ ( _x_ _i_ _, θ_ _f_ _[∗]_ [)][ for][ (] _[x]_ _[i]_ _[, y]_ _[i]_ [)] _[ ∈D]_ [test]
+
+or _D_ train .
+
+
+**SVD:** A rectangular matrix _A_ _∈_ R _[d][×][n]_ can be decomposed using SVD as _A_ = _U_ Σ _V_ _[T]_ where
+_U_ _∈_ R _[d][×][d]_ and _V_ _∈_ R _[n][×][n]_ are orthogonal matrices and Σ _∈_ R _[d][×][n]_ is a diagonal matrix containing
+singular values Deisenroth et al. (2020). The columns of matrix _U_ are the _d_ dimensional orthogonal
+vectors sorted by the amount of variance they explain for _n_ samples (or the columns) in the matrix
+_A_ . These vectors are also called the basis vectors explaining the column space of A. For the _i_ _[th]_
+vector in _U_, _u_ _i_, the amount of the variance explained is proportional to the square of the _i_ _[th]_ singular
+value _σ_ [2] [.] _[ u]_ _[ σ]_ [2] _[d]_ _[σ]_ [2] [.]
+
+
+
+
+_[N]_ _i_ =1; _y_ _i_ _̸_ = _t_ [and] [the] [forget] [dataset] _[D]_ _[train]_ ~~_[f]_~~ [=] _[{]_ [(] _[x]_ _[i]_ _[, y]_ _[i]_ [)] _[}]_ _[N]_ _i_
+
+
+_̸_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_i_ [2] _[/]_ [(][�] _[d]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_j_ [2] [))][.]
+
+
+
+_̸_
+
+
+_̸_
+
+
+_i_ [2] [.] [Hence the percentage variance explained by a basis vector] _[ u]_ _[i]_ [ is given by] _[ σ]_ _i_ [2]
+
+
+
+_̸_
+
+
+_̸_
+
+
+_j_ =1 [(] _[σ]_ _j_ [2]
+
+
+
+_̸_
+
+
+_̸_
+
+
+4 M ETHODOLOGY
+
+
+The pseudocode of our approach is presented in Algorithm 1. Given a forget class, our method aims
+to suppress the class discriminatory activations from input activations ( _a_ _i_ ) of that class. When provided with a class-discriminatory projection matrix _P_ _dis_, removing the class discriminatory information from inputs is equivalent to projecting the inputs onto the matrix _I−P_ _dis_ . Consider a linear layer
+_a_ _o_ = _a_ _i_ ( _θ_ _[l]_ ) _[T]_, where _θ_ _[l]_ are the weights of the linear layer and _a_ _o_ is the output activation. Post multiplying the weight with ( _I_ _−_ _P_ _dis_ ) _[T]_, is mathematically the same as removing class-discriminatory
+information from _a_ _i_ . This mechanism allows us to update the model weights to destroy the classdiscriminatory activations given the matrix _P_ _dis_ and is done by the _update_ ~~_p_~~ _arameter()_ function
+in line 15 of Algorithm 1. The rest of the section focuses on optimally computing this classdiscriminatory projection matrix. We start with identifying the critical activation space for retain
+class samples and the forget class samples. These spaces are referred to as the Retain Space ( _U_ _r_ )
+and the Forget Space ( _U_ _f_ ) respectively and are computed using the SVD on the activations of the
+corresponding samples. This corresponds to lines 3-7 of Algorithm 1 and the details are presented
+in Subsection 4.1. In Subsection 4.2 we explain the details for computing _P_ _dis_ and end this section
+with and discussion on hyperparameter search in Subsection 4.3.
+
+
+4.1 S PACE E STIMATION
+
+
+To estimate the Retain Space ( _U_ _r_ ), we utilize a small subset of samples from the classes to be
+retained, denoted as _X_ _r_ = _{x_ _i_ _}_ _[K]_ _i_ =1 _[r]_ [, where] _[ K]_ _[r]_ [represents the number of retain samples.] [We accu-]
+
+mulate a representation matrix, _R_ _r_ _[l]_ [, in a list] _[ R]_ _[r]_ [=] [[] _[R]_ _r_ _[l]_ []] _[L]_ _l_ =1 [for both linear and convolutional layers,]
+
+where _l_ is layer. In the case of linear layer, this matrix is given by _R_ _r_ _[l]_ [= [(] _[transpose(][a]_ _[l]_ _i_ [)][)] _[K]_ _i_ =1 _[r]_ []][ which]
+
+is the transpose of the input activation matrix. A convolutional layer has to be represented as a
+matrix multiplication to apply the proposed weight update rule. This is done using the unfold (Liu
+et al., 2018) operation on input activations. For a convolutional layer with _C_ _i_ input channels and
+_k_ as kernel size each sliding window has the size of _C_ _i_ _× k_ _× k_ . If the output activation _a_ _o_ has
+the resolution of _h_ _o_ _× w_ _o_, where _h_ _o_ and _w_ _o_ is the height and width of the output activation, then
+
+
+
+_̸_
+
+
+_̸_
+
+
+_r_ _[l]_ [, in a list] _[ R]_ _[r]_ [=] [[] _[R]_ _[l]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_r_ _[l]_ []] _[L]_ _l_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_[l]_ _i_ [)][)] _[K]_ _i_ _[r]_
+
+
+
+_̸_
+
+
+_̸_
+
+
+_r_ _[l]_ [= [(] _[transpose(][a]_ _[l]_ _i_
+
+
+
+_̸_
+
+
+_̸_
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+**Algorithm 1** Propose SVD based Training Free Algorithm for Controlled forgetting
+**Input:** _θ_ is the parameters of the original model; _X_ _r_ and _X_ _f_ is a set of few input samples _x_ _i_ in
+the retain and forget partition of the train dataset respectively; _D_ _train_ ~~_s_~~ _ub_ ~~_r_~~ and _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~ is the
+subset of the retain and forget partition of the train dataset; and alpha ~~r~~ ~~l~~ ist and alpha ~~f~~ ~~l~~ ist are list
+of hyperparameters _α_ _r_ and _α_ _f_ respectively.
+1. procedure **Unlearn** ( _θ_, _X_ _r_, _X_ _f_, _D_ _train_ _sub_ ~~_r_~~, _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~, alpha ~~r~~ ~~l~~ ist, alpha ~~f~~ ~~l~~ ist )
+2. best ~~s~~ core = **get** ~~**s**~~ **core** ( _θ_, _D_ _train_ _sub_ ~~_r_~~, _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~ ); _θ_ _f_ _[∗]_ [=] _[ θ]_
+
+3. _R_ _r_ = **get** ~~**r**~~ **epresentation** (model, _X_ _r_ ) //Collect representations of linear
+4. _R_ _f_ = **get** ~~**r**~~ **epresentation** (model, _X_ _f_ ) and convolution layers
+5. **for** each linear and convolution layer _l_ **do**
+6. _U_ _r_ _[l]_ [,][ Σ] _r_ _[l]_ [=] **[ SVD]** [(] _[R]_ _r_ _[l]_ [)] //Retain Space for each layer
+
+7. _U_ _f_ _[l]_ [,][ Σ] _[l]_ _f_ [=] **[ SVD]** [(] _[R]_ _f_ _[l]_ [)] //Forget Space for each layer
+
+8. **for** each _α_ _r_ _∈_ alpha ~~r~~ ~~l~~ ist **do**
+9. **for** each _α_ _f_ _∈_ alpha ~~f~~ ~~l~~ ist **do**
+10. _θ_ _f_ = **copy** ( _θ_ )
+11. **for** each linear and convolution layer _l_ **do**
+12. Λ _[l]_ _r_ [=] **[ scale]** ~~**[i]**~~ **[mportance]** [(][Σ] _[l]_ _r_ [,] _[ α]_ _[r]_ [);] Λ _[l]_ _f_ [=] **[ scale]** ~~**[i]**~~ **[mportance]** [(][Σ] _[l]_ _f_ [,] _[ α]_ _[f]_ [)] //Eqn. 1
+
+13. _P_ _[l]_ [=] _[ U]_ _[ l]_ [Λ] _[l]_ [(] _[ U]_ _[ l]_ [);] _P_ _[l]_ [=] _[ U]_ _[ l]_ [Λ] _[l]_ [(] _[U]_ _[ l]_ [)]
+
+
+
+
+_[l]_ _r_ [=] **[ SVD]** [(] _[R]_ _r_ _[l]_
+
+_[l]_ _f_ [=] **[ SVD]** [(] _[R]_ _[l]_
+
+
+
+_r_ _[l]_ [,][ Σ] _r_ _[l]_
+
+_[l]_
+
+_f_ [,][ Σ] _[l]_
+
+
+
+
+_[l]_ _r_ [=] **[ scale]** ~~**[i]**~~ **[mportance]** [(][Σ] _[l]_
+
+
+
+
+_[l]_ _r_ [,] _[ α]_ _[r]_ [);] Λ _[l]_
+
+
+
+
+_[l]_ _f_ [=] **[ scale]** ~~**[i]**~~ **[mportance]** [(][Σ] _[l]_
+
+
+
+_r_ _[l]_ [=] _[ U]_ _r_ _[ l]_
+
+
+
+_r_ _[ l]_ [Λ] _[l]_
+
+
+
+
+_[l]_ _r_ **[transpose]** [(] _[ U]_ _r_ _[ l]_
+
+
+
+_r_ _[ l]_ [);] _P_ _[l]_
+
+
+
+_f_ _[l]_ [=] _[ U]_ _f_ _[ l]_
+
+
+
+
+_[ l]_
+
+_f_ [Λ] _[l]_
+
+
+
+
+_[l]_
+
+_f_ **[transpose]** [(] _[U]_ _f_ _[ l]_
+
+
+
+13. _P_ _r_ [=] _[ U]_ _r_ [Λ] _r_ **[transpose]** [(] _[ U]_ _r_ [);] _P_ _f_ [=] _[ U]_ _f_ [Λ] _f_ **[transpose]** [(] _[U]_ _f_ [)]
+
+14. _P_ _[l]_ [=] _[ P]_ _[ l]_ _[I]_ _[−]_ _[P]_ _[ l]_
+
+
+
+_dis_ _[l]_ [=] _[ P]_ _[ l]_
+
+
+
+
+_[ l]_ _f_ [(] _[I]_ _[−]_ _[P]_ _[ l]_ _r_
+
+
+
+14. _P_ _dis_ [=] _[ P]_ _[ l]_ _f_ [(] _[I]_ _[−]_ _[P]_ _[ l]_ _r_ [)] //class discriminatory projection matrix
+
+15. _θ_ _f_ _[l]_ [=] **[update]** ~~**[p]**~~ **[arameter]** [(] _[I]_ _[−]_ _[P]_ _[ l]_ _dis_ [,] _[ θ]_ _[l]_ [)] [//orthogonal parameter projection for] _[ l]_ _[th]_ [ layer]
+
+16. score = **get** ~~**s**~~ **core** ( _θ_ _f_, _D_ _train_ ~~_s_~~ _ub_ ~~_r_~~, _D_ _train_ _sub_ ~~_f_~~ )
+17. **if** score _>_ best ~~s~~ core **do**
+18. best ~~s~~ core = score; _θ_ _[∗]_ [=] _[ θ]_
+
+
+
+_f_ _[l]_ [=] **[update]** ~~**[p]**~~ **[arameter]** [(] _[I]_ _[−]_ _[P]_ _[ l]_
+
+
+
+18. best ~~s~~ core = score; _θ_ _f_ _[∗]_ [=] _[ θ]_ _[f]_
+
+19. **return** _θ_ _[∗]_
+_f_
+
+
+
+there are _h_ _o_ _w_ _o_ patches of size _C_ _i_ _× k_ _× k_ in the activation _a_ _i_ . The convolution kernel operates
+on each of these patches in a sliding window fashion to get the values at the corresponding locations in the output map. The unfold operation flattens each of these _h_ _o_ _w_ _o_ patches to get a matrix
+of size _h_ _o_ _w_ _o_ _× C_ _i_ _kk_ . Now, if we reshape the weight as _C_ _i_ _kk × C_ _o_ where _C_ _o_ is the output channels, we see that the convolution operation becomes a matrix multiplication between the unfolded
+matrix and the reshaped weights achieving the intended objective. Note that the unfold operation
+generates _h_ _o_ _w_ _o_ samples for each input activation due to the weight sharing property of convolutions
+and hence we subsample the patches using _subsample()_ operation. The representation matrix for
+the convolutional layer is given by _R_ _r_ _[l]_ [=] [[(] _[transpose(subsample(unfold(][a]_ _[l]_ _i_ [)))][)] _[K]_ _i_ =1 _[r]_ []][.] [This] [explains]
+
+the _get_ ~~_r_~~ _epresentation()_ function used in lines 3 and 4 of the Algorithm 1 We perform the SVD on
+these representation matrices for each layer as shown in line 6 of the Algorithm 1. SVD returns the
+basis vectors _U_ _r_ _[l]_ [that span the activation of the retain samples in] _[ X]_ _[r]_ [and the singular values][ Σ] _[l]_ _r_ [for]
+
+each layer _l_ . The Retain Space _U_ _r_ = [ _U_ _r_ _[l]_ []] _[L]_ _l_ =1 [is the list of these basis vectors for all the layers.] [Our]
+
+approach makes a single pass over the samples in _X_ _r_ to obtain the Retain Space. Forget Space ( _U_ _f_ )
+is estimated similarly on the samples from the class to be unlearnt, denoted by _X_ _f_ = _{x_ _i_ _}_ _[K]_ _i_ =1 _[f]_ [where]
+
+_K_ _f_ represents the number of samples. We compute the discriminatory projection matrix _P_ _dis_ in
+the next Subsection by removing the features from the Forget Space that are shared with the Retain
+Space. This corresponds to lines 12-14 in Algorithm 1. In the next Subsection, we discuss how we
+isolate the class discriminatory Space.
+
+
+4.2 C LASS -D ISCRIMINATORY S PACE
+
+Computing _P_ _dis_ requires evaluating the retain projection matrix _P_ _r_ and the forget projection matrix
+_P_ _f_ using the Retain Space and Forget Space. As the basis vectors in these Spaces are orthonormal
+and do not capture any information about the amount of input explained by a basis vector. The
+information of the significance of the basis vector is given by the corresponding singular value. We
+propose to scale the basis vector in proportion to the amount of variance they explain in the input
+space as presented below.
+
+
+**Importance-base Space Scaling (** Λ **):** To capture the importance the _i_ _[th]_ basis vector in the matrix
+_U_ (or the _i_ _[th]_ column of _U_ ), we formulate an diagonal importance matrix Λ having the _i_ _[th]_ diagonal
+component _λ_ _i_ given by Equation 1. Here _σ_ _i_ represents the the _i_ _[th]_ singular value in the matrix
+Σ. The parameter _α_ _∈_ (0 _, ∞_ ) called the scaling coefficient is a hyperparameter that controls the
+scaling of the basis vectors. When _α_ is set to 1 the basis vectors are scaled by the amount of variance
+
+
+5
+
+
+
+
+_[l]_ _i_ [)))][)] _[K]_ _i_ _[r]_
+
+
+
+_r_ _[l]_ [=] [[(] _[transpose(subsample(unfold(][a]_ _[l]_ _i_
+
+
+
+_r_ _[l]_ [that span the activation of the retain samples in] _[ X]_ _[r]_ [and the singular values][ Σ] _[l]_
+
+
+
+_r_ _[l]_ []] _[L]_ _l_
+
+
+Under review as a conference paper at ICLR 2024
+
+
+they explain. As _α_ increases the importance score for each basis vector increases and reaches 1 as
+_α_ _→∞_ . Similarly, decrease in _α_ decreases the importance of the basis vector and goes to 0 as
+_α →_ 0. This operation is represented by _scaled_ ~~_i_~~ _mportance()_ function in line 12 of the Algorithm 1.
+It is important to note that without the proposed scaling approach the matrices _P_ _r_ and _P_ _f_ become
+identity in line 13 of Algorithm 1, as _U_ is an orthonormal matrix. This inturn makes _P_ _dis_ a zero
+matrix, which means the weight update in line 15 of Algorithm 1 projects weight on identity matrix
+mathematically restricting unlearning. Hence it is important to use scaling in Line 12 of Algorithm 1.
+
+
+
+_λ_ _i_ = _ασ_ _i_ [2]
+
+
+
+_i_
+( _α −_ 1) _σ_ _i_ [2] [+]
+
+
+
+_j_ =1 _[σ]_ _j_ [2]
+
+
+
+_i_ [2] [+] [�] _[d]_
+
+
+
+_j_
+
+
+
+_,_ where d is the number of basis vectors. (1)
+
+
+
+_r_ _[l]_ [and] _[ U]_ _[ l]_
+
+
+
+**Class Discriminatory Projection Matrix(** _P_ _dis_ **):** Say we have Spaces _U_ _r_ _[l]_
+
+
+
+**Class Discriminatory Projection Matrix(** _P_ _dis_ **):** Say we have Spaces _U_ _r_ [and] _[ U]_ _f_ _[ l]_ [for a layer and the]
+
+scaling coefficients are set to a value of _α_ _r_ and _α_ _f_ . We can compute the importance scaling matrices
+Λ _r_ and Λ _f_ as per Equation1. The retain projection matrix, which projects the input activations to
+the retain space is given by _P_ _r_ _[l]_ [=] _[U]_ _r_ _[ l]_ [Λ] _r_ _[l]_ [(] _[U]_ _r_ _[ l]_ [)] _[T]_ [and] [the] [forget] [projection] [matrix] [given] [by] _[P]_ _[ l]_ _f_ [=]
+
+_U_ _[l]_ [see] [line] [13] [in] [Algorithm] [1.] [To] [obtain] [the] [unlearn] [class] [discriminatory] [projection]
+
+_f_ [Λ] _[l]_ _f_ [(] _[U]_ _f_ _[ l]_ [)] _[T]_ [,]
+
+matrix, we remove the shared space given by _P_ _f_ _[l]_ _[P]_ _r_ _[ l]_ [from] [the] [forget] [projection] [matrix] [to] [obtain]
+
+_P_ _dis_ _[l]_ [=] _[P]_ _[ l]_ _f_ _[−]_ _[P]_ _[ l]_ _f_ _[P]_ _r_ _[ l]_ [.] [Alternatively,] [this] [can] [also] [be] [written] [as] _[P]_ _[ l]_ _dis_ [=] _[P]_ _[ l]_ _f_ [(] _[I]_ _[−]_ _[P]_ _[ l]_ _r_ [)] [which] [projects]
+
+the forget projection matrix on the orthogonal retain space. Intuitively, this projects the forget space
+onto the space that does not contain any information about the retain space ( or orthogonal retain
+space), effectively removing the shared information from the forget projection matrix to obtain the
+discriminatory projection space. The parameters of the convolutional layer needs to be reshaped to
+_C_ _i_ _kk × C_ _o_ before being projected on ( _I_ _−_ _P_ _dis_ _[l]_ [)][.] [Our] [algorithm] [introduces] [two] [hyperparameters]
+
+namely _α_ _r_ and _α_ _f_ the scaling coefficients for the Retain Space and the Forget Space respectively.
+The next Subsection 4.3 presents a discussion on these hyperparameters.
+
+
+
+_r_ _[ l]_ [Λ] _[l]_
+
+
+
+_r_ _[ l]_ [)] _[T]_ [and] [the] [forget] [projection] [matrix] [given] [by] _[P]_ _[ l]_
+
+
+
+_r_ _[l]_ [=] _[U]_ _r_ _[ l]_
+
+
+
+
+_[l]_ _r_ [(] _[U]_ _r_ _[ l]_
+
+
+
+
+_[l]_
+
+_f_ [Λ] _[l]_
+
+
+
+
+_[l]_
+
+_f_ [(] _[U]_ _f_ _[ l]_
+
+
+
+_f_ _[l]_ _[P]_ _r_ _[ l]_
+
+
+
+_dis_ _[l]_ [=] _[P]_ _[ l]_
+
+
+
+
+_[ l]_ _f_ _[P]_ _r_ _[ l]_
+
+
+
+
+_[ l]_ _dis_ [=] _[P]_ _[ l]_
+
+
+
+
+_[ l]_ _f_ _[−]_ _[P]_ _[ l]_ _f_
+
+
+
+
+_[ l]_ _r_ [.] [Alternatively,] [this] [can] [also] [be] [written] [as] _[P]_ _[ l]_
+
+
+
+
+_[ l]_ _f_ [(] _[I]_ _[−]_ _[P]_ _[ l]_ _r_
+
+
+
+4.3 H YPERPARAMETER SEARCH
+
+
+Our algorithm searches for the optimal hyperparameter values for _α_ _r_ and _α_ _f_ within the predefined
+lists provided as _alpha_ ~~_r_~~ ~~_l_~~ _ist_ and _alpha_ ~~_f_~~ ~~_l_~~ _ist_, respectively. We observe this search is necessary for
+our algorithm. One intuitive explanation for this is that the unlearning class may exhibit varying
+degrees of confusion with the retain classes, making it easier to unlearn some classes compared to
+others, hence requiring different scaling for the retain and forget spaces. We introduce a simple
+scoring function _get_ ~~_s_~~ _core()_ which assesses the quality of the unlearnt model for a given pair of _α_ _r_
+and _α_ _f_ . The _get_ ~~_s_~~ _core()_ function returns penalized retain accuracy given by _score_ = _acc_ _r_ (1 _−_
+_acc_ _f_ _/_ 100), where _acc_ _r_ and _acc_ _f_ are the accuracy on the _D_ _train_ ~~_s_~~ _ub_ ~~_r_~~ and _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~ respectively.
+Our algorithm begins with the best unlearn model parameters _θ_ _f_ _[∗]_ [as the original model parameters]
+
+_θ_ . Finally as seen in line 8 and 9 of the Algorithm 1 we do a grid search over all the possible
+values of _α_ _r_ and _α_ _f_ provided in _alpha_ ~~_r_~~ ~~_l_~~ _ist_ and _alpha_ ~~_f_~~ ~~_l_~~ _ist_ to obtain the best unlearnt parameters
+_θ_ _f_ _[∗]_ [.] [Note, we observe that increasing the value of] _[ α]_ _[f]_ [decreases the retain accuracy] _[ acc]_ _[r]_ [and hence]
+
+we terminate the inner loop (line 9) to speed up the grid search and have not presented this in the
+Algorithm 1 for simplicity.
+
+
+**Discussion:** The speed and efficiency of our approach can be attributed to the design choices. Firstly
+our method runs inference for very few samples to get the representations _R_ . Further, the small sizes
+of these representation matrices ensure that SVD is fast and computationally cheap. Additionally,
+the SVD operation for each layer is independent and can be parallelized to further improve speeds.
+Our approach only performs inference and does not rely on computationally intensive gradient based
+optimization steps (which also require tuning the learning rates) and gets the unlearnt model in a single step for each grid search (over _α_ _r_ and _α_ _f_ ) leading to a fast and efficient approach. Additionally,
+our method has fewer parameters as compared to the gradient based baselines which are sensitive to
+the choices of optimizer, learning rate, batch size, learning rate scheduler, weight decay, etc. Further, our algorithm can be readily extended to Transformer architectures by applying our algorithm
+to all the linear layers in the architecture. Note, that we do not change the normalization layers
+for any architecture as the fraction of total parameters for these layers is insignificant. Further, our
+algorithm assumes a significant difference in the distribution of forget and retain samples for SVD
+to find distinguishable spaces. This is true in class unlearning setup, where retain and forget samples
+come from different non-overlapping classes. However, in the case of unlearning a random subset
+of training data, this assumption would not hold and our method has limited performance in such a
+scenario, requiring additional modification for effective unlearning.
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+5 E XPERIMENTS
+
+
+**Dataset** **and** **Models** **:** We conduct the class unlearning experiments on CIFAR10, CIFAR100
+(Krizhevsky et al., 2009) and ImageNet (Deng et al., 2009) datasets. We use the modified versions
+of ResNet18 (He et al., 2016) and VGG11 (Simonyan & Zisserman, 2014) with batch normalization
+for the CIFAR10 and CIFAR100 datasets. These models are trained for 350 epochs using Stochastic
+Gradient Descent (SGD) with the learning rate of 0.01. We use Nesterov (Sutskever et al., 2013)
+accelerated momentum with a value of 0.9 and the weight decay is set to 5e-4. For the ImageNet
+dataset, we use the pretrained VGG11 and base version of Vision Transformer with a patch size of
+14 (Dosovitskiy et al., 2020) available in the torchvision library.
+
+
+**Comparisons:** We benchmark our method against 5 unlearning approaches. Two of these approaches, _Retraining_ (Chundawat et al., 2023) and _NegGrad_ (Tarun et al., 2023) are commonly used
+in literature. Retraining involves training the model from scratch using the retain partition of the
+training set, _D_ _train_ ~~_r_~~, and serves as our gold-standard model. In the NegGrad approach, we finetune
+the model for a few step using gradient ascent on the forget partition of the train set _D_ _train_ ~~_f_~~ with
+a gradient clipping threshold set at 0.25. This approach ensures good forgetting, however is seen to
+reduce the model accuracy on the retain partition. We also compare our approach to a stronger version of NegGrad called _NegGrad+_ proposed by Kurmanji et al. (2023). This algorithm does gradient
+ascent on the forget samples and gradient descent on the retain samples for 500 steps. A detailed
+explanation of NegGrad and NegGrad+ with psuedocodes is presented in Appendix A.2 and A.3
+respectively. Finally, we compare our work with two SoTA algorithms (Tarun et al., 2023; Kurmanji
+et al., 2023) to demonstrate the effectiveness of our approach. Discussion on hyperparameters is
+presented in Appendix A.4.
+
+
+**Evaluation:** Our experiments evaluate the accuracy on the unlearnt models with the accuracy on
+retain samples _ACC_ _r_ and the accuracy on the forget samples _ACC_ _f_ . In addition, we implement
+Membership Inference Attack ( _MIA_ ) to distinguish between samples in _D_ _train_ _r_ and _D_ _test_ ~~_r_~~ . We
+use the confidence scores for the target class and training a Support Vector Machine (SVM) (Hearst
+et al., 1998) classifier. We report the average model predictions on _D_ _train_ ~~_f_~~ as the MIA scores in
+our evaluations. A high value of _MIA_ score for a given sample indicates that it does not belong to
+the training data. An unlearnt model is expected to match the _MIA_ score of the Retrained model.
+See Appendix A.10 for details on MIA experiment.
+
+
+6 R ESULTS
+
+
+**Table 1:** Results for Single class Forgetting on CIFAR10 and CIFAR100 dataset. (We bold font the row having
+highest value for _ACC_ _r_ (100 _−_ _ACC_ _f_ ) _MIA_ )
+
+|Col1|Method|VGG11BN<br>ACC r(↑) ACCf (↓) MIA(↑)|ResNet18<br>ACC r(↑) ACCf(↓) MIA(↑)|
+|---|---|---|---|
+|**CIFAR10**|Original<br>Retraining<br>NegGrad<br>NegGrad+<br>Tarun et al. (2023)<br>Kurmanji et al. (2023)<br>Ours|91_._58_ ±_ 0_._52<br>91_._58_ ±_ 4_._72<br>0_._11_ ±_ 0_._08<br>92_._58_ ±_ 0_._83<br>0<br>100_ ±_ 0<br>81_._46_ ±_ 5_._67<br>0_._02_ ±_ 0_._04<br>0<br>89_._79_ ±_ 1_._49<br>0_._13_ ±_ 0_._16<br>99_._93_ ±_ 0_._15<br>89_._21_ ±_ 0_._84<br>0<br>0<br>46_._18_ ±_ 35_._376<br>0<br>0<br>**91.77**_ ±_** 0.69**<br>**0**<br>**98.28**_ ±_** 5.43**|94_._89_ ±_ 0_._31<br>94_._89_ ±_ 2_._75<br>0_._03_ ±_ 0_._03<br>94_._81_ ±_ 0_._52<br>0<br>100_ ±_ 0<br>69_._89_ ±_ 10_._23<br>0<br>0<br>87_._38_ ±_ 1_._36<br>0_._2_ ±_ 0_._33<br>0<br>92_._20_ ±_ 0_._72<br>10_._89_ ±_ 8_._79<br>61_._5_ ±_ 25_._86<br>80_._28_ ±_ 7_._31<br>6_._4_ ±_ 19_._074<br>0<br>**94.19**_ ±_** 0.50**<br>**0.03**_ ±_** 0.09**<br>**95.5**_ ±_** 14.23**|
+|**CIFAR100**|Original<br>Retraining<br>NegGrad<br>NegGrad+<br>Tarun et al. (2023)<br>Kurmanji et al. (2023)<br>Ours|69_._22_ ±_ 0_._29<br>67_ ±_ 15_._23<br>0_._2_ ±_ 0_._25<br>68_._97_ ±_ 0_._40<br>0<br>100_ ±_ 0<br>51_._21_ ±_ 6_._37<br>0<br>0<br>58_._66_ ±_ 3_._91<br>0<br>0<br>53_._94_ ±_ 1_._22<br>0<br>0<br>67_._073_ ±_ 0_._41<br>10_._5_ ±_ 18_._32<br>84_._3_ ±_ 26_._76<br>**65.94**_ ±_** 1.21**<br>**0.3**_ ±_** 0.48**<br>**99.92**_ ±_** 0.10**|76_._64_ ±_ 0_._13<br>74_._3_ ±_ 13_._27<br>0_._08_ ±_ 0_._1<br>76_._81_ ±_ 0_._50<br>0<br>100_ ±_ 0<br>60_._32_ ±_ 7_._03<br>0<br>29_._98_ ±_ 48_._27<br>71_._37_ ±_ 2_._78<br>0<br>100_ ±_ 0<br>63_._387_ ±_ 0_._50<br>3_._1_ ±_ 5_._65<br>0<br>72_._54_ ±_ 0_._43<br>10_._2_ ±_ 16_._90<br>89_._28_ ±_ 17_._18<br>**73.60**_ ±_** 1.41**<br>**0.3**_ ±_** 0.48**<br>**100**_ ±_** 0**|
+
+
+
+**Table 2:** Results for Single class forgetting on ImageNet-1k dataset.
+
+|Method|Total<br>samples|VGG11BN<br>ACC r(↑) ACCf (↓) MIA(↑)|ViTB16<br>ACC r(↑) ACC f (↓) MIA(↑)|
+|---|---|---|---|
+|Original<br>NegGrad+<br>Tarun et al. (2023)<br>Kurmanji et al. (2023)<br>Ours|-<br>32000<br>9990<br>10000<br>**1499**|68_._61_ ±_ 0_._02<br>72_._6_ ±_ 25_._92<br>22_._72_ ±_ 22_._59<br>66_._37_ ±_ 1_._27<br>8_._8_ ±_ 11_._48<br>96_._58_ ±_ 4_._40<br>43_._5618_ ±_ 0_._59<br>0<br>98_._96_ ±_ 3_._26<br>**67.29**_ ±_** 0.34**<br>**0**<br>**99.92**_ ±_** 0.15**<br>66_._41_ ±_ 0_._60<br>0_._6_ ±_ 1_._35<br>99_._33_ ±_ 0_._90|80_._01_ ±_ 0_._037<br>80_._6_ ±_ 19_._87<br>13_._36_ ±_ 12_._94<br>73_._76_ ±_ 1_._46<br>0<br>99_._98_ ±_ 0_._05<br>56_._00_ ±_ 3_._47<br>38_._8_ ±_ 34_._074<br>66_._67_ ±_ 50<br>79_._23_ ±_ 0_._19<br>56_ ±_ 21_._56<br>45_._47_ ±_ 20_._62<br>**78.47**_ ±_** 0.84**<br>**0.2**_ ±_** 0.63**<br>**99.98**_ ±_** 0.0**5|
+
+
+
+**Class** **Forgetting:** We present the results for single class forgetting in Table 1 for the CIFAR10
+and CIFAR100 dataset. The table presents results that include both the mean and standard deviation across 10 different target unlearning classes. CIFAR10 dataset is accessed for unlearning on
+each class and CIFAR100 is evaluated for every 10th starting from the first class. The Retraining
+
+
+7
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Predicted Labels
+
+
+(a) Original model
+
+
+
+Predicted Labels
+
+
+(b) Unlearnt model
+
+
+
+**Figure 2:** Confusion Matrix for the original VGG11 model and a model unlearning cat class using our algorithm, showing redistribution of cat samples to other classes in proportion to the confusion in original model.
+
+
+approach matches the accuracy of the original model on retain samples and has 0% accuracy on the
+forget samples, which is the expected upper bound. The _MIA_ accuracy for this model is 100%
+which signifies that MIA model is certain that _D_ _train_ ~~_f_~~ does not belong to the training data. The
+NegGrad method shows good forgetting with low _ACC_ _f_, however, performs poorly on _ACC_ _r_ and
+_MIA_ metrics. The NegGrad algorithm’s performance on retain samples is expected to be poor because it lacks information about the retain samples required to protect the relevant features. Further,
+this explains why NegGrad+ which performs gradient descent on the retain samples along with NegGrad can maintain impressive performance on retain accuracy with competitive forget accuracy. In
+some of our experiments, we observe that the NegGrad+ approach outperforms the SoTA benchmarks (Tarun et al., 2023) and (Kurmanji et al., 2023) which suggests the NegGrad+ approach is a
+strong baseline for class unlearning. Our proposed training free algorithm achieves a better tradeoff
+between the evaluation metrics when compared against all the baselines. Further, we observe the
+MIA numbers for our method close to the retrained model and better than all the baselines for most
+of our experiments. We demonstrate our algorithm easily scales to ImageNet without compromising
+its effectiveness, as seen in Table 2. Due to the training complexity of the experiments, we were
+not able to obtain retrained models for ImageNet. We observe that the results on CIFAR10 and
+CIFAR100 datasets consistently show _ACC_ _f_ to be 0 and the _MIA_ performance to be 100%. We,
+therefore, interpret the model with high _ACC_ _r_, _MIA_, and low _ACC_ _f_ as a better unlearnt model
+for these experiments. We conduct unlearning experiments on the ImageNet dataset for every 100th
+class starting from the first class, resulting in a total of 10 experiments. Our algorithm shows less
+than 1 _._ 5% drop in _ACC_ _r_ as compared to the original model while maintaining less than 1% forget
+accuracy for a well trained SoTA Transformed based model. The MIA scores for our model are
+nearly 100% indicating that model the MIA model fails to recognize _D_ _train_ ~~_f_~~ as part of training
+data. We observe that (Kurmanji et al., 2023) outperforms our method for a VGG11 model trained
+on ImageNet, however, requires access to 6 _×_ more samples and requires more compute than our
+approach.
+
+
+**Confusion Matrix analysis:** We plot the confusion matrix showing the distribution of true labels
+and predicted labels for the original VGG11 model and VGG11 model unlearning cat class with our
+algorithm for CIFAR10 in Figure 2. Interestingly, we observe that a significant portion of the cat
+samples are redistributed across the animal categories. The majority of these samples are assigned
+to the dog class, which exhibited the highest level of confusion with the cat class in the original
+
+
+
+(a) Original (b) Retraining (c) Unlearnt
+(Ours)
+
+**Figure 3:** GradCAM-based heatmaps for (a) Original, (b) Retrained,
+and (c) Unlearnt VGG11 model on the CIFAR10 with a cat as the
+target class, demonstrating that the unlearned model does not highlight
+any features specific to the cat.
+
+
+8
+
+
+
+0.16
+
+0.14
+
+0.12
+
+0.10
+
+0.08
+
+0.06
+
+0.04
+
+0.02
+
+0.00 1 2 3 4 5 6 7 8 9 10 11
+Layer
+
+**Figure** **4:** Layer-wise weight
+change for VGG11 on cifar10
+dataset.
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+4.0
+3.5
+3.0
+2.5
+2.0
+1.5
+1.0
+0.5
+0.0
+
+
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+
+140
+
+
+120
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+
+
+
+
+
+
+
+
+|8.8x<br>6.6x 7.3x<br>1.0x|Col2|Col3|Col4|
+|---|---|---|---|
+|1.0x<br>6.6x<br>7.3x<br>8.8x|1.0x<br>6.6x<br>7.3x<br>8.8x|1.0x<br>6.6x<br>7.3x<br>8.8x||
+|1.0x<br>6.6x<br>7.3x<br>8.8x||||
+|||||
+
+
+
+0 VGG11_BN ResNet18
+
+
+
+0 VGG11_BN ResNet18
+
+
+
+0 VGG11_BN ResNet18
+
+
+|O r cig ain sa l eM mod oe al<br>1 c l la s ss r e m o v va l<br>5 r l|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+
+
+|O r cig ain sa l eM mod oe al<br>1 c l la s ss r e m o v va l<br>5 r l|Col2|
+|---|---|
+|||
+
+
+|O r cig ain sa l eM mod oe al<br>1 c l la s ss r e m o v va l<br>5 r l|Col2|
+|---|---|
+|||
+
+
+
+**Figure 5:** Compute comparison for single linear
+layer of ViT.
+
+
+
+(a) Retain Accuracy.
+
+
+
+(b) Forget Accuracy
+
+
+
+Retain Accuracy. (b) Forget Accuracy (c) MIA accuracy
+
+
+**Figure 6:** Multi-Class Unlearning for CIFAR100 dataset.
+
+
+
+model. This aligns with the illustration shown in Figure 1 where the forget space gets redistributed
+to the classes in the proximity of the forget class. We present the confusion matrix of the retrained
+VGG11 model without the cat class in Figure 7 in Appendix A.5. This matrix also shows a high
+number of cat samples being assigned to the dog class.
+
+
+**Saliency-based** **analysis** **:** We test this VGG11 model unlearning the cat class with GradCAMbased feature analysis as presented in Figure 3, and we see that our model is unable to detect class
+discriminatory information. This behavior is similar to the retrained VGG11 model shown in Figure 3(b).
+
+
+**Layer-wise analysis:** We plot the change layer-wise weight difference between the parameters of
+the unlearnt and the original model for VGG11 on the cifar10 dataset in Figure 4. We observe that
+the weight change is larger for the later layers. This is expected as the later layers are expected to
+learn complex class discriminatory information while the initial layers do learn edges and simple
+textures (Olah et al., 2017). We present the retain and forget accuracy when our algorithm is applied
+to the top layers in Appendix A.6.
+
+
+**Compute** **analysis:** We analytically calculate the computational cost for different unlearning algorithms for a Vision Transformer (ViT) model trained on ImageNet, as illustrated in Figure 5, see
+Appendix A.7 for details. This figure shows the percentage of compute cost as compared to a single
+epoch of retraining baseline on y axis. It’s important to note that we exclusively consider the computation of the linear layer ignoring the compute costs for self attention and normalization layers.
+This inherently works in favor of the gradient based approaches as our algorithm has significantly
+low overhead for these layers as we only do forward pass on a few samples while representation
+collection. Our approach demonstrates more than 6 _×_ compute reduction than any other baseline.
+
+
+**Multi Class Forgetting:** The objective of Multiclass removal is to remove more than one class from
+the trained model. In multi task learning a deep learning model is trained to do multiple tasks where
+each of the tasks is a group of classes. The scenario of One-Shot Multi-Class where the unlearning
+algorithm is expected to remove multiple classes in a single unlearning step has a practical use case
+in such task unlearning. Our algorithm estimates the Retain Space _U_ _r_ and the Forget Space _U_ _f_ based
+on the samples from _X_ _r_ and _X_ _f_ . It is straightforward to scale our approach to such a scenario by
+simply changing the retain sample _X_ _r_ and _X_ _f_ to represent the samples from class to be retained and
+forgotten respectively. We demonstrate multi class unlearning on removing 5 classes belonging to a
+superclass on CIFAR100 dataset in Figure 6. We observe our method is able to retain good accuracy
+on Retain samples and has above 95% MIA accuracy while maintaining a low accuracy on forget
+set under this scenario. When compared with Tarun et al. (2023) under this unlearning setting (see
+Table 6 in Appendix A.8) we see our method has significantly better performance. We also present
+results of multiclass unlearning on CIFAR10 in Appendix A.8. Additionally, we present a sequential
+version of multi class unlearning in Appendix A.9.
+
+
+7 C ONCLUSION
+
+
+In this work, we introduce a novel class and multi-class unlearning algorithm based on Singular
+Value Decomposition (SVD), which eliminates the need for gradient-based unlearning steps. We
+demonstrate the efficacy of our approach over a variety of image classification datasets and network
+architectures. Our algorithm consistently performs better than SoTA on several evaluation metrics while being much more computationally efficient. Furthermore, to the best of our knowledge,
+our proposed class unlearning algorithm is the first to be demonstrated on large-scale datasets like
+ImageNet with a SoTA transformer based model. Our analysis, conducted through saliency-based
+explanations, does not reveal the class-discriminatory features, and the confusion matrix analysis
+shows the redistribution of the unlearned samples based on their confusion with respective classes.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Devansh et. al. Arpit. A closer look at memorization in deep networks. In _International conference_
+
+_on machine learning_, pp. 233–242. PMLR, 2017.
+
+
+Ching-Yuan Bai, Hsuan-Tien Lin, Colin Raffel, and Wendy Chi-wen Kan. On training sample
+memorization: Lessons from benchmarking generative modeling with a large-scale competition.
+In _Proceedings of the 27th ACM SIGKDD Conference on Knowledge Discovery & Data Mining_,
+pp. 2534–2542, 2021.
+
+
+Thomas Baumhauer, Pascal Sch¨ottle, and Matthias Zeppelzauer. Machine unlearning: Linear filtra
+tion for logit-based classifiers. _Machine Learning_, 111(9):3203–3226, 2022.
+
+
+Lucas Bourtoule, Varun Chandrasekaran, Christopher A Choquette-Choo, Hengrui Jia, Adelin
+
+Travers, Baiwu Zhang, David Lie, and Nicolas Papernot. Machine unlearning. In _2021_ _IEEE_
+_Symposium on Security and Privacy (SP)_, pp. 141–159. IEEE, 2021.
+
+
+Jonathan Brophy and Daniel Lowd. Machine unlearning for random forests. In _International Con-_
+
+_ference on Machine Learning_, pp. 1092–1104. PMLR, 2021.
+
+
+Cheng Chen, Ji Zhang, Jingkuan Song, and Lianli Gao. Class gradient projection for continual
+
+learning. In _Proceedings_ _of_ _the_ _30th_ _ACM_ _International_ _Conference_ _on_ _Multimedia_, pp. 5575–
+5583, 2022.
+
+
+Vikram S Chundawat, Ayush K Tarun, Murari Mandal, and Mohan Kankanhalli. Zero-shot machine
+
+unlearning. _IEEE Transactions on Information Forensics and Security_, 2023.
+
+
+Alan Kaylor Cline and Inderjit S Dhillon. Computation of the singular value decomposition. In
+
+_Handbook of linear algebra_, pp. 45–1. Chapman and Hall/CRC, 2006.
+
+
+Marc Peter Deisenroth, A. Aldo Faisal, and Cheng Soon Ong. _Mathematics for Machine Learning_ .
+
+Cambridge University Press, 2020.
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale hier
+archical image database. In _2009 IEEE Conference on Computer Vision and Pattern Recognition_,
+pp. 248–255, 2009. doi: 10.1109/CVPR.2009.5206848.
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, et al. An
+image is worth 16x16 words: Transformers for image recognition at scale. _arXiv_ _preprint_
+_arXiv:2010.11929_, 2020.
+
+
+Vitaly Feldman and Chiyuan Zhang. What neural networks memorize and why: Discovering the
+
+long tail via influence estimation. _Advances in Neural Information Processing Systems_, 33:2881–
+2891, 2020.
+
+
+Antonio Ginart, Melody Guan, Gregory Valiant, and James Y Zou. Making ai forget you: Data
+
+deletion in machine learning. _Advances in neural information processing systems_, 32, 2019.
+
+
+Aditya Golatkar, Alessandro Achille, and Stefano Soatto. Eternal sunshine of the spotless net:
+Selective forgetting in deep networks. In _Proceedings of the IEEE/CVF Conference on Computer_
+_Vision and Pattern Recognition_, pp. 9304–9312, 2020a.
+
+
+Aditya Golatkar, Alessandro Achille, and Stefano Soatto. Forgetting outside the box: Scrubbing
+
+deep networks of information accessible from input-output observations. In _Computer_ _Vision–_
+_ECCV 2020:_ _16th European Conference, Glasgow, UK, August 23–28, 2020, Proceedings, Part_
+_XXIX 16_, pp. 383–398. Springer, 2020b.
+
+
+Aditya Golatkar, Alessandro Achille, Avinash Ravichandran, Marzia Polito, and Stefano Soatto.
+
+Mixed-privacy forgetting in deep networks. In _Proceedings of the IEEE/CVF conference on com-_
+_puter vision and pattern recognition_, pp. 792–801, 2021.
+
+
+Eric Goldman. An introduction to the california consumer privacy act (ccpa). _Santa_ _Clara_ _Univ._
+
+_Legal Studies Research Paper_, 2020.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recog
+nition. In _Proceedings_ _of_ _the_ _IEEE_ _conference_ _on_ _computer_ _vision_ _and_ _pattern_ _recognition_, pp.
+770–778, 2016.
+
+
+Marti A. Hearst, Susan T Dumais, Edgar Osuna, John Platt, and Bernhard Scholkopf. Support vector
+
+machines. _IEEE Intelligent Systems and their applications_, 13(4):18–28, 1998.
+
+
+Zachary Izzo, Mary Anne Smart, Kamalika Chaudhuri, and James Zou. Approximate data dele
+tion from machine learning models. In _International_ _Conference_ _on_ _Artificial_ _Intelligence_ _and_
+_Statistics_, pp. 2008–2016. PMLR, 2021.
+
+
+Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple layers of features from tiny images.
+
+_CIFAR_, 2009.
+
+
+Meghdad Kurmanji, Peter Triantafillou, and Eleni Triantafillou. Towards unbounded machine un
+learning. _arXiv preprint arXiv:2302.09880_, 2023.
+
+
+Guanghao Li, Li Shen, Yan Sun, Yue Hu, Han Hu, and Dacheng Tao. Subspace based federated
+
+unlearning. _arXiv preprint arXiv:2302.12448_, 2023.
+
+
+Zhenhua Liu, Jizheng Xu, Xiulian Peng, and Ruiqin Xiong. Frequency-domain dynamic pruning
+
+for convolutional neural networks. _Advances in neural information processing systems_, 31, 2018.
+
+
+Ananth Mahadevan and Michael Mathioudakis. Certifiable machine unlearning for linear models.
+
+_arXiv preprint arXiv:2106.15093_, 2021.
+
+
+Chris Olah, Alexander Mordvintsev, and Ludwig Schubert. Feature visualization. _Distill_, 2(11):e7,
+
+2017.
+
+
+German I Parisi, Ronald Kemker, Jose L Part, Christopher Kanan, and Stefan Wermter. Continual
+
+lifelong learning with neural networks: A review. _Neural networks_, 113:54–71, 2019.
+
+
+Gobinda Saha and Kaushik Roy. Continual learning with scaled gradient projection. _arXiv preprint_
+
+_arXiv:2302.01386_, 2023.
+
+
+Gobinda Saha, Isha Garg, and Kaushik Roy. Gradient projection memory for continual learning.
+
+_arXiv preprint arXiv:2103.09762_, 2021.
+
+
+Sebastian Schelter. Amnesia-a selection of machine learning models that can forget user data very
+
+fast. _suicide_, 8364(44035):46992, 2020.
+
+
+Ravid Shwartz-Ziv and Naftali Tishby. Opening the black box of deep neural networks via informa
+tion. _arXiv preprint arXiv:1703.00810_, 2017.
+
+
+Karen Simonyan and Andrew Zisserman. Very deep convolutional networks for large-scale image
+
+recognition. _arXiv preprint arXiv:1409.1556_, 2014.
+
+
+Ilya Sutskever, James Martens, George Dahl, and Geoffrey Hinton. On the importance of initial
+ization and momentum in deep learning. In _International_ _conference_ _on_ _machine_ _learning_, pp.
+1139–1147. PMLR, 2013.
+
+
+Ayush K Tarun, Vikram S Chundawat, Murari Mandal, and Mohan Kankanhalli. Fast yet effective
+
+machine unlearning. _IEEE Transactions on Neural Networks and Learning Systems_, 2023.
+
+
+Naftali Tishby and Noga Zaslavsky. Deep learning and the information bottleneck principle. In
+
+_2015 ieee information theory workshop (itw)_, pp. 1–5. IEEE, 2015.
+
+
+Paul Voigt and Axel Von dem Bussche. The eu general data protection regulation (gdpr). _A Practical_
+
+_Guide, 1st Ed., Cham:_ _Springer International Publishing_, 10(3152676):10–5555, 2017.
+
+
+Alexander Warnecke, Lukas Pirch, Christian Wressnegger, and Konrad Rieck. Machine unlearning
+
+of features and labels. _arXiv preprint arXiv:2108.11577_, 2021.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A A PPENDIX
+
+
+A.1 D EMONSTRATION WITH T OY E XAMPLE
+
+
+In Figure 1 we demonstrate our unlearning algorithm on a 4 way classification problem, where
+the original model is trained to detect samples from 4 different 2-dimensional Gaussian’s centered
+around (1,1), (-1,1), (-1, -1) and (1, -1) respectively with a standard of (0.5,0.5). The training dataset
+has 10000 samples per class and the test dataset has 1000 samples per class. The test data is shown
+with dark points in the decision boundaries in Figure 1. We use a simple 5-layer linear model with
+ReLU activation functions. All the intermediate layers have 5 neurons and each layer excluding the
+final layer is followed by BatchNorm. We train this network with stochastic gradient descent for 10
+epochs with a learning rate of 0.1 and Nestrove momentum of 0.9. The decision boundary learnt by
+the original model trained on complete data is shown in Figure 1(a) and the accuracy of this model
+on test data is 95 _._ 60%. In Figure 1(b) we plot the decision boundary for the model obtained by
+unlearning the class with mean (1,1) with our algorithm. This decision boundary is observed to be
+close to the decision boundary of the model retrained without the data points from class with mean
+(1,1) as shown in Figure 1(c). The accuracy of the unlearnt model is 97 _._ 43% and retrained model
+is 97 _._ 33%. This illustration shows that the proposed algorithm redistributes the input space of the
+class to be unlearnt to the closest classes.
+
+
+A.2 N EG G RAD A LGORITHM
+
+
+Pseudocode for NegGrad is presented in Algorithm 2. The algorithm initialized the unlearn parameters _θ_ _f_ _[∗]_ [to] [the] [original] [parameters] _[θ]_ [and] [does] [500] [steps] [of] [gradient] [ascent] [on] [the] [forget] [subset] [of]
+
+the training data. After every 100 steps, we evaluate the model accuracy on _D_ _train_ _sub_ ~~_f_~~ and exit
+ascent when _acc_ _f_ becomes lower than 0.1. This restricts the gradient ascent from catastrophically
+forgetting the samples in the retain partition.
+
+
+**Algorithm 2** NegGrad Algorithm
+**Input:** _θ_ is the parameters of the original model, _L_ is the loss function, _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~ is the subset of
+the forget partition of the train dataset; and _η_ is the learning rate
+
+
+
+1. procedure **Unlearn** ( _θ_, _L_, _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~, _η_ )
+2. _θ_ _[∗]_ [=] _[ θ]_
+
+
+
+2. _θ_ _f_ _[∗]_ [=] _[ θ]_
+
+3. **for** step = 1,...., 500 **do**
+4. input, target = **get** ~~**b**~~ **atch** ( _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~ )
+5. _g_ = **get** ~~**g**~~ **radients** ( _θ_ _[∗]_ _[f]_ [,] _[ L]_ [, input, target)]
+
+
+
+5. _g_ = **get** ~~**g**~~ **radients** ( _θ_ _f_ _[∗]_ _[f]_ [,] _[ L]_ [, input, target)]
+
+6. _g_ = **gradient** ~~**c**~~ **lip** ( _g_,0 _._ 25)
+7. _θ_ _f_ _[∗]_ [=] _[ θ]_ _f_ _[∗]_ [+] _[ ηg]_
+
+8. **if** step multiple of 100 **do**
+9. _acc_ _f_ = **get** ~~**a**~~ **ccuracy** ( _θ_, _D_ _train_ ~~_s_~~ _ub_ _f_ )
+10. **breakif** _acc_ _f_ _<_ 0 _._ 1
+11. **return** _θ_ _[∗]_
+_f_
+
+
+
+_f_ _[∗]_ [=] _[ θ]_ _f_ _[∗]_
+
+
+
+A.3 N EG G RAD + A LGORITHM
+
+
+NegGrad+ is a superior gradient ascent unlearning algorithm as compared to the NegGrad. Algorithm 3 outlines the pseudocode for the NegGrad+ unlearning approach. The algorithm initializes
+the unlearn parameters _θ_ _f_ _[∗]_ [to] [the] [original] [parameters] _[θ]_ [and] [gets] [the] [model] [accuracy] [on] [the] [forget]
+
+partition _acc_ _f_ . The gradients _g_ _a_ are computed on the forget partition if the _acc_ _f_ is greater than 0.1
+otherwise _g_ _a_ is set to 0. The gradient on the retain batch denoted by _g_ _d_ is computed at every step
+and the unlearn parameters are updated in the descent direction for the retain samples and ascent
+direction for the forget samples. The values of _acc_ _f_ is updated after every 100 steps. This algorithm
+mitigates the adverse effect of Naive descent on the retain accuracy. Once the model achieves the
+forget accuracy less than 0.1 the algorithm tries to recover the retain accuracy by finetuning on the
+retain samples.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Algorithm 3** NegGrad+ Algorithm
+**Input:** _θ_ is the parameters of the original model; _L_ is the loss function; _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~ and
+_D_ _train_ _sub_ _f_ are the subset of the retain and forget partition of the train dataset respectively; and _η_
+is the learning rate.
+
+
+
+1. procedure **Unlearn** ( _θ_, _L_, _D_ _train_ ~~_s_~~ _ub_ ~~_r_~~, _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~, _η_ )
+2. _acc_ _f_ = **get** ~~**a**~~ **ccuracy** ( _θ_, _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~ ); _θ_ _[∗]_ [=] _[ θ]_
+
+
+
+2. _acc_ _f_ = **get** ~~**a**~~ **ccuracy** ( _θ_, _D_ _train_ ~~_s_~~ _ub_ ~~_f_~~ ); _θ_ _f_ _[∗]_ [=] _[ θ]_
+
+3. **for** step = 1,...., 500 **do**
+4. **if** _acc_ _f_ _>_ 0 _._ 1 **do**
+5. input, target = **get** ~~**b**~~ **atch** ( _D_ _train_ ~~_s_~~ _ub_ _f_ )
+6. _g_ _a_ = **get** ~~**g**~~ **radients** ( _θ_ _[∗]_ _[f]_ [,] _[ L]_ [, input, target)]
+
+
+
+6. _g_ _a_ = **get** ~~**g**~~ **radients** ( _θ_ _f_ _[∗]_ _[f]_ [,] _[ L]_ [, input, target)]
+
+7. _g_ _a_ = **gradient** ~~**c**~~ **lip** ( _g_ _a_,0 _._ 25)
+8. **else**
+9. _g_ _a_ = 0
+10. input, target = **get** ~~**b**~~ **atch** ( _D_ _train_ ~~_s_~~ _ub_ ~~_r_~~ )
+11. _g_ _d_ = **get** ~~**g**~~ **radients** ( _θ_ _[∗]_ _[f]_ [,] _[ L]_ [, input, target)]
+
+
+
+11. _g_ _d_ = **get** ~~**g**~~ **radients** ( _θ_ _f_ _[∗]_ _[f]_ [,] _[ L]_ [, input, target)]
+
+12. _θ_ _f_ _[∗]_ [=] _[ θ]_ _f_ _[∗]_ [+] _[ ηg]_ _[a]_ [ -] _[ ηg]_ _[d]_
+
+13. **if** step multiple of 100 **do**
+14. _acc_ _f_ = **get** ~~**a**~~ **ccuracy** ( _θ_, _D_ _train_ ~~_s_~~ _ub_ _f_ )
+15. **return** _θ_ _[∗]_
+_f_
+
+
+
+_f_ _[∗]_ [=] _[ θ]_ _f_ _[∗]_
+
+
+
+A.4 H YPERPARAMETER D ISCUSSION
+
+
+Our approach introduces four key hyperparameters: the list of _α_ _r_ values (alpha ~~r~~ ~~l~~ ist), the list of
+_α_ _f_ values (alpha ~~f~~ ~~l~~ ist), and the number of samples used to estimate the Retain Space and Forget
+Space. The values for these hyperparameters are dependent on the dataset and are presented in
+Table 3 of Appendix A.4. The NegGrad and NegGrad+ require tuning of the learning rate _η_ for
+atleast 1 unlearning class and a list of the learning rates is presented in Table 4 in Appendix A.4. We
+tune this hyperparameter for unlearning the first class on each model-dataset pair. Once determined,
+these hyperparameters remain fixed for unlearning all other classes. The SoTA (Tarun et al., 2023)
+baseline introduces 2 learning rates for the impair and the repair stages represented by _η_ _impair_ and
+_η_ _repair_ . Similar to the other baselines these hyperparameters are only tuned on one class for each
+model-dataset pair. For (Kurmanji et al., 2023) we use all the suggested hyperparameters given in
+the work for Large scale experiments on CIFAR10 for class unlearning-type (Table 3) and tune the
+batch sizes (forget-set bs and retain-set bs) as given in Table 5 The Retraining method does not add
+any additional hyperparameters and is trained with the same hyperparameters as the original model.
+
+
+**Table 3:** Hyperparameters for our approach with single class unlearning or sequential multi-class unlearning.
+
+|Dataset|alpha r list alpha f list sam ip nl e Xs/ rclass sample is n/ c Xla fss class|
+|---|---|
+|CIFAR10<br>CIFAR100<br>ImageNet|[10, 30, 100, 300, 100]<br>[3]<br>100<br>900<br>[100, 300, 1000]<br>[3, 10, 30, 100]<br>10<br>990<br>[30, 100, 300, 1000, 3000]<br>[3, 10, 30, 100, 300]<br>1<br>500|
+
+
+
+**Table 4:** Hyperparameter tuning space for NegGrad, NegGrad+ and (Tarun et al., 2023) benchmarks.
+
+|Method|η or ηrepair or ηimpair|
+|---|---|
+|NegGrad<br>NegGrad+<br>Tarun et al.(2023)|[1e-4, 2e-4,5e-4,1e-3,2e-3,5e-3,1e-2]<br>[1e-4, 2e-4,5e-4,1e-3,2e-3,5e-3,1e-2]<br>[1e-4, 2e-4,5e-4,1e-3,2e-3,5e-3,1e-2]|
+
+
+
+**Table 5:** Hyperparameters for our approach with single class unlearning or sequential multi-class unlearning.
+
+|Dataset|forget-set batch size retain-set batch size|
+|---|---|
+|CIFAR10 and CIFAR100<br>ImageNet|[32, 64, 128, 256, 512]<br>[32, 64, 128, 256, 512]<br>[32, 64, 128, 256]<br>[32, 64, 128, 256]|
+
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A.5 C ONFUSION MATRIX FOR RETRAINED MODEL
+
+
+Figure 7 shows the confusion matrix for the VGG11 model retrained without cat class.
+
+
+Predicted Labels
+
+
+**Figure** **7:** Confusion Matrix retrained VGG11 model without the cat class sample on VGG11 model with
+batchnorm.
+
+
+A.6 E FFECT OF APPLYING OUR ALGORITHM TO DIFFERENT LAYERS
+
+
+Figure 8 shows the results for the unlearning model obtained when our algorithm is applied only
+to the top layers starting from _n_ _[th]_ layer to the end of the network for CIFAR10 dataset on VGG11
+model. The x-axis represents the number of initial layers _n_ we do not apply unlearning algorithm in
+the plot. When the value of _n_ = 0 our algorithm is applied to the entire model for all the other values
+of _n_ on x-axis of Figure 8 represents a case where we do not change the initial layers 0 _−n_ (including
+_n_ ) in unlearning. We observe that the effect of removing the projections is minimal on the Retain
+accuracy. The forget accuracy keeps increasing as we sequentially remove the projections starting
+from the initial layers. This is the expected trend as the class discriminatory information is expected
+to be concentrated towards the later layers.
+
+
+A.7 C OMPUTE A NALYSIS FOR S INGLE L AYER OF V I T ON I MAGE N ET DATASET .
+
+
+A.7.1 L INEAR L AYER C OMPUTE E QUATIONS
+
+
+Here we analyze the compute required for a linear layer. Say we have a linear layer of size _f_ _in_ _×f_ _out_,
+where _f_ _in_ is the input features and _f_ _out_ is the output features. Let the retain set have _n_ _r_ samples.
+The input activation for this layer will hence be of size _n_ _r_ _× f_ _in_ . Below we analyze the compute
+required by various algorithms in this setting. We substitute all the parameters in the equation to
+obtain the compute in terms of _f_ _in_ and _f_ _out_ .
+
+
+**Retraining:** The compute required for this method will be _n_ _r_ _f_ _in_ _f_ _out_ for forward pass and
+2 _n_ _r_ _f_ _in_ _f_ _out_ for backward resulting in total compute given by Equation 2. For the ImageNet experiments, _n_ _r_ is approximately 128000. Note this is the compute for the single epoch.
+
+
+
+_C_ _retrain_ [Linear] [(] _[f]_ _[in]_ _[, f]_ _[out]_ [) = 3] _[n]_ _[r]_ _[f]_ _[in]_ _[f]_ _[out]_ [= 3840000] _[f]_ _[in]_ _[f]_ _[out]_ (2)
+
+
+
+**NegGrad/NegGrad+:** The NegGrad and NegGrad+ algorithm make _s_ _ng_ ascent/descent steps with
+a batchsize of _b_ _ng_ . The compute for this would be given by Equation 3. For ImageNet runs on Vit
+_s_ _ng_ = 500 and _b_ _ng_ = 64.
+
+
+
+_C_ _neggrad_ [Linear] [(] _[f]_ _[in]_ _[, f]_ _[out]_ [) = 3] _[s]_ _[ng]_ _[b]_ _[ng]_ _[f]_ _[in]_ _[f]_ _[out]_ [= 96000] _[f]_ _[in]_ _[f]_ _[out]_ (3)
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+100
+
+
+80
+
+
+
+60
+
+
+40
+
+
+
+
+
+20
+
+
+0
+
+|Retain<br>Forget|Col2|Col3|
+|---|---|---|
+|0<br>1<br>2<br>3<br>4<br>5<br>L|6<br>7<br>ayer|8<br>9 10 11|
+
+
+
+**Figure 8:** Quality of unlearnt model for the unlearning applied to
+the initial layers for CIFAR10 dataset on VGG11 network.
+
+
+
+100
+
+
+
+
+
+98
+
+
+96
+
+
+94
+
+
+92
+
+
+90
+
+
+0 2 4 6 8
+# of Classes Unlearnt
+
+
+**Figure** **9:** Sequential class removal on CIFAR10
+dataset.
+
+
+**(Tarun** **et** **al.,** **2023):** For this baseline the authors generate the noise distribution for each forget
+class. This is done through gradient ascent on the model for _s_ _noise_ steps starting with a random
+noise with a batch size of _b_ _noise_ . In the impair step, the algorithm performs gradient descent on
+_n_ _impair_ samples and _n_ _T arun_ ~~_r_~~ retain samples to remove the forget samples for _s_ _impair_ steps. In
+the repair steps the model does gradient descent on _n_ _T arun_ _r_ samples to gain performance on retain
+samples for _s_ _repair_ steps. The compute equation is given by Equation 4 The parameters values are
+_s_ _noise_ = 40 _, b_ _noise_ = 256 _, n_ _impair_ = 5120 _, s_ _impair_ = 1 _, n_ _T arun_ ~~_r_~~ = 9990 _, s_ _repair_ = 1.
+
+
+
+_C_ _T arun_ [Linear] [(] _[f]_ _[in]_ _[, f]_ _[out]_ [) =3(] _[s]_ _[noise]_ _[b]_ _[noise]_
+
+� �� �
+
+Noise Generation
+
+
+
++ _s_ _impair_ ( _n_ _impair_ + _n_ _T arun_ ~~_r_~~ )
+� �� �
+Impair Steps
+
+
+
++ _s_ _repair_ _n_ _T arun_ ~~_r_~~ ) _f_ _in_ _f_ _out_
+� �� �
+Repair Steps
+
+
+
+= 106020 _f_ _in_ _f_ _out_
+
+(4)
+
+
+**(Kurmanji** **et** **al.,** **2023):** The author perform _s_ _max_ number of maximization steps on _n_ _scrub_ ~~_f_~~
+samples and _s_ _min_ number of maximization steps on _n_ _scrub_ ~~_r_~~ . Further, this work uses distillation
+loss which requires additional forward passes for every step of minimization and maximization.
+This is given by Equation 5. The values of hyperparameters are _s_ _max_ = 2 _, n_ _scrub_ ~~_f_~~ = 1000 _, s_ _min_ =
+3 _, n_ _scrub_ _r_ = 10000. Note the scaling factor of 4 in the equation accounts for the forward pass in
+the distillation step.
+
+
+
+_C_ _scrub_ [Linear] [(] _[f]_ _[in]_ _[, f]_ _[out]_ [) =4(] _[s]_ _[max]_ _[n]_ _[scrub]_ ~~_[f]_~~
+
+� �� �
+Maximization Step
+
+
+
++ _s_ _min_ _n_ _scrub_ ~~_r_~~ ) _f_ _in_ _f_ _out_
+� �� �
+Minimization Step
+
+
+
+(5)
+
+
+
+= 128000 _f_ _in_ _f_ _out_
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+102
+
+
+
+
+
+2.00
+
+
+
+
+
+
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+|VGG11_BN<br>ResNe|VGG11_BN<br>ResNe|t18|t18|t18|
+
+
+
+
+
+is _mnp_ .
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+(6)
+
+
+
+
+
+
+
+
+
+
+
+We run experiments for this scenario on the CIFAR10 dataset with VGG11 and ResNet18 models.
+
+|Col1|Col2|Col3|Col4|Col5|Col6|O r cig ain sa l eM mod oe al<br>1 c l la s ss r e m o v va l<br>2 c l a s s r e m o v a l<br>5 r l|Col8|Col9|Col10|Col11|Col12|etAcc<br>For<br>-Cla<br>sFo|Col14|Col15|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+||||||||||||||||
+||||||||||||||||
+||||||||||||||||
+||||||||||||||||
+||||||||||||||||
+|||) <br>**0**<br>|VG<br> R<br>**:**<br>Re|G1<br>et<br><br>su|1_B<br>ain<br>On<br>lts|N<br> A<br>e-<br> fo|cc<br>Sh<br> r|Re<br> ur<br>ot<br> M|sN<br> ac<br> <br> ult|et<br> y.<br>M<br> i c|18<br>ulti<br>  las|18<br>ulti<br>  las|18<br>ulti<br>  las|18<br>ulti<br>  las|
+|**Method**|_ACC_|_r_|(_↑_|)|**V**|**G**<br>_A_|**G1**<br>_C_|**1** <br>_Cf_|**BN**<br>(_↓_|)||_MIA_|(_↑_)|**ResNet18**<br>_ACCr_(_↑_)<br>_ACCf_(_↓_)<br>_MIA_(_↑_)|
+|NegGrad+<br>Tarun et al. (2023)<br>Ours|57_._75 <br>54_._31 <br>65_._94|_ ±_<br>_ ±_<br>_ ±_|1<br> 1<br> 1|_._40<br>_._09<br>_._89||0<br>4_._|_._2 <br>6|_ ±_ <br>0<br>_ ±_ 1|0_._2<br> _._4|4|9|0<br>0<br>4_._8_ ±_|2_._2|70_._55_ ±_ 1_._045<br>0_._7_ ±_ 0_._12<br>99_._86_ ±_ 0_._11<br>64_._16_ ±_ 1_._18<br>1_._34_ ±_ 2_._33<br>60_._2_ ±_ 52_._14<br>69_._74_ ±_ 3_._12<br>2_._33_ ±_ 1_._61<br>95_._7_ ±_ 2_._67|
+|NegGrad+<br>Tarun et al. (2023)<br>Ours|57_._75 <br>54_._31 <br>65_._94|<br> <br>c<br> <br> t<br> <br> <br>_n_<br>|_no_<br> 5<br>ti<br>pa<br> rix<br> ati<br> a<br>_ou_|_ur_ <br>00<br>on<br>ss <br>  o<br> on<br> tri<br>_r_|_r_ <br> re<br>, S<br> o<br>  f s<br> a<br> x<br> ~~_r_~~|a<br>s<br>V<br>n <br>  iz<br> n<br>  B<br>+|nd<br>pe<br>D<br>a <br>  e <br> d<br>  of<br>_ n_<br>|_n_<br>ct<br>, <br>fe<br>_ m_<br>  we<br>   si<br>_ou_<br>{z<br>atio<br>_t_<br>}<br> ctio<br>_ou_<br> VI<br> 6<br> T<br>   ay<br>   liz<br>on<br>   ut<br>    o<br> 76<br>|_o_<br>iv<br>Sp<br>w <br> <br>  ig<br>   ze<br>_r_|_ur_ <br>el<br>a<br> sa<br>_ × _<br>  h<br> _ n_<br>~~_f_~~)|_f_ <br>y. <br>ce <br>m<br>_ n_ S<br>  t p<br> _×_<br>_fin_|reta<br> Our<br> Esti<br>ples<br> VD<br>  roje<br>_p_ t<br>_fou_<br>|reta<br> Our<br> Esti<br>ples<br> VD<br>  roje<br>_p_ t<br>_fou_<br>|reta<br> Our<br> Esti<br>ples<br> VD<br>  roje<br>_p_ t<br>_fou_<br>|
+|NegGrad+<br>Tarun et al. (2023)<br>Ours|57_._75 <br>54_._31 <br>65_._94|<br><br>  e<br>ti<br> p<br>   a<br>h<br>  e<br>   e<br><br>A<br>|W<br> 1<br>AY<br>  rs<br>o<br> ut<br>   n<br>od<br>  th<br>   rs<br>Lin<br>R<br>|R<br>_f_<br>|<br>eig<br> 49<br>E<br>  of<br>n l<br> e f<br>   d<br> a<br>  is<br>   fo<br>ear<br>NI<br>|epr<br> 2<br>_in_<br>|es<br>_f_<br>z <br> Pro<br>_fi_<br>OF<br>   z<br>e<br>  a<br>   m<br>w<br>   m<br>    a<br>6<br>G<br>|ent<br>_ou_<br>|ent<br>_ou_<br>|n<br> n<br>_t_ <br>T<br> 8,<br>he<br>   er<br>   at<br>ly <br>   at<br>    f t<br> 8<br>    h|Ma<br> +<br> na<br> <br>   o<br>   io<br> c<br>   io<br>     h<br> )<br>|trix<br> 14<br> m<br>ML<br>   f V<br>   n l<br>om<br>   n a<br>     e m<br> + <br>|<br> 99_f_<br> ely<br>P la<br>    it w<br>    aye<br>put<br>   t ev<br>     eth<br>_ C_Lin<br>|<br> 99_f_<br> ely<br>P la<br>    it w<br>    aye<br>put<br>   t ev<br>     eth<br>_ C_Lin<br>|<br> 99_f_<br> ely<br>P la<br>    it w<br>    aye<br>put<br>   t ev<br>     eth<br>_ C_Lin<br>|
+|NegGrad+<br>Tarun et al. (2023)<br>Ours|57_._75 <br>54_._31 <br>65_._94|<br><br>  e<br>ti<br> p<br>   a<br>h<br>  e<br>   e<br><br>A<br>|W<br> 1<br>AY<br>  rs<br>o<br> ut<br>   n<br>od<br>  th<br>   rs<br>Lin<br>R<br>|R<br>_f_<br>|<br>eig<br> 49<br>E<br>  of<br>n l<br> e f<br>   d<br> a<br>  is<br>   fo<br>ear<br>NI<br>|<br>ht<br> 9<br>R <br>   si<br>ay<br>  or<br>   nor<br>s <br>   co<br>   r e<br>(7<br>N<br>|<br>ht<br> 9<br>R <br>   si<br>ay<br>  or<br>   nor<br>s <br>   co<br>   r e<br>(7<br>N<br>|<br> je<br>_nf_<br> <br>   e 7<br>r. <br>   l<br>   a<br>e <br>   p<br>    ch<br>8_,_ <br>|<br> je<br>_nf_<br> <br>   e 7<br>r. <br>   l<br>   a<br>e <br>   p<br>    ch<br>8_,_ <br>|<br> je<br>_nf_<br> <br>   e 7<br>r. <br>   l<br>   a<br>e <br>   p<br>    ch<br>8_,_ <br>|<br> je<br>_nf_<br> <br>   e 7<br>r. <br>   l<br>   a<br>e <br>   p<br>    ch<br>8_,_ <br>|<br> je<br>_nf_<br> <br>   e 7<br>r. <br>   l<br>   a<br>e <br>   p<br>    ch<br>8_,_ <br>|<br> je<br>_nf_<br> <br>   e 7<br>r. <br>   l<br>   a<br>e <br>   p<br>    ch<br>8_,_ <br>|<br> je<br>_nf_<br> <br>   e 7<br>r. <br>   l<br>   a<br>e <br>   p<br>    ch<br>8_,_ <br>|<br> je<br>_nf_<br> <br>   e 7<br>r. <br>   l<br>   a<br>e <br>   p<br>    ch<br>8_,_ <br>|
+
+Figure 10 presents the mean and standard deviations for retain accuracy and the forget accuracy for
+5 runs on each configuration. The set of classes to be removed is randomly selected for each of these
+5 runs. These results show our algorithm scales to this scenario without losing efficacy. Additionally
+we present the comparisons with baselines on the CIFAR100 dataset for unlearning a superclass in
+Table 6.
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Table 7:** Location of Projection. Experiments on CIFAR10 dataset similar to Table 1
+
+|Method|VGG11 BN<br>accr accf|ResNet18<br>accr accf|
+|---|---|---|
+|Original<br>input activation suppression (main paper)<br>output activation suppression<br>both|91.58<br>91_._77_ ±_ 0_._69<br>0<br>90_._73_ ±_ 1_._28<br>0_._15_ ±_ 0_._38<br>91_._51_ ±_ 0_._68<br>0|94.89<br>94_._19_ ±_ 0_._50<br>0_._03_ ±_ 0_._09<br>91_._44_ ±_ 1_._22<br>1_._05_ ±_ 1_._13<br>93_._96_ ±_ 0_._60<br>0_._21_ ±_ 0_._45|
+
+
+
+A.9 S EQUENTIAL MUTICLASS R EMOVAL
+
+
+This scenario demonstrates the practical use case of our algorithm where different unlearning requests come at different instances of time. In our experiments, we sequentially unlearn classes 0 to
+8 in order from the CIFAR10 dataset on VGG11 and ResNet 18 model. The retain accuracy of the
+unlearnt model is plotted in Figure 9. The forget accuracy for all the classes in the unlearning steps
+was zero. We observe an increasing trend in the retain accuracy for both the VGG11 and ResNet18
+models which is expected as the number of classes reduces or the classification task simplifies.
+
+
+A.10 MIA A TTACK D ETAILS
+
+
+The goal of the MIA experiment was to demonstrate how the unlearnt models behave as compared
+to the Retrained model and the original model. Below we mention the details of MIA experiments.
+
+
+**Training** - We train a Support Vector Machine (SVM) classifier as a MIA model to distinguish
+between _D_ _train_ ~~_r_~~ (as class 1 or member class) and _D_ _test_ ~~_r_~~ (as class 0 or non member class).
+
+
+**Testing** - We show this SVM model _D_ _train_ ~~_f_~~ to check if the MIA model classifies it as a member or
+non member. When the MIA model classifies it class 0 (Non Member) then the MIA model believes
+that the samples from _D_ _train_ ~~_f_~~ do not belong to the Train set. This is what is meant by having a
+high accuracy on _D_ _train_ _f_ .
+
+
+**Interpretations of MIA scores** - We use the training and testing procedures mentioned above for all
+the models. Below we present interpretation for different models
+
+
+    - Original model     - We see that the original model has a low MIA score (nearly 0) which
+means the SVM model classifies _D_ _train_ ~~_f_~~ as member samples. This is expected as _D_ _train_ ~~_f_~~
+belonged to the training samples.
+
+
+    - Retrained model     - We see that the Retrained model has a high MIA score (100%) which
+means the SVM model classifies _D_ _train_ ~~_f_~~ as non members. This is expected as _D_ _train_ ~~_f_~~
+does not belong to the training samples.
+
+
+    - Unlearnt model     - By these experiments of MIA we wanted to see how MIA scores of
+unlearnt models perform. We observe the model unlearnt with our algorithm consistently
+performs close to the retrained model as compared to other baselines.
+
+
+A.11 V ARIANTS OF O UR ALGORITHM
+
+
+This section presents two variants of the algorithm depending on the location of the activation suppression. Consider the linear layer _a_ _o_ = _a_ _i_ _×_ _θ_ _[T]_, where _a_ _o_ and _a_ _i_ are the input activation and output
+activations of a linear layer. The algorithm presented in the main paper focuses on activations before
+the linear layer, i.e. the input activations _a_ _i_ . We could also suppress the output activations. This
+activation suppression meant projecting the parameters on the orthogonal discriminatory projection
+space ( _I_ _−_ _P_ _dis_ ), which is post multiplying the parameters _θ_ with ( _I_ _−_ _P_ _dis_ ) _[T]_ . Now if we were
+to suppress the output activations _a_ _o_ it would be the same as pre-multiplying the parameters _θ_ with
+( _I −_ _P_ _dis_ ) _[T]_ . (Note, for suppressing _a_ _o_ the output activations are used to compute _P_ _dis_ ). This variant
+of our approach is capable of removing the information in the bias and normalization parameters of
+the network. The other variant suppresses both the input and output activations using their respective projection matrices. The results for these variants are presented in Table 7. We observe that the
+performance of these two variants is lower than the algorithm in the main paper and hence do not
+analyze it further.
+
+
+17
+
+

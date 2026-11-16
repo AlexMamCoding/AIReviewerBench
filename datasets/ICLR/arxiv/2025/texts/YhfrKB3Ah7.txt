@@ -1,0 +1,3226 @@
+Published as a conference paper at ICLR 2025
+
+## PABBO: P REFERENTIAL A MORTIZED B LACK -B OX O PTIMIZATION
+
+
+
+**Xinyu Zhang** _[∗]_ **, Daolang Huang** _[∗]_ **, Samuel Kaski**
+Department of Computer Science
+Aalto University
+xinyu.zhang@aalto.fi
+
+
+A BSTRACT
+
+
+
+**Julien Martinelli**
+Inserm Bordeaux Population Health
+Vaccine Research Institute
+
+Universit´e de Bordeaux
+
+Inria Bordeaux Sud-ouest
+
+
+
+Preferential Bayesian Optimization (PBO) is a sample-efficient method to learn
+latent user utilities from preferential feedback over a pair of designs. It relies on a
+statistical surrogate model for the latent function, usually a Gaussian process, and
+an acquisition strategy to select the next candidate pair to get user feedback on.
+Due to the non-conjugacy of the associated likelihood, every PBO step requires a
+significant amount of computations with various approximate inference techniques.
+This computational overhead is incompatible with the way humans interact with
+computers, hindering the use of PBO in real-world cases. Building on the recent
+advances of amortized BO, we propose to circumvent this issue by fully amortizing
+PBO, meta-learning both the surrogate and the acquisition function. Our method
+comprises a novel transformer neural process architecture, trained using reinforcement learning and tailored auxiliary losses. On a benchmark composed of synthetic
+and real-world datasets, our method is several orders of magnitude faster than the
+usual Gaussian process-based strategies and often outperforms them in accuracy.
+
+
+1 I NTRODUCTION
+
+
+Learning the latent utility function of a given user from its feedback is a task that is becoming
+increasingly important in the era of personalization, with applications ranging from the optimization
+of visual designs (Koyama et al., 2020), thermal comfort (Abdelrahman & Miller, 2022), proportional
+integral controller (Coutinho et al., 2024), or robotic gait (Li et al., 2021). As humans are typically
+better at comparing two options rather than assessing their absolute value (Kahneman & Tversky,
+2013), current solutions often leverage data based on _preferential_ feedback, the outcome of a pairwise
+comparison also referred to as a _duel_ (Chu & Ghahramani, 2005).
+
+
+Preferential Bayesian Optimization (PBO, Gonzalez ´ et al. (2017)) is the gold standard method
+for optimizing black-box functions from sequential duel feedback. To learn the latent utility of a
+human subject, PBO operates in a Bayesian framework and classically relies on a Gaussian Process
+(GP) prior (Rasmussen & Williams, 2006) and a probit or logit likelihood (Brochu et al., 2010).
+Due to the non-conjugacy of the preferential likelihood, approximation techniques are required for
+posterior inference (Takeno et al., 2023). The obtained posterior is then plugged into an _acquisition_
+_function_, which selects the next pair of candidate designs to display to the user, in a way that balances
+exploration and exploitation (Garnett, 2023). Approximating the posterior and maximizing the
+acquisition function results in a significant computational overhead, which may hinder the use of PBO
+in real-world cases, as the user would have to wait an extended period of time before each iteration.
+
+
+To circumvent this issue, amortization, or pre-computing solutions and learning an ML model to
+approximate them, has emerged as a promising solution, effectively enabling rapid and still accurate
+on-line computation with sophisticated models, trading off the speed to off-line computations.
+Amortization has been successfully applied to simulation-based inference (Cranmer et al., 2020;
+Gloeckler et al., 2024), sequential Bayesian experimental design (Foster et al., 2021), and more
+relevantly, vanilla Bayesian optimization (Chen et al., 2017; Maraval et al., 2023; Song et al., 2024).
+
+
+- Equal contribution.
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Preference End-to-End
+
+Amortization
+Feedback
+
+
+
+Preference
+Method
+
+
+
+Reference
+training
+
+
+
+BO ✗ ✗ ✗ (Garnett, 2023)
+
+
+qEUBO, qEI, qNEI ✓ ✗ ✗ (Astudillo et al., 2023; Siivola et al., 2021)
+qTS, MPES (Hern´andez-Lobato et al., 2017; Nguyen et al., 2020)
+
+PFN ✗ ✓ ✗ (M¨uller et al., 2023)
+NAP ✗ ✓ ✓ (Maraval et al., 2023)
+
+
+P ABBO ✓ ✓ ✓ This work
+
+
+Figure 1: Leveraging synthetic and existing BO datasets, P ABBO learns an acquisition policy in an
+end-to-end manner, thus directly amortizing the design proposal step. Contrary to existing methods,
+at inference time, P ABBO only relies on preference data. Our method outperforms GP-based strategies
+and dramatically speeds up the optimization.
+
+
+Beyond speed gains, an interesting characteristic of amortization with regards to BO and PBO is that
+it can jointly model the probabilistic surrogate and the acquisition function, two modules that are
+usually treated independently in BO. This provides two powerful advantages: rather than guessing
+which combination of GP kernel and acquisition function works best for a given task through various
+heuristics, these are now learned from data. In the end, the model will directly predict the acquisition
+function values. However, current end-to-end black-box optimization methods predict acquisition
+function values for single designs. Translating this task in the preferential framework requires
+predicting acquisition values for pairs of designs, suggesting novel network architectures and training
+procedures. To the best of our knowledge, amortization has not yet been employed in a PBO setting.
+
+
+**Contributions.**
+
+
+  - We introduce P ABBO, the first end-to-end framework for Preferential Amortized Black-Box
+Optimization (Figure 1). P ABBO directly outputs acquisition function values for candidate pairs,
+conditioned on observed data, and handles preferential feedback through a novel transformerbased architecture.
+
+  - We present a reinforcement learning-based pre-training scheme to directly learn acquisition
+function values for pairs. Due to the sparsity of the rewards, in a similar spirit as Maraval et al.
+(2023), we add an auxiliary loss, but based on binary classification instead of regression, due to
+the preferential nature of the data. Figure 1 displays the P ABBO workflow.
+
+  - On a set of synthetic and real-world examples, P ABBO provides speedups of several orders of
+magnitude against GP-based methods, often outperforming them, even on unseen examples
+during pre-training, thus demonstrating its impressive in-context optimization capability. We
+conclude by illustrating the robustness of P ABBO through a series of ablation studies.
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+2 P RELIMINARIES
+
+
+2.1 P REFERENTIAL B LACK -B OX O PTIMIZATION
+
+
+The goal of preferential black-box optimization (PBBO) is to determine the optimal solution _**x**_ _[∗]_ =
+arg max _**x**_ _∈_ X _f_ ( _**x**_ ) using the duel feedback _**x**_ _≻_ _**x**_ _[′]_, signifying a preference of _**x**_ over _**x**_ _[′]_ . The
+preference structure is governed by the latent function _f_ : X _→_ R defined over the subset X _⊂_ R _[d]_ :
+
+
+_**x**_ _≻_ _**x**_ _[′]_ _⇐⇒_ _f_ ( _**x**_ ) + _ε > f_ ( _**x**_ _[′]_ ) + _ε_ _[′]_ _,_ (1)
+
+
+where _ε_ and _ε_ _[′]_ are i.i.d. realizations of the normal distribution _N_ (0 _, σ_ noise [2] [)][.]
+
+
+
+By definition of PBBO, we only have access to a dataset _D_ made of the human observations of _m_
+duel feedbacks _{l_ _i_ _}_ _[m]_ _i_ =1 [=] _[ {]_ _**[x]**_ _[i]_ _[≻]_ _**[x]**_ _[′]_ _i_ _[}]_ _i_ _[m]_ =1 [, with] _**[ x]**_ _[i]_ [ and] _**[ x]**_ _[′]_ _i_ [being the winner and the loser of the duel,]
+
+respectively, and _l_ _i_ a binary variable recording the location of preferred instance in a query. No
+information about the latent function is provided, e.g., its analytic form, convexity, or regularity.
+
+
+
+
+_[m]_ _i_ =1 [=] _[ {]_ _**[x]**_ _[i]_ _[≻]_ _**[x]**_ _[′]_ _i_
+
+
+
+
+_[m]_ _i_ =1 [, with] _**[ x]**_ _[i]_ [ and] _**[ x]**_ _[′]_ _i_
+
+
+
+
+_[′]_ _i_ _[}]_ _i_ _[m]_
+
+
+
+2.2 A MORTIZATION
+
+
+Amortization is a data-driven approach that involves training a model, often a neural network, on
+a large set of pre-collected tasks. The goal is to enable the model to capture and leverage shared
+information across these tasks, thus learning how to make predictions efficiently on similar tasks in the
+future. This process allows the model to perform approximate inference rapidly during the inference
+stage, since knowledge from related tasks encountered during training has already been internalized.
+
+
+Recently, amortization has been introduced to BO, either amortizing the surrogate model (Muller ¨
+et al., 2023; Chang et al., 2024), the acquisition function (Swersky et al., 2020; Volpp et al., 2020), or
+directly end-to-end training system (Chen et al., 2017; 2022; Yang et al., 2024; Maraval et al., 2023).
+Our work aims to employ a fully end-to-end trained system that learns how to optimize functions
+directly from preference data.
+
+
+Designing a task-specific architecture is crucial to efficiently utilize data in amortized learning.
+Conditional neural processes (CNPs; Garnelo et al. 2018), as a meta-learning framework built on
+Deep Sets (Zaheer et al., 2017), are particularly well-suited for tasks like BO (Maraval et al., 2023;
+Muller et al. ¨, 2023), where historical queries are permutation-invariant. Transformer-based neural
+processes (Nguyen & Grover, 2022; Muller ¨ et al., 2022; Chang et al., 2024) extend this idea by
+leveraging the attention mechanism to more effectively capture interactions between points.
+
+
+2.3 R EINFORCEMENT L EARNING
+
+
+Reinforcement Learning (RL) has recently found success in the Black-Box Optimization realm (Volpp
+et al., 2020; Hsieh et al., 2021; Maraval et al., 2023), due to its ability to yield _non-myopic_ acquisition
+strategies. This leads to better performances since these strategies consider the influence of future
+evaluations up to a given horizon determined by the available budget _T_ . An RL problem is defined
+as a Markov Decision Process (MDP) _M_ = ( _S, A, P, R, γ_ ), _S_ and _A_ stand for the state and action
+spaces, respectively, _P_ : _S ×A×S_ _→_ [0 _,_ 1] is the state transition model, and _R_ is the reward function
+which encompasses a given optimization goal. The goal is to learn a probability distribution over
+state-action pairs _π_ ( _**a**_ _t_ _|_ _**s**_ _t_ ), referred to as a policy, such that _π_ maximizes the discounted expected
+returns with discount factor _γ_ _∈_ [0 _,_ 1], which defines the degree of myopia of the policy.
+
+
+3 P REFERENTIAL A MORTIZED B LACK - BOX O PTIMIZATION (PABBO)
+
+
+To solve the problem introduced in Section 2.1 in an amortized manner, P ABBO proceeds as illustrated
+in Figure 2. In brief, P ABBO directly outputs acquisition values for candidate pairs through the
+policy _π_ _θ_, which is parameterized by a transformer backbone and an _acquisition head_ . To stabilize
+the training, we additionally employ a _prediction head_ for an auxiliary preference prediction task.
+Section 3.1 describes the MDP we employ for learning the policy _π_ _θ_, Section 3.2 details the conception
+of the pre-training dataset accordingly to the neural process framework, and Section 3.3 focuses on
+the transformer architecture and the loss functions involved in its actual training.
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+ℋ !/0 = ℋ ! ∪ 𝒙 !,0, 𝒙 !,2, 𝑙 !
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+𝜇 0, 𝜎 0 𝒒
+
+
+**Prediction head** 𝑓 & **Acquisition head** 𝑓 
+
+_̸_
+
+
+
+_̸_
+
+
+
+𝒩𝑦 0
+
+
+_̸_
+
+
+
+1 𝜋 𝜽 ⋅| 𝒒
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+𝝀 0!*'&'()
+
+
+**Transformer Block** 𝑓 !"#
+
+
+_̸_
+
+
+
+𝑬 [(/)]
+
+|Data Embedder 𝑓(#.|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|||𝒙0<br>!*'&'()|||
+
+
+
+𝒟 [(/)]
+
+**Query Set**
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+𝑬 0!*'&'()
+
+
+_̸_
+
+
+
+𝑬 [(,)]
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+𝒟 [$!%&'()] ∪𝒟 [!*'&'()]
+
+
+**Prediction Set**
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+𝒟 [(,)]
+
+**Context Set**
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+_̸_
+
+
+
+**Auxiliary Prediction Task** **Policy learning**
+
+
+Figure 2: Flowchart of P ABBO (left), together with a zoom on our proposed transformer block (right).
+We use reinforcement learning to guide the acquisition head in proposing valuable query pairs, and
+apply an auxiliary BCE loss to the prediction head to stabilize the training of the transformer.
+
+
+3.1 P OLICY LEARNING
+
+
+Unlike current PBO methods, we leverage RL to learn a non-myopic policy _π_ _θ_ . For a single task, our
+RL problem is formulated as follows:
+
+
+  - **States** : _s_ _t_ = [ _H_ _t_ _, t, T_ ], where _H_ _t_ = _{_ ( _**x**_ _i,_ 1 _,_ _**x**_ _i,_ 2 _, l_ _i_ ) _}_ _[t]_ _i_ =1 _[−]_ [1] [contains] [the] [optimization] [history]
+made of ( _t −_ 1)-step queries and preferences.
+
+  - **Actions** : _a_ _t_ = ( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 ), the next query pair.
+
+  - **Rewards** : _r_ _t_ = max 1 _≤i≤t_ max _{y_ _i,_ 1 _, y_ _i,_ 2 _}_, the best objective function values observed so far
+with _y_ _i,_ 1 and _y_ _i,_ 2 being associated to inputs _**x**_ _i,_ 1 and _**x**_ _i,_ 2, respectively.
+
+
+State transitions consist in updating the optimization history with the selected next query and
+preference feedback, _H_ _t_ +1 = _H_ _t_ _∪{_ ( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 _, l_ _t_ ) _}_ . We seek a policy maximizing the rewards
+along the entire optimization trajectory while performing well on average across tasks sampled from
+_p_ tasks . Rewards _r_ _t_ denote the maximal objective function values observed at step _t_ . Such values
+are always available in synthetic pre-training datasets, like GP draws. If the latent function values
+are unavailable during pre-training, ranking data can be used to obtain a score for each point as the
+reward. We show in Section 5.4 that this substitution does not greatly alter performance.
+
+
+3.2 P RE - TRAINING DATA ARCHITECTURE
+
+
+The P ABBO workflow involves a pre-training phase, where a policy is learned on all meta-tasks, and
+an inference phase, where the trained model is applied to predict acquisition values on a new task
+directly. Our approach effectively amortizes the optimization process over multiple tasks, allowing
+rapid inference by leveraging the shared structure learned during pre-training. The pre-training
+dataset for each meta-task features three parts:
+
+
+_̸_
+
+
+
+
+ - A **context set** _D_ [(] _[c]_ [)] = _{_ ( _**x**_ [(] _i,_ _[c]_ 1 [)] _[,]_ _**[ x]**_ [(] _i,_ _[c]_ 2 [)]
+
+
+_̸_
+
+
+
+
+[(] _i,_ _[c]_ 2 [)] _[, l]_ _i_ [(] _[c]_ [)]
+
+
+_̸_
+
+
+
+_i_ _[c]_ [)] _[}]_ _[t]_ _i_ =1 _[−]_ [1]
+
+
+_̸_
+
+
+
+
+_[−]_
+
+_i_ =1 [containing all past queries and preferences.]
+
+
+_̸_
+
+
+
+
+ - A **query set** _D_ [(] _[q]_ [)] = _{_ ( _**x**_ [(] _i_ _[q]_ [)] [)] _[}]_ _i_ _[S]_
+
+
+_̸_
+
+
+
+A **query set** _D_ _[q]_ = _{_ ( _**x**_ _i_ [)] _[}]_ _i_ =1 [consisting of] _[S]_ [locations that the model] [considers for the]
+
+next step, which will be further combined into a candidate query pair set _Q_ = _{_ ( _**x**_ [(] _i_ _[q]_ [)] _[,]_ _**[ x]**_ [(] _[q]_ [)] [)] _[ |]_
+
+
+_̸_
+
+
+
+
+[(] _i_ _[q]_ [)] _[,]_ _**[ x]**_ [(] _[q]_ [)]
+
+
+_̸_
+
+
+
+_j_ _[q]_ [)] _[ |]_
+
+_̸_
+
+
+
+_**x**_ [(] _[q]_ [)] _̸_
+
+
+
+
+[(] _i_ _[q]_ [)] _[,]_ _**[ x]**_ [(] _[q]_ [)] _̸_
+
+
+
+
+_[q]_ _[q]_
+_**x**_ _i_ _[,]_ _**[ x]**_ _j_ _∈D_ [(] _[q]_ [)] _, i_ = _̸_ _j}_ of size _M_ . In a training iteration, we randomly sample _S_ query points,
+
+and candidate query pairs are chosen from all possible pairwise combinations within this set.
+At inference time, query points are sampled across the search space from a quasi-random Sobol
+sequence, and all possible pairs from the full set of combinations are considered. _S_ should be
+set to a sufficiently large value and scaled with data dimension to ensure adequate exploration.
+
+ - A **prediction set** _D_ [(] _[p]_ [)] = _{_ ( _**x**_ [(] _i,_ _[p]_ 1 [)] _[,]_ _**[ x]**_ [(] _i,_ _[p]_ 2 [)] _[, l]_ _i_ [(] _[p]_ [)] ) _}_ _[N]_ _i_ =1 [containing] _[ N]_ [queries and preferences.] [Sim-]
+
+
+
+_̸_
+
+[(] _i,_ _[p]_ 2 [)] _[, l]_ _i_ [(] _[p]_ [)]
+
+
+
+_̸_
+
+
+_i_ _[p]_ ) _}_ _[N]_ _i_
+
+
+
+_̸_
+
+A **prediction set** _D_ _[p]_ = _{_ ( _**x**_ _i,_ 1 _[,]_ _**[ x]**_ _i,_ 2 _[, l]_ _i_ ) _}_ _i_ =1 [containing] _[ N]_ [queries and preferences.] [Sim-]
+
+ilarly, we generate _D_ [(] _[p]_ [)] by sampling pairwise combinations of a set of random points.
+This prediction set is used to compute an auxiliary binary classification loss: for each optimization step, we randomly sample a subset of _D_ [(] _[p]_ [)] which refers as _prediction context set_
+_D_ [(][ctxpred][)] = _{_ ( _**x**_ [(][ctxpred] 1 [)] _,_ _**x**_ [(][ctxpred] 2 [)] _, l_ _i_ [(][ctxpred][)] ) _}_ _i_ _[N]_ =1 [ (][ctxpred][)], and all the individual points from the
+
+
+
+_̸_
+
+
+[(] _i,_ [ctxpred] 1 [)] _,_ _**x**_ [(] _i,_ [ctxpred] 2 [)]
+
+
+
+_̸_
+
+
+[(] _i,_ [ctxpred] 2 [)] _, l_ _i_ [(][ctxpred][)]
+
+
+
+_̸_
+
+
+_i_ [(][ctxpred][)] ) _}_ _i_ _[N]_ =1 [ (][ctxpred][)]
+
+
+
+_̸_
+
+
+_i_ =1, and all the individual points from the
+
+
+
+_̸_
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+remaining _P_ = _N_ _−_ _N_ [(][ctxpred][)] pairs are collected as a _prediction_ _target_ _set_ _D_ [(][tarpred][)] =
+_{_ ( _**x**_ [(] _i_ [tarpred][)] ) _}_ _i_ _[N]_ =1 [(][tarpred][)] . The model is required to estimate the function values for each point
+
+in _D_ [(][tarpred][)] conditioned on _D_ [(][ctxpred][)], and further recover the preference relationship of a pair.
+
+
+
+It is worth mentioning that no reward information can leak from the query set to the prediction set as
+entirely different instances are assigned to each set.
+
+
+3.3 M ODEL ARCHITECTURE
+
+
+PBBO differs from standard BO in two aspects: (1) preferential outcomes instead of exact latent
+function values are observed, and (2) a pair of points is expected as the next query instead of a single
+point. To address these challenges, P ABBO leverages novel data encoding and decoding structures,
+efficiently handling pairwise preference data. At the center of P ABBO ’s architecture lie conditional
+neural processes, a class of models quite amenable for handling the sets that naturally arise due to
+the permutation invariance of the optimization history. Specifically, the P ABBO model architecture,
+presented in Figure 2, consists of four main components: the data embedder _f_ emb, transformer block
+_f_ tfm, prediction head _f_ p, and the acquisition head _f_ a .
+
+
+Firstly, inputs from all parts of the dataset are mapped into a shared embedding space via the **data**
+**embedder** _f_ emb . The first and second instance within a pair _**x**_ _i,_ 1 _,_ _**x**_ _i,_ 2 and their corresponding
+preference _l_ _i_ are encoded separately with individual MLPs into embeddings of the same size and
+added up as **E** = **E** [(] _**[x]**_ _[i,]_ [1] [)] _⊕_ **E** [(] _**[x]**_ _[i,]_ [2] [)] _⊕_ **E** [(] _[l]_ _[i]_ [)] . For parts _D_ [(] _[q]_ [)] and _D_ [(][tarpred][)] containing only a single
+instance _**x**_ _i_, **E** = **E** [(] _**[x]**_ _[i]_ [)] . This gives us embeddings **E** [(] _[c]_ [)] _,_ **E** [(] _[p]_ [)] _,_ **E** [(ctxpred)] and **E** [(tarpred)] corresponding to
+_D_ [(] _[c]_ [)], _D_ [(] _[q]_ [)] _, D_ [(][ctxpred][)] and _D_ [(][tarpred][)], respectively. More details and a discussion related to the choice
+of this particular architecture can be found in Appendix A.
+
+
+Next, embeddings are passed through the **transformer block** _f_ tfm, which captures the interactions
+between different parts of a meta-dataset. Dependencies between elements are controlled with
+masking in self-attention layers of _f_ tfm (see Figure S1). Precisely, _D_ [(] _[c]_ [)], the observations collected by
+the current step, can be attended by other elements in _D_ [(] _[c]_ [)] and all the query points in _D_ [(] _[q]_ [)], while
+each query point can only be attended by itself. Our interest is the Transformer outputs for query
+set _**λ**_ [(] _[q]_ [)] = _f_ ftm ( **E** [(] _[q]_ [)] ) . The same rule applies for the prediction context set _D_ [(][ctxpred][)] and prediction
+target set _D_ [(][tarpred][)], leading to the transformer outputs _**λ**_ [(][tarpred][)] = _f_ ftm ( **E** [(][tarpred][)] ) . These outputs
+_**λ**_ = [ _**λ**_ [(] _[q]_ [)] _,_ _**λ**_ [(][tarpred][)] ] are then processed with different decoders according to their specified task.
+
+
+
+Subsequently, _**λ**_ [(] _[q]_ [)] are combined into pairs _{_ ( _**λ**_ [(] _i_ _[q]_ [)]
+
+
+
+
+[(] _i_ _[q]_ [)] _[,]_ _**[ λ]**_ [(] _[q]_ [)]
+
+
+
+
+[(] _j_ _[q]_ [)] [)] _[|]_ [(] _**[x]**_ [(] _i_ _[q]_ [)]
+
+
+
+
+[(] _i_ _[q]_ [)] _[,]_ _**[ x]**_ [(] _[q]_ [)]
+
+
+
+_j_ _[q]_ [)] _[∈]_ _[Q]_ [)] _[}]_ [according] [to] [the]
+
+
+
+candidate query pair set _Q_ [*] . Each pair ( _**λ**_ [(] _i_ _[q]_ [)]
+
+
+
+
+[(] _i_ _[q]_ [)] _[,]_ _**[ λ]**_ [(] _[q]_ [)]
+
+
+
+_j_ _[q]_ [)] [ passes through the] **[ acquisition head]** _[ f]_ [a] [along]
+
+
+
+with current step _t_ and budget _T_ to predict the acquisition function value **q** _i,j_ = _f_ _a_ ( _**λ**_ [(] _i_ _[q]_ [)]
+
+
+
+
+[(] _i_ _[q]_ [)] _[,]_ _**[ λ]**_ [(] _[q]_ [)]
+
+
+
+with current step _t_ and budget _T_ to predict the acquisition function value **q** _i,j_ = _f_ _a_ ( _**λ**_ _i_ _[q]_ _[,]_ _**[ λ]**_ _j_ _[q]_ _[, t, T]_ [)]
+
+for associated query pair. This enables creating a policy for proposing the next-step query ( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 )
+from _Q_, mapping outputs of _f_ _a_, **q** = _{_ **q** _i,j_ _|_ ( _**x**_ [(] _i_ _[q]_ [)] _[,]_ _**[ x]**_ [(] _j_ _[q]_ [)] [)] _[∈][Q][}]_ [, to a categorical distribution] _[ via]_ [ SoftMax:]
+
+
+
+
+[(] _i_ _[q]_ [)] _[,]_ _**[ x]**_ [(] _[q]_ [)]
+
+
+
+_j_ _[q]_ [)] _[∈][Q][}]_ [, to a categorical distribution] _[ via]_ [ SoftMax:]
+
+
+
+_π_ _θ_ (( _**x**_ [(] _i_ _[q]_ [)]
+
+
+
+
+[(] _i_ _[q]_ [)] _[,]_ _**[ x]**_ [(] _[q]_ [)]
+
+
+
+
+[(] _j_ _[q]_ [)] [)] _[ | H]_ _[t]_ _[, t, T]_ [) =] � exp **q** [exp] _i,j_
+
+
+
+**q** _m_ _∈_ **q** [exp] **[ q]** _m_
+
+
+
+_._ (2)
+
+
+
+As defined in Section 3.1, the best objective function value obtained so far is chosen as the immediate
+reward when training this policy, since the goal is to find the global optimum as efficiently as possible.
+To further pursue a non-myopic solution, we consider the cumulative reward across the entire query
+trajectory, incorporating a discount factor _γ_, which controls the rate at which future rewards are
+discounted. The loss writes as the negative expected reward over the entire optimization trajectory:
+
+
+
+_T_
+
+_L_ [(] _[q]_ [)] = _−_ �
+
+
+_t_ =1
+
+
+
+
+[(] _t,_ _[q]_ 1 [)] _[,]_ _**[ x]**_ [(] _t,_ _[q]_ 2 [)]
+
+
+
+_γ_ _[t][−]_ [1] _r_ _t_ log _π_ _θ_ (( _**x**_ [(] _[q]_ 1 [)]
+
+
+
+_t,_ _[q]_ 2 [)] _[ | H]_ _[t]_ _[, t, T]_ [)] _[.]_ (3)
+
+
+
+In addition to the forward process _f_ _a_, reward sparsity is handled by introducing an auxiliary path
+leading to the **prediction head** _f_ _p_, encouraging the learning of latent function shape from preferences.
+For each prediction target point _**x**_ [(] _i_ [tarpred][)] _∈D_ [(][tarpred][)] _, f_ _p_ parameterizes a Gaussian distribution:
+
+
+
+_y_ _i_ [(][tarpred][)]
+�
+
+
+
+_._ (4)
+��
+
+
+
+_**λ**_ [(] _i_ [tarpred][)]
+�
+
+
+
+_p_
+
+
+
+_y_ _i_ _|_ _**x**_ [(] _i_ [tarpred][)] = _N_
+� �
+
+
+
+
+[tarpred]
+
+_i_ ; ( _µ_ _i_ _, σ_ _i_ [2]
+
+
+
+_i_ [) :=] _[ f]_ _[p]_
+
+
+
+- To reduce computational costs from evaluating all the possible pairwise combinations between query points,
+which are of size _O_ ( _S_ [2] ), we randomly sample _M_ _≪_ _S_ [2] pairs as _Q_ for each meta-task during pre-training.
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+Using independent Gaussian likelihoods is common in the Neural Processes community (Garnelo
+et al., 2018). Correlations can be accounted for if the downstream task requires it (Markou et al.,
+2022). A similar choice is often found in PBO, using the probit likelihood (Brochu et al., 2010).
+
+
+
+At any two target points _**x**_ [(] _i_ [tarpred][)]
+
+
+
+
+[(] _i_ [tarpred][)] and _**x**_ [(][tarpred][)]
+
+
+
+
+[tarpred]
+
+_j_ that constitute a query pair in _D_ [(] _[p]_ [)], the predicted latent
+
+
+
+function values ¯ _y_ _i_ [(][tarpred][)]
+
+
+
+_i_ [(][tarpred][)] and ¯ _y_ [(][tarpred][)]
+
+
+
+_j_ are obtained by sampling from _p_, thus capturing the randomness
+
+
+
+in the process as described by Equation 1. The final preference is [¯] _l_ [(][tarpred][)] := _σ_ (¯ _y_ [(][tarpred][)]
+
+
+
+¯
+
+_−_
+_j_ [(][tarpred][)] _y_ _i_ [(][tarpred][)]
+
+
+
+¯
+
+in the process as described by Equation 1. The final preference is _l_ [(][tarpred][)] := _σ_ (¯ _y_ _j_ _−_ _y_ _i_ )
+
+with _σ_ the Sigmoid function. As mentioned, at each optimization step, we generate a prediction task
+with different contexts by shuffling the prediction set _D_ [(] _[p]_ [)], creating different splits of _D_ [(][ctxpred][)] and
+_D_ [(][tarpred][)] to fully utilize the data. _f_ _p_ is trained by minimizing the binary cross entropy (BCE) loss
+between predicted preferred location [¯] _l_ [(][tarpred][)] and the ground truth _l_ [(][tarpred][)] on all the prediction tasks:
+
+
+
+_P_
+�
+
+
+_i_ =1
+
+
+
+_t,i_ [(][tarpred][)] ) log(1 _−_ [¯] _l_ _t,i_ [(][tarpred][)]
+
+
+
+_t,i_ )
+
+
+
+_,_ (5)
+�
+
+
+
+_L_ [(] _[p]_ [)] = _−_
+
+
+
+_T_
+�
+
+
+_t_ =1
+
+
+
+_l_ [(][tarpred][)]
+� _t,i_
+
+
+
+_t,i_ [(][tarpred][)] log( [¯] _l_ _t,i_ [(][tarpred][)]
+
+
+
+_t,i_ [(][tarpred][)] ) + (1 _−_ _l_ _t,i_ [(][tarpred][)]
+
+
+
+where _l_ [(][tarpred][)]
+
+
+
+
+[(][tarpred][)] and [¯] _l_ [(][tarpred][)]
+
+_t,i_ _t,i_
+
+
+
+where _l_ _t,i_ and _l_ _t,i_ represent the ground truth and predicted preference between a possible
+
+pair of prediction target points at step _t_, respectively.
+
+
+The final objective _L_ for policy learning combines the two losses: _L_ := _L_ [(] _[q]_ [)] + _λL_ [(] _[p]_ [)] . We fix _λ_ = 1
+in all the experiments. In practice, we warm up the model with only the prediction task by setting
+_L_ = _L_ [(] _[p]_ [)] in the initial training steps, the rationale being that the policy can only perform well once
+the shape of the latent function has been learned. Algorithm 1 describes the complete meta-learning
+training procedure, and Algorithm S1 describes how P ABBO operates at test-time on a new task.
+
+
+**Algorithm 1** Preferential Amortized Black-box Optimization ( PABBO )
+
+
+**Require:** _K_ meta-tasks, candidate query pair set size _M_, discount factor _γ_, query budget _T_
+
+**for** each training iteration **do**
+
+initialize _D_ [(] _[p]_ [)] _, D_ [(] _[q]_ [)], sample _Q_ of size _M_, set _H_ 1 _←{∅}_
+**for** _t_ = 1 _, . . ., T_ **do** _▷_ start policy learning
+( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 ) _∼_ _π_ _θ_ ( _· | H_ _t_ _, t, T_ ) _▷_ sample next query pair from policy
+_l_ _t_ = _**x**_ _t,_ 1 _≻_ _**x**_ _t,_ 2 _▷_ comparison of two sampled query points
+_r_ _t_ =max 1 _≤i≤t_ max _{y_ _t,_ 1 _, y_ _t,_ 2 _}_ _▷_ collect immediate reward
+_H_ _t_ +1 _←H_ _t_ _∪{_ ( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 _, l_ _t_ ) _}_ _▷_ update history
+_Q ←_ _Q\{_ ( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 ) _}_ _▷_ update query set
+infer prediction target preference [¯] _l_ [(][tarpred][)] _▷_ auxiliary prediction task
+_D_ [(] _[p]_ [)] _→D_ [(][ctxpred][)] _∪D_ [(][tarpred][)] _▷_ update prediction dataset
+**end for**
+Update P ABBO using _L_ := _L_ [(] _[q]_ [)] + _λL_ [(] _[p]_ [)] (Equations 3 and 5)
+**end for**
+
+
+4 R ELATED W ORK
+
+
+**Preferential Black-Box Optimization.** While PBBO has been tackled using techniques like dueling
+bandits (Bengs et al., 2021) or Reinforcement Learning (Myers et al., 2023; Rafailov et al., 2024), the
+bulk of the work points to the Preferential Bayesian Optimization field. The latter mostly hinges on
+an approximate GP surrogate, with vastly different results depending on the approximate inference
+scheme (Takeno et al., 2023), and several dedicated acquisition functions have been proposed. These
+include dueling Thompson sampling, or EUBO, a decision-theoretic AF (Lin et al., 2022). Unlike
+standard BO, deriving regret bounds for PBO is cumbersome. Only one work has done so (Xu et al.,
+2024), although convergence can be demonstrated, e.g. for dueling Thompson sampling (Astudillo
+et al., 2024). Lastly, Bayesian Neural Networks were also trialed (Huang et al., 2022).
+
+
+PBO has been extended to various settings: handling a batch of queries _q_ _>_ 2 (Siivola et al., 2021;
+Astudillo et al., 2023), heteroscedastic noise (Sinaga et al., 2024) and multi-objective optimization (Astudillo et al., 2024). On another note, preferential relations _**x**_ 1 _≻_ _**x**_ 2 have been leveraged to
+enhance vanilla BO loops: Hvarfner et al. (2024) investigate a user-defined prior that is integrated to
+the GP surrogate, whereas Adachi et al. (2024) allow the prior to be iteratively updated.
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Amortization and Meta-Learning.** Our architecture is closely related to Conditional Neural Processes (CNPs) (Garnelo et al., 2018; Kim et al., 2019; Jha et al., 2022; Huang et al., 2023), and its
+more recent variant, Transformer-based Neural Processes (Nguyen & Grover, 2022; Muller et al. ¨,
+2022; Chang et al., 2024). CNPs have primarily focused on amortizing the predictive posterior distribution via supervised learning on a collection of datasets, whilst our approach employs reinforcement
+learning to train an optimization policy.
+
+
+In recent years, multiple works have explored training neural networks to directly amortize black-box
+optimization (Chen et al., 2017; Yang et al., 2024; Maraval et al., 2023; Amos, 2023; Song et al.,
+2024; Chen et al., 2022). These methods typically rely on direct function utilities for training. Recent
+advancements also include the use of large language models to assist in Bayesian Optimization (Liu
+et al., 2024; Chen et al., 2024; Aglietti et al., 2024). However, to the best of our knowledge, no
+existing work has yet attempted to directly amortize optimization based on preferential feedback data.
+
+
+Besides, since PBBO can be viewed as a sequential experimental design (SED) problem (Rainforth
+et al., 2024), our work is also related to research on amortized SED. This line of work primarily
+revolves around Deep Adaptive Design (DAD; Foster et al. 2021), which develops a comprehensive
+framework to amortize experimental design. Subsequent work has extended this approach to settings
+with implicit likelihoods (Ivanova et al., 2021) and has leveraged reinforcement learning to further
+improve performance (Blau et al., 2022; Lim et al., 2022). Our work can be seen as a specialized
+application of SED with specific downstream objectives (Huang et al., 2024).
+
+
+**Preference** **tuning** **for** **language** **models.** Finally, recent advancements in preference learning
+have further expanded its application in tuning the language models, particularly in tasks such
+as reinforcement learning with human feedback (RLHF) to align large-scale models with user
+preferences. Christiano et al. (2017) proposes a framework for guiding policy optimization in RL with
+human preference feedback, which has been applied to several natural language tasks (Zaheer et al.,
+2017; Stiennon et al., 2020). While those works focus on relatively small models and specific tasks,
+InstructGPT (Ouyang et al., 2022) extends it to large-scale models like GPT-3, allowing alignment
+with user instructions across a wide range of tasks. Recently, Rafailov et al. (2024) proposes Direct
+Preference Optimization (DPO), which shows that language models can be directly trained on
+preference data without explicit reward modeling or RL optimization, significantly simplifying the
+preference learning pipeline. While P ABBO and these works both leverage preference feedback, they
+serve fundamentally different purposes: language model alignment aims to steer model behavior
+towards desired outputs in text spaces, whereas P ABBO focuses on efficient optimization of black-box
+functions, requiring different architectural designs and optimization strategies.
+
+
+5 E XPERIMENTS
+
+
+We evaluate P ABBO on synthetic functions, described in Section 5.1, and against real-world examples
+from the BO literature: hyperparameter optimization (Section 5.2) and human preferences datasets
+(Section 5.3). Subsequently, Section 5.4 presents a series of ablation studies: replacing the latent
+values in the rewards by pure rankings, examining different discount factor values _γ_ in Equation 3,
+and varying the number of query locations on which the acquisition function values are predicted.
+
+
+**Baselines.** Our approach is benchmarked against five GP-based acquisition strategies from the PBO
+realm: qEUBO (Astudillo et al., 2023), qEI / qNEI (Siivola et al., 2021), qTS (Hernandez-Lobato ´
+et al., 2017) and MPES (Nguyen et al., 2020). We also include a strategy where candidate pairs are
+acquired at random. While qEUBO is a principled preferential acquisition strategy, qEI and qTS are
+effectively batch BO strategies used in a PBO setting, a solution commonly employed in the field.
+For instance, qTS samples two draws from the posterior, maximizes each draw, and provides each
+maximizer as a candidate pair for comparison. Further details can be found in Appendix D.3.
+
+
+
+As performance metric, we consider the simple regret _f_ ( _**x**_ _[∗]_ ) _−_ _f_ ( _**x**_ [best] _T_
+
+
+
+
+[best] _T_ [)] [where] _**[x]**_ [best] _T_
+
+
+
+we _**x**_ _−_ _**x**_ _T_ _**[x]**_ _T_ =
+
+arg max _t∈{_ 1 _,...,T }_ _f_ ( _**x**_ _t_ ) . For pre-training, the (discounted) cumulative simple regret was used
+(Equation 3), sending a stronger and less sparse signal than simple regret. But because our goal is
+human preferences optimization, e.g., finding the _best_ sushi product for a given user, we report simple
+regret at inference time. However, for completeness, Figure S2 reports cumulative simple regret.
+
+
+**Implementation.** P ABBO is implemented using PyTorch (Paszke et al., 2019). Hyperparameter
+settings can be found in Appendix D.1. For qEUBO, qEI, qNEI, we used the implementation from
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+GP2D
+
+
+10 [0]
+
+
+10 _[−]_ [1]
+
+
+10 _[−]_ [2]
+
+
+0 10 20 30
+
+
+100
+
+
+50
+
+
+
+Branin2D
+
+
+
+0 10 20 30 0 10 20 30
+
+
+
+0 10 20 30
+
+
+
+Beale2D
+
+
+
+10 [0]
+
+
+10 _[−]_ [1]
+
+
+200
+
+
+150
+
+
+100
+
+
+50
+
+
+
+10 [0]
+
+
+10 _[−]_ [1]
+
+
+0 10 20 30
+
+
+200
+
+
+150
+
+
+100
+
+
+50
+
+
+
+Forrester1D
+
+
+0 10 20 30
+
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+150
+
+
+
+100
+
+
+50
+
+
+0
+
+0 10 20 30
+
+
+
+100
+
+
+50
+
+
+0
+
+0 10 20 30
+
+
+
+0
+
+0 10 20 30
+
+
+
+0
+
+0 10 20 30
+
+
+
+0
+
+0 10 20 30
+
+
+
+Iterations
+
+
+PABBO Random qEUBO qEI qTS MPES qNEI
+
+
+Figure 3: Simple regret and inference time on synthetic examples. Mean with 95% confidence
+intervals computed across 30 runs with random starting pairs. **P** **ABBO** **consistently achieved the**
+**lowest** **simple** **regret** **across** **all** **tasks,** **except** **for** **GP** **cases** **where** **it** **performs** **comparably** **to**
+**qNEI, while offering a 10** _×_ **speedup.**
+
+
+the BoTorch library (Balandat et al., 2020). For qTS and MPES our implementation is described in
+Appendix D.3. The code to reproduce our experiments is available at [https://github.com/](https://github.com/xinyuzc/PABBO)
+[xinyuzc/PABBO.](https://github.com/xinyuzc/PABBO)
+
+
+5.1 S YNTHETIC FUNCTIONS
+
+
+We begin by benchmarking P ABBO on two types of synthetic functions. The first type involves 30
+draws from the same GPs that were used to build the pre-training dataset (See Appendix C for the
+data generation process). We refer to this case as the _in-distribution_ . The second type refers to
+classical test functions: the Forrester, Branin, and Beale functions. These functions were not part of
+the pre-training dataset used by P ABBO, hence we refer to this case as _out-of-distribution._
+
+
+At each training epoch, we generate _B_ different GP samples, to which a quadratic bowl is added to
+increase the chances of a draw exhibiting a global optimum. Then, we draw 200 _×_ _D_ points, where _D_
+is the dimension of _**x**_, half of which for the auxiliary prediction task and the rest for the optimization
+task. For synthetic functions, the query set size was set to _S_ = 256.
+
+
+P ABBO consistently ranks either as best or second to best method in terms of simple regret (Figure 3).
+While this is expected for the _in-distribution_ case, given its low dimensionality compared to our
+model architecture, in the _out-of-distribution_ setting, P ABBO also achieves the lowest simple regret
+across all three examples. Of note, the random strategy often outperforms certain GP baselines.
+Regarding inference speed, P ABBO offers an average 12 -fold speed-up over the fastest GP-based
+strategy across 5 problems, consistently over the whole trial.
+
+
+Additionally, P ABBO successfully recovers at least one of the three global optima of the Branin
+function (Figure S11, left panel), and correctly identifies the global optimum of the Forrester
+function (right panel). Beyond convergence to an optimum, P ABBO also accurately learned the
+shape of each function from preference data, a modality that only allows identification up to a
+monotonic transformation.
+
+
+5.2 H YPERPARAMETER OPTIMIZATION
+
+
+Next, we consider hyperparameter optimization (Pineda Arango et al., 2021). This challenge emulates
+the task an ML expert would face when optimizing the hyperparameter of a given model. In real
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+10 _[−]_ [1]
+
+
+10 _[−]_ [2]
+
+
+10 _[−]_ [3]
+
+
+10 _[−]_ [4]
+
+
+0 25 50 75 100 0 25 50 75 100
+
+
+
+Candy
+
+
+
+10 [0] Sushi
+
+
+
+
+
+
+
+Search space No. 7609
+
+
+
+Search space No. 5859
+
+
+
+
+
+|10−1<br>regret<br>10−2<br>Simple<br>10−3<br>0 25<br>Figure4:<br>datasets<br>.<br>Attached<br>average<br>,<br>worldsce<br>configura<br>searchsp<br>Eachsea<br>collectsa<br>tosimula<br>asearch<br>Wechoos<br>witheach<br>theauxili<br>fromeac<br>performa<br>Overall<br>,<br>threepan<br>outperfor<br>5 3 HU<br>.<br>We expe<br>preferenc<br>different<br>features<br>,<br>askingus<br>isobtain<br>etal (20<br>.<br>the out -o<br>Forboth<br>S = 512<br>learning<br>place for<br>variance<br>5 4 AB<br>.<br>Thislast<br>valuesm<br>studiesc<br>Accesst<br>synthetic<br>datasets<br>.<br>fromafu<br>modelsu|Col2|. 100<br>10−1<br>10−2<br>50 75 100 0<br>PABB<br>Simpleregretond<br>Meanwith95%c<br>toeach PABBO b<br>PABBOranksfirs<br>narios expertsoft<br>,<br>tions ratherthana<br>,<br>aces eachcorresp<br>,<br>rchspacecontains<br>listofhyperparam<br>tepreferencefora<br>spacehavebeenca<br>ethreerepresentati<br>space furtherspli<br>,<br>arypredictionand<br>h meta-dataset of t<br>nceofourmodela<br>PABBOachievesth<br>els) Itisworthnot<br>.<br>mtherandomacq<br>MANPREFERENC<br>riment with our m<br>edatasets:theCan<br>candiesfrompairw<br>sugarpercent<br>erstorate100diff<br>edbyaveragingac<br>21) wegeneralize<br>,<br>f -bound values are<br>examples werepo<br>,<br>(Figure4 fourth<br>.,<br>tasks PABBOrem<br>,<br>the candy and su<br>intheresultsforal<br>LATIONSTUDY<br>experimentalsect<br>ayhaveasignifica<br>anbefoundinApp<br>olatentvaluesdu<br>datasetsusedfor<br>Asimplesolution<br>llyrankedsettoap<br>sing a pre-training|Col4|.<br>10−1<br>10−2<br>10−3<br>25 50 75 100 0|Col6|Col7|Col8|.<br>1<br>1<br>10−1<br>1<br>1<br>25 50 75 100 0 25 50 75 100<br>Iterations|Col10|Col11|1<br>1<br>1<br>1|
+|---|---|---|---|---|---|---|---|---|---|---|---|
+|0<br>25<br>10_−_3<br>10_−_2<br>10_−_1<br>Simple regret<br><br>Figure 4:<br>datasets. <br>Attached<br>**average,**<br>world sce<br>confgura<br>search sp<br>Each sea<br>collects a<br>to simula<br>a search<br>We choos<br>with each<br>the auxili<br>from eac<br>performa<br>Overall,<br>three pan<br>outperfor<br>5.3<br>HU<br>We expe<br>preferenc<br>different<br>features, <br>asking us<br>is obtain<br>et al. (20<br>the out-o<br>For both<br>_S_ = 512<br>learning<br>place for<br>variance<br>5.4<br>AB<br>This last<br>values m<br>studies c<br>**Access t**<br>synthetic<br>datasets. <br>from a fu<br>models u||50<br>75<br>100<br> . <br>0<br><br>10_−_2<br>10_−_1<br>100<br><br>PABB<br> Simple regret on d<br> Mean with 95% c<br> to each PABBO b<br>** PABBO ranks frs**<br> narios, experts oft<br>tions, rather than a<br> aces, each corresp<br> rch space contains<br> list of hyperparam<br> te preference for a<br> space have been ca<br> e three representati<br> space, further spli<br> ary prediction and<br> h meta-dataset of t<br>nce of our model a<br> PABBO achieves th<br> els). It is worth not<br>m the random acq<br>MAN PREFERENC<br>riment with our m<br>e datasets: the Can<br> candies from pairw<br> sugarpercent <br> ers to rate 100 diff<br> ed by averaging ac<br>21), we generalize<br> f-bound values are<br> examples, we repo<br>. (Figure 4, fourth<br> tasks, PABBO rem<br> the candy and su<br> in the results for al<br>LATION STUDY<br> experimental sect<br> ay have a signifca<br> an be found in App<br>** o latent values du**<br> datasets used for<br> A simple solution<br> lly ranked set to ap<br> sing a pre-training||25<br>50<br>75|1|1|1|25<br>50<br>Iteration|75<br>10<br>s|75<br>10<br>s|75<br>10<br>s|
+|0<br>25<br>10_−_3<br>10_−_2<br>10_−_1<br>Simple regret<br><br>Figure 4:<br>datasets. <br>Attached<br>**average,**<br>world sce<br>confgura<br>search sp<br>Each sea<br>collects a<br>to simula<br>a search<br>We choos<br>with each<br>the auxili<br>from eac<br>performa<br>Overall,<br>three pan<br>outperfor<br>5.3<br>HU<br>We expe<br>preferenc<br>different<br>features, <br>asking us<br>is obtain<br>et al. (20<br>the out-o<br>For both<br>_S_ = 512<br>learning<br>place for<br>variance<br>5.4<br>AB<br>This last<br>values m<br>studies c<br>**Access t**<br>synthetic<br>datasets. <br>from a fu<br>models u||50<br>75<br>100<br> . <br>0<br><br>10_−_2<br>10_−_1<br>100<br><br>PABB<br> Simple regret on d<br> Mean with 95% c<br> to each PABBO b<br>** PABBO ranks frs**<br> narios, experts oft<br>tions, rather than a<br> aces, each corresp<br> rch space contains<br> list of hyperparam<br> te preference for a<br> space have been ca<br> e three representati<br> space, further spli<br> ary prediction and<br> h meta-dataset of t<br>nce of our model a<br> PABBO achieves th<br> els). It is worth not<br>m the random acq<br>MAN PREFERENC<br>riment with our m<br>e datasets: the Can<br> candies from pairw<br> sugarpercent <br> ers to rate 100 diff<br> ed by averaging ac<br>21), we generalize<br> f-bound values are<br> examples, we repo<br>. (Figure 4, fourth<br> tasks, PABBO rem<br> the candy and su<br> in the results for al<br>LATION STUDY<br> experimental sect<br> ay have a signifca<br> an be found in App<br>** o latent values du**<br> datasets used for<br> A simple solution<br> lly ranked set to ap<br> sing a pre-training||O<br>Random||qEU|qEU|BO<br>qE|I|qTS<br>qNEI<br>MPES|qTS<br>qNEI<br>MPES|
+
+
+- [Available at data/candy-power-ranking](https://github.com/fivethirtyeight/data/tree/master/candy-power-ranking/) - [Available at https://www.kamishima.net/sushi/](https://www.kamishima.net/sushi/)
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+(a) Ablation - Reward model (b) Ablation - Discount factor (c) Ablation - Query set size
+
+
+Forrester 1D 2D GP - 30 draws Branin 2D
+
+
+
+10 [1]
+
+
+10 [0]
+
+
+10 1
+
+
+10 2
+0 20
+
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [0]
+
+
+~~1~~ 0 1
+0 20
+
+
+
+
+
+0 20
+
+
+
+10 [0]
+
+
+10 1
+
+
+10 2
+
+
+
+
+
+
+
+10 [1]
+
+
+10 [0]
+
+
+~~1~~ 0 1
+0 20
+
+
+
+10 [0]
+
+
+10 1
+
+
+10 2
+
+
+
+0 20
+
+
+
+10 1
+0 20
+
+
+
+Iterations
+
+
+Figure 5: Ablation studies. Mean with 95% confidence intervals computed across 30 runs with
+random starting pairs. **On low dimensional examples, P** **ABBO** **maintains similar performance**
+**when substituting latent function values for rankings, and performs as expected when varying**
+**the discount factor** _γ_ **and query set size** _S_ **.**
+
+
+by the rankings of corresponding samples. On the 1 -dimensional Forrester function, this alternative
+version of P ABBO still yields decent performances (Figure 5(a)).
+
+
+**Discount factor** _γ_ **.** P ABBO learns a policy _π_ _θ_ by taking the future discounted rewards into account
+across a time horizon _T_ . A smaller discount factor prioritizes immediate queries, giving more weight
+to the early steps in the optimization process. In contrast, as _γ_ approaches 1, the future queries
+become increasingly important, reflecting a more balanced consideration of both immediate and
+future rewards. We test with different discount factors on the 1 -dimensional Forrester problem. The
+results in Figure 5(b) align with our expectation. When _γ_ is small, we observe faster convergence
+in the early stages. However, since the future rewards are not sufficiently considered, the average
+performance over larger steps is less favorable compared to using a larger _γ_, which balances both
+immediate and future rewards, resulting in better long-term optimization outcomes.
+
+
+**Query set size** _S_ **.** At inference time, a continuous search space is discretized into _S_ query locations
+sampled from a quasi-random Sobol sequence, used to build a set of candidate query pairs consisting
+of all possible pairwise combinations, resulting in _O_ ( _S_ [2] ) query pairs. _S_ introduces a trade-off
+between performance and inference time: a denser grid guarantees adequate exploration of the search
+space, but longer inference times. For the 2-dimensional Branin problem, increasing the grid size
+_S_ _∈_ [128 _,_ 256 _,_ 512 _,_ 1024] leads to increased inference time, a consequence of the need to embed an
+increasing number of candidate pairs (Figure 5(c)). In terms of simple regret, a grid of size _S_ = 1024
+achieves the best result, whereas _S_ = 256 offers the best speed/accuracy tradeoff.
+
+
+6 D ISCUSSION
+
+
+We introduced P ABBO, a method to conduct preferential black-box optimization in a fully amortized
+manner. Leveraging an offline training phase on both synthetic and existing datasets, P ABBO achieves
+considerably reduced inference time jointly with top-ranking performances compared to GP alternatives, based on our benchmarks. One way to explain this gap is that our pre-training dataset contains
+latent function values, which are always accessible for synthetic datasets, thus giving P ABBO a
+significant advantage over preferential GPs. This being said, a dedicated ablation study demonstrated
+that replacing latent function values with pure rankings did not significantly affect P ABBO ’s results.
+
+
+Due to the model architecture and the difficulty of the task, learning to optimize from preferential data,
+P ABBO requires large amounts of pre-collected data. While synthetic datasets might be expressive
+enough, specific applications falling _out-of-distribution_ might pose an issue. More generally, this
+raises the question of how the pre-training dataset should be constructed. A current limitation of our
+approach is the size of the query set, _S_, which scales with task dimensionality, increasing inference
+times (Figure 5). Preliminary results suggest parallelization may help mitigate this issue. Additionally,
+a promising solution for high-dimensional tasks is developing a dimension-agnostic architecture that
+can handle inputs of varying dimensions. Currently, PABBO can only handle tasks with the same
+dimensionality, requiring separate models for tasks with different dimensions. Such a strategy could
+leverage low-dimensional tasks for high-dimensional ones. This is typically useful if the objective
+possesses a hidden low-dimensional structure, or decomposes additively. Finally, P ABBO directly
+outputs acquisition values for a candidate pair, modeling the user’s latent goal, but does not account
+for the fact that ultimately, a human is performing the comparison. Introducing dedicated user models
+like the one presented by Sinaga et al. (2024) could be an interesting extension to this work.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGEMENTS
+
+
+XZ, DH and SK were supported by the Research Council of Finland (Flagship programme: Finnish
+Center for Artificial Intelligence FCAI and decision 341763). SK was also supported by the UKRI
+Turing AI World-Leading Researcher Fellowship, [EP/W002973/1]. The authors wish to thank Aalto
+Science-IT project, for the computational and data storage resources provided.
+
+
+R EFERENCES
+
+
+Mahmoud M Abdelrahman and Clayton Miller. Targeting occupant feedback using digital twins:
+
+Adaptive spatial–temporal thermal preference sampling to optimize personal comfort models.
+_Building and Environment_, 2022.
+
+
+Masaki Adachi, Brady Planden, David Howey, Michael A. Osborne, Sebastian Orbell, Natalia
+
+Ares, Krikamol Muandet, and Siu Lun Chau. Looping in the human: Collaborative and explainable Bayesian optimization. In _Proceedings of The 27th International Conference on Artificial_
+_Intelligence and Statistics_, 2024.
+
+
+Virginia Aglietti, Ira Ktena, Jessica Schrouff, Eleni Sgouritsa, Francisco JR Ruiz, Alan Malek, Alexis
+
+Bellot, and Silvia Chiappa. Funbo: Discovering acquisition functions for bayesian optimization
+with funsearch. _arXiv preprint arXiv:2406.04824_, 2024.
+
+
+Brandon Amos. Tutorial on amortized optimization. _arXiv preprint arXiv:2202.00665_, 2023.
+
+
+Raul Astudillo, Zhiyuan Jerry Lin, Eytan Bakshy, and Peter Frazier. qeubo: A decision-theoretic ac
+quisition function for preferential bayesian optimization. In _Proceedings of The 26th International_
+_Conference on Artificial Intelligence and Statistics_, 2023.
+
+
+Raul Astudillo, Kejun Li, Maegan Tucker, Chu Xin Cheng, Aaron D. Ames, and Yisong Yue.
+
+Preferential multi-objective bayesian optimization. _arXiv preprint arXiv:2406.14699_, 2024.
+
+
+Maximilian Balandat, Brian Karrer, Daniel Jiang, Samuel Daulton, Ben Letham, Andrew G Wilson,
+
+and Eytan Bakshy. BoTorch: A framework for efficient monte-carlo bayesian optimization. In
+_Advances in Neural Information Processing Systems_, 2020.
+
+
+Viktor Bengs, Robert Busa-Fekete, Adil El Mesaoudi-Paul, and Eyke Hullermeier. ¨ Preference-based
+
+online learning with dueling bandits: A survey. _Journal of Machine Learning Research_, 2021.
+
+
+Tom Blau, Edwin V Bonilla, Iadine Chades, and Amir Dezfouli. Optimizing sequential experimental
+
+design with deep reinforcement learning. In _International conference on machine learning_, 2022.
+
+
+Eric Brochu, Vlad M. Cora, and Nando de Freitas. A tutorial on bayesian optimization of expensive
+
+cost functions, with application to active user modeling and hierarchical reinforcement learning.
+_arXiv preprint arXiv:1012.2599_, 2010.
+
+
+Paul E Chang, Nasrulloh Loka, Daolang Huang, Ulpu Remes, Samuel Kaski, and Luigi Acerbi.
+
+Amortized probabilistic conditioning for optimization, simulation and inference. _arXiv preprint_
+_arXiv:2410.15320_, 2024.
+
+
+Guojin Chen, Keren Zhu, Seunggeun Kim, Hanqing Zhu, Yao Lai, Bei Yu, and David Z Pan. Llm
+enhanced bayesian optimization for efficient analog layout constraint generation. _arXiv preprint_
+_arXiv:2406.05250_, 2024.
+
+
+Yutian Chen, Matthew W Hoffman, Sergio Gomez Colmenarejo, Misha Denil, Timothy P Lillicrap, ´
+
+Matt Botvinick, and Nando Freitas. Learning to learn without gradient descent by gradient descent.
+In _International Conference on Machine Learning_, 2017.
+
+
+Yutian Chen, Xingyou Song, Chansoo Lee, Zi Wang, Richard Zhang, David Dohan, Kazuya
+
+Kawakami, Greg Kochanski, Arnaud Doucet, Marc’aurelio Ranzato, et al. Towards learning
+universal hyperparameter optimizers with transformers. _Advances in Neural Information Process-_
+_ing Systems_, 2022.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Paul F Christiano, Jan Leike, Tom Brown, Miljan Martic, Shane Legg, and Dario Amodei. Deep
+
+reinforcement learning from human preferences. _Advances_ _in_ _neural_ _information_ _processing_
+_systems_, 30, 2017.
+
+
+Wei Chu and Zoubin Ghahramani. Preference learning with Gaussian processes. In _Proceedings of_
+
+_the 22nd international conference on Machine learning_, 2005.
+
+
+Joao P.L. Coutinho, Ivan Castillo, and Marco S. Reis. ˜ Human-in-the-loop controller tuning using
+
+preferential bayesian optimization. _IFAC-PapersOnLine_, 2024.
+
+
+Kyle Cranmer, Johann Brehmer, and Gilles Louppe. The frontier of simulation-based inference.
+
+_Proceedings of the National Academy of Sciences_, 2020.
+
+
+Adam Foster, Desi R Ivanova, Ilyas Malik, and Tom Rainforth. Deep adaptive design: Amortizing
+
+sequential bayesian experimental design. In _Proceedings of the 38th International Conference on_
+_Machine Learning_, 2021.
+
+
+Marta Garnelo, Dan Rosenbaum, Christopher Maddison, Tiago Ramalho, David Saxton, Murray
+
+Shanahan, Yee Whye Teh, Danilo Rezende, and SM Ali Eslami. Conditional neural processes. In
+_International conference on machine learning_, 2018.
+
+
+Roman Garnett. _Bayesian Optimization_ . Cambridge University Press, 2023.
+
+
+Manuel Gloeckler, Michael Deistler, Christian Dietrich Weilbach, Frank Wood, and Jakob H. Macke.
+
+All-in-one simulation-based inference. In _Forty-first International Conference on Machine Learn-_
+_ing_, 2024.
+
+
+Javier Gonzalez, Zhenwen Dai, Andreas Damianou, and Neil D Lawrence. ´ Preferential bayesian
+
+optimization. In _International Conference on Machine Learning_, 2017.
+
+
+Jose Miguel Hern ´ andez-Lobato, James Requeima, Edward O Pyzer-Knapp, and Al ´ an Aspuru-Guzik. ´
+
+Parallel and distributed thompson sampling for large-scale accelerated exploration of chemical
+space. In _International conference on machine learning_, 2017.
+
+
+Bing-Jing Hsieh, Ping-Chun Hsieh, and Xi Liu. Reinforced few-shot acquisition function learning
+
+for bayesian optimization. In _Advances in Neural Information Processing Systems_, 2021.
+
+
+Daolang Huang, Louis Filstroff, Petrus Mikkola, Runkai Zheng, and Samuel Kaski. Bayesian
+
+optimization augmented with actively elicited expert knowledge. _arXiv preprint arXiv:2208.08742_,
+2022.
+
+
+Daolang Huang, Manuel Haussmann, Ulpu Remes, ST John, Gregoire Clart ´ e, Kevin Luck, Samuel ´
+
+Kaski, and Luigi Acerbi. Practical equivariances via relational conditional neural processes.
+_Advances in Neural Information Processing Systems_, 36, 2023.
+
+
+Daolang Huang, Yujia Guo, Luigi Acerbi, and Samuel Kaski. Amortized bayesian experimental
+
+design for decision-making. _Advances in Neural Information Processing Systems_, 37, 2024.
+
+
+Carl Hvarfner, Frank Hutter, and Luigi Nardi. A general framework for user-guided bayesian
+
+optimization. In _The Twelfth International Conference on Learning Representations_, 2024.
+
+
+Desi R Ivanova, Adam Foster, Steven Kleinegesse, Michael U Gutmann, and Thomas Rainforth.
+
+Implicit deep adaptive design: Policy-based experimental design without likelihoods. _Advances in_
+_neural information processing systems_, 2021.
+
+
+Saurav Jha, Dong Gong, Xuesong Wang, Richard E Turner, and Lina Yao. The neural process family:
+
+Survey, applications and perspectives. _arXiv preprint arXiv:2209.00517_, 2022.
+
+
+Daniel Kahneman and Amos Tversky. Prospect theory: An analysis of decision under risk. In
+
+_Handbook of the fundamentals of financial decision making:_ _Part I_ . World Scientific, 2013.
+
+
+Hyunjik Kim, Andriy Mnih, Jonathan Schwarz, Marta Garnelo, Ali Eslami, Dan Rosenbaum, Oriol
+
+Vinyals, and Yee Whye Teh. Attentive neural processes. In _International Conference on Learning_
+_Representations_, 2019.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Yuki Koyama, Issei Sato, and Masataka Goto. Sequential gallery for interactive visual design
+
+optimization. _ACM Transactions on Graphics (TOG)_, 2020.
+
+
+Kejun Li, Maegan Tucker, Erdem Bıyık, Ellen Novoseller, Joel W Burdick, Yanan Sui, Dorsa Sadigh,
+
+Yisong Yue, and Aaron D Ames. Roial: Region of interest active learning for characterizing
+
+exoskeleton gait preference landscapes. In _2021 IEEE International Conference on Robotics and_
+_Automation (ICRA)_, 2021.
+
+
+Vincent Lim, Ellen Novoseller, Jeffrey Ichnowski, Huang Huang, and Ken Goldberg. Policybased bayesian experimental design for non-differentiable implicit models. _arXiv_ _preprint_
+_arXiv:2203.04272_, 2022.
+
+
+Zhiyuan Jerry Lin, Raul Astudillo, Peter Frazier, and Eytan Bakshy. Preference exploration for
+
+efficient bayesian optimization with multiple outcomes. In _International Conference on Artificial_
+_Intelligence and Statistics_, 2022.
+
+
+Tennison Liu, Nicolas Astorga, Nabeel Seedat, and Mihaela van der Schaar. ´ Large language models
+
+to enhance bayesian optimization. _arXiv preprint arXiv:2402.03921_, 2024.
+
+
+Alexandre Maraval, Matthieu Zimmer, Antoine Grosnit, and Haitham Bou Ammar. End-to-end
+
+meta-bayesian optimisation with transformer neural processes. In _Advances in Neural Information_
+_Processing Systems_, 2023.
+
+
+Stratis Markou, James Requeima, Wessel Bruinsma, Anna Vaughan, and Richard E Turner. Practical
+
+conditional neural process via tractable dependent predictions. In _International Conference on_
+_Learning Representations_, 2022.
+
+
+Samuel Muller, ¨ Noah Hollmann, Sebastian Pineda Arango, Josif Grabocka, and Frank Hutter.
+
+Transformers can do bayesian inference. In _International Conference on Learning Representations_,
+2022.
+
+
+Samuel Muller, Matthias Feurer, Noah Hollmann, and Frank Hutter. ¨ Pfns4bo: In-context learning for
+
+bayesian optimization. In _International Conference on Machine Learning_, 2023.
+
+
+Vivek Myers, Erdem Bıyık, and Dorsa Sadigh. Active reward learning from online preferences. In
+
+_2023 IEEE International Conference on Robotics and Automation (ICRA)_, 2023.
+
+
+Quoc Phong Nguyen, Sebastian Tay, Bryan Kian Hsiang Low, and Patrick Jaillet. Top- _k_ ranking
+
+bayesian optimization. _arXiv preprint arxiv:2012.10688_, 2020.
+
+
+Tung Nguyen and Aditya Grover. Transformer neural processes: Uncertainty-aware meta learning
+
+via sequence modeling. In _International Conference on Machine Learning_, 2022.
+
+
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida, Carroll Wainwright, Pamela Mishkin, Chong
+
+Zhang, Sandhini Agarwal, Katarina Slama, Alex Ray, et al. Training language models to follow
+instructions with human feedback. _Advances in neural information processing systems_, 35:27730–
+27744, 2022.
+
+
+Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer, James Bradbury, Gregory Chanan, Trevor
+
+Killeen, Zeming Lin, Natalia Gimelshein, Luca Antiga, Alban Desmaison, Andreas Kopf, Edward
+Yang, Zachary DeVito, Martin Raison, Alykhan Tejani, Sasank Chilamkurthy, Benoit Steiner,
+
+Lu Fang, Junjie Bai, and Soumith Chintala. PyTorch: An imperative style, high-performance deep
+learning library. In _Advances in Neural Information Processing Systems 32_, 2019.
+
+
+Sebastian Pineda Arango, Hadi Jomaa, Martin Wistuba, and Josif Grabocka. Hpo-b: A large-scale
+
+reproducible benchmark for black-box hpo based on openml. In _Proceedings_ _of_ _the_ _Neural_
+_Information Processing Systems Track on Datasets and Benchmarks_, 2021.
+
+
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christopher D Manning, Stefano Ermon, and Chelsea
+
+Finn. Direct preference optimization: Your language model is secretly a reward model. _Advances_
+_in Neural Information Processing Systems_, 36, 2024.
+
+
+Tom Rainforth, Adam Foster, Desi R Ivanova, and Freddie Bickford Smith. Modern bayesian
+
+experimental design. _Statistical Science_, 2024.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Carl Edward Rasmussen and Christopher K. I. Williams. _Gaussian processes for machine learning._
+
+MIT Press, 2006.
+
+
+Eero Siivola, Akash Kumar Dhaka, Michael Riis Andersen, Javier Gonzalez, Pablo Garc ´ ´ ıa Moreno,
+
+and Aki Vehtari. Preferential batch bayesian optimization. In _2021_ _IEEE_ _31st_ _International_
+_Workshop on Machine Learning for Signal Processing (MLSP)_, 2021.
+
+
+Marshal Arijona Sinaga, Julien Martinelli, Vikas Garg, and Samuel Kaski. Heteroscedastic preferen
+tial bayesian optimization with informative noise distributions. _arXiv preprint arXiv:2405.14657_,
+2024.
+
+
+Lei Song, Chenxiao Gao, Ke Xue, Chenyang Wu, Dong Li, Jianye Hao, Zongzhang Zhang, and Chao
+
+Qian. Reinforced in-context black-box optimization. _arXiv preprint arXiv:2402.17423_, 2024.
+
+
+Nisan Stiennon, Long Ouyang, Jeffrey Wu, Daniel Ziegler, Ryan Lowe, Chelsea Voss, Alec Radford,
+
+Dario Amodei, and Paul F Christiano. Learning to summarize with human feedback. _Advances in_
+_Neural Information Processing Systems_, 33:3008–3021, 2020.
+
+
+Kevin Swersky, Yulia Rubanova, David Dohan, and Kevin Murphy. Amortized bayesian optimization
+
+over discrete spaces. In _Conference on Uncertainty in Artificial Intelligence_, pp. 769–778. PMLR,
+2020.
+
+
+Shion Takeno, Masahiro Nomura, and Masayuki Karasuyama. Towards practical preferential Bayesian
+
+optimization with skew Gaussian processes. In _Proceedings of the 40th International Conference_
+_on Machine Learning_, 2023.
+
+
+Michael Volpp, Lukas P. Frohlich, Kirsten Fischer, Andreas Doerr, Stefan Falkner, Frank Hutter, and ¨
+
+Christian Daniel. Meta-learning acquisition functions for transfer learning in bayesian optimization.
+In _International Conference on Learning Representations_, 2020.
+
+
+Wenjie Xu, Wenbin Wang, Yuning Jiang, Bratislav Svetozarevic, and Colin Jones. Principled
+
+preferential bayesian optimization. In _Forty-first International Conference on Machine Learning_,
+2024.
+
+
+Adam X. Yang, Laurence Aitchison, and Henry Moss. MONGOOSE: Path-wise smooth bayesian
+
+optimisation via meta-learning. In _ICML 2024 Workshop on Structured Probabilistic Inference &_
+_Generative Modeling_, 2024.
+
+
+Manzil Zaheer, Satwik Kottur, Siamak Ravanbakhsh, Barnabas Poczos, Russ R Salakhutdinov, and
+
+Alexander J Smola. Deep sets. _Advances in neural information processing systems_, 2017.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+# **Appendix**
+
+
+The appendix is organized as follows:
+
+
+    - Section A provides details about the inner mechanisms of P ABBO . It contains an algorithm
+for test time inference, an illustrative figure for the masks employed in self-attention layers,
+a discussion on different modeling choices for P ABBO ’s architecture, and a description of
+our Batch P ABBO extension for high-dimensional scalability.
+
+    - Section B contains additional experiments and analyses:
+
+**–** Section B.1 presents cumulative regret results across all experiments from the main
+
+
+text.
+
+**–** Section B.2 evaluates P ABBO ’s performance on additional high-dimensional test func
+tions, including 6D Ackley, 6D Hartmann, and a 16D HPO-B task.
+**–** Section B.3 provides comprehensive ablation studies on pre-training dataset composi
+tion, auxiliary loss weight, discount factor, and query budget effects.
+**–** Section B.4 shows a visualization demonstrates about P ABBO ’s capabilities.
+
+    - Section C gives the procedure for generating the synthetic datasets used by P ABBO during
+meta-training.
+
+    - Section D provides additional details regarding the experiment section. Specifically, a table
+for P ABBO ’s hyperparameters is provided, along with a description of the HPO-B datasets,
+the baselines employed, and the hardware used for training and inference.
+
+
+A F URTHER DETAILS ON P ABBO
+
+
+A.1 T EST -T IME A LGORITHM
+
+
+**Algorithm S1** P ABBO - test time algorithm
+
+
+**Require:** Query set size _S_, query budget _T_, initial observations _H_ 1 (possibly empty)
+
+Initialize _D_ [(] _[q]_ [)] with _S_ quasi-random samples
+_Q_ = _{_ ( _**x**_ _i_ _,_ _**x**_ _j_ ) _∀_ ( _i, j_ ) _∈{_ 1 _, . . ., S}_ [2] _, i_ = _̸_ _j}_
+**for** _t_ = 1 _, . . ., T_ **do**
+
+
+
+_̸_
+
+
+_D_ [(] _[c]_ [)] _←H_ _t_ _▷_ update context set
+**E** [(] _[c]_ [)] = _f_ emb ( _D_ [(] _[c]_ [)] ) _,_ **E** [(] _[q]_ [)] = _f_ emb ( _D_ [(] _[q]_ [)] ) _▷_ embed context set and query set
+_λ_ [(] _[q]_ [)] = _f_ tfm ( **E** [(] _[q]_ [)] ; **E** [(] _[c]_ [)] ) _▷_ Transformers output for query set conditioning on context set
+**q** = _{f_ _a_ ( _λ_ [(] _i_ _[q]_ [)] _[, λ]_ [(] _[q]_ [)] _[, t, T]_ [)] _[ ∀]_ [(] _**[x]**_ _[i]_ _[,]_ _**[ x]**_ _[j]_ [)] _[ ∈]_ _[Q][}]_ _▷_ predict acquisition function values for all query
+
+
+
+_̸_
+
+
+[(] _i_ _[q]_ [)] _[, λ]_ [(] _[q]_ [)]
+
+
+
+_̸_
+
+
+_[q]_ _[q]_
+**q** = _{f_ _a_ ( _λ_ _i_ _[, λ]_ _j_ _[, t, T]_ [)] _[ ∀]_ [(] _**[x]**_ _[i]_ _[,]_ _**[ x]**_ _[j]_ [)] _[ ∈]_ _[Q][}]_ _▷_ predict acquisition function values for all query
+
+pairs
+
+
+
+_̸_
+
+
+_π_ _θ_ ( _Q | H_ _t_ _, t, T_ ) = Categorical( **q** ) _▷_ form policy as a Categorical distribution
+( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 ) _∼_ _π_ _θ_ ( _Q | H_ _t_ _, t, T_ ) _▷_ sample next query pair from policy
+_l_ _t_ = _**x**_ _t,_ 1 _≻_ _**x**_ _t,_ 2 _▷_ observe binary preference
+_H_ _t_ +1 _←H_ _t_ _∪{_ ( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 _, l_ _t_ ) _}_ _▷_ update history
+_Q ←_ _Q\{_ ( _**x**_ _t,_ 1 _,_ _**x**_ _t,_ 2 ) _}_ _▷_ update query set
+**end for**
+
+
+A.2 A RCHITECTURE D ETAILS
+
+
+P ABBO employs _separate_ MLPs for _**x**_ _i,_ 1 _,_ _**x**_ _i,_ 2 and _l_ _i_, mapping each of them to _separate_ embeddings
+of Transformer input dimension as **E** [(] _**[x]**_ _[i,]_ [1] [)], **E** [(] _**[x]**_ _[i,]_ [2] [)], and **E** [(] _[l]_ _[i]_ [)], with _⊕_ denoting the component-wise
+addition. When working on the context set _D_ [(] _[c]_ [)] and prediction context set _D_ [(ctxpred)], which consists
+of duels ( _**x**_ _i,_ 1 _,_ _**x**_ _i,_ 2 _, l_ _i_ ), the token embedding is obtained by adding the individual embeddings up,
+i.e. **E** = **E** [(] _**[x]**_ _[i,]_ [1] [)] _⊕_ **E** [(] _**[x]**_ _[i,]_ [2] [)] _⊕_ **E** [(] _[l]_ _[i]_ [)] . When processing a single design from the query set _D_ [(] _[q]_ [)] or
+prediction target set _D_ [(tarpred)], we directly use the individual embedding for that design as the token
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+embedding, i.e., **E** = **E** [(] _**[x]**_ _[i,]_ [1] [)] . Because ( _**x**_ _i,_ 1 _,_ _**x**_ _i,_ 2 _, l_ _i_ ) forms a single atomic element in our context
+set, Transformer architecture requires all elements in its input sequence to live in the same embedding
+space: to pass these preference observations to the transformer, we need to make sure their dimensions
+are aligned.
+
+
+Given that P ABBO encodes elements separately, for the same type of elements, like _**x**_, a shared
+embedder can be used across all three sets. This enables parameter sharing for the embedders, as the
+same embedder processes all _**x**_ -type input, regardless of which set they belong to. Model complexity
+benefits from this choice as the need to train separate embedding functions for each set is avoided.
+Besides, separate embeddings confer distinct semantic meanings to features _**x**_ and preference labels
+_l_ . Thus, separate MLPs can specialize in their respective tasks: feature embedders can focus on
+capturing spatial relationships, and preference embedders can focus on binary relationship encoding.
+This leads to an increased representation power.
+
+
+On a similar note, one could have settled for using the same embedding for _**x**_ _i,_ 1 and _**x**_ _i,_ 2 . However, in
+the particular case of preferential feedback, upon summing **E** [(] _**[x]**_ _[i,]_ [1] [)] and **E** [(] _**[x]**_ _[i,]_ [2] [)] the order information
+would have been lost: the network would not know whether _**x**_ _i,_ 1 _>_ _**x**_ _i,_ 2, or the opposite. Therefore,
+we opted for separate embedders for **E** [(] _**[x]**_ _[i,]_ [1] [)] and **E** [(] _**[x]**_ _[i,]_ [2] [)] .
+
+
+The interactions between different elements in our transformer architecture are controlled through
+attention masking, which determines which elements can attend to each other. Figure S1 illustrates
+examples of these masks in self-attention layers. These carefully designed masks ensure that our
+model processes information in a manner that preserves the causal structure of the preferential
+optimization problem.
+
+
+
+Observed pair 1
+
+from 𝒟 [!]
+
+
+
+Observed pair 2
+
+from 𝒟 [!]
+
+
+
+Query location 1
+
+from 𝒟 ["]
+
+
+
+Query location 2
+
+from 𝒟 [#]
+
+
+
+Observed pair 1
+from 𝒟 [!"#$%&']
+
+
+Observed pair 1
+from 𝒟 [!"#$%&']
+
+
+Observed pair 2
+from 𝒟 [!"#$%&']
+
+
+Target location 1
+from 𝒟 ["(%$%&']
+
+
+Target location 2
+from 𝒟 ["(%$%&']
+
+
+
+Observed pair 2
+from 𝒟 [!"#$%&']
+
+
+
+Target location 1
+from 𝒟 ["(%$%&']
+
+
+
+Target location 2
+from 𝒟 ["(%$%&']
+
+
+
+Observed pair 1
+from 𝒟 [!]
+
+
+Observed pair 2
+from 𝒟 [!]
+
+
+Query location 1
+from 𝒟 ["]
+
+
+Query location 2
+from 𝒟 [#]
+
+
+
+Figure S1: Examples of masks in self-attention layers. Colored squares represent the elements from
+the left column can attend to the elements on the top in the self-attention layers of the Transformer
+block _f_ ftm . Left: An example of mask for the acquisition process, involving 2 samples from _D_ [(] _[c]_ [)] and
+2 points from _D_ [(] _[q]_ [)] . Right: Mask example for the auxiliary prediction process, with 2 samples from
+_D_ [(][ctxpred][)] and 2 points from _D_ [(][tarpred][)] .
+
+
+A.3 B ATCH P ABBO FOR HIGH - DIMENSIONAL SCALABILITY
+
+
+To address scalability challenges in high-dimensional spaces, we developed Batch PABBO, a parallelized extension of our standard approach. While the original P ABBO processes a single query
+set of size _S_, Batch P ABBO evaluates _B_ separate query sets of size _S_ simultaneously, selecting
+the best candidate pair from the combined pool of _B_ _× S_ candidates: at each optimization step,
+_B_ candidate pairs are independently proposed from the query sets, and the one with the highest
+predicted acquisition function value is selected as the next query. This approach effectively increases
+the exploration coverage while maintaining manageable computational requirements. We show the
+results of batch P ABBO in our additional high-dimensional experiments (Appendix B.2).
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+B A DDITIONAL E XPERIMENTS
+
+
+B.1 C UMULATIVE REGRET RESULTS
+
+
+While our main evaluation focuses on simple regret since our primary applications (such as human
+preference optimization) prioritize finding the optimal solution rather than the path taken, we also
+analyze the cumulative regret performance of PABBO . This metric is particularly relevant during
+training, where we use the (discounted) cumulative simple regret as a reward function to provide
+stronger learning signals (Equation 3). Figure S2 shows the cumulative simple regret across all
+experiments presented in the main text.
+
+
+
+1D GP - 30 draws
+
+
+
+Forrester 1D
+
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+10 [2]
+
+
+10 [1]
+
+
+
+0 10 20 30
+
+Beale2D
+10 [6]
+
+
+10 [5]
+
+
+10 [4]
+
+
+10 [3]
+
+
+0 10 20 30
+
+Candy
+
+
+10 [1]
+
+
+10 [0]
+
+
+0 50 100
+
+
+
+2D GP    - 30 draws
+
+
+10 [1]
+
+
+10 [0]
+
+0 10 20 30
+
+Search Space No. 7609
+10 [1]
+
+
+10 [0]
+
+
+10 _[−]_ [1]
+
+0 50 100
+
+Sushi
+
+
+10 [1]
+
+
+10 [0]
+
+
+0 50 100
+
+
+
+0 10 20 30
+
+10 [2] Search Space No. 5636
+
+
+10 [1]
+
+
+10 [0]
+
+
+0 50 100
+
+
+
+Branin 2D
+10 [3]
+
+
+10 [2]
+
+
+0 10 20 30
+
+Search Space No. 5859
+
+
+10 [1]
+
+
+10 [0]
+
+
+0 50 100
+
+
+
+
+
+
+
+Iterations
+
+
+Figure S2: Cumulative simple regret plots for all experiments carried out in the main text. Mean
+with 95% confidence intervals computed across 30 runs with random starting pairs. **P** **ABBO** **achieves**
+**competitive cumulative regret, ranking second on average across all tasks.**
+
+
+B.2 H IGH - DIMENSIONAL FUNCTION EVALUATION
+
+
+To further evaluate P ABBO ’s performance in higher-dimensional spaces, we conducted additional
+experiments on three challenging benchmarks: the 6-dimensional Ackley function, the 6-dimensional
+Hartmann function, and a 16-dimensional search space from the HPO-B benchmark. On the Ackley
+function (Figure S3), we also tested our Batch P ABBO (Appendix A.3) which allows P ABBO to
+evaluate multiple query sets simultaneously. The experiments reveal varied performance across
+different functions. While P ABBO performs well on the Ackley function (Figure S3) and the 16dimensional HPO-B task (Figure S5), it shows limitations on the Hartmann function (Figure S4). This
+performance gap on Hartmann likely stems from its multimodal landscape with many local optima,
+which differs significantly from the functions in our pre-training dataset. This observation suggests
+that incorporating more diverse function types during pre-training could improve performance on
+such challenging landscapes.
+
+
+B.3 F URTHER ABLATION STUDIES
+
+
+To provide deeper insights into P ABBO ’s performance characteristics and design choices, we conduct
+a series of additional ablation studies exploring various aspects of our model.
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+0 10 20 30 40 50 60
+
+
+
+1200
+
+
+1000
+
+
+800
+
+
+600
+
+
+400
+
+
+200
+
+
+0
+
+0 10 20 30 40 50 60
+
+
+
+Iterations
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure S3: Simple regret and cumulative simple regret on the 6 -dimensional Ackley function. Mean
+with 95% confidence intervals computed across 30 runs with random starting pairs. **Using paralleliza-**
+**tion, we can mimic a larger query set size for** **PABBO** **, thus achieving faster convergence than**
+**non-batch P** **ABBO** **versions, for a significantly faster cumulative inference time (13s compared**
+**to 40s for P** **ABBO** **S** = **1024).**
+
+
+3 _._ 0
+
+
+150
+
+2 _._ 5
+
+
+2 _._ 0
+
+100
+
+
+1 _._ 5
+
+
+
+1 _._ 0
+
+
+0 _._ 5
+
+
+
+0 10 20 30 40 50 60
+
+
+
+50
+
+
+0
+
+0 10 20 30 40 50 60
+
+
+
+Iterations
+
+
+PABBO Random qTS qEUBO qEI MPES qNEI
+
+
+Figure S4: Simple regret and cumulative simple regret on the 6 -dimensional Hartmann function.
+Mean with 95% confidence intervals computed across 30 runs with random starting pairs. We used a
+query set size _S_ = 1024 for PABBO . **P** **ABBO** **does not match the performance of most GP-based**
+**baselines on this example.**
+
+
+B.3.1 P RE - TRAINING DATASET COMPOSITION
+
+
+The composition of the pre-training dataset is critical for the generalization capabilities of our model.
+To quantify this effect, we compare two variants: P ABBO RBF, pre-trained exclusively on GP draws
+sampled using an RBF kernel, and the standard P ABBO, pre-trained on a diverse mixture of kernels
+as described in Appendix C.
+
+
+As shown in Figure S6, training on a mixture of kernels leads to better performance compared to
+using only the RBF kernel. This confirms our hypothesis that a more diverse pre-training dataset
+enhances the model’s ability to generalize to various function landscapes.
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+Search Space No. 5971
+
+
+
+10 _[−]_ [1]
+
+
+10 _[−]_ [2]
+
+
+10 _[−]_ [3]
+
+
+
+
+
+
+
+
+
+
+
+Figure S5: Simple regret and cumulative simple regret on a 16 -dimensional search space from the
+HPO-B benchmark. Mean with 95% confidence intervals computed across 30 runs with random
+starting pairs. We used a query set size _S_ = 1024 for P ABBO . **P** **ABBO** **ranks 2nd in terms of simple**
+**regret and 3rd in terms of cumulative simple regret.**
+
+
+
+10 [0]
+
+
+
+10 [1]
+
+
+
+0 5 10 15 20 25 30
+Iterations
+
+
+
+0 5 10 15 20 25 30
+Iterations
+
+
+
+
+
+Figure S6: Ablation study on the composition of the pre-training synthetic dataset on 30 2D GP
+draws, with a query set size _S_ = 256 . Mean with 95% confidence intervals computed across 5
+runs with random starting pairs. P ABBO RBF is pre-trained on GP draws sampled using an RBF
+kernel, whereas P ABBO uses the procedure described in Section C. Both baselines use lengthscales
+_l ∼U_ ([1 _._ 5 _,_ 2]) . **As expected, pre-training on a dataset coming from a mixture of kernels rather**
+**than only a RBF kernel yields better results, due to a more pronounced diversity of the synthetic**
+**samples.**
+
+
+B.3.2 L OSS WEIGHT AND EFFECT OF WARM - UP PHASE
+
+
+We explore the impact of the loss weight hyperparameter _λ_ in the combined loss function, as well as
+the effect of the warm-up phase where the model is initially trained using only the prediction task.
+
+
+The results in Figure S7 reveal that the warm-up phase plays a crucial role in P ABBO ’s performance.
+This confirms our intuition that allowing the model to first learn the shape of the latent function
+stabilizes the subsequent policy learning process. Interestingly, once the warm-up phase is included,
+we notice that the specific value of _λ_ has only a mild effect on the overall performance.
+
+
+B.3.3 D ISCOUNT FACTOR IN REINFORCEMENT LEARNING
+
+
+We conduct a more comprehensive ablation study by considering a denser grid of _γ_ values, spaced
+between 0 to 1, with results shown in Figure S8. The conclusion aligns with the main text: smaller
+_γ_ values prioritize immediate rewards, leading to slightly faster convergence in the early stage but
+worse performance in the long term. Additionally, we observe that _γ_ _<_ 0 _._ 5 deteriorates performance,
+it might be that sparse reward signals hinder the model convergence. Based on these findings, we
+recommend using a _γ_ close to 1 when the primary goal is minimizing final regret. For scenarios
+where early-stage performance is crucial, a _γ_ between 0.5 and 1.0 can be considered.
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+10 [0]
+
+
+
+0 5 10 15 20 25 30
+
+
+0 5 10 15 20 25 30
+
+
+0 5 10 15 20 25 30
+Iterations
+
+
+
+10 [1]
+
+
+10 [2]
+
+
+10 [4]
+
+
+10 [3]
+
+
+
+10 [1]
+
+
+10 [0]
+
+
+10 [3]
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [0]
+
+
+
+0 5 10 15 20 25 30
+
+
+0 5 10 15 20 25 30
+
+
+0 5 10 15 20 25 30
+Iterations
+
+
+
+
+
+
+
+
+
+Figure S7: Ablation study on the loss weight hyperparameter _λ_ in _L_ = _L_ [(] _[q]_ [)] + _λL_ [(] _[p]_ [)] (Equations 3
+and 5) on three 2D functions, with a query set size _S_ = 256 . During the warm-up phase, P ABBO is
+trained using only the prediction task _L_ [(] _[p]_ [)] . **We observe a stark contrast depending on the presence**
+**or not of the warm-up phase, which validates the usefulness of the prediction task, mainly as a**
+**tool to stabilize training.** **Results are mildly affected by different values of** _λ_ **.**
+
+
+B.3.4 Q UERY BUDGET AND TEMPORAL INFORMATION
+
+
+
+We now explore how the query budget _T_ used during pre-training affects performance, as well as
+the impact of passing temporal information _t/T_ to the acquisition head. The results are shown
+in Figure S9. Our results indicate that including _t/T_ as input to the acquisition head improves
+the performance, which means the temporal information _t/T_ helps the model better capture the
+progression of the optimization process, leading to more informed acquisition decisions. Additionally,
+we observe that when _t/T_ is included, a larger query budget _T_ is associated with faster convergence
+and the lowest cumulative simple regret.
+
+
+B.3.5 A BLATION ON THE PERCENTAGE OF CONTEXT AND TARGET PREDICTION SET
+
+
+In the main experiments, we set a total number of samples for the prediction set and _randomly_
+sample _D_ [(ctxpred)] and assign the remaining pairs as _D_ [(tarpred)] . To examine the effect of the percentage
+of context and target prediction set, we train different P ABBO for prediction task, when setting
+_N_ [(ctxpred)] = 10 with varying _N_ [(tarpred)] = [1 _,_ 10 _,_ 100]. The result is shown in Figure S10.
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+10 [0]
+
+
+10 _[−]_ [1]
+
+
+10 _[−]_ [2]
+
+
+10 _[−]_ [3]
+
+
+
+
+
+0 5 10 15 20 25 30
+Iterations
+
+
+_γ_
+
+
+
+
+
+10 _[−]_ [4]
+
+
+10 _[−]_ [1]
+
+
+10 _[−]_ [2]
+
+
+
+0 5 10 15 20 25 30
+Iterations
+
+
+_γ_
+
+
+
+10 [2]
+
+
+10 [1]
+
+
+10 [2]
+
+
+
+Figure S8: Ablation Study on the discount factor _γ_ (Equation 3) on the 1D Forrester function, with a
+query set size _S_ = 256 . Mean with 95% confidence intervals computed across 30 runs with random
+starting pairs. **As expected, an higher value of** _γ_ **leads to a lower cumulative simple regret.** **The**
+**picture is more nuanced for simple regret, even though as we progress towards a large number**
+**of iterations, the conclusion appears to be similar.**
+
+
+10 [2]
+
+
+10 [0]
+
+
+10 _[−]_ [1]
+
+
+
+10 _[−]_ [2]
+
+
+10 _[−]_ [3]
+0 10 20 30 40 50 60
+
+
+
+10 [1]
+
+
+Iterations
+
+
+
+0 10 20 30 40 50 60
+
+
+
+
+
+
+
+
+
+
+
+Figure S9: Simple regret and cumulative simple regret on the 1 -dimensional Forrester function
+depending on the query budget _T_ and whether or not _t/T_ is passed as input to the acquisition head
+_f_ _a_ . Mean with 95% confidence intervals computed across 30 runs with random starting pairs. **The**
+**variance is mostly driven by whether or not** _t/T_ **is passed to the acquisition head or not (see**
+**Figure 2, right).** **When passing** _t/T_ **, a large budget** _T_ **is associated with the fastest convergence**
+**and the lowest simple cumulative regret.**
+
+
+B.4 E XAMPLE OF INFERENCE FUNCTION SHAPE AND OPTIMUM ON TEST FUNCTIONS
+
+
+
+To provide qualitative insight into P ABBO ’s learning capabilities, Figure S11 visualizes the function
+landscapes learned by our model after 30 optimization steps on two test functions. For the 2D Branin
+function (left), P ABBO successfully identifies one of the three global optima. For the 1D Forrester
+function (right), P ABBO accurately captures both the overall shape and the location of the global
+optimum.
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+0 _._ 8
+
+
+0 _._ 7
+
+
+0 _._ 6
+
+
+0 _._ 5
+
+
+
+
+
+0 50 100 150 200
+#### Iterations
+
+
+Figure S10: Validation accuracy on 128 1 -dimensional GP samples. **Increasing the size of** _D_ **[(tarpred)]**
+**provides more loss terms during training, thereby enriching the training signal, and resulting**
+**in faster convergence of the network.**
+
+
+
+200
+
+
+100
+
+
+0
+
+
+_−_ 100
+
+
+_−_ 200
+
+
+_−_ 300
+
+
+_−_ 400
+
+
+_−_ 500
+
+
+
+Z
+
+
+
+5
+
+
+0
+
+
+_−_ 5
+
+
+_−_ 10
+
+
+_−_ 15
+
+
+
+
+
+
+
+0 _._ 00 0 _._ 25 0 _._ 50 0 _._ 75 1 _._ 00
+X
+
+
+
+
+
+
+
+
+
+
+
+15
+
+
+
+
+
+
+
+_−_ 5
+
+
+
+true optimum inference optimum queries prediction
+
+
+Figure S11: Optimum inference and function shape on test functions after 30 optimization steps for
+the 2 _D_ Branin function (left) and 1 _D_ Forrester function (right) trialed in Section 5.1.
+
+
+C G ENERATIVE PROCESS OF SYNTHETIC DATASET
+
+
+To generate the _D−_ dimensional synthetic data in Section 5.1, we first sample from a GP, where
+
+
+    - The kernel are equally sampled from the RBF, Matern- ´ 1 _/_ 2, Matern- ´ 3 _/_ 2 and Matern- ´ 5 _/_ 2 kernels, with the kernel standard deviation _σ_ _∼U_ ([0 _._ 1 _,_ 2]) and lengthscale for each dimension
+_l_ _[d]_ _∼N_ (1 _/_ 3 _,_ 0 _._ 75) truncated to [0 _._ 05 _,_ 2].
+
+
+    - Then we sample function mean as the maximal value of _m_ observations from the Normal
+distribution _N_ (0 _, σ_ [2] ) . To account for very high optimum, exp(1) is added to the mean with
+a probability of 0 _._ 1.
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+3.0
+
+2.5
+
+
+2.5
+
+3.0
+
+
+2.0
+
+3.5
+
+
+
+1 0 1
+
+
+1 0 1
+
+
+1 0 1
+
+
+1 0 1
+
+
+
+2
+
+
+4
+
+
+6
+
+
+1
+
+
+2
+
+
+3
+
+
+4.50
+
+
+4.25
+
+
+4.00
+
+
+3.75
+
+
+1.0
+
+
+1.5
+
+
+2.0
+
+
+2.5
+
+
+
+1 0 1
+
+
+2
+
+
+1
+
+
+0
+
+
+1
+
+
+2
+
+1 0 1
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+
+1 0 1
+
+
+2.0
+
+
+1.8
+
+
+1.6
+
+
+1.4
+1 0 1
+
+
+
+0.0
+
+
+0.5
+
+
+1.0
+
+
+1.5
+
+1 0 1
+
+
+5
+
+
+4
+
+
+3
+
+
+1 0 1
+
+
+4
+
+
+6
+
+
+8
+
+
+1 0 1
+
+
+2
+
+
+4
+
+
+6
+
+
+1 0 1
+
+
+
+0.5
+
+
+0.0
+
+
+0.5
+
+
+2
+
+
+3
+
+
+4.0
+
+
+3.8
+
+
+3.6
+
+
+3.4
+
+
+
+1 0 1
+
+
+1 0 1
+
+
+1 0 1
+
+
+1 0 1
+
+
+
+Figure S12: Example of 1-dimensional synthetic data generated using the protocol defined in
+Appendix C. The orange dot in each plot indicates the optimum of the sampled function.
+
+
+    - With the defined prior, we randomly sample an optimum ( _**x**_ _[∗]_ _,_ 0) inside [ _−_ 1 _,_ 1] _[D]_ and a total
+of _N −_ 1 context points, where _N_ = 100 _×_ _D_ . The context set is sampled from GP posterior
+conditioned on the optimum by first sampling _M_ _−_ 1 points conditioned on the optimum,
+and the rest of _N_ _−_ _M_ points conditioned on these points and the optimum. _M_ = 50 for
+1-dimensional data and 100 when _D_ = 2 _,_ 3 _,_ 4.
+
+
+    - To ensure the existence of global optimum, we additionally add a quadratic bowl at _**x**_ _[∗]_ .
+
+
+    - Finally, the function value is _y_ = _−_ ( _|y|_ + [1] 8 _[∥]_ _**[x]**_ _[∗]_ _[−]_ _**[x]**_ _[∥]_ [2] [ + ∆] _[y]_ [)] [.] [The offset] [ ∆] _[y]_ _[∼U]_ [([] _[−]_ [5] _[,]_ [ 5])] [,]
+makes the maximal value _y_ _[∗]_ = (0 + ∆ _y_ ) _∈_ [ _−_ 5 _,_ 5].
+
+
+Figure S12 shows 16 randomly generated 1-dimensional synthetic functions.
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+D T RAINING AND EXPERIMENTAL DETAILS
+
+
+D.1 P ABBO H YPERPARAMETERS
+
+
+**Model Architecture**
+Embedding dimension of Transformer 64
+Point-wise feed-forward dimension of Transformer 128
+Number of self-attention layers in Transformer 6
+Number of self-attention heads in Transformer 4
+Number of hidden layers in data embedders 3
+Number of hidden layers in decoder ( _f_ _p_ _, f_ _a_ ) 1
+Hidden layer dimension of decoder ( _f_ _p_ _,_ _f_ _a_ ) 128
+**Training**
+Number of iterations for warm-up 3000
+Total number of training iterations 8000
+Horizon of episodes ( _T_ ) 64
+Learning rate for warm-up 1 _·_ 10 _[−]_ [3]
+
+Learning rate after warm-up 3 _·_ 10 _[−]_ [5]
+Learning rate decay Cosine decay to 0 over 8000 iterations
+Number of meta-tasks in a batch during warm-up ( _B_ ) 128
+Number of meta-tasks in a batch after warm-up ( _B_ ) 16
+Number of trajectories from one meta-task for policy learning 20
+Weight on auxiliary loss ( _λ_ ) 1 _._ 0
+discount factor ( _γ_ ) 0 _._ 98
+Size of query set ( _S_ ) min(300 _,_ 100 _· D_ )
+Size of candidate query pair set ( _M_ ) min(300 _,_ 100 _· D_ )
+Size of prediction set ( _N_ ) min(300 _,_ 100 _· D_ )
+Maximal size of prediction context set ( _N_ [(][ctxpred][)] ) 50( _D_ = 1) _,_ 100(1 _< D_ _≤_ 4) _,_ 200( _D_ _>_ 4)
+**Environment**
+Number of initial pairs during training 0
+Number of initial pairs during evaluation 1
+Observation noise of duel feedback ( _σ_ noise ) 0 _._ 0
+
+
+Table S1: Hyperparameter settings used for P ABBO . Most of them remain consistent across all the
+tasks. Additionally, the size of meta-datasets was scaled according to the search space dimension.
+
+
+D.2 HPO DATASET DESCRIPTION AND EXPERIMENTAL DETAILS
+
+
+As mentioned in Section 5.2 and Appendix B.2, we experimented on four high-dimensional search
+spaces from the HPO-B benchmarks (Pineda Arango et al., 2021), each corresponding to the hyperparamers of a certain model: No. 5636 for rpart(29), No. 5859 for rpart(31), No. 7609 for
+ranger(16), and No. 5971 for xgboost(6) . Both No. 5636 and No. 5859 are 6-dimensional
+spaces, No. 7609 is a 9-dimensional space, and No. 5971 is a 16-dimensional problem. Meta-datasets
+within each space are divided into three splits: meta-train, meta-validation, and meta-test.
+
+
+An individual model is trained on the meta-train split of each search space. Each meta-dataset is
+equally divided beforehand into two parts from which we sample either prediction set _D_ [(] _[p]_ [)] or query
+set _D_ [(] _[q]_ [)], so as to prevent any information leak from rewards. The only exception happens when a
+meta-dataset has too few data points: we fit a GP to the original data points and sample from the
+posterior to generate either _D_ [(] _[p]_ [)] or _D_ [(] _[q]_ [)] . As described in Section 3.2, we sample _D_ [(] _[p]_ [)] containing _N_
+queries and preferences and _D_ [(] _[q]_ [)] with _S_ query points from each meta-dataset at the beginning of
+each training iteration.
+
+
+D.3 D ETAILS OF BASELINES
+
+
+The PBO baselines are implemented based on PairwiseGP model class from
+BoTorch . For qEUBO, qEI and qNEI, BoTorch provides ready-to-use acquisition class qExpectedUtilityOfBestOption, qExpectedImprovement and
+qNoisyExpectedImprovement . For qTS, we sample two draws from the GP posterior
+at: (1) locations from quasi-random Sobol sequences for continuous search spaces, or (2) locations
+of all candidates for discrete search spaces. The maximum of each draw are chosen as the
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+next query. For MPES, we follow the implementation based on (Nguyen et al., 2020), which
+is available at [https://github.com/RaulAstudillo06/qEUBO/tree/main/src/](https://github.com/RaulAstudillo06/qEUBO/tree/main/src/acquisition_functions)
+[acquisition_functions](https://github.com/RaulAstudillo06/qEUBO/tree/main/src/acquisition_functions) . Finally, we select a pair of random points for continuous spaces and
+a random pair of possible candidates for discrete spaces as a random strategy. Baseline inputs are all
+normalized to (0 _,_ 1).
+
+
+D.4 H ARDWARE
+
+
+We train our model using up to 5 Tesla V100-SXM2-32GB GPUs, with training time of roughly
+10, 25, and 29 hours for 1-, 2-, and 4-dimensional synthetic data respectively. There is significant
+potential to shorten this pre-training process by creating the training samples beforehand, rather
+than generating them online. For the HPO-B tasks on search spaces No. 5636 and No. 5859 (6
+dimensions) and the search space No. 7609 (9 dimensions), training takes approximately 21.5 hours
+per task. We evaluate all the models on 2x64 core AMD EPYC 7713 @2.0 GHz.
+
+
+25
+
+

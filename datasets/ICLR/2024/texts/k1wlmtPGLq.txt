@@ -1,0 +1,4927 @@
+Published as a conference paper at ICLR 2024
+
+## - TAB: T EMPORAL A CCUMULATED B ATCH N ORMALIZA TION IN S PIKING N EURAL N ETWORKS
+
+
+**Haiyan Jiang** [1] **Vincent Zoonekynd** [2] **Giulia De Masi** [3] _[,]_ [4] **Bin Gu** [1] _[,]_ [6] _[∗]_ **Huan Xiong** [1] _[,]_ [5] _[∗]_
+
+1 Mohamed bin Zayed University of Artificial Intelligence, UAE
+2 Abu Dhabi Investment Authority, UAE 3 Technology Innovation Institute, UAE
+4 Sant’Anna School of Advanced Studies, Italy 5 Harbin Institute of Technology, China
+6 School of Artificial Intelligence, Jilin University, China
+haiyan.jiang@mbzuai.ac.ae vincent.zoonekynd@adia.ae
+giuliademasi@gmail.com {bin.gu, huan.xiong}@mbzuai.ac.ae
+
+
+A BSTRACT
+
+
+Spiking Neural Networks (SNNs) are attracting growing interest for their energyefficient computing when implemented on neuromorphic hardware. However,
+directly training SNNs, even adopting batch normalization (BN), is highly challenging due to their non-differentiable activation function and the temporally delayed
+accumulation of outputs over time. For SNN training, this temporal accumulation
+gives rise to Temporal Covariate Shifts (TCS) along the temporal dimension, a
+phenomenon that would become increasingly pronounced with layer-wise computations across multiple layers and multiple time-steps. In this paper, we introduce
+TAB (Temporal Accumulated Batch Normalization), a novel SNN batch normalization method that addresses the temporal covariate shift issue by aligning with
+neuron dynamics (specifically the accumulated membrane potential) and utilizing
+temporal accumulated statistics for data normalization. Within its framework,
+TAB effectively encapsulates the historical temporal dependencies that underlie
+the membrane potential accumulation process, thereby establishing a natural connection between neuron dynamics and TAB batch normalization. Experimental
+results on CIFAR-10, CIFAR-100, and DVS-CIFAR10 show that our TAB method
+outperforms other state-of-the-art methods.
+
+
+1 I NTRODUCTION
+
+
+Spiking Neural Networks (SNNs) are known to be biologically inspired artificial neural networks
+(ANNs) and have recently attracted great research interest (Chowdhury et al., 2022; Ding et al.,
+2022). The attraction of SNNs lies in their ability to deliver energy-efficient and fast-inference
+computations when implemented on neuromorphic hardware such as Loihi (Davies et al., 2018)
+and TrueNorth (Akopyan et al., 2015; DeBole et al., 2019). These advantages arise from the fact
+that SNNs utilize spikes to transmit information between layers, whereby the networks circumvent
+multiplication during inference (Roy et al., 2019). However, the discrete and non-differentiable
+nature of the binary firing functions makes it difficult to directly train deep SNNs. ANN-to-SNN
+conversion (Diehl et al., 2015; Bu et al., 2022; Jiang et al., 2023) and directly training with surrogate
+gradients back-propagation (Neftci et al., 2019; Deng et al., 2022; 2023) are two typical solutions.
+
+
+Batch Normalization (BN) has found extensive use in ANNs and has seen tremendous success in
+boosting their performance by reducing the internal covariate shift (ICS) and flattening the loss
+landscape (Ioffe & Szegedy, 2015; Santurkar et al., 2018). In ANNs, ICS refers to changes in the
+distribution of layer inputs caused by updates of preceding layers, while in SNNs, the _Temporal_
+_Covariate Shift (TCS) phenomenon_ (Duan et al., 2022) has been identified due to updates of preceding
+layers and prior time-steps, which transpires along the additional temporal dimension. Within
+SNNs, synaptic currents are sequentially fed into spiking neurons, with spike-triggered asynchronous
+currents accumulating in the membrane potential. Whenever this accumulated membrane potential
+exceeds a threshold, a spike is generated. This _temporal dependency_ on membrane accumulation
+
+
+_∗_
+Corresponding authors. [Codes are available at https://github.com/HaiyanJiang/SNN-TAB.](https://github.com/HaiyanJiang/SNN-TAB)
+
+
+1
+
+
+Published as a conference paper at ICLR 2024
+
+
+has the potential to amplify the internal covariate shift across the temporal domain. The intertwining
+of this _temporal dependency with the TCS phenomenon_, presents a significant challenge in direct
+training of SNNs especially for the integration of BN techniques into SNNs.
+
+
+When it comes to BN techniques for SNNs, only a few methods have been proposed. These
+methods either normalize data jointly by aggregating data across the temporal dimension or perform
+independent normalization at each discrete time-step. For example, Kim & Panda (2021) conducts
+independent batch normalization separately at each time-step. However, this approach uses separate
+sets of mean, variance, and scale and shift parameters at each time-step, failing to account for the
+temporal dependencies of the input spikes. While Zheng et al. (2021) merges the data along the time
+dimension and utilizes shared batch statistics across all time-steps for normalization. Nonetheless,
+introducing such overall statistics may limit the flexibility to capture varying temporal characteristics
+at different time-steps. On the other hand, Duan et al. (2022) attempts to tackle the TCS issue by
+assigning different weights to each time-step, while still utilizing shared batch statistics across all
+time-steps for normalization. Although these methods improve upon the performance of the SNN
+models, they do not significantly address the alignment with the neuron dynamics, i.e., the membrane
+accumulation dependency, or provide a potential to do so.
+
+
+In this paper, we propose TAB (Temporal Accumulated Batch Normalization) as a solution to
+effectively address these challenges by closely aligning with the neuron dynamics, specifically the
+accumulated membrane potential, and providing more accurate batch statistics. This alignment
+establishes a natural connection between neuronal dynamics and batch normalization in SNNs.
+Neuron dynamics refer to the changes in the membrane potential of a neuron over time as it integrates
+input signals and generates spikes. Here, “aligning with neuron dynamics” means that TAB is tailored
+to mimic or capture neurons’ behavior as closely as possible, normalizing data in line with the
+temporal dependencies and information accumulation within neurons. This alignment ensures that
+TAB’s normalization process corresponds well with how neurons naturally operate in SNNs, thus
+leading to improved performance by addressing the temporal covariate shift problem.
+
+
+2 B ACKGROUND
+
+
+2.1 R ELATED W ORK
+
+
+**SNN Learning Methods.** Many works have recently emerged and focused on the supervised training
+of SNNs (Wu et al., 2021a; Zhou et al., 2021; Meng et al., 2022; Xiao et al., 2021). These SNN
+learning methods can be mainly categorized into two classes: ANN-to-SNN conversion (Diehl et al.,
+2015; Deng & Gu, 2021; Ding et al., 2021; Han et al., 2020; Li et al., 2021a; Bu et al., 2022; Hao
+et al., 2023; Lv et al., 2023) and end-to-end training with back-propagation (Fang et al., 2021a; Zhang
+& Li, 2020; Deng et al., 2022; Xiao et al., 2022; Guo et al., 2022; Meng et al., 2023). ANN-to-SNN
+conversion takes a pre-trained ANN and converts it into an SNN by preserving the weights and
+replacing the ReLU activation function with a spiking activation function. This approach can be
+efficient in obtaining an SNN since the ANN has already been trained and the weights can be directly
+copied to the SNN. However, the resulting performance of the converted SNN may not be as good as
+that of the original source ANN. It usually requires a large number of time-steps for the converted
+SNN to achieve performance comparable to the source ANN. Direct end-to-end training usually
+employs the surrogate gradients (Wu et al., 2018; 2019; Neftci et al., 2019; Zheng et al., 2021;
+Eshraghian et al., 2021) method to overcome the non-differentiable nature of the binary spiking
+function to directly train SNNs from scratch. This method can yield comparable performance to that
+of traditional ANNs with a few time-steps.
+
+
+**BN Method in ANNs.** Batch normalization methods have significantly contributed to the success of
+ANNs by boosting their learning and inference performance (Ioffe & Szegedy, 2015; Xiong et al.,
+2020; Bjorck et al., 2018). BN is a technique used to stabilize the distribution (over a mini-batch) of
+inputs to each network layer during training. This is achieved by introducing additional BN layers
+which set the first two moments (mean and variance) of the activation distribution to zero and one.
+Then, the batch-normalized inputs are scaled and shifted using learnable/trainable parameters to
+preserve model expressiveness. This normalization is performed before the non-linearity is applied.
+The BN layer can be formulated as,
+
+
+
+ˆ ˆ
+BN( _x_ _i_ ) = _γx_ _i_ + _β_ _,_ _x_ _i_ = _[x]_ _[i]_ _[ −]_ _[µ]_
+~~_√_~~ _σ_ [2] + _ϵ_
+
+
+2
+
+
+
+_,_ _i_ = 1 _, · · ·_ _, b ._
+
+
+Published as a conference paper at ICLR 2024
+
+
+The mini-batch mean _µ_ and variance _σ_ [2] are computed by _µ_ = [1] _b_
+
+
+
+_b_
+� _i_ =1 _[x]_ _[i]_ [ and] _[ σ]_ [2] [=] [1] _b_
+
+
+
+� _bi_ =1 [(] _[x]_ _[i]_ _[−][µ]_ [)] [2] [.]
+
+
+
+**BN** **Method** **in** **SNNs.** Due to the additional temporal dimension, several recent studies have
+proposed modifications to batch normalization to fit the training of SNNs. The threshold-dependent
+Batch Normalization (tdBN) method (Zheng et al., 2021) is introduced to alleviate the gradient
+vanishing or explosion during training SNNs. The tdBN utilizes shared BN statistics and parameters
+(as the conventional BN) by merging the data along the temporal dimension. Similar to tdBN, the
+TEBN method (Duan et al., 2022) employs shared BN statistics by merging the data along the
+temporal dimension, then scales using different weights to capture temporal dynamics. Different
+from them, BNTT (Kim & Panda, 2021) uses separate BN statistics and parameters at each time-step
+_t_ independently, however, it ignores the temporal dependencies of the input spikes. Differently, our
+TAB method leverages the accumulated pre-synaptic inputs in the temporal domain, which is in
+alignment with the membrane potential accumulation in the LIF model.
+
+
+2.2 S PIKING N EURON D YNAMICS AND N EURON M ODEL
+
+
+SNNs use binary spike trains to transmit information between layers. Each neuron maintains its
+membrane potential dynamics _**u**_ _i_ ( _t_ ) over time, “integrates” the received input with a leakage (much
+like an RC circuit), and fires a spike if the accumulated membrane potential value exceeds a threshold.
+We adopt the widely used leaky-integrate-and-fire (LIF) model. Neuron dynamics refer to the changes
+in the membrane potential of a neuron over time as it integrates input signals and generates spikes,
+which can be formulated as a first-order differential equation (ODE),
+
+LIF Neuron Dynamics: _τ_ _[d]_ _**[u]**_ _[i]_ [(] _[t]_ [)] = _−_ _**u**_ _i_ ( _t_ ) + _R_ _**I**_ _i_ ( _t_ ) _,_ _**u**_ _i_ ( _t_ ) _< V_ _th_ _,_ (1)
+
+_dt_
+
+
+where _**I**_ _i_ ( _t_ ) is the injected input current to the _i_ -th neuron at time _t_, _**u**_ _i_ ( _t_ ) is the membrane potential
+of the _i_ -th neuron at time _t_ in the current layer, _V_ _th_ is the membrane threshold, and _τ_ denotes the
+membrane time constant, and _R_ denotes the resistor. For numerical simulations of LIF neurons, we
+consider a discrete version of the neuron dynamics. Similar to Wu & He (2018), the membrane
+potential _**u**_ _i_ [ _t_ ] of the _i_ -th neuron at time-step (discrete) _t_ is represented as:
+
+
+
+_**u**_ _i_ [ _t_ ] = _λ_ _**u**_ _i_ [ _t −_ 1] +
+
+
+
+�
+
+_j∈_ pre( _i_ )
+
+
+
+_W_ _ij_ _**o**_ _j_ [ _t_ ] _._ (2)
+
+
+
+We adopt a simple current model _R_ _**I**_ _i_ [ _t_ ] = [�] _j∈_ pre( _i_ ) _[W]_ _[ij]_ _**[o]**_ _[j]_ [[] _[t]_ []] [,] [with] _[ R]_ [absorbed in weights] _[ W]_ _[ij]_ [.]
+
+Here, _**o**_ _i_ [ _t_ ] denotes the binary spike of neuron _i_ at time-step [ _t_ ], taking a value of 1 when a spike
+occurs and 0 otherwise. The index _j_ refers to pre-synaptic neurons. The membrane potential _**u**_ _i_ [ _t_ ]
+increases with the summation of input spikes from all the pre-synaptic neurons pre(i) connecting the
+current _i_ -th neuron through synaptic weight _W_ _ij_ . It also decreases with a leak factor _λ_ ( 0 _< λ_ ⩽ 1 ),
+where _λ_ and the time constant _τ_ are related by _λ_ = _e_ _[−]_ [∆] _τ_ _[t]_ . The discrete LIF model degenerates to
+
+the IF model when _λ_ = 1, therefore in the following, we only use the LIF model with 0 _<_ _λ_ ⩽ 1 .
+When the neuron’s membrane potential _**u**_ _i_ [ _t_ ] exceeds the threshold _V_ _th_, the neuron will fire a
+spike with _**o**_ _i_ [ _t_ ] = 1 and then reset the membrane potential to 0 . By combining the sub-threshold
+dynamics Eq. (2) and hard reset mechanism, the whole iterative LIF model can be formulated by:
+
+
+
+Discrete LIF Neuron Model: _**u**_ _i_ [ _t_ ] = _λ_ _**u**_ _i_ [ _t −_ 1](1 _−_ _**o**_ _i_ [ _t −_ 1]) +
+
+
+
+�
+
+_j∈_ pre( _i_ )
+
+
+
+_W_ _ij_ _**o**_ _j_ [ _t_ ] _,_ (3)
+
+
+
+_**o**_ _i_ [ _t_ ] = _H_ ( _**u**_ _i_ [ _t_ ] _−_ _V_ _th_ ) _,_ (4)
+
+
+where _H_ ( _x_ ) is the Heaviside step function, i.e., the non-differentiable spiking activation function.
+_H_ ( _x_ ) = 1 if _x >_ 0 and _H_ ( _x_ ) = 0 otherwise.
+
+
+3 P ROPOSED TAB M ETHOD
+
+
+In this section, we will present our TAB method. We begin by introducing the Temporal Dependencies
+and Temporal Covariate Shift in SNNs which motivate our method. Following this, we introduce
+our TAB method, which addresses these challenges. Finally, we establish a theoretical connection
+between the neural dynamics and the TAB method by deriving the closed-form solution of LIF
+dynamics ODE.
+
+
+3
+
+
+Published as a conference paper at ICLR 2024
+
+
+3.1 M OTIVATION : T EMPORAL D EPENDENCIES AND T EMPORAL C OVARIATE S HIFT
+
+
+Temporal dependencies in SNNs arise naturally from the sequential nature of spike events, where
+synaptic currents (also known as spike trains) are sequentially fed into spiking neurons, playing a
+pivotal role in capturing the dynamic evolution of input spikes over time. These networks model the
+dynamics of biological neurons through ODEs and utilize spikes to transmit information (Eshraghian
+et al., 2021). In SNNs, each neuron maintains a membrane potential, continuously ‘integrating’
+and accumulating received spikes over time. It emits a spike only when its accumulated membrane
+potential exceeds a threshold, remaining inactive otherwise in the current time-step (Li et al., 2021a).
+This process highlights the intrinsic influence of temporal dynamics on the temporally delayed
+accumulation of the membrane potential. We refer to this accumulation dependency over the time
+dimension as temporal dependencies.
+
+
+In SNNs, a phenomenon known as Temporal Covariate Shift (TCS) has been identified (Duan et al.,
+2022), which represents ICS (Internal Covariate Shift) (Ioffe & Szegedy, 2015) across the additional
+temporal dimension, and it refers to changes in the distribution of layer inputs caused by updates
+of preceding layers, and prior time-steps. Within the framework of SNNs, synaptic currents are
+sequentially fed into spiking neurons, and spike-triggered asynchronous currents are accumulated
+into the membrane potential which will trigger a spike when it exceeds the membrane threshold. This
+temporal dependency on membrane potential accumulation intensifies the internal covariate shift
+along the temporal domain. This temporal dependency, together with the TCS phenomenon, presents
+a significant challenge when integrating BN techniques into SNNs.
+
+
+
+Our motivation comes along these lines,
+how to perform batch normalization in
+training of SNNs, but keeping in mind the
+temporal dependency of the data, as well as
+the temporal covariate shift. A simple, yet
+elegant, method that aligns closely with
+this underlying neuron dynamics comes
+with Temporal Accumulated Batch normalization (TAB). Generally speaking, our
+TAB method addresses the temporal covariate shift issue by aligning with the inherent
+temporal dependencies in SNNs. Fig. 1
+illustrates the temporal dependencies and
+neuron dynamics and showcases the involvement of our proposed TAB method.
+
+
+Neuronal dynamics refers to the change
+in membrane potential over time as a neuron integrates input signals and generates
+spikes. This temporal accumulation of the
+membrane potential in SNNs enables neurons to process input data by taking into
+account both past and current time-steps
+(with no access to future information beyond _t_ ), and the TAB method aligns closely
+with this underlying neuron dynamics and
+alleviates the TCS issue.
+
+
+
+Figure 1: The temporal dependencies and neuron dynamics in SNNs, specifically the temporal dependency
+associated with the accumulation of membrane potential
+in the discrete LIF model. The black arrows represent
+the temporally delayed accumulation over time, while
+the red arrows indicate the information flow along the
+spatial layers (vertical axis) and the temporal domain
+(horizontal axis).
+
+
+
+
+
+3.2 T EMPORAL A CCUMULATED B ATCH N ORMALIZATION (TAB)
+
+
+
+To address the temporal covariate shift issue and to model the temporal distributions in SNNs, our TAB
+method aligns with the inherent temporal dependencies by utilizing the temporal accumulated batch
+statistics ( _µ_ 1: _t_ _, σ_ 1: [2] _t_ [) over an expanding window] [ [1] _[, t]_ []] [.] [To achieve this, we establish the relationship]
+
+between the expectations and variances across accumulated time-steps ( _µ_ 1: _t_ _, σ_ 1: [2] _t_ [) and those of the]
+
+
+4
+
+
+Published as a conference paper at ICLR 2024
+
+
+single time-step ( _µ_ [ _t_ ] _, σ_ [2] [ _t_ ]), as follows:
+
+
+
+_µ_ 1: _t_ = [1]
+
+_t_
+
+
+
+_t_
+�
+
+
+_s_ =1
+
+
+
+_µ_ [ _s_ ] _,_ _σ_ 1: [2] _t_ [=] [1] _t_
+
+
+
+_t_
+�
+
+
+_s_ =1
+
+
+
+_σ_ [2] [ _s_ ] _._ (5)
+
+
+
+Our proposed TAB method utilizes Temporal Accumulated Statistics ( _µ_ 1: _t_ _, σ_ 1: [2] _t_ [) for data normaliza-]
+
+tion, and then assigns different learnable weights _ω_ [ _t_ ] _>_ 0 to each time-step to distinguish their effect
+on the final result. The TAB method is given by
+
+
+
+�
+
+
+
+�
+
+
+
+_x_ ˆ _i_ [ _t_ ] = TAB( _x_ _i_ [ _t_ ]) = _ω_ [ _t_ ]
+
+
+
+_γ_ [ _t_ ] _[x]_ _[i]_ [[] _[t]_ []] _[ −]_ _[µ]_ [1:] _[t]_
+� _σ_ 1: [2] _t_ [+] _[ ϵ]_
+
+
+
++ _β_ [ _t_ ]
+1: [2] _t_ [+] _[ ϵ]_
+
+
+
+ˆ
+= _γ_ [ _t_ ] _[x]_ _[i]_ [[] _[t]_ []] _[ −]_ _[µ]_ [1:] _[t]_ + _β_ [ˆ] [ _t_ ] _,_ _ω_ [ _t_ ] _>_ 0 _._ (6)
+� _σ_ 1: [2] _t_ [+] _[ ϵ]_
+
+
+
+Given the pre-synaptic inputs _**x**_ _[l]_ [ _t_ ] to layer _l_ at time-step _t_, the spiking neuron with TAB is as follows,
+
+
+_**x**_ _[l]_ [ _t_ ] = _**W**_ _[l]_ _**o**_ _[l][−]_ [1] [ _t_ ] _,_ (7)
+
+
+�
+_**u**_ _[l]_ [ _t_ ] = _λ_ _**u**_ _[l]_ [ _t −_ 1](1 _−_ _**o**_ _[l]_ [ _t −_ 1]) + _**x**_ _[l]_ [ _t_ ] _,_ (8)
+
+where _**x**_ � _[l]_ [ _t_ ] = TAB( _**x**_ _[l]_ [ _t_ ]) = _**γ**_ �[ _t_ ] _**[x]**_ _[l]_ [[] _[t]_ []] _[ −]_ _**[µ]**_ [1:] _[t]_ + _**β**_ [�] [ _t_ ] _._ (9)
+� _**σ**_ 1: [2] _t_ [+] _[ ϵ]_
+
+
+Here _**u**_ _[l]_ [ _t_ ] and _**o**_ _[l]_ [ _t_ ] denote the membrane potential and binary spike outputs _of all neurons_ in _l_ -th
+layer at time-step _t_, and _**W**_ _[l]_ denotes the synaptic weights between layer _l −_ 1 and layer _l_ . We assign
+different positive weights _**ω**_ _[l]_ [ _t_ ] _>_ **0** to each time-step which is different from Deng et al. (2022)
+
+ˆ
+and _**γ**_ [ _t_ ] = _**ω**_ [ _t_ ] _**γ**_ [ _t_ ] _,_ _**β**_ [ˆ] [ _t_ ] = _**ω**_ [ _t_ ] _**β**_ [ _t_ ] . The weights _**ω**_ [ _t_ ] and parameters _**γ**_ _[l]_ [ _t_ ] _,_ _**β**_ _[l]_ [ _t_ ] are learnable,
+which are trained during the training process. For details, refer to Append. A and Append. B. Refer
+to Append. C for the learning rules to compute the gradients.
+
+
+Computation of the temporal accumulated statistics is dynamically performed, in a moving averaging
+fashion, without the need to store batch data from all previous time-steps. This not only saves memory,
+but is also an important feature of our novel approach. For the algorithm details of the TAB method,
+please refer to algorithm 1 in the Appendix.
+
+
+The rationale behind employing this accumulated spatial-temporal information in TAB comes from
+the sequential processing and temporal dependency characteristics intrinsic to spiking neurons.
+The TAB method utilizes the accumulated batch statistics ( _µ_ 1: _t_ _, σ_ 1: [2] _t_ [)] [over] [an] [expanding] [window]
+
+[1 _, t_ ] . Fig. 2 illustrates an overview of four typical BN methods used in SNNs: default BN (Ioffe &
+Szegedy, 2015), BNTT (Kim & Panda, 2021), tdBN (Zheng et al., 2021), and TEBN (Duan et al.,
+2022). A comprehensive overview of statistics and parameters used by these methods is summarized
+in Table S1 in the Append. B.
+
+
+As shown in Table S1, BNTT (Kim & Panda, 2021) considers BN statistics at each time-step
+individually and calculates different BN statistics ( _µ_ [ _t_ ] _, σ_ [2] [ _t_ ] ) and BN parameters ( _γ_ [ _t_ ] ) at each
+time-step, which ignores the temporal dependencies of the input spikes. In contrast, tdBN (Zheng
+et al., 2021) computes the same overall BN statistics ( _µ_ 1: _T_ _, σ_ 1: [2] _T_ [) and BN parameters (] _[γ, β]_ [) across all]
+
+time-steps, but overlooking the temporal differences. Similarly, TEBN (Duan et al., 2022) employs
+the same overall BN statistics ( _µ_ 1: _T_ _, σ_ 1: [2] _T_ [) as tdBN, but introduces distinct weight parameters] _[ p]_ [[] _[t]_ []] [ at]
+
+each time-step to capture time-specific variations. However, both tdBN and TEBN, computing BN
+statistics over _T_ time-steps, _implicitly assume_ access to data from all _T_ time-steps, that is, even if the
+current time-step is _t < T_, future information up to time-step _T_ can also be obtained, which is not true
+for the temporal accumulation of membrane potential nor the neural dynamics. As illustrated in Fig. 2,
+the input statistics of tdBN and TEBN consider the statistics of all the time-steps and all effective
+batches, while BNTT considers BN statistics at each time-step. Despite these differences, none of the
+existing methods have addressed the alignment with the membrane potential accumulation.
+
+
+3.3 T HEORETICAL CONNECTION BETWEEN TAB METHOD AND THE NEURAL DYNAMICS
+
+
+TAB is tailored to capture the temporal dependencies of neurons as closely as possible by aligning
+with the neuron dynamics. To explore the theoretical connection between the TAB method and
+the neural dynamics, we need to delve into the LIF dynamics from the perspective of differential
+equations. In SNNs, each neuron maintains the dynamics of its membrane potential _U_ ( _t_ ) over time,
+
+
+5
+
+
+Published as a conference paper at ICLR 2024
+
+
+_t_ = _T_
+
+T
+
+
+T
+
+
+
+T
+
+
+_p_ [ _T_ ]
+
+
+T
+
+
+TEBN
+
+
+
+T
+
+
+
+_t_ = _T_
+
+
+_t_ = 2
+
+
+_t_ = 1
+
+
+
+T
+
+
+T
+
+
+T
+
+
+
+_ω_ [ _T_ ]
+
+
+_ω_ [ _t_ ]
+
+
+_ω_ [1]
+
+
+
+T
+
+
+TAB
+
+
+
+T
+
+
+T
+
+
+
+_t_ = _T_
+
+
+_t_ = 2
+
+
+_t_ = 1
+
+
+
+_p_ [1]
+
+
+_p_ [2]
+
+
+
+T
+
+
+
+T
+
+
+
+T
+
+
+
+_t_ = 2
+
+
+_t_ = 1
+
+
+
+BN
+
+
+
+BNTT
+
+
+
+tdBN
+
+
+
+Figure 2: Comparison of different Batch Normalization methods with one given channel. In conventional BN, there is no time dimension. BNTT _independently_ normalizes data at each time-step. The
+tdBN _jointly_ normalizes data across all time-steps. TEBN shares a similar approach with tdBN but
+incorporates per-time-step scaling of the normalized data. In contrast, our TAB normalizes data using
+temporal accumulated statistics up to time-step _t_ and subsequently applies scaling.
+
+
+by “integrating” the received input current _I_ ( _t_ ) with a leakage term until a spike is triggered. This is
+described as a first-order linear differential equation (ODE),
+
+
+
+Neuron Dynamics as an ODE: _τ_ _[dU]_ [(] _[t]_ [)] = _−U_ ( _t_ ) + _RI_ ( _t_ ) _,_ _U_ ( _t_ ) _< V_ _th_ _,_ (10)
+
+_dt_
+
+
+
+where _I_ ( _t_ ) represents the input current injected into the neuron at time _t_, and it is a function of _t_
+(note that _I_ ( _t_ ) is not a constant value). The closed-form solution of the LIF neuron dynamics (as
+an ODE) can be derived with analytical and theoretical methods. Additional details are available
+in Append. D.1 and Append. D.2.
+**Lemma 1.** _The analytical closed-form solution for the first-order IVP (Initial Value Problem) of the_
+_LIF dynamics ODE is as follows (Gerstner et al., 2014),_
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+_s_
+
+_ds_ + _U_ 0
+
+� _τ_ �
+
+
+
+_._ (11)
+�
+
+
+
+_U_ ( _t_ ) = exp
+
+
+
+_τ_
+
+
+
+_t_
+��� 0
+
+
+
+_R_
+
+_τ_ _[I]_ [(] _[s]_ [)exp]
+
+
+
+**Remark** **1.** When the neuron initiates at the value _U_ 0 with no further input, i.e., _I_ ( _t_ ) = 0, the
+closed-form solution of the ODE Eq. (11) shows that the membrane potential _U_ ( _t_ ) will start at
+_U_ 0 and exponentially decay with a time constant _τ_, _U_ ( _t_ ) = _U_ 0 exp � _−_ _[t]_ � . Consequently, we
+
+
+
+_U_ 0 and exponentially decay with a time constant _τ_, _U_ ( _t_ ) = _U_ 0 exp � _−_ _τ_ _[t]_ � . Consequently, we
+
+can determine the membrane potential ratio, often referred to as the leak factor, denoted by _λ_,
+
+
+
+� _−_ _τ_ _[t]_
+
+
+
+_τ_
+
+
+
+as _λ_ = _[U]_ [(] _[t]_ [+][∆] _[t]_ [)] =
+
+_U_ ( _t_ )
+
+
+
+_U_ 0 exp ( _−_ _[t]_ [+] _τ_ [∆] _[t]_
+
+
+
+exp ( _−_ _[t]_ [+] _τ_ [∆] _[t]_ [)]
+
+_U_ 0 exp ( _−_ _τ_ _[t]_ [)]
+
+
+
+_τ_ _[t]_ [)] = exp
+
+
+
+� _−_ [∆] _τ_ _[t]_
+
+
+
+_τ_
+
+
+
+� . This relationship enables us to formulate the
+
+
+
+discretization scheme as: _U_ [ _t_ + 1] = _λU_ [ _t_ ].
+
+
+This remark provides insights into the behavior of the membrane potential in the absence of input
+and establishes the discretization principle used for LIF modeling.
+**Lemma 2.** _Through applying integration by parts, we derive another equivalent form of the closed-_
+_form solution for the LIF dynamics, denoted as:_
+
+
+
+_exponential decay term_
+� �� �
+
+
+
+_s −_ _t_
+
+_−_ _R_ exp _dI_ ( _s_ )
+
+� 0 � _τ_ �
+
+� �� �
+_absent in the discrete LIF model_
+
+
+
+_U_ ( _t_ ) =
+
+
+
+� �� � _input current model_
+
+��� �
+
+( _U_ 0 _−_ _RI_ 0 )exp _−_ _[t]_ + _RI_ ( _t_ )
+
+� _τ_ �
+
+� �� �
+_commonly considered in the discrete LIF model_
+
+
+
+( _U_ 0 _−_ _RI_ 0 )exp
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
+_−_
+
+
+
+� 0 _t_
+
+
+
+_R_ exp
+
+0
+
+
+
+_._ (12)
+
+
+
+_τ_
+
+
+
++
+�
+
+
+
+_With the application of the Riemann–Stieltjes integral, the discretization version of the closed-form_
+
+_solution is represented as:_
+
+
+
+( _U_ 0 _−RI_ 0 )exp ( _−_ _τ_ _[t]_
+
+
+
+_W O_ [ _t_ ]= _RI_ [ _t_ ]
+����
+_X_ [ _t_ ] _−_
+
+
+
+_n_
+�
+
+
+
+_g_ _i_ _X_ [ _s_ _i_ ]
+
+
+
+_U_ [ _t_ ] =
+
+
+
+_RI_ 0 )exp ( _−_ _τ_ _[t]_ [)]
+
+� �� �
+_λU_ [ _t −_ 1] +
+
+
+
+_._ (13)
+
+
+
+_i_ =0
+
+� �� �
+_**TAB method**_
+
+
+6
+
+
+Published as a conference paper at ICLR 2024
+
+
+In this formulation Eq. (13), the first exponential decay term, _λU_ [ _t −_ 1], captures the temporal
+dependency of the membrane potential from the preceding time-step. The second term, a simple
+current input model, _RI_ [ _t_ ] = _WO_ [ _t_ ], incorporates spikes from the pre-connected neurons at the
+current time-step [ _t_ ] . Significantly, the third term, representing the temporal accumulated input across
+all previous time-steps through a weighted sum of the input currents _X_ [ _s_ _i_ ] with associated weights _g_ _i_,
+introduces a novel concept. Here 0 = _s_ 0 _< · · · < s_ _i_ _< · · · < s_ _n_ = _t_ denotes a partition of the time
+interval [0 _, t_ ] with a finite sequence of numbers. Refer to Append. D.3 for the details. Importantly,
+note that this accumulation mechanism of the inputs is a foundational component of the TAB method,
+providing a link that connects the TAB method and the neural dynamics.
+
+**Remark 2.** The commonly used discrete LIF model in Eq. (2), as denoted by _U_ [ _t_ ] = _λU_ [ _t−_ 1]+ _X_ [ _t_ ],
+is derived from the first two terms of the discretization version of the closed-form solution Eq. (13).
+The third term, representing the temporal accumulated input across all previous time-steps, however,
+is not incorporated into the discrete LIF models typically used in practice.
+
+**Remark** **3.** Note that the recursive application of the discrete LIF model, as denoted by _U_ [ _t_ ] =
+_λU_ [ _t −_ 1] + _X_ [ _t_ ], yields the temporal evolution of the membrane potential as _U_ [ _t_ ] = _λ_ _[t]_ _U_ [0] +
+� _ts_ =1 _[λ]_ _[t][−][s]_ _[X]_ [[] _[s]_ []] [. This result shows the temporal dependency of the membrane potential accumulation]
+in LIF neuron dynamics.
+
+
+Recalling the TAB method introduced in Sect. 3.2, our TAB method normalizes data utilizing
+temporal accumulated batch statistics ( _µ_ 1: _t_ _, σ_ 1: [2] _t_ [)] [across] [an] [expanding] [window] [[1] _[, t]_ []] [,] [where] _[µ]_ [1:] _[t]_
+
+and _σ_ 1: [2] _t_ [represent the temporal accumulated information up to time-step] [ [] _[t]_ []] [.] [The utilization of the]
+
+temporal accumulated batch statistics aligns well with the accumulation mechanism of the membrane
+potentialthrough Eq. (13). Consequently, it alleviates the temporal covariate shift issue which refers
+to the changes in the distribution of layer inputs resulting from updates of preceding layers and prior
+time-steps. The entire TAB method procedure and membrane updates can be linked through Eq. (13),
+derived by solving the LIF dynamics ODE. This equation naturally connects TAB batch normalization
+to neuron dynamics, as evident in Eq. (13).
+
+
+Upon comparing the commonly used discrete LIF model in Eq. (2) with the discrete closed-form
+solution in Eq. (13), it shows that the TAB method reintroduces the accumulation term into the
+normalization procedure. This is achieved by using _temporal_ _accumulated_ _batch_ _statistics_ from
+time-step 1 to _t_ . While the _temporal accumulated batch statistics_ employed by the TAB method do
+not replicate the exact term in Eq. (13), but as an approximation. Thus, there exists no one-to-one
+functional mapping between the two. The adjustment within TAB method brings the discrete LIF
+model closer to its analytical closed-form counterpart, thus, TAB can work well in addressing the
+temporal covariate shift issue. This establishes a natural connection between neuron dynamics and
+batch normalization.
+
+
+4 E XPERIMENTS
+
+
+In this section, we conduct extensive experiments on large-scale static and neuromorphic datasets,
+CIFAR-10 (Krizhevsky et al., 2009), CIFAR100 (Krizhevsky et al., 2009), and DVS-CIFAR10 (Li
+et al., 2017), to verify the effectiveness of our proposed TAB method. We utilize the VGG network
+architecture and ResNet architecture. Firstly, we perform a comparative analysis of our TAB method
+with other BN methods in the context of SNNs. Further, we compare our TAB method with other
+state-of-the-art approaches. For implementation details, refer to Append. E.
+
+
+4.1 C OMPARISON WITH O THER BN M ETHODS
+
+
+We conduct our evaluation by comparing the performance of the proposed TAB method and other
+batch normalization methods in the context of SNNs. To ensure fairness in our comparisons, we do
+not employ advanced data augmentation techniques like cutout (DeVries & Taylor, 2017). Table 1
+provides a comprehensive overview of the the test accuracy on both traditional static dataset CIFAR10, CIFAR-100 and neuromorphic dataset DVS-CIFAR10. On the CIFAR-10 dataset, our TAB
+method demonstrates remarkable performance improvement, achieving a top-1 accuracy of 94 _._ 73%
+with the ResNet-19 network using only 2 time-steps. Notably, this surpasses the performance of
+TEBN using 6 time-steps. Furthermore, when using the same network architecture, TAB consistently
+outperforms other BN methods, even with fewer time-steps _T_ . This pattern holds true for other
+
+
+7
+
+
+Published as a conference paper at ICLR 2024
+
+
+Table 1: Comparison between the proposed TAB method and other BN methods in SNNs.
+
+
+Dataset Model Method Architecture Time-steps Accuracy (%)
+
+
+
+CIFAR-10
+
+
+CIFAR-100
+
+
+DVS-CIFAR10
+
+
+ImageNet
+
+
+
+SPIKE-NORM (Sengupta et al., 2019) ANN-to-SNN VGG-16 2500 91.55
+NeuNorm (Wu et al., 2019) Surrogate Gradient CIFARNet 12 90.53
+BNTT (Kim & Panda, 2021) Surrogate Gradient VGG-9 20 90.30
+tdBN (Zheng et al., 2021) Surrogate Gradient ResNet-19 6 / 4 / 2 93.16 / 92.92 / 92.34
+
+
+VGG-9 4 92.81
+TEBN (Duan et al., 2022) Surrogate Gradient
+
+ResNet-19 6 / 4 / 2 94.71 / 94.70 / 94.57
+
+
+VGG-9 4 **93.41**
+**TAB (Ours)** Surrogate Gradient
+
+ResNet-19 6 / 4 / 2 **94.81** / **94.76** / **94.73**
+
+
+SPIKE-NORM (Sengupta et al., 2019) ANN-to-SNN VGG-16 2500 70.90
+BNTT (Kim & Panda, 2021) Surrogate Gradient VGG-11 50 66.60
+TEBN (Duan et al., 2022) Surrogate Gradient VGG-11 4 74.37
+TEBN (Duan et al., 2022) Surrogate Gradient ResNet-19 6 / 4 / 2 76.41 / 76.13 / 75.86
+
+
+VGG-11 4 **75.89**
+**TAB (Ours)** Surrogate Gradient
+
+ResNet-19 6 / 4 / 2 **76.82** / **76.81** / **76.31**
+
+
+NeuNorm (Wu et al., 2019) Surrogate Gradient 7-layer CNN 40 60.50
+BNTT (Kim & Panda, 2021) Surrogate Gradient 7-layer CNN 20 63.2
+tdBN (Zheng et al., 2021) Surrogate Gradient ResNet-19 10 67.8
+TEBN (Duan et al., 2022) Surrogate Gradient 7-layer CNN 10 75.10
+
+
+**TAB (Ours)** Surrogate Gradient 7-layer CNN 4 **76.7**
+
+
+SlipReLU (Jiang et al., 2023) ANN-to-SNN ResNet-34 32 66.61
+tdBN (Zheng et al., 2021) Surrogate Gradient ResNet-34 6 63.72
+TEBN (Duan et al., 2022) Surrogate Gradient ResNet-34 4 64.29
+
+
+ResNet-34 4 **67.78**
+**TAB (Ours)** Surrogate Gradient
+
+ResNet-34 2 **65.94**
+
+
+
+datasets as well. For instance, on the DVS-CIFAR10 dataset, our TAB method achieves 1.6% better
+performance (76.7% v.s. 75.10%) while utilizing fewer time-steps (4 v.s. 10) than TEBN. Similarly,
+on CIFAR-100, our method exhibits a 0.55% increase in accuracy (76.31% v.s. 75.86%) compared to
+TEBN when both use 2 time-steps. All the accuracy values for other methods reported in the table
+are drawn from the existing literature.
+
+
+4.2 C OMPARISON ON L ARGE - SCALE I MAGE N ET DATASET
+
+
+In this section, we investigate the effectiveness of our TAB method on the ImageNet dataset, renowned
+for its extensive collection of more than 1.25 million training images and 50 _,_ 000 test images (Deng
+et al., 2009). The training set of ImageNet offers 1 _,_ 280 training samples for each label, and we
+apply standard preprocessing and augmentation techniques (He et al., 2016) to the training data. Test
+data is centered and cropped to dimensions of 224 _×_ 224 . The evaluation employs the ResNet-34
+architecture, a widely recognized model. The network is trained using the AdamW optimizer with
+an initial learning rate of 0 _._ 00002 and a weight decay of 0 _._ 02 . Training occurs on an NVIDIA RTX
+A6000 with 4 GPUs, each handling a batch size of 24. To ensure unbiased statistics, we follow Zheng
+et al. (2021) and synchronize batch mean and variance across devices.
+
+
+The results, presented in Tables Table 1 and Table S4, reveal the efficacy of our TAB method.
+Notably, even with a modest training duration of 80 epochs for _T_ = 4, the TAB method exhibits
+a 3 _._ 29% improvement on ResNet-34 over TEBN at _T_ = 4 (TAB with 67 _._ 78% vs. TEBN 64 _._ 29% ).
+Impressively, with only 2 time-steps ( _T_ = 2 ), our TAB method achieves an accuracy of 65 _._ 94% on
+ImageNet, showcasing its promising performance.
+
+
+4.3 C OMPARISON WITH THE S TATE -O F -T HE -A RT A PPROACHES
+
+
+In this section, we present a comprehensive comparison of our TAB method with other state-of-the-art
+learning methods for SNNs using CIFAR-10 as the benchmark dataset, as illustrated in Table 2.
+
+
+8
+
+
+Published as a conference paper at ICLR 2024
+
+
+On the VGG-11 architecture, our TAB method achieves an impressive accuracy of 94 _._ 73% while
+utilizing 4 time-steps, outperforming all the ANN-to-SNN conversion and hybrid training methods
+that require more time-steps. Besides, we follow TEBN (Duan et al., 2022) and adopt the cutout
+augmentation (DeVries & Taylor, 2017) on static datasets denoted by “*” in the table. Compared
+to other surrogate gradient methods, our TAB method consistently performs better. On ResNet-19,
+our TAB method achieves an accuracy of 96 _._ 09% with 6 time-steps, which is better than Dspike
+( 94 _._ 25% ), TET ( 94 _._ 5% ), TEBN ( 95 _._ 6% ) while using the same number of time-steps. Even when
+using only 2 time-steps _T_ = 2, our TAB method on ResNet-19 achieves a higher accuracy than
+TEBN (Duan et al., 2022) which utilizes 6 time-steps. We contribute this elevated performance to the
+better representation capability of TAB, achieved by its alignment with the neuron dynamics, thereby
+bridging the gap between the discrete LIF model and the underlying neuron dynamics and making the
+two closer. For clarity, all reported accuracy values for other methods in the tables are sourced from
+the literature. Further experimental results on CIFAR-100 and DVS-CIFAR10 datasets are detailed
+in Table S3 from Append. E. For a comprehensive comparison with state-of-the-art (SOTA) methods
+on ImageNet, please consult Table S4 provided in Append. E.5.
+
+
+Table 2: Comparison between the proposed TAB and other state-of-the-art approaches on CIFAR-10.
+
+
+Model Method Architecture Time-steps Accuracy (%)
+
+RMP (Han et al., 2020) ANN-to-SNN ResNet-20 2048 91.36
+RTS (Deng & Gu, 2021) ANN-to-SNN ResNet-20 128 93.56
+QCFS (Bu et al., 2022) ANN-to-SNN ResNet-20 16 91.62
+PTL (Wu et al., 2021b) ANN-to-SNN VGG-11 16 91.24
+HC (Rathi et al., 2020) Hybrid Training VGG-11 2500 92.94
+
+
+TC (Zhou et al., 2021) Time-based Gradient VGG-16   - 92.68
+TSSL-BP (Zhang & Li, 2020) Time-based Gradient 7-layer CNN 5 91.41
+
+
+Dspike (Li et al., 2021b) Surrogate Gradient ResNet-18 _[∗]_ 6 / 4 / 2 94.25 / 93.66 / 93.13
+TET (Deng et al., 2022) Surrogate Gradient ResNet-19 _[∗]_ 6 / 4 / 2 94.50 / 94.44 / 94.16
+TEBN (Duan et al., 2022) Surrogate Gradient VGG-11 4 93.96
+TEBN (Duan et al., 2022) Surrogate Gradient ResNet-19 _[∗]_ 6 / 4 / 2 95.60 / 95.58 / 95.45
+
+
+VGG-11 4 **94.73**
+**TAB (Ours)** Surrogate Gradient
+
+ResNet-19 _[∗]_ 6 / 4 / 2 **96.09** / **95.94** / **95.62**
+
+
+5 C ONCLUSION
+
+
+Directly training SNNs is extremely challenging, even when adopting BN techniques to enable
+more stable training. The presence of the Temporal Covariate Shift (TCS) phenomenon, coupled
+with the intrinsic temporal dependency of neuron dynamics, further compounds these challenges
+for directly training SNNs. To tackle this, we have introduced TAB (Temporal Accumulated Batch
+Normalization), a novel SNN batch normalization approach. TAB closely aligns with the neuron
+dynamics, normalizing data using temporal accumulated statistics, effectively capturing historical
+temporal dependencies similar to that of the accumulation process of the membrane potential in the
+LIF neuron model. Neuron dynamics refer to the changes in the membrane potential of a neuron over
+time as it integrates input signals and generates spikes. The alignment with the neuron dynamics
+means that the TAB method is tailored to mimic or capture the behavior of neurons as closely as
+possible. It aims to normalize the data in a manner that is coherent with the temporal dependencies
+and accumulation of information that occur within neurons as they process input signals. This
+alignment ensures that TAB’s normalization process corresponds well with the way neurons naturally
+operate in SNNs, thereby leading to improved training and performance by addressing the temporal
+covariate shift problem.
+
+
+A CKNOWLEDGEMENTS
+
+
+This work is part of the research project (“Energy-based probing for Spiking Neural Networks",
+Contract No. TII/ARRC/2073/2021) in collaboration between Technology Innovation Institute (TII,
+Abu Dhabi) and Mohamed bin Zayed University of Artificial Intelligence (MBZUAI, Abu Dhabi).
+
+
+9
+
+
+Published as a conference paper at ICLR 2024
+
+
+R EPRODUCIBILITY S TATEMENT
+
+
+The experiments and results presented in this research are reproducible, with all code, data, and
+detailed methodologies available in the supplementary materials. The codebase has been documented
+extensively, ensuring clarity and ease of implementation for future researchers. The datasets used in
+this study, including CIFAR-10, CIFAR-100, and DVS-CIFAR10, are publicly accessible, and we
+provide precise instructions on data preprocessing and augmentation procedures. Additionally, the
+hardware and software specifications utilized for conducting experiments are thoroughly documented,
+enabling researchers to replicate our results under similar computational environments. We are
+committed to supporting the scientific community’s efforts in validating and building upon our work,
+thus promoting transparency and trustworthiness in the field of spiking neural networks and batch
+normalization techniques.
+
+
+E THICS S TATEMENT
+
+
+This research strictly adheres to ethical standards and guidelines governing scientific inquiry. All
+experiments involving living subjects or animals were not a part of this study, eliminating any ethical
+concerns in that regard. In terms of data usage, we employed publicly available datasets, ensuring no
+breach of privacy or data protection regulations. In terms of research conduct, this study promotes
+openness and transparency by making all code, data, and methodologies accessible to the wider
+scientific community. We also acknowledge and properly cite prior work, respecting intellectual
+property rights and academic integrity. Furthermore, this research focuses on improving the efficiency
+and effectiveness of spiking neural networks, which could potentially contribute to more energyefficient AI applications. We are committed to upholding the highest ethical standards in research
+and encourage responsible and transparent scientific practices within the field.
+
+
+R EFERENCES
+
+
+Filipp Akopyan, Jun Sawada, Andrew Cassidy, Rodrigo Alvarez-Icaza, John Arthur, Paul Merolla,
+
+Nabil Imam, Yutaka Nakamura, Pallab Datta, Gi-Joon Nam, et al. Truenorth: Design and tool
+flow of a 65 mw 1 million neuron programmable neurosynaptic chip. _IEEE_ _transactions_ _on_
+_computer-aided design of integrated circuits and systems_, 34(10):1537–1557, 2015.
+
+
+Nils Bjorck, Carla P Gomes, Bart Selman, and Kilian Q Weinberger. Understanding batch normaliza
+tion. _Advances in Neural Information Processing Systems_, 31, 2018.
+
+
+Léon Bottou. Stochastic gradient descent tricks. In _Neural_ _Networks:_ _Tricks_ _of_ _the_ _Trade_, pp.
+
+421–436. Springer, 2012.
+
+
+Tong Bu, Wei Fang, Jianhao Ding, PengLin Dai, Zhaofei Yu, and Tiejun Huang. Optimal ANN-SNN
+
+conversion for high-accuracy and ultra-low-latency spiking neural networks. In _International_
+_Conference on Learning Representations_, 2022.
+
+
+Sayeed Shafayet Chowdhury, Nitin Rathi, and Kaushik Roy. Towards ultra low latency spiking neural
+
+networks for vision and sequential tasks using temporal pruning. In _Computer_ _Vision–ECCV_
+_2022:_ _17th European Conference, Tel Aviv, Israel, October 23–27, 2022, Proceedings, Part XI_, pp.
+709–726. Springer, 2022.
+
+
+Mike Davies, Narayan Srinivasa, Tsung-Han Lin, Gautham Chinya, Yongqiang Cao, Sri Harsha
+
+Choday, Georgios Dimou, Prasad Joshi, Nabil Imam, Shweta Jain, et al. Loihi: A neuromorphic
+manycore processor with on-chip learning. _Ieee Micro_, 38(1):82–99, 2018.
+
+
+Michael V DeBole, Brian Taba, Arnon Amir, Filipp Akopyan, Alexander Andreopoulos, William P
+
+Risk, Jeff Kusnitz, Carlos Ortega Otero, Tapan K Nayak, Rathinakumar Appuswamy, et al.
+Truenorth: Accelerating from zero to 64 million neurons in 10 years. _Computer_, 52(5):20–29,
+2019.
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Fei-Fei Li. Imagenet: A large-scale
+
+hierarchical image database. In _2009 IEEE conference on computer vision and pattern recognition_,
+pp. 248–255. Ieee, 2009.
+
+
+10
+
+
+Published as a conference paper at ICLR 2024
+
+
+Shikuang Deng and Shi Gu. Optimal conversion of conventional artificial neural networks to spiking
+
+neural networks. In _International Conference on Learning Representations_, 2021.
+
+
+Shikuang Deng, Yuhang Li, Shanghang Zhang, and Shi Gu. Temporal efficient training of spiking
+
+neural network via gradient re-weighting. In _International Conference on Learning Representations_,
+2022.
+
+
+Shikuang Deng, Hao Lin, Yuhang Li, and Shi Gu. Surrogate module learning: Reduce the gradient
+
+error accumulation in training spiking neural networks. 2023.
+
+
+Terrance DeVries and Graham W Taylor. Improved regularization of convolutional neural networks
+
+with cutout. _arXiv preprint arXiv:1708.04552_, 2017.
+
+
+Peter U Diehl, Daniel Neil, Jonathan Binas, Matthew Cook, Shih-Chii Liu, and Michael Pfeiffer.
+
+Fast-classifying, high-accuracy spiking deep networks through weight and threshold balancing. In
+_2015 International Joint Conference on Neural Networks (IJCNN)_, pp. 1–8. ieee, 2015.
+
+
+Jianhao Ding, Zhaofei Yu, Yonghong Tian, and Tiejun Huang. Optimal ANN-SNN conversion
+
+for fast and accurate inference in deep spiking neural networks. In _Proceedings of the Thirtieth_
+_International Joint Conference on Artificial Intelligence, IJCAI-21_, pp. 2328–2336, 8 2021. doi:
+10.24963/ijcai.2021/321. URL [https://doi.org/10.24963/ijcai.2021/321](https://doi.org/10.24963/ijcai.2021/321) . Main
+Track.
+
+
+Jianhao Ding, Tong Bu, Zhaofei Yu, Tiejun Huang, and Jian Liu. SNN-RAT: Robustness-enhanced
+
+spiking neural network through regularized adversarial training. _Advances in Neural Information_
+_Processing Systems_, 35:24780–24793, 2022.
+
+
+Chaoteng Duan, Jianhao Ding, Shiyan Chen, Zhaofei Yu, and Tiejun Huang. Temporal effective
+
+batch normalization in spiking neural networks. In _Advances in Neural Information Processing_
+_Systems_, 2022.
+
+
+Jason K Eshraghian, Max Ward, Emre Neftci, Xinxin Wang, Gregor Lenz, Girish Dwivedi, Mo
+hammed Bennamoun, Doo Seok Jeong, and Wei D Lu. Training spiking neural networks using
+lessons from deep learning. _arXiv preprint arXiv:2109.12894_, 2021.
+
+
+Wei Fang, Yanqi Chen, Jianhao Ding, Zhaofei Yu, Timothée Masquelier, Ding Chen, Liwei Huang,
+
+Huihui Zhou, Guoqi Li, Yonghong Tian, et al. Spikingjelly, 2020.
+
+
+Wei Fang, Zhaofei Yu, Yanqi Chen, Tiejun Huang, Timothée Masquelier, and Yonghong Tian. Deep
+
+residual learning in spiking neural networks. _Advances in Neural Information Processing Systems_,
+34:21056–21069, 2021a.
+
+
+Wei Fang, Zhaofei Yu, Yanqi Chen, Timothée Masquelier, Tiejun Huang, and Yonghong Tian.
+
+Incorporating learnable membrane time constant to enhance learning of spiking neural networks.
+In _Proceedings of the IEEE/CVF International Conference on Computer Vision_, pp. 2661–2671,
+2021b.
+
+
+Wulfram Gerstner, Werner M Kistler, Richard Naud, and Liam Paninski. _Neuronal dynamics:_ _From_
+
+_single neurons to networks and models of cognition_ . Cambridge University Press, 2014.
+
+
+Yufei Guo, Yuanpei Chen, Liwen Zhang, Xiaode Liu, Yinglei Wang, Xuhui Huang, and Zhe Ma. Im
+loss: information maximization loss for spiking neural networks. _Advances in Neural Information_
+_Processing Systems_, 35:156–166, 2022.
+
+
+Bing Han, Gopalakrishnan Srinivasan, and Kaushik Roy. RMP-SNN: Residual membrane potential
+
+neuron for enabling deeper high-accuracy and low-latency spiking neural network. In _Proceedings_
+_of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp. 13558–13567,
+2020.
+
+
+Zecheng Hao, Jianhao Ding, Tong Bu, Tiejun Huang, and Zhaofei Yu. Bridging the gap between
+
+anns and snns by calibrating offset spikes. In _The Eleventh International Conference on Learning_
+_Representations_, 2023.
+
+
+11
+
+
+Published as a conference paper at ICLR 2024
+
+
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image
+
+recognition. In _Proceedings of the IEEE conference on computer vision and pattern recognition_,
+pp. 770–778, 2016.
+
+
+Sergey Ioffe and Christian Szegedy. Batch normalization: Accelerating deep network training by
+
+reducing internal covariate shift. In _International Conference on Machine Learning_, pp. 448–456.
+PMLR, 2015.
+
+
+Haiyan Jiang, Srinivas Anumasa, Giulia De Masi, Huan Xiong, and Bin Gu. A unified optimization
+
+framework of ann-snn conversion: Towards optimal mapping from activation values to firing rates.
+2023.
+
+
+Youngeun Kim and Priyadarshini Panda. Revisiting batch normalization for training low-latency
+
+deep spiking neural networks from scratch. _Frontiers in neuroscience_, pp. 1638, 2021.
+
+
+Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple layers of features from tiny images. 2009.
+
+
+Hongmin Li, Hanchao Liu, Xiangyang Ji, Guoqi Li, and Luping Shi. Cifar10-DVS: an event-stream
+
+dataset for object classification. _Frontiers in neuroscience_, 11:309, 2017.
+
+
+Yuhang Li, Shikuang Deng, Xin Dong, Ruihao Gong, and Shi Gu. A free lunch from ANN: Towards
+
+efficient, accurate spiking neural networks calibration. In _International Conference on Machine_
+_Learning_, pp. 6316–6325. PMLR, 2021a.
+
+
+Yuhang Li, Yufei Guo, Shanghang Zhang, Shikuang Deng, Yongqing Hai, and Shi Gu. Differentiable
+
+spike: Rethinking gradient-descent for training spiking neural networks. _Advances_ _in_ _Neural_
+_Information Processing Systems_, 34:23426–23439, 2021b.
+
+
+Xiangru Lian and Ji Liu. Revisit batch normalization: New understanding and refinement via
+
+composition optimization. In _International Conference on Artificial Intelligence and Statistics_,
+2019.
+
+
+Ilya Loshchilov and Frank Hutter. SGDR: Stochastic gradient descent with warm restarts. In
+
+_International Conference on Learning Representations_, 2017. URL [https://openreview.](https://openreview.net/forum?id=Skq89Scxx)
+[net/forum?id=Skq89Scxx.](https://openreview.net/forum?id=Skq89Scxx)
+
+
+Changze Lv, Jianhan Xu, and Xiaoqing Zheng. Spiking convolutional neural networks for text
+
+classification. In _The Eleventh International Conference on Learning Representations_, 2023.
+
+
+Barbara D MacCluer, Paul S Bourdon, and Thomas L Kriete. _Differential Equations:_ _Techniques,_
+
+_Theory, and Applications_ . American Mathematical Soc., 2019.
+
+
+Qingyan Meng, Mingqing Xiao, Shen Yan, Yisen Wang, Zhouchen Lin, and Zhi-Quan Luo. Training
+
+high-performance low-latency spiking neural networks by differentiation on spike representation.
+In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_, pp.
+12444–12453, 2022.
+
+
+Qingyan Meng, Mingqing Xiao, Shen Yan, Yisen Wang, Zhouchen Lin, and Zhi-Quan Luo. Towards
+
+memory-and time-efficient backpropagation for training spiking neural networks. _arXiv preprint_
+_arXiv:2302.14311_, 2023.
+
+
+Emre O Neftci, Hesham Mostafa, and Friedemann Zenke. Surrogate gradient learning in spiking
+
+neural networks: Bringing the power of gradient-based optimization to spiking neural networks.
+_IEEE Signal Processing Magazine_, 36(6):51–63, 2019.
+
+
+Nitin Rathi, Gopalakrishnan Srinivasan, Priyadarshini Panda, and Kaushik Roy. Enabling deep
+
+spiking neural networks with hybrid conversion and spike timing dependent backpropagation. In
+_International Conference on Learning Representations_, 2020.
+
+
+Kaushik Roy, Akhilesh Jaiswal, and Priyadarshini Panda. Towards spike-based machine intelligence
+
+with neuromorphic computing. _Nature_, 575(7784):607–617, 2019.
+
+
+Ali Samadzadeh, Fatemeh Sadat Tabatabaei Far, Ali Javadi, Ahmad Nickabadi, and Morteza Haghir
+
+Chehreghani. Convolutional spiking neural networks for spatio-temporal feature extraction. _Neural_
+_Processing Letters_, pp. 1–17, 2023.
+
+
+12
+
+
+Published as a conference paper at ICLR 2024
+
+
+Shibani Santurkar, Dimitris Tsipras, Andrew Ilyas, and Aleksander M ˛adry. How does batch nor
+malization help optimization? In _Proceedings of the 32nd International Conference on Neural_
+_Information Processing Systems_, volume 31, pp. 2488–2498, 2018.
+
+
+Abhronil Sengupta, Yuting Ye, Robert Wang, Chiao Liu, and Kaushik Roy. Going deeper in spiking
+
+neural networks: VGG and residual architectures. _Frontiers in neuroscience_, 13:95, 2019.
+
+
+Nitish Srivastava, Geoffrey Hinton, Alex Krizhevsky, Ilya Sutskever, and Ruslan Salakhutdinov.
+
+Dropout: a simple way to prevent neural networks from overfitting. _The_ _Journal_ _of_ _Machine_
+_Learning Research_, 15(1):1929–1958, 2014.
+
+
+Hao Wu, Yueyi Zhang, Wenming Weng, Yongting Zhang, Zhiwei Xiong, Zheng-Jun Zha, Xiaoyan
+
+Sun, and Feng Wu. Training spiking neural networks with accumulated spiking flow. In _Proceedings_
+_of the AAAI Conference on Artificial Intelligence_, volume 35, pp. 10320–10328, 2021a.
+
+
+Jibin Wu, Chenglin Xu, Xiao Han, Daquan Zhou, Malu Zhang, Haizhou Li, and Kay Chen Tan.
+
+Progressive tandem learning for pattern recognition with deep spiking neural networks. _IEEE_
+_Transactions on Pattern Analysis and Machine Intelligence_, 44(11):7824–7840, 2021b.
+
+
+Yujie Wu, Lei Deng, Guoqi Li, Jun Zhu, and Luping Shi. Spatio-temporal backpropagation for
+
+training high-performance spiking neural networks. _Frontiers in neuroscience_, 12:331, 2018.
+
+
+Yujie Wu, Lei Deng, Guoqi Li, Jun Zhu, Yuan Xie, and Luping Shi. Direct training for spiking neural
+
+networks: Faster, larger, better. In _Proceedings of the AAAI Conference on Artificial Intelligence_,
+volume 33, pp. 1311–1318, 2019.
+
+
+Yuxin Wu and Kaiming He. Group normalization. In _Proceedings of the European Conference on_
+
+_Computer Vision (ECCV)_, pp. 3–19, 2018.
+
+
+Mingqing Xiao, Qingyan Meng, Zongpeng Zhang, Yisen Wang, and Zhouchen Lin. Training feedback
+
+spiking neural networks by implicit differentiation on the equilibrium state. _Advances in Neural_
+_Information Processing Systems_, 34:14516–14528, 2021.
+
+
+Mingqing Xiao, Qingyan Meng, Zongpeng Zhang, Di He, and Zhouchen Lin. Online training
+
+through time for spiking neural networks. _Advances in Neural Information Processing Systems_,
+35:20717–20730, 2022.
+
+
+Ruibin Xiong, Yunchang Yang, Di He, Kai Zheng, Shuxin Zheng, Chen Xing, Huishuai Zhang,
+
+Yanyan Lan, Liwei Wang, and Tieyan Liu. On layer normalization in the transformer architecture.
+
+In _International Conference on Machine Learning_, pp. 10524–10533. PMLR, 2020.
+
+
+Wenrui Zhang and Peng Li. Temporal spike sequence learning via backpropagation for deep spiking
+
+neural networks. _Advances in Neural Information Processing Systems_, 33:12022–12033, 2020.
+
+
+Hanle Zheng, Yujie Wu, Lei Deng, Yifan Hu, and Guoqi Li. Going deeper with directly-trained
+
+larger spiking neural networks. In _Proceedings of the AAAI conference on artificial intelligence_,
+volume 35, pp. 11062–11070, 2021.
+
+
+Shibo Zhou, Xiaohua Li, Ying Chen, Sanjeev T Chandrasekaran, and Arindam Sanyal. Temporal
+coded deep spiking neural network with easy training and robust performance. In _Proceedings of_
+_the AAAI Conference on Artificial Intelligence_, volume 35, pp. 11143–11151, 2021.
+
+
+13
+
+
+Published as a conference paper at ICLR 2024
+
+# **Appendices**
+
+
+S UPPLEMENTARY M ATERIAL FOR “TAB: T EMPORAL A CCUMULATED B ATCH
+
+N ORMALIZATION IN S PIKING N EURAL N ETWORKS ”
+
+
+N OTATIONS
+
+
+Compared to ANNs, SNNs utilize binary activations, or spikes, in each layer. To compensate for this
+limited representation capacity of the binary spiking activation, the time dimension, also known as
+latency _T_, is introduced in SNNs. For the forward pass in SNNs, inputs are presented as streams of
+events and the forward pass is repeated for _T_ time-steps to produce the final result.
+
+
+To make it clear, we refer to Eq. (1) as the LIF neuron dynamics which are described as differential
+equations, and refer to Eq. (2) as the discrete LIF neuron model.
+
+
+Let _**x**_ [ _t_ ] be the spike representation of the traditional features _**x**_ at time-step _t_, denoted as _**x**_ [ _t_ ] =
+_SpikeRep_ ( _**x**_ _, t_ ) . Here, let ( _**x**_ _, y_ ) be samples from a traditional dataset _D_ with _**x**_ representing the
+image and _y_ the label. Note that _**x**_ and _**x**_ [ _t_ ] share the same dimensionality, w.l.o.g., let _**x**_ _∈_ R _[C][×][H][×][W]_
+have _C_ as the channel dimension, ( _H, W_ ) as the spatial dimension, so _**x**_ [ _t_ ] _∈_ R _[C][×][H][×][W]_ . Let D _t_
+represent the set of spiking representations at time-step _t_, which can be expressed as:
+
+
+D _t_ = _{_ ( _**x**_ [ _t_ ] _, y_ ) _,_ with _**x**_ [ _t_ ] = _SpikeRep_ ( _**x**_ _, t_ ) and _∀_ ( _**x**_ _, y_ ) _∈D} ._
+
+
+Due to the temporal processing nature of SNNs, the training dataset D consists of sets of spiking
+representations from all time-steps, which satisfies D = D 1 _∪· · · ∪_ D _T_, and any two are disjoint
+with others, D _t_ _∩_ D _s_ = _∅_ if _t_ = _̸_ _s_ .
+
+
+**Algorithm 1:** The Algorithm of TAB Method
+
+**Data:** The mini-batch data at current time-step _t_, _{B_ _t_ _}_ = _{x_ _i_ [ _t_ ] _}_ _i_ _[b]_ =1 [.]
+
+**Input:Output:** Parameters to be learned: _x_ ˆ _i_ [ _t_ ] = TAB( _x_ _i_ [ _t_ ]) _**ω**_ [ _t_ ] _,_ _**γ**_ [ _t_ ] _,_ _**β**_ [ _t_ ], where weight _ω_ [ _t_ ] _>_ 0.
+
+**1** **for** _t_ = 1 _, · · ·_ _, T_ **do**
+
+**2** Calculate Mean/Variance for mini-batch _B_ _t_ at current time-step _t_
+
+
+
+_̸_
+
+
+� _bi_ =1 [(] _[x]_ _[i]_ [[] _[t]_ []] _[ −]_ _[µ]_ [[] _[t]_ [])] [2]
+
+
+
+_̸_
+
+
+_µ_ [ _t_ ] = [1] _b_
+
+
+
+_̸_
+
+
+� _bi_ =1 _[x]_ _[i]_ [[] _[t]_ []] _[,]_ _σ_ [2] [ _t_ ] = [1] _b_
+
+
+
+_̸_
+
+
+**3** Calculate Temporal Accumulated Mean/Variance
+
+
+
+_̸_
+
+
+[1] _µ_ 1:( _t−_ 1) + [1]
+
+_t_ _t_
+
+
+
+_̸_
+
+
+1: [2] _t_ [=] _[t][ −]_ _t_ [1] _σ_ [2]
+
+
+
+_̸_
+
+
+_µ_ 1: _t_ = _[t][ −]_ [1]
+
+
+
+_̸_
+
+
+_t_ _[µ]_ [[] _[t]_ []] _[,]_ _σ_ 1: [2]
+
+
+
+_̸_
+
+
+1:( [2] _t−_ 1) [+] [1] _t_ _[σ]_ [2] [[] _[t]_ []]
+
+
+
+_̸_
+
+
+**4** The TAB Method
+
+
+**ˆ** ˆ
+**5** Outputs: _**x**_ [ _t_ ] = _{x_ 1 _···b_ [ _t_ ] _}_
+
+
+
+_̸_
+
+
+_z_ _i_ [ _t_ ] _←−_ _γ_ [ _t_ ] _[x]_ _[i]_ [[] _[t]_ []] _[ −]_ _[µ]_ [1:] _[t]_ + _β_ [ _t_ ] _,_ for _i_ = 1 _, · · ·_ _, b_
+~~�~~ _σ_ 1: [2] _t_ [+] _[ ϵ]_
+
+
+ˆ
+_x_ _i_ [ _t_ ] = _ω_ [ _t_ ] _z_ _i_ [ _t_ ] = TAB( _x_ _i_ [ _t_ ]) _,_ _ω_ [ _t_ ] _>_ 0 _._
+
+
+
+_̸_
+
+
+A BN OF C ONVOLUTIONAL L AYERS
+
+
+For convolutional layers, we additionally want the normalization obey the convolutional property,
+that is, different elements of the same feature map (or the same channel), at different locations, are
+normalized in the same way. Specifically, let _**x**_ _[l]_ [ _t_ ] denote the input variable to the layer _l_ at time-step
+_t_, where _**x**_ _[l]_ [ _t_ ] is a tensor with four dimensions _N_ _× C × H_ _× W_ . Denote _**x**_ _[l]_ [ _t_ ] _∈_ R _[N]_ _[×][C][×][H][×][W]_ the
+corresponding batch input data to the layer _l_ at time-step _t_ . We let _B_ _t_ be the set of all values in a
+feature map across both the elements of a mini-batch and spatial locations. So for a mini-batch of
+size _N_ and feature maps of size _H_ _× W_, we use the effective mini-batch of size _b_ = _| B_ _t_ _|_ = _NHW_ .
+
+
+14
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+The mini-batch data can be written as _**x**_ _[l]_ [ _t_ ] = ( _**x**_ _[l]_
+
+
+
+
+_[l]_ 1 [[] _[t]_ []] _[,][ · · ·]_ _[,]_ _**[ x]**_ _[l]_ _C_ [[] _[t]_ [])] [, where each] _**[ x]**_ _[l]_
+
+
+
+The mini-batch data can be written as _**x**_ _[l]_ [ _t_ ] = ( _**x**_ _[l]_ 1 [[] _[t]_ []] _[,][ · · ·]_ _[,]_ _**[ x]**_ _[l]_ _C_ [[] _[t]_ [])] [, where each] _**[ x]**_ _c_ _[l]_ [[] _[t]_ []] _[∈]_ [R] _[N]_ _[×][H][×][W]_
+
+denotes the input to the layer _l_ at time-step _t_ for _c_ -th channel (or _c_ -th feature map). Since the
+normalization is applied _independently_ to each dimension over the samples in a mini-batch _**x**_ _[l]_ _c_ [[] _[t]_ []] [, let]
+
+us focus on the mini-batch data of a particular dimension _**x**_ _[l]_ _c_ [[] _[t]_ []] [ and omit] _[ c]_ [ for clarity.] [Consider a]
+
+spatial-temporal mini-batch _B_ _t_ = _{_ _**x**_ _[l]_ [ _t_ ] _}_ = _**x**_ 1 _···b_ [ _t_ ] of size _b_ at each time-step _t_ .
+
+
+
+B D ETAILS OF TAB IN S PIKING N EURAL N ETWORKS
+
+
+Our proposed TAB normalizes data along the channel dimension before passing it through the
+activation function, then this normalized data is fed as an input to the activation function. Let _**x**_ _[l]_ [ _t_ ]
+denote the input variable to layer _l_ at time-step _t_ . Without loss of generality, we assume that the
+layer input _**x**_ _[l]_ [ _t_ ] has _d_ -dimensions, which can be written as _**x**_ _[l]_ [ _t_ ] = ( _**x**_ _[l]_ [(1)] [ _t_ ] _, · · ·_ _,_ _**x**_ _[l]_ [(] _[d]_ [)] [ _t_ ]) . Here
+_**x**_ _[l]_ [(] _[k]_ [)] [ _t_ ] represents the _k_ -th dimensional input to the _l_ -th layer at time-step _t_ . Since the normalization
+is performed independently on each dimension _**x**_ _[l]_ [(] _[k]_ [)] [ _t_ ], we can focus on a specific dimension denoted
+as _**x**_ [ _t_ ] and omit the _l_ ( _k_ ) notation for clarity.
+
+
+We investigate Spiking Convolutional Neural Networks (SCNNs), which are Spiking Neural Networks
+that incorporate convolutional layers and can process both spatial and temporal information. Our
+main focus is primarily on applying Batch Normalization for Spiking Convolutional Neural Networks.
+In SNNs, there is an additional temporal dimension, indexed by time-step [ _t_ ] . Thus, at the current
+time-step [ _t_ ], all the _**accumulated spatial-temporal mini-batches**_, denoted as _B_ 1: _t_ = _{B_ _s_ _}_ _[t]_ _s_ =1 [, are]
+
+available, where the temporal information is accumulated over _t_ time-steps. Here, _B_ _s_ = _{_ _**x**_ _b,c,h,w_ [ _s_ ] _}_
+represents a _**spatial-temporal mini-batch**_ at time-step _s_ with batch index _b_, channel index _c_, height
+index _h_, and width index _w_ . For notation simplification, we can put all the batch dimension _N_ and
+all spatial locations _H, W_ into one dimension with _b_ = _NHW_ and indexed by _i_, and we also omit
+the channel index _c_ for a given channel. In particular, let _x_ _i_ [ _t_ ] represent the _i_ -th sample at time-step _t_
+in the spatial-temporal mini-batch _B_ _t_ .
+
+
+Let _**o**_ _[l]_ [ _t_ ] denote the spiking outputs of all neurons in _l_ -th layer at time-step _t_, and _**W**_ _[l]_ denote the
+synaptic weights between layer _l −_ 1 and layer _l_ . The pre-synaptic inputs to the LIF neurons, denoted
+as _**x**_ _[l]_ [ _t_ ] can be expressed as
+
+_**x**_ _[l]_ [ _t_ ] = _**W**_ _[l]_ _∗_ _**o**_ _[l][−]_ [1] [ _t_ ] _._
+
+In Spiking Convolutional Neural Networks, both the spikes and the pre-synaptic inputs at timestep _t_ are 3-dimensional tensors. Specifically, we refer to _**o**_ _[l][−]_ [1] [ _t_ ] := _**o**_ _[l]_ _b,c,h,w_ _[−]_ [1] [[] _[t]_ []] _[∈]_ [R] _[N]_ _[×][C][×][H][×][W]_
+
+as the spikes tensor and _**x**_ _[l]_ [ _t_ ] := _**x**_ _[l]_ _b,c,h,w_ [[] _[t]_ []] _[∈]_ [R] _[N]_ _[×][C][×][H][×][W]_ [as] [the] [pre-synaptic] [inputs] [tensor] [in]
+
+a mini-batch with batch size _N_ . Here, the indices _b, c, h, w_ provide a precise description of the
+dimensions, representing the batch axis _N_, the channel axis _C_, and the two spatial dimensions _H_ and
+_W_, respectively. In the case of input images to the neural network, the channels correspond to the
+RGB channels.
+
+
+The _**spatial-temporal mini-batch**_ _B_ _t_ at time-step _t_, with batch size _N_, is defined as the set of all values
+in a feature map across both the elements of a mini-batch and spatial locations. For a mini-batch
+of size _N_ and feature maps of size _H_ _× W_, the effective mini-batch of size is _b_ = _| B_ _t_ _|_ = _NHW_ .
+We learn a pair of parameters, _γ_ [(] _[k]_ [)] and _β_ [(] _[k]_ [)], per feature map, where _k_ = 1 _, · · ·_ _, C_, rather than per
+activation.
+
+
+**TAB with layer index.** The TAB Layer normalizes the pre-synaptic inputs _**x**_ _[l]_ [ _t_ ] in the _l_ -th layer of
+the spiking neuron networks at time-step _t_, and it can be formulated as
+
+
+_**x**_ _[l]_ [ _t_ ] = _**W**_ _[l]_ _**o**_ _[l][−]_ [1] [ _t_ ] _,_
+
+_**u**_ _[l]_ [ _t_ ] = _λ_ _**u**_ _[l]_ [ _t −_ 1](1 _−_ _**o**_ _[l]_ [ _t −_ 1]) + _**y**_ _[l]_ [ _t_ ] _,_
+
+where _**y**_ _[l]_ [ _t_ ] = TAB( _**x**_ _[l]_ [ _t_ ]) = _**ω**_ _[l]_ [ _t_ ]ˆ _**x**_ _[l]_ [ _t_ ] _,_ _**ω**_ _[l]_ [ _t_ ] ⩾ **0**
+
+
+
+_**x**_ ˆ _[l]_ [ _t_ ] = _**γ**_ _[l]_ [ _t_ ] _**[x]**_ _[l]_ [[] _[t]_ []] _[ −]_ _**[µ]**_ _[l]_
+
+
+
+1: _t_
+
++ _**β**_ _[l]_ [ _t_ ] _._
+1: _[l]_ _t_ [+] _[ ϵ]_
+
+
+
+
+_[ −]_ 1: _t_
+
+� _**V**_ 1: _[l]_ _t_ [+] _[ ϵ]_
+
+
+
+Here _**u**_ _[l]_ [ _t_ ] and _**o**_ _[l]_ [ _t_ ] represent the membrane potential and binary spike outputs, respectively, of _**all**_
+_**neurons**_ in _l_ -th layer at time-step _t_ . The variable _**x**_ _[l]_ [ _t_ ] represents the input variable to layer _l_, and
+
+
+15
+
+
+Published as a conference paper at ICLR 2024
+
+
+
+_**W**_ _[l]_ denotes the synaptic weights between layer _l −_ 1 and layer _l_ . Each TAB Layer incorporates
+time-dependent learnable parameters, namely _**ω**_ _[l]_ [ _t_ ] _,_ _**γ**_ _[l]_ [ _t_ ] _,_ _**β**_ _[l]_ [ _t_ ], for each layer. These parameters
+are _C_ -channel tensors defined as _**ω**_ _[l]_ [ _t_ ] = ( _ω_ 1 _[l]_ [[] _[t]_ []] _[,][ · · ·]_ _[, ω]_ _C_ _[l]_ [[] _[t]_ [])] [,] _**[γ]**_ _[l]_ [[] _[t]_ []] [=] [(] _[γ]_ 1 _[l]_ [[] _[t]_ []] _[,][ · · ·]_ _[, γ]_ _C_ _[l]_ [[] _[t]_ [])] [,] _**[β]**_ _[l]_ [[] _[t]_ []] [=]
+
+
+
+are _C_ -channel tensors defined as _**ω**_ _[l]_ [ _t_ ] = ( _ω_ 1 _[l]_ [[] _[t]_ []] _[,][ · · ·]_ _[, ω]_ _C_ _[l]_ [[] _[t]_ [])] [,] _**[γ]**_ _[l]_ [[] _[t]_ []] [=] [(] _[γ]_ 1 _[l]_ [[] _[t]_ []] _[,][ · · ·]_ _[, γ]_ _C_ _[l]_ [[] _[t]_ [])] [,] _**[β]**_ _[l]_ [[] _[t]_ []] [=]
+
+( _β_ 1 _[l]_ [[] _[t]_ []] _[,][ · · ·]_ _[, β]_ _C_ _[l]_ [[] _[t]_ [])] [.] [The] [learnable] [parameters] _**[ω]**_ _[l]_ [[] _[t]_ []] _[,]_ _**[ γ]**_ _[l]_ [[] _[t]_ []] _[,]_ _**[ β]**_ _[l]_ [[] _[t]_ []] [(] _[t]_ [=] [1] _[,][ · · ·]_ _[, T, l]_ [=] [1] _[ · · ·]_ _[, L]_ [)] [are]
+
+
+
+1 _[l]_ [[] _[t]_ []] _[,][ · · ·]_ _[, ω]_ _C_ _[l]_ [[] _[t]_ [])] [,] _**[γ]**_ _[l]_ [[] _[t]_ []] [=] [(] _[γ]_ _[l]_
+
+
+
+( _β_ 1 _[l]_ [[] _[t]_ []] _[,][ · · ·]_ _[, β]_ _C_ _[l]_ [[] _[t]_ [])] [.] [The] [learnable] [parameters] _**[ω]**_ _[l]_ [[] _[t]_ []] _[,]_ _**[ γ]**_ _[l]_ [[] _[t]_ []] _[,]_ _**[ β]**_ _[l]_ [[] _[t]_ []] [(] _[t]_ [=] [1] _[,][ · · ·]_ _[, T, l]_ [=] [1] _[ · · ·]_ _[, L]_ [)] [are]
+
+trained during the training process.
+
+
+Here the accumulated mean _**µ**_ _[l]_ 1: _t_ [and] [the] [accumulated] [variance] _**[V]**_ 1: _[l]_ _t_ [=] [(] _**[σ]**_ 1: _[l]_ _t_ [)] [2] [are] [computed] [as]
+
+follows,
+
+
+
+Here the accumulated mean _**µ**_ _[l]_
+
+
+
+_i_ =1
+
+
+
+_**µ**_ _[l]_ 1: _t_ [=] [1] _t_
+
+
+
+_t_
+�
+
+
+_s_ =1
+
+
+_b_
+�
+
+
+_i_ =1
+
+
+
+_**µ**_ _[l]_ [ _s_ ] _,_ _**V**_ 1: _[l]_ _t_ [= (] _**[σ]**_ 1: _[l]_ _t_ [)] [2] [=] [1]
+
+_t_
+
+
+
+_t_
+�( _**σ**_ _[l]_ [ _s_ ]) [2] _,_
+
+
+_s_ =1
+
+
+
+where
+
+
+
+_**µ**_ _[l]_ [ _s_ ] = [1]
+
+_b_
+
+
+
+
+_[l]_ _i_ [[] _[s]_ []] _[,]_ ( _**σ**_ _[l]_ [ _s_ ]) [2] = [1]
+
+
+
+_**x**_ _[l]_
+
+
+
+_b_
+
+
+
+_b_
+�
+
+
+
+( _**x**_ _[l]_ _i_
+
+
+
+
+_[l]_ _i_ [[] _[s]_ []] _[ −]_ _**[µ]**_ _[l]_ [[] _[s]_ [])] [2] _[.]_
+
+
+
+If we expand the channel dimension, we will have the following. Here the accumulated mean
+_**µ**_ _[l]_ 1: _t_ [=] [(] _**[µ]**_ _[l]_ 1 _,_ 1: _t_ _[,][ · · ·]_ _[,]_ _**[ µ]**_ _[l]_ _C,_ 1: _t_ [)] [where] [each] _**[µ]**_ _[l]_ _c,_ 1: _t_ [has] [the] [same] [definition] [on] [each] [channel,] [and] [the]
+
+accumulated variance _**V**_ _[l]_ _**[V]**_ _[l]_ _[ · · ·]_ _**[ V]**_ _[l]_
+
+
+
+
+_[l]_ 1: _t_ [=] [(] _**[µ]**_ _[l]_ 1 _,_ 1: _t_ _[,][ · · ·]_ _[,]_ _**[ µ]**_ _[l]_ _C,_ 1: _t_ [)] [where] [each] _**[µ]**_ _[l]_
+
+
+
+1: _[l]_ _t_ [= (] _**[V]**_ 1 _[l]_ _,_ 1: _t_ _[,][ · · ·]_ _[,]_ _**[ V]**_ _C,_ _[l]_ 1: _t_ [)][ is defined analogously.] [Specifically,]
+
+
+
+_**µ**_ _[l]_ 1: _t_ [=] [1] _t_
+
+
+
+_t_
+�
+
+
+_s_ =1
+
+
+
+_**µ**_ _[l]_ [ _s_ ] _,_ _**V**_ 1: _[l]_ _t_ [= (] _**[σ]**_ 1: _[l]_ _t_ [)] [2] _[≈]_ [1] _t_
+
+
+
+_t_
+�( _**σ**_ _[l]_ [ _s_ ]) [2] _,_
+
+
+_s_ =1
+
+
+
+where notations _**µ**_ _[l]_ [ _s_ ] = ( _**µ**_ _[l]_ 1
+
+
+
+
+_[l]_ 1 [[] _[s]_ []] _[,][ · · ·]_ _[,]_ _**[ µ]**_ _[l]_ _C_ [[] _[s]_ [])] [and] [(] _**[σ]**_ _[l]_ [[] _[s]_ [])] [2] [=] [((] _**[σ]**_ 1 _[l]_
+
+
+
+where notations _**µ**_ _[l]_ [ _s_ ] = ( _**µ**_ _[l]_ 1 [[] _[s]_ []] _[,][ · · ·]_ _[,]_ _**[ µ]**_ _[l]_ _C_ [[] _[s]_ [])] [and] [(] _**[σ]**_ _[l]_ [[] _[s]_ [])] [2] [=] [((] _**[σ]**_ 1 _[l]_ [[] _[s]_ [])] [2] _[,][ · · ·]_ _[,]_ [ (] _**[σ]**_ _C_ _[l]_ [[] _[s]_ [])] [2] [)] [,] [and] [Spe-]
+
+cially,
+
+
+
+�
+
+_b,h,w_
+
+
+
+1
+
+_**µ**_ _[l]_ _c_ [[] _[s]_ [] =]
+
+_NHW_
+
+
+
+�
+
+_b,h,w_
+
+
+
+
+_[l]_ _b,c,h,w_ [[] _[s]_ []] _[,]_ ( _**σ**_ _c_ _[l]_
+
+
+
+
+_[l]_
+
+_b,c,h,w_ [[] _[s]_ []] _[ −]_ _**[µ]**_ _[l]_
+
+
+
+_**x**_ _[l]_
+
+
+
+1
+_c_ _[l]_ [[] _[s]_ [])] [2] [=]
+_NHW_
+
+
+
+( _**x**_ _[l]_
+
+
+
+
+_[l]_ _c_ [[] _[s]_ [])] [2] _[.]_
+
+
+
+**TAB without layer index.** As here we normalize all the neurons in _l_ -th layer at time-step _t_, we
+can omit the layer index _l_ . In the batch normalization process, we will _independently_ normalize
+each scalar feature along the channel dimension, by making it have zero mean and the variance of 1
+over a _mini-batch_ . In our TAB method, the pre-synaptic inputs _**x**_ [ _t_ ] will be normalized and both the
+input and output of a TAB layer are four-dimensional tensors. Our proposed TAB applies the same
+normalization for all activations in a given channel (along the channel dimension),
+
+
+
++ _β_ _c_ [ _t_ ]
+
+
+
+
+
+
+
+_**y**_ _b,c,h,w_ [ _t_ ] _←−_ _ω_ _c_ [ _t_ ]
+
+
+The details of the TAB
+
+
+
+
+
+
+
+_γ_ _c_ [ _t_ ] _**[x]**_ _[b][,][c][,][h][,][w]_ [[] _[t]_ []] _[ −]_ _[µ]_ _[c][,]_ [1:] _[t]_
+ � _σ_ _c,_ [2] 1: _t_ [+] _[ ϵ]_
+
+
+
+_c,_ 1: _t_ [+] _[ ϵ]_
+
+
+
+_._ (S.1)
+
+
+
+
+_**y**_ _b,c,h,w_ [ _t_ ] = TAB( _**x**_ _b,c,h,w_ [ _t_ ]) = _ω_ _c_ [ _t_ ]ˆ _**x**_ _b,c,h,w_ [ _t_ ] _,_ _ω_ _c_ [ _t_ ] _>_ 0 _,_ (S.2)
+
+
+
+where _**x**_ ˆ _b,c,h,w_ [ _t_ ] = _γ_ _c_ [ _t_ ] _**[x]**_ _[b][,][c][,][h][,][w]_ [[] _[t]_ []] _[ −]_ _[µ]_ _[c][,]_ [1:] _[t]_
+~~�~~ _σ_ _c,_ [2] 1: _t_ [+] _[ ϵ]_
+
+
+
++ _β_ _c_ [ _t_ ] _,_ (S.3)
+
+
+
+_µ_ _c,_ 1: _t_ = [1] _t_
+
+
+
+1
+_µ_ _c_ [ _s_ ] _,_ _µ_ _c_ [ _s_ ] =
+_NHW_
+
+
+
+� _**x**_ _b,c,h,w_ [ _s_ ] _,_ (S.4)
+
+_b,h,w_
+
+
+
+_c,_ [2] 1: _t_ [=] [1]
+
+
+
+�
+
+_b,h,w_
+
+
+
+_σ_ [2]
+
+
+
+_t_
+
+
+
+_t_
+�
+
+
+_s_ =1
+
+
+_t_
+�
+
+
+_s_ =1
+
+
+
+1
+( _σ_ _c_ [ _s_ ]) [2] _,_ ( _σ_ _c_ [ _s_ ]) [2] =
+_NHW_
+
+
+
+( _**x**_ _b,c,h,w_ [ _s_ ] _−_ _µ_ _c,_ 1: _t_ ) [2] _._ (S.5)
+
+
+
+Here, TAB subtracts the **accumulated mean** activation _µ_ _c,_ 1: _t_ from all input activations in channel _c_,
+where _B_ 1: _t_ contains all activations in channel _c_ over the accumulated time-step from 1 to _t_ across
+all features _b_ in the entire mini-batch and all spatial _h, w_ locations. Subsequently, TAB divides the
+centered activation by the **accumulated standard deviation** _σ_ _c,_ [2] 1: _t_ [(plus] _[ ϵ]_ [ for numerical stability)]
+
+which is calculated analogously. Normalization is followed by a channel-wise affine transformation
+and scaling parametrized through _γ_ _c_ [ _t_ ] _, β_ _c_ [ _t_ ] _, ω_ _c_ [ _t_ ]( _ω_ _c_ [ _t_ ] _>_ 0) at different time-step _t_, which are
+
+
+16
+
+
+Published as a conference paper at ICLR 2024
+
+
+learned during training. During testing, running averages of the accumulated mean and accumulated
+variances are used. Refer to algorithm 1 for the algorithm of our TAB method.
+
+
+The reason for considering all the accumulated spatial-temporal mini-batch over an expanding window
+
+[1 _, t_ ] is enabled by the nature of the spiking neurons to process both spatial and temporal information.
+In SNNs, as the synaptic currents are fed into spiking neurons _sequentially_, the membrane potential
+_**u**_ _i_ ( _t_ ) accumulates over time _t_ . The temporal information in SNNs is accumulated over multiple
+time-steps, allowing the neurons to consider the input data in context of the past time-steps as well as
+the current time-step. Therefore, we expect it to be beneficial for batch normalization to consider the
+temporal accumulated information over an expanding window [1 _, t_ ].
+
+
+Table S1: Statistics and parameters of pre-synaptic inputs with different BN methods.
+
+
+_t_ = 1 _t_ _· · ·_ _t_ = _T_
+
+
+BNTT (Kim & Panda, 2021) _µ_ [1] _, σ_ [2] [1] _µ_ [ _t_ ] _, σ_ [2] [ _t_ ] _· · ·_ _µ_ [ _T_ ] _, σ_ [2] [ _T_ ]
+
+_γ_ [1] _γ_ [ _t_ ] _· · ·_ _γ_ [ _T_ ]
+
+
+
+tdBN (Zheng et al., 2021) _µ_ total = _µ_ 1: _T_ _, σ_ [2]
+
+
+
+total [2] [=] _[ σ]_ [2]
+
+
+
+_T_ total 1: _T_
+
+
+_γ, β_
+
+
+
+TEBN (Duan et al., 2022) _µ_ total = _µ_ 1: _T_ _, σ_ [2]
+
+
+
+total [2] [=] _[ σ]_ [2]
+
+
+
+1: _T_
+
+
+
+_γ_ ˆ[1] _,_ _β_ [ˆ] [1] _γ_ ˆ[ _t_ ] _,_ _β_ [ˆ] [ _t_ ] _· · ·_ _γ_ ˆ[ _T_ ] _,_ _β_ [ˆ] [ _T_ ]
+
+
+
+_µ_ [1] _, σ_ [2] [1] _µ_ 1: _t_ _, σ_ [2]
+**TAB (ours)**
+
+
+
+1: [2] _t_ _· · ·_ _µ_ 1: _t_ _, σ_ [2]
+
+
+
+1: _t_ 1: _t_ _· · ·_ 1: _t_ 1: _t_
+
+
+_ω_ [1] _γ_ [1] _, ω_ [1] _β_ [1] _ω_ [ _t_ ] _γ_ [ _t_ ] _, ω_ [ _t_ ] _β_ [ _t_ ] _· · ·_ _ω_ [ _T_ ] _γ_ [ _T_ ] _, ω_ [ _T_ ] _β_ [ _T_ ]
+
+
+
+C D ETAILED L EARNING R ULES OF TAB IN SNN S
+
+
+When applying TAB in SNNs, we derive the detailed learning rules by computing the gradients of the
+loss function _L_ with respect to the weights _∂W_ _ij_ _[l]_ [and with respect to the parameter] _[ ∂ω]_ _[l]_ [[] _[t]_ []] [.] [Following]
+
+the previous work (Kim & Panda, 2021; Zheng et al., 2021; Duan et al., 2022), we compute the
+gradient by unfolding the network along the time dimension and get,
+
+
+
+
+_[l]_ _i_ [[] _[t]_ [ + 1]]
+
+
+
+_∂L_
+
+_∂_ _**u**_ _[l]_
+
+
+
+_L_ _∂L_
+
+_[l]_ _i_ [[] _[t]_ []] [=] _∂_ _**o**_ _[l]_ _i_ [[]
+
+
+
+
+_[l]_ _i_ [[] _[t]_ []]
+
+
+
+_∂_ _**o**_ _[l]_
+
+
+
+_∂_ _**u**_ _[l]_
+
+
+
+_∂_ _**o**_ _i_ [[] _[t]_ []]
+
+_∂_ _**u**_ _[l]_ _[t]_
+
+
+
+_i_ [[] _[t]_ []] _∂L_
+
+_[l]_ _i_ [[] _[t]_ []] [+] _∂_ _**u**_ _[l]_ _i_ [[] _[t]_
+
+
+
+_i_ [[] _[t]_ [ + 1][]]
+_∂_ _**u**_ _[l]_ _[t]_
+
+
+
+
+_[l]_ _i_ [[] _[t]_ []]
+
+
+
+_∂L_
+
+_∂W_ _[l]_
+
+_ij_
+
+
+
+_∂_ _**x**_ ˆ _[l][−]_ [1]
+
+
+
+_∂L_
+
+=
+_∂_ _**x**_ _[l]_ _i_ _[−]_ [1] [ _t_ ]
+
+
+
+_∂L_
+
+=
+_∂_ _**x**_ _[l][−]_ [1]
+
+
+
+_∂L_
+_j_ _[l][−]_ [1] [ _t_ ] =
+_∂_ _**u**_ _[l]_
+
+
+
+_**o**_ _[l][−]_ [1]
+
+
+
+
+_[l]_ _i_ [[] _[t]_ []]
+
+
+
+_∂_ _**x**_ ˆ _i_ _[−]_ [ _t_ ]
+
+_∂_ _**x**_ _[l][−]_ [1] _t_
+
+
+
+_i_ _[−]_ [ _t_ ]
+
+
+
+_**o**_ _[l]_ _j_ _[−]_ [1] [ _t_ ]
+
+
+
+where _**u**_ _[l]_
+
+
+
+
+_[l]_ _i_ [[] _[t]_ []] [ and] _**[ o]**_ _[l]_ _i_
+
+
+
+where _**u**_ _i_ [[] _[t]_ []] [ and] _**[ o]**_ _i_ [[] _[t]_ []] [ denote the membrane potential and output spikes of the] _[ i]_ [-th neuron at time-step]
+
+_t_ in layer _l_, _**x**_ _[l]_ _i_ [[] _[t]_ []] [ and] _**[x]**_ [ˆ] _[l]_ _i_ [[] _[t]_ []] [ are the input and output of the TAB layer.] [As the derivative of spikes with]
+
+
+
+
+_[l]_ _i_ [[] _[t]_ []] [ and] _**[x]**_ [ˆ] _[l]_ _i_
+
+
+
+_i_ [[] _[t]_ []] [ are the input and output of the TAB layer.] [As the derivative of spikes with]
+
+
+
+_i_
+
+respect to the membrane potential _[∂]_ _**[o]**_ [[]
+
+[[]
+
+
+
+_i_ _[t]_ []]
+
+
+
+_i_ [[] _i_ _[t]_ []] [is non-differentiable due to the Heaviside step function, we]
+
+
+
+_∂_ _**u**_ [[]
+
+
+
+use the surrogate gradient methods (Neftci et al., 2019; Wu et al., 2018; Eshraghian et al., 2021) to
+address this problem.
+
+
+The weight parameter _**ω**_ _[l]_ [ _t_ ] allows the TAB layer to emphasize the temporal dynamics along the
+temporal dimension. The gradient of the loss function _L_ with respect to the weight parameter _∂_ _**ω**_ _[l]_ [ _t_ ],
+
+
+
+�
+
+
+
+_∂L_
+
+� _i_ � _∂_ _**u**_ _[l]_ _i_ [[] _[t]_ []]
+
+
+
+_i_ _[l]_ [[] _[t]_ []] _**[x]**_ _i_ _[l]_
+
+
+
+1: _[l]_ _[ −]_ _t_ [)] _[i]_ [ +] 1: _t_ _[ ϵ]_ + _**β**_ _i_ _[l]_
+
+
+
+_i_ [[] _[t]_ []]
+
+
+
+_∂L_
+_∂_ _**ω**_ _[l]_ [ _t_ ] [=]
+
+
+
+�
+
+
+_i_
+
+
+
+_∂_ _**u**_ _[l]_ _i_ [[] _[t]_ []]
+
+_∂_ _**ω**_ _[l]_ [ _t_ ] [=]
+
+
+
+_∂L_
+_∂_ _**u**_ _[l]_ _i_ [[] _[t]_ []]
+
+
+
+_**γ**_ _i_ _[l]_
+
+
+
+_i_ _[ −]_ 1: _t_
+
+~~�~~ ( _**σ**_ 1: _[l]_ _t_ [)] _[i]_ [ +]
+
+
+
+
+_[l]_ _i_ [[] _[t]_ []] _[ −]_ _**[µ]**_ _[l]_
+
+
+
+��
+
+
+
+_,_
+
+
+
+where _**µ**_ _[l]_ 1: _t_ [and] [ (] _**[σ]**_ 1: _[l]_ _t_ [)] _[i]_ [denote the mean and variance of the] _[ i]_ [-th neuron from samples from time-step]
+
+1 to _t_, _**γ**_ _i_ _[l]_ [[] _[t]_ []][ and] _**[ β]**_ _i_ _[l]_ [[] _[t]_ []][ are the] _[ i]_ [-th parameters of TAB at time-step] _[ t]_ [.]
+
+
+
+where _**µ**_ _[l]_
+
+
+
+_i_ [[] _[t]_ []][ are the] _[ i]_ [-th parameters of TAB at time-step] _[ t]_ [.]
+
+
+
+D T HEORETICAL P OOF
+
+
+In this section, we provide the theoretical proof for **Lemma 1** and **Lemma 2** in the main paper. We
+first give a short introduction to the first-order differential equations and the Initial Value Problem
+
+
+17
+
+
+Published as a conference paper at ICLR 2024
+
+
+(IVP). Then we derive the analytical closed-form solution of the first-order differential equation
+underlying the LIF neuron dynamics and give detailed proof for the main lemma.
+
+
+D.1 F IRST -O RDER D IFFERENTIAL E QUATIONS
+
+
+We start by considering equations in which only the first derivative of the function appears.
+
+**Definition 1** (First-Order Differential Equation) **.** A first-order differential equation is an equation
+of the form _F_ ( _t, y, y_ _[′]_ ) = 0 . A solution of a first-order differential equation is a function _f_ ( _t_ ) that
+makes _F_ ( _t, f_ ( _t_ ) _, f_ _[′]_ ( _t_ )) = 0 for every value of _t_ . 
+
+The term “first-order” means that the first derivative of _y_ appears, but no higher order derivatives do.
+Note that the derivative _y_ _[′]_ will _explicitly_ appear in the equation.
+
+**Definition 2** (First-Order Initial Value Problem) **.** A first-order initial value problem is a system of
+equations of the form _F_ ( _t, y, y_ _[′]_ ) = 0, _y_ ( _t_ 0 ) = _y_ 0 . Here _t_ 0 is a fixed time and _y_ 0 is a number. A
+solution of an initial value problem is a solution _f_ ( _t_ ) of the differential equation that also satisfies the
+initial condition _f_ ( _t_ 0 ) = _y_ 0 . 
+
+The general first-order equation is rather too general. We focus on specific kinds of first-order
+differential equations. For example, equations of the form _y_ _[′]_ = _ϕ_ ( _t, y_ ) where _ϕ_ is a function of the
+two variables _t_ and _y_ . Under reasonable conditions on _ϕ_, such an equation has a solution and the
+corresponding initial value problem has a unique solution.
+
+**Definition 3** (First-Order Linear Differential Equation) **.** A first-order differential equation is _**linear**_
+when it can be written as
+
+_y_ _[′]_ + _P_ ( _t_ ) _y_ = _Q_ ( _t_ ) (S.6)
+Where _P_ ( _t_ ) and _Q_ ( _t_ ) are functions of _t_ . 
+
+We now need to derive the general solution of a linear first-order differential equation. We start by
+revisiting two lemmas of first-order differential equation (MacCluer et al., 2019).
+**Lemma S.1.** _(Homogeneous Solution (MacCluer et al., 2019).)_ _If_ _P_ ( _t_ ) _is continuous on_ ( _a, b_ ) _, then_
+_the general solution of the homogeneous equation_
+
+
+_y_ _[′]_ + _P_ ( _t_ ) _y_ = 0 _,_
+
+
+_on_ ( _a, b_ ) _is_
+
+_y_ = _ce_ _[−]_ � _P_ ( _s_ ) _ds_ _._
+
+
+
+
+**Proof.** Now we show some key steps to derive the solution,
+
+
+_y_ _[′]_ + _P_ ( _t_ ) _y_ = 0
+
+
+_dy_
+_⇒_ _dt_ [+] _[ P]_ [(] _[t]_ [)] _[y]_ [= 0] _complementary equation_
+
+_dy_
+_⇒_ _y_ [+] _[ P]_ [(] _[t]_ [)] _[dt]_ [ = 0]
+
+
+
+_⇒_
+
+
+
+_dy_
+� _y_ [+]
+
+
+
+_P_ ( _t_ ) _dt_ = 0
+�
+
+
+
+_⇒_ _ln_ ( _y_ ) = _−_
+
+
+_⇒_ _|y|_ = _e_ _[k]_ _e_ _[−]_
+
+
+
+_P_ ( _t_ ) _dt_ + _k_
+�
+
+
+� _P_ ( _s_ ) _ds_
+
+
+
+_⇒_ _c_ = _e_ _[k]_ _,_ if _y_ _>_ 0 on ( _a, b_ )
+
+_⇒_ _c_ = _−e_ _[k]_ _,_ if _y_ _<_ 0 on ( _a, b_ ) _._
+
+
+
+
+
+
+Denote the integrating factor _A_ ( _t_ ) = _y_ 1 ( _t_ ) = exp
+
+
+
+_−_
+�
+
+
+
+� _P_ ( _s_ ) _ds_ �, then the solution to Eq. (S.6) is
+
+
+
+�, then the solution to Eq. (S.6) is
+
+
+
+_y_ = _y_ 1 ( _t_ ) _Q_ ( _s_ ) = _A_ ( _t_ )
+
+�� _y_ 1 ( _s_ ) _[ds]_ [ +] _[ c]_ �
+
+
+18
+
+
+
+_Q_ ( _s_ )
+�� _A_ ( _s_ ) _[ds]_ [ +] _[ c]_ � _._
+
+
+Published as a conference paper at ICLR 2024
+
+
+**Lemma S.2.** _(Solution to the Initial Value Problem (MacCluer et al., 2019).)_ _If_ _t_ 0 _is an arbitrary_
+_point in_ ( _a, b_ ) _and y_ 0 _is an arbitrary real number, then the initial value problem_
+
+
+_y_ _[′]_ + _P_ ( _t_ ) _y_ = _Q_ ( _t_ ) _,_ _y_ ( _t_ 0 ) = _y_ 0 _._ (S.7)
+
+
+_has the unique solution_
+
+
+
+_y_ 0
+
+_y_ = _y_ 1 ( _t_ ) � _y_ 1 ( _t_ 0 ) [+]
+
+
+
+� _t_ 0 _t_
+
+
+
+_Q_ ( _s_ )
+
+
+_._
+
+_y_ 1 ( _s_ ) _[ds]_ �
+
+
+
+
+
+
+D.2 C LOSED - FORM S OLUTION OF THE LIF D YNAMICS AS A F IRST -O RDER L INEAR
+
+D IFFERENTIAL E QUATION
+
+
+For the Analytical Closed-form Solution for the IVP of the LIF Dynamics, we have the following
+lemma in the main paper.
+
+
+**Lemma 3.** _The analytical closed-form solution for the first-order IVP (Initial Value Problem) of the_
+_LIF dynamics ODE is as follows (Gerstner et al., 2014),_
+
+
+
+_U_ ( _t_ ) = exp _−_ _[t]_
+
+� _τ_
+
+
+
+_t_
+��� 0
+
+
+
+_R_
+
+_τ_ _[I]_ [(] _[s]_ [)exp]
+
+
+
+_R_
+
+
+
+� _τs_
+
+
+
+_ds_ + _U_ 0
+�
+
+
+
+_._ (S.8)
+�
+
+
+
+**Proof.** If the injected current input _I_ ( _t_ ) is a function depending on _t_, the LIF neuron dynamics
+becomes
+
+_τ_ _[dU]_ [(] _[t]_ [)] = _−U_ ( _t_ ) + _RI_ ( _t_ ) _._
+
+_dt_
+
+
+Write it into standard first-order differential equation
+
+
+_y_ _[′]_ + _P_ ( _t_ ) _y_ = _Q_ ( _t_ ) _._
+
+
+Consider the LIF neuron dynamics, and follow Lemma S.1
+
+
+
+_dU_ ( _t_ )
+
+
+
+
+[1] _[R]_
+
+_τ_ _[U]_ [(] _[t]_ [) =] _τ_
+
+
+
+( _t_ ) + [1]
+
+_dt_ _τ_
+
+
+
+_τ_ _[I]_ [(] _[t]_ [)]
+
+
+
+
+[1] _Q_ ( _t_ ) = _[R]_
+
+_τ_ _[,]_ _τ_
+
+
+
+_⇒_ _P_ ( _t_ ) = [1]
+
+
+
+_τ_ _[I]_ [(] _[t]_ [)]
+
+
+
+_−_
+�
+
+
+
+= exp
+�
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+( _A_ (0) = 1)
+�
+
+
+
+_⇒_ _A_ ( _t_ ) = exp
+
+
+
+_P_ ( _t_ ) _dt_ = exp
+� �
+
+
+
+_⇒_ _U_ ( _t_ ) = _A_ ( _t_ )
+
+
+_⇒_ _U_ ( _t_ ) = _A_ ( _t_ )
+
+
+
+_Q_ ( _s_ )
+�� _A_ ( _s_ ) _[ds]_ [ +] _[ c]_ �
+
+
+
+_R_ 1
+�� _τ_ _[I]_ [(] _[s]_ [)] _A_ ( _s_ ) _[ds]_ [ +] _[ c]_ �
+
+
+
+��� _Rτ_ _[I]_ [(] _[s]_ [)exp] � _τs_
+
+
+
+_ds_ + _c_ _._
+� �
+
+
+
+_⇒_ _U_ ( _t_ ) = exp
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+If the initial condition _U_ (0) = _U_ 0, then _c_ = _AU_ (0) 0 [=] _[U]_ [0] [,] [and by following Lemma][ S.2][,] [the final]
+closed-form solution is
+
+
+
+_U_ ( _t_ ) = exp _−_ _[t]_
+
+� _τ_
+
+
+
+_t_
+��� 0
+
+
+
+_R_
+
+_τ_ _[I]_ [(] _[s]_ [)exp]
+
+
+
+_R_
+
+
+
+� _τs_
+
+
+
+_ds_ + _U_ 0
+�
+
+
+
+_._
+�
+
+
+
+
+
+
+_**Note:**_ If the neuron starts at some value _U_ 0 with no further current input, i.e., _I_ ( _t_ ) = 0, the solution
+of the linear differential equation above is as follows
+
+
+
+_._
+�
+
+
+
+_U_ ( _t_ ) = _U_ 0 exp
+
+
+19
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+Published as a conference paper at ICLR 2024
+
+
+In the absence of input current, the membrane potential will start at _U_ 0 and exponentially decay with
+a time constant _τ_ . Therefore, we can determine the membrane potential ratio, often referred to as the
+
+
+
+leak factor, denoted by _λ_, as _λ_ = _[U]_ [(] _U_ _[t]_ [+] ( _t_ [∆] ) _[t]_ [)] =
+
+
+
+_U_ 0 exp ( _−_ _[t]_ [+] _τ_ [∆] _[t]_
+
+
+
+exp ( _−_ _[t]_ [+] _τ_ [∆] _[t]_ [)]
+
+_U_ 0 exp ( _−_ _τ_ _[t]_ [)]
+
+
+
+_τ_ _[t]_ [)] = exp
+
+
+
+� _−_ [∆] _τ_ _[t]_
+
+
+
+.
+�
+
+
+
+This relationship enables us to formulate the discretization scheme as _U_ [ _t_ +1] = _λU_ [ _t_ ] . This provides
+insights into the behavior of the membrane potential in the absence of input and establishes the
+discretization principle used for LIF modeling.
+
+
+Let’s consider a more practical case for the input current _I_ ( _t_ ), where _I_ ( _t_ ) is a function of _t_, not zero
+nor other constant values.
+
+**Lemma 4.** _Through applying integration by parts, we derive another equivalent form of the closed-_
+_form solution for the LIF dynamics, denoted as:_
+
+
+
+_exponential decay term_
+� �� �
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
+_s −_ _t_
+
+_−_ _R_ exp _dI_ ( _s_ )
+
+� 0 � _τ_ �
+
+� �� �
+_absent in the discrete LIF model_
+
+
+
+� 0 _t_
+
+
+
+_U_ ( _t_ ) =
+
+
+
+� �� � _input current model_
+
+��� �
+
+( _U_ 0 _−_ _RI_ 0 )exp _−_ _[t]_ + _RI_ ( _t_ )
+
+� _τ_ �
+
+� �� �
+_commonly considered in the discrete LIF model_
+
+
+
+( _U_ 0 _−_ _RI_ 0 )exp
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
++
+�
+
+
+
+_−_
+
+
+
+_R_ exp
+
+0
+
+
+
+_._ (S.9)
+
+
+
+_τ_
+
+
+
+_With the application of the Riemann–Stieltjes integral, the discretization version of the closed-form_
+
+_solution is represented as:_
+
+
+
+_n_
+�
+
+
+_i_ =0
+
+
+
+_g_ _i_ _X_ [ _s_ _i_ ]
+
+
+
+_U_ [ _t_ ] =
+
+
+
+( _U_ 0 _−RI_ 0 )exp ( _−_ _τ_ _[t]_ [)]
+
+� �� �
+_λU_ [ _t −_ 1] +
+
+
+
+_W O_ [ _t_ ]= _RI_ [ _t_ ]
+����
+_X_ [ _t_ ] _−_
+
+
+
+_._ (S.10)
+
+
+
+� �� �
+_**TAB method**_
+
+
+
+**Proof.** For the term � 0 _Rτ_ _[I]_ [(] _[s]_ [)exp] � _τs_ � _ds_, we can make some simplifications using rigorous mathe
+matical derivation, and we have
+
+_t_
+
+_R_ _s_
+
+_ds_
+
+� 0 _τ_ _[I]_ [(] _[s]_ [)exp] � _τ_ �
+
+
+
+**Proof.** For the term
+
+
+
+� 0 _t_ _Rτ_
+
+
+
+_τ_ _[I]_ [(] _[s]_ [)exp]
+
+
+
+� _τs_
+
+
+
+_R_
+
+
+
+� _τs_
+
+
+
+_ds_
+�
+
+
+
+0
+
+
+
+_τ_ _[I]_ [(] _[s]_ [)exp]
+
+
+
+=
+
+
+
+_t_
+
+_RI_ ( _s_ ) _d_ exp
+
+� 0
+
+
+
+� 0 _t_
+
+
+
+� _τs_
+
+
+
+�
+
+
+
+_s_
+
+= _RI_ ( _s_ )exp
+
+� _τ_
+
+
+_t_
+
+= _RI_ ( _t_ )exp
+
+� _τ_
+
+
+
+_t_
+
+_[t]_ 0 _[−]_
+
+� 0
+
+
+
+� _|_ _[t]_
+
+
+
+_R_ exp
+
+0
+
+
+
+_dI_ ( _s_ )
+�
+
+
+
+� _τs_
+
+
+
+_−_ _RI_ (0) _−_
+�
+
+
+
+_t_
+
+_R_ exp
+
+� 0
+
+
+
+� 0 _t_
+
+
+
+� _τs_
+
+
+
+_dI_ ( _s_ ) _._
+�
+
+
+
+Then, we have
+
+
+_U_ ( _t_ ) = exp
+
+
+_⇒_ _U_ ( _t_ ) = exp
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+� _τs_
+
+
+
+_t_
+��� 0
+
+
+
+_RI_ ( _t_ )exp
+��
+
+
+
+_t_
+� _τ_
+
+
+
+_R_
+
+_τ_ _[I]_ [(] _[s]_ [)exp]
+
+
+
+� _τs_
+
+
+
+_ds_ + _U_ 0
+�
+
+
+
+�
+
+
+
+_−_ _RI_ (0) _−_
+�
+
+
+
+_t_
+
+_R_ exp
+
+� 0
+
+
+
+� 0 _t_
+
+
+
+_dI_ ( _s_ ) + _U_ 0
+�
+
+
+
+�
+
+
+
+_⇒_ _U_ ( _t_ ) = _RI_ ( _t_ ) + ( _U_ 0 _−_ _RI_ (0))exp _−_ _[t]_
+
+� _τ_
+
+
+
+_−_ _−_ _[t]_
+exp
+� � _τ_
+
+
+
+_t_
+
+_R_ exp
+
+� � 0
+
+
+
+� _τs_
+
+
+
+_dI_ ( _s_ )
+�
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
+_⇐⇒_ _U_ ( _t_ ) = ( _U_ 0 _−_ _RI_ (0))exp _−_ _[t]_
+
+� _τ_
+
+
+
++ _RI_ ( _t_ ) _−_
+�
+
+
+
+_t_
+
+_R_ exp
+
+� 0
+
+
+
+_dI_ ( _s_ )
+�
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
+( _U_ 0 _−_ _RI_ (0))exp _−_ _[t]_ + _RI_ ( _t_ )
+
+� _τ_ �
+
+� �� �
+considered in the commonly used discrete LIF model
+
+
+
+� 0 _t_
+
+
+
+_⇒_ _U_ ( _t_ ) = ( _U_ 0 _−_ _RI_ (0))exp
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+_−_
+
+
+
+_R_ exp
+
+0
+
+
+
+_._
+
+
+
+_τ_
+
+
+
+_s −_ _t_
+
+_−_ _R_ exp _dI_ ( _s_ )
+
+� 0 � _τ_ �
+
+� �� �
+not in the discrete LIF model
+
+
+
+Finally, we have derived the closed-form solution of the LIF model,
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
++ _RI_ ( _t_ )
+��� �
+injected input currents
+
+
+20
+
+
+
+_s −_ _t_
+
+_−_ _R_ exp d _I_ ( _s_ )
+
+� 0 � _τ_ �
+
+� �� �
+not in the discrete LIF model
+
+
+
+_U_ ( _t_ ) = ( _U_ 0 _−_ _RI_ (0))exp
+
+
+
+_−_ _[t]_
+� _τ_ �
+
+
+
+� 0 _t_
+
+
+
+_−_
+
+
+
+_R_ exp
+
+0
+
+
+
+(S.11)
+
+
+
+� �� �
+exponential decay term
+
+
+Published as a conference paper at ICLR 2024
+
+
+Specifically,
+
+
+
+exponential decay term
+� �� �
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
+_s −_ _t_
+
+_−_ _R_ exp _dI_ ( _s_ )
+
+� 0 � _τ_ �
+
+� �� �
+absent in the discrete LIF model
+
+
+
+� 0 _t_
+
+
+
+_U_ ( _t_ ) =
+
+
+
+� �� � input current model
+
+��� �
+
+( _U_ 0 _−_ _RI_ 0 )exp _−_ _[t]_ + _RI_ ( _t_ )
+
+� _τ_ �
+
+� �� �
+commonly considered in the discrete LIF model
+
+
+
+( _U_ 0 _−_ _RI_ 0 )exp
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+_−_
+
+
+
+_R_ exp
+
+0
+
+
+
+_._ (S.12)
+
+
+
+_τ_
+
+
+
++
+�
+
+
+
+
+
+
+As the third term is a bit complicated with an integral over time, we cannot drop it without any
+declaration for just simplification. To understand more about the third term, we consider applying
+integration by parts, and derive a discrete version of the closed-form solution as it can be used in a
+spiking neural network.
+
+
+D.3 D ISCRETIZING THE C ONTINUOUS C LOSED - FORM S OLUTION OF THE LIF M ODEL
+
+
+By the definition of the Riemann–Stieltjes integral, we can discretize the continuous integral by
+replacing the integral with Riemann sum.
+
+
+Denote a partition of an interval [0 _, t_ ] with a finite sequence of numbers of the form
+0 = _s_ 0 _< s_ 1 _< · · · < s_ _i_ _< · · · < s_ _n_ = _t_ .
+
+
+The Riemann sum of the function with respect to the tagged partition _s_ 0 _, · · ·_ _, s_ _n_ is
+
+
+
+_t_
+
+_R_ exp
+
+� 0
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
+_dI_ ( _s_ )
+�
+
+
+
+_≈_
+
+
+=
+
+
+
+_n−_ 1
+�
+
+
+_i_ =0
+
+
+_n−_ 1
+�
+
+
+_i_ =0
+
+
+
+exp
+
+
+exp
+
+
+
+_s_ _i_ _−_ _t_
+
+_∗_ ( _RI_ [ _s_ _i_ +1 ] _−_ _RI_ [ _s_ _i_ ]) ( denote _X_ [ _s_ _i_ ] = _RI_ [ _s_ _i_ ])
+
+� _τ_ �
+
+
+_s_ _i_ _−_ _t_
+
+_∗_ ( _X_ [ _s_ _i_ +1 ] _−_ _X_ [ _s_ _i_ ])
+
+� _τ_ �
+
+
+
+_s_ 1 _−_ _t_ ( _X_ [ _s_ 2 ] _−_ _X_ [ _s_ 1 ])
+� _τ_ �
+
+
+
+= exp
+
+
+= exp
+
+
+
+_s_ 0 _−_ _t_
+
+( _X_ [ _s_ 1 ] _−_ _X_ [ _s_ 0 ]) + exp
+
+� _τ_ �
+
+
+
+_s_ 0 _−_ _t_
+
+_X_ [ _s_ 0 ] +
+
+� _τ_ �
+
+
+
+_s_ _n−_ 1 _−_ _t_
+
++ _· · ·_ + exp
+
+� _τ_
+
+
+
+( _X_ [ _s_ _n_ ] _−_ _X_ [ _s_ _n−_ 1 )
+�
+
+
+
+exp
+�
+
+
+
+_s_ 0 _−_ _t_
+� _τ_
+
+
+
+_−_ exp
+�
+
+
+
+_s_ 1 _−_ _t_
+� _τ_
+
+
+
+_X_ [ _s_ 1 ] + exp
+��
+
+
+
+_s_ _n_ _−_ _t_
+� _τ_
+
+
+
+_X_ [ _s_ _n_ ]
+�
+
+
+
+for _i_ = 1 _, · · ·_ _, n −_ 1 _,_ and _g_ _i_ _<_ 0 _._
+�
+
+
+
+_s_ _i−_ 1 _−_ _t_
+� _τ_
+
+
+
+_−_ exp
+�
+
+
+
+=
+
+
+
+_n_
+�
+
+
+_i_ =0
+
+
+
+_g_ _i_ _X_ [ _s_ _i_ ] where _g_ _i_ = exp
+
+
+
+_s_ 0 _−_ _t_
+
+_g_ 0 = exp
+
+� _τ_
+
+
+
+_>_ 0 _, g_ _n_ = exp
+�
+
+
+
+_s_ _n_ _−_ _t_
+� _τ_
+
+
+
+_s_ _i_ _−_ _t_
+� _τ_
+
+
+= 1 _._
+�
+
+
+
+Note that _g_ 0 _>_ 0 and _g_ _n_ = 1, weights _g_ _i_ can be positive or negative for _i_ = 1 _, · · ·_ _, n_ _−_ 1 . It makes no
+difference for positive or negative weights, as the signs can be absorbed into the learnable parameters
+of the TAB method.
+
+
+Finally, from the continuous version of the closed-form solution of the LIF model,
+
+
+
+_dI_ ( _s_ ) _,_
+�
+
+
+
++ _RI_ ( _t_ ) _−_
+�
+
+
+
+_t_
+
+_R_ exp
+
+� 0
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
+_U_ ( _t_ ) = ( _U_ 0 _−_ _RI_ (0))exp
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+we have the discrete version of the closed-form solution of the LIF model,
+
+
+
+_n_
+�
+
+
+_i_ =0
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+21
+
+
+
+_−_ _[t]_
+� _τ_
+
+
+
+_U_ [ _t_ ] = ( _U_ 0 _−_ _RI_ [0])exp
+
+
+
++ _RI_ [ _t_ ] _−_
+�
+
+
+
+_g_ _i_ _X_ [ _s_ _i_ ] _._
+
+
+Published as a conference paper at ICLR 2024
+
+
+In summary, we have
+
+
+
+_s −_ _t_
+� _τ_
+
+
+
+_t_
+
+_R_ exp
+
+� 0
+
+
+
+_dI_ ( _s_ ) (S.13)
+�
+
+
+
+_U_ ( _t_ ) = ( _U_ 0 _−_ _RI_ (0))exp
+
+
+
+_−_ _[t]_ + _RI_ ( _t_ ) _−_
+� _τ_ �
+
+
+
+_U_ [ _t_ ] = _λU_ [ _t −_ 1] + _RI_ [ _t_ ] _−_
+
+
+
+_n_
+�
+
+
+_i_ =0
+
+
+
+_g_ _i_ _X_ [ _s_ _i_ ] (S.14)
+
+
+
+_U_ [ _t_ ] = _λU_ [ _t −_ 1] + _X_ [ _t_ ] _−_
+
+
+
+_n_
+� _g_ _i_ _X_ [ _s_ _i_ ] _._ (S.15)
+
+
+_i_ =0
+
+
+
+Then we have the discrete version of the closed-form solution of the LIF model,
+
+
+
+_W O_ [ _t_ ]= _RI_ [ _t_ ]
+����
+_X_ [ _t_ ] _−_
+
+
+
+_n_
+�
+
+
+_i_ =0
+
+
+
+_U_ [ _t_ ] =
+
+
+
+( _U_ 0 _−RI_ 0 )exp ( _−_ _τ_ _[t]_ [)]
+
+� �� �
+_λU_ [ _t −_ 1] +
+
+
+
+_g_ _i_ _X_ [ _s_ _i_ ]
+
+
+
+_._ (S.16)
+
+
+
+� �� �
+**TAB method**
+
+
+In this formulation, the first exponential decay term, _λU_ [ _t −_ 1], captures the temporal dependency
+of the membrane potential from the preceding time-step. The second term, a simple current input
+model, _RI_ [ _t_ ] = _WO_ [ _t_ ], incorporates spikes from the pre-connected neurons at the current time-step
+
+[ _t_ ] . Significantly, the third term, representing the temporal accumulated input across all previous
+time-steps through a weighted sum of the input currents _X_ [ _s_ _i_ ] with associated weights _g_ _i_, introduces
+a novel concept. This accumulation mechanism of the inputs is a foundational component of the TAB
+method, providing a link that connects the TAB method and the neural dynamics.
+
+
+Comparing the commonly used discrete LIF model with the discrete closed-form solution, we observe
+the absence of the accumulation term in the former. Our TAB method reintroduces this accumulation
+term in the normalization procedure. In this paper, we still employ the commonly used discrete LIF
+neuron model where the third term _−_ [�] _[n]_ _i_ =0 _[g]_ _[i]_ _[X]_ [[] _[s]_ _[i]_ []] [ is simplified/omitted, but in the TAB method,]
+
+we consider this term back during the normalization step.
+
+
+The TAB method normalizes the data using _temporal accumulated_ information from time-step 1 to _t_,
+which takes into account historical temporal dependencies but does not look ahead to future temporal
+information. This adjustment also brings the discrete LIF model closer to the analytical closed-form
+counterpart and establishes a natural connection between neuron dynamics and batch normalization.
+
+
+E E XPERIMENTS D ETAILS
+
+
+E.1 O PERATING E NVIRONMENTS
+
+
+All of our models are trained on the PyTorch platform. Experiments are conducted on an NVIDIA
+RTX A6000 GPU.
+
+
+E.2 D ATASETS
+
+
+The CIFAR dataset (Krizhevsky et al., 2009) consists of 50 _,_ 000 training images and 10 _,_ 000 testing
+images each with the size of 32 _×_ 32 . There are 10 classes in CIFAR-10 dataset and 100 classes in
+CIFAR-10 dataset.
+
+
+**CIFAR-10** : The CIFAR-10 dataset (Krizhevsky et al., 2009) consists of 60 _,_ 000 color images each
+with image size of 32 _×_ 32 in 10 classes of objects such as airplanes, cars, and birds, with 6 _,_ 000
+images per class. There are 50 _,_ 000 samples in the training set and 10 _,_ 000 samples in the test set.
+
+
+**CIFAR-100** : The CIFAR-100 dataset (Krizhevsky et al., 2009) consists of 60 _,_ 000 32 _×_ 32 color
+images in 100 classes with 6 _,_ 000 images per class. There are 50 _,_ 000 samples in the training set and
+10 _,_ 000 samples in the test set.
+
+
+**DVS-CIFAR10** : DVS-CIFAR10 (Li et al., 2017), a challenging mainstream neuromorphic data set,
+is used in this study. DVS-CIFAR10 is converted from CIFAR10. The DVS-CIFAR10 consists of
+10 _,_ 000 images with size 128 _×_ 128.
+
+
+22
+
+
+Published as a conference paper at ICLR 2024
+
+
+E.3 D ATA P RE - PROCESSING
+
+
+For CIFAR-10 and CIFAR-100 datasets, common data normalization and some data pre-processing
+techniques are used in the experiments. For example, we resize the images in the CIFAR-10/CIFAR100 datasets into 32 _×_ 32 . We apply data normalization to the CIFAR-10 and CIFAR-100 datasets. We
+apply random horizontal flipping and random cropping to the training images as data augmentation.
+We use these above data pre-processing techniques on the datasets in comparison experiments with
+other BN methods in SNNs. In addition, we add cutout operations (DeVries & Taylor, 2017) as
+TEBN (Duan et al., 2022) and Dspike (Li et al., 2021b) did on ResNet, when comparing our TAB
+method with other state-of-the-art methods.
+
+
+Our DVS-CIFAR10 dataset is loaded from the Spikingjelly framework (Fang et al., 2020). Following Samadzadeh et al. (2023); Duan et al. (2022), we split the dataset into 9 _,_ 000 training images and
+1 _,_ 000 testing images, and reduce the spatial resolution from the original 128 _×_ 128 to 48 _×_ 48.
+
+
+E.4 N ETWORK A RCHITECTURES AND T RAINING C ONFIGURATIONS
+
+
+In comparison experiments with existing BN methods, we reproduce the same architectures as
+BNTT (Kim & Panda, 2021) and TEBN (Duan et al., 2022): VGG-9 network architecture (64C364C3-AP2-128C3-128C3-AP2-256C3-256C3-256C3-AP2-1024FC-10FC) on CIFAR-10, VGG-11
+(64C3-128C3-AP2-256C3-256C3-AP2-512C3-512C3-AP2-512C3-512C3-AP2-4096FC-100FC) on
+CIFAR-100, and 7-layer CNN (64C3-AP2-128C3-128C3-AP2-256C3-256C3-AP2-1024FC-10FC)
+on DVS-CIFAR10. Following TEBN (Duan et al., 2022), we add Dropout (Srivastava et al., 2014)
+layers before fully-connected layers to enhance generalization, but we do not use a voting layer after
+the last fully-connected layer in DVS-CIFAR10 experiments as in Duan et al. (2022). We use the
+standard ResNet-19 for both CIFAR-10 and CIFAR-100.
+
+
+The Stochastic Gradient Descent (SGD) optimizer (Bottou, 2012) is used in the experiments with a
+momentum parameter of 0 _._ 9 . We use a cosine decay scheduler (Loshchilov & Hutter, 2017) to adjust
+the learning rate with a weight decay 5 _×_ 10 _[−]_ [4] for CIFAR-10/CIFAR-100 datasets. All models are
+trained for 200 epochs. We set the initial learning rate to _ϵ_ = 0 _._ 01 for CIFAR-10 and CIFAR-100.
+
+
+As for the input to the first layer and the output of the last layer of the SNN, we do not employ any
+spiking mechanism as in Li et al. (2021a); Bu et al. (2022). We use constant input when evaluating
+the SNNs. We directly encode the static image to temporal dynamic spikes as input to the first
+layer, which can prevent the undesired information loss introduced by the Poisson encoding. For
+the last layer output, we only integrate the pre-synaptic inputs and do not fire any spikes, so that
+the output neurons only output the temporal average of the pre-synaptic inputs of all time-steps
+( _m_ 1 _, m_ 2 _, · · ·_ _, m_ _C_ ) with _C_ as the number of classes. The output is then fed into a Softmax layer to
+
+compute the cross-entropy loss with the true labels ( _y_ 1 _, y_ 2 _, · · ·_ _, y_ _C_ ),
+
+
+
+�
+
+
+
+_e_ _[m]_ _[i]_
+� � _Cj_ =1 _[e]_ _[m]_ _[j]_
+
+
+
+_L_ _CE_ = _−_
+
+
+
+_C_
+�
+
+
+_i_ =1
+
+
+
+_y_ _i_ log
+
+
+
+_._
+
+
+
+To allow for effective BP training, the triangle-shaped surrogate gradients are used
+
+
+_∂_ _**o**_ _i_ [ _t_ ]
+
+_[.]_
+_∂_ _**u**_ _i_ [ _t_ ] [= max] _[ {]_ [0] _[,]_ [ 1] _[ −|]_ _**[u]**_ _[i]_ [[] _[t]_ []] _[ −]_ _[θ][|}]_
+
+
+Other hyperparameters can be found in Table S2.
+
+
+Table S2: Hyperparameters optimization for training
+
+Dataset Optimizer Scheduler Epochs Learning Rate Batch Size
+
+
+CIFAR-10 SGD CosineAnnealingLR(T=200) 200 0.02 64
+CIFAR-100 SGD CosineAnnealingLR(T=200) 200 0.02 64
+DVS-CIFAR10 SGD CosineAnnealingLR(T=200) 200 0.05 64
+
+
+23
+
+
+Published as a conference paper at ICLR 2024
+
+
+E.5 M ORE R ESULTS
+
+
+We compare our TAB method with other state-of-the-art approaches in SNNs, including RMP (Han
+et al., 2020), ReLU-Threshold-Shift (RTS) (Deng & Gu, 2021), quantization clip-floor-shift
+(QCFS) (Bu et al., 2022), progressive tandem learning (PTL) (Wu et al., 2021b), Hybrid Conversion (HC) (Rathi et al., 2020), Temporal-Coded method (TC) (Zhou et al., 2021), Temporal
+Spike Sequence Learning Back-Propagation (TSSL-BP) (Zhang & Li, 2020), Differentiable Spike
+(Dspike) (Li et al., 2021b), Temporal Efficient Training (TET) (Deng et al., 2022), TEBN (Duan
+et al., 2022). We compare our method with other state-of-the-art learning methods for SNNs on
+CIFAR-100, and DVS-CIFAR10 datasets and report the results in Table S3. Results on ImageNet
+dataset are reported in Table S4, with other state-of-the-art learning methods.
+
+
+Table S3: Comparison between the proposed TAB and other state-of-the-art approaches in SNNs.
+
+
+Dataset Model Method Architecture Time-steps Accuracy (%)
+
+
+RMP (Han et al., 2020) ANN-to-SNN ResNet-20 2048 67.82
+RTS (Deng & Gu, 2021) ANN-to-SNN ResNet-20 512 72.34
+QCFS (Bu et al., 2022) ANN-to-SNN ResNet-20 128 70.55
+HC (Rathi et al., 2020) Hybrid Training VGG-11 2500 70.94
+
+
+
+CIFAR-100
+
+
+DVS-CIFAR10
+
+
+
+Dspike (Li et al., 2021b) Surrogate Gradient ResNet-18 6 / 4 / 2 74.24 / 73.35 / 71.68
+TET (Deng et al., 2022) Surrogate Gradient ResNet-19 6 / 4 / 2 74.72 / 74.47 / 72.87
+TEBN (Duan et al., 2022) Surrogate Gradient VGG-11 4 74.37
+TEBN (Duan et al., 2022) Surrogate Gradient ResNet-19 6 / 4 / 2 76.41 / 76.13 / 75.86
+
+
+VGG-11 4 **75.89**
+**TAB (Ours)** Surrogate Gradient
+
+ResNet-19 6 / 4 / 2 **76.82** / **76.81** / **76.31**
+
+
+PLIF (Fang et al., 2021b) Surrogate Gradient 6-layer CNN 20 74.80
+Dspike (Li et al., 2021b) Surrogate Gradient ResNet-18 10 75.40
+TET (Deng et al., 2022) Surrogate Gradient VGGSNN 10 83.17
+TEBN (Duan et al., 2022) Surrogate Gradient 6-layer CNN 10 80.00
+TEBN (Duan et al., 2022) Surrogate Gradient VGGSNN 10 84.90
+
+**TAB (Ours)** Surrogate Gradient 7-layer CNN 4 **76.7**
+
+6-layer CNN 2 **84.21**
+
+
+
+Table S4: Comparison between the proposed TAB and other state-of-the-art approaches on ImageNet.
+
+
+Model Method Architecture Time-steps Accuracy (%)
+
+SPIKE-NORM (Sengupta et al., 2019) ANN-to-SNN ResNet-34 2500 69.96
+RTS (Deng & Gu, 2021) ANN-to-SNN VGG-16 16 55.80
+QCFS (Bu et al., 2022) ANN-to-SNN ResNet-34 16 59.35
+SlipReLU (Jiang et al., 2023) ANN-to-SNN ResNet-34 32 66.61
+SNNC-AP (Li et al., 2021a) ANN-to-SNN ResNet-34 32 64.54
+Hybrid Conversion (Rathi et al., 2020) Hybrid Training ResNet-34 250 61.48
+
+
+TET (Deng et al., 2022) Surrogate Gradient Spiking-ResNet-34 6 64.79
+tdBN (Duan et al., 2022) Surrogate Gradient ResNet-34 6 63.72
+TEBN (Duan et al., 2022) Surrogate Gradient ResNet-34 4 64.29
+
+
+ResNet-34 4 **67.78**
+**TAB (Ours)** Surrogate Gradient
+
+ResNet-34 2 **65.94**
+
+
+F T HE O PTIMIZING O BJECTIVE F UNCTION OF BN METHODS IN SNN S
+
+
+In the main paper, we have developed the TAB method to address the temporal covariate shift problem
+by investigating the neuron dynamics, specifically by aligning with the accumulated membrane
+potential. The TAB method utilizes the temporal accumulated statistics for normalization. As the
+accumulation process aligns naturally with the membrane potential accumulation procedure, the TAB
+method is conceived.
+
+
+24
+
+
+Published as a conference paper at ICLR 2024
+
+
+In fact, we can take a more general approach by directly exploring the additional temporal dimension,
+which opens up possibilities for developing different variants of BN methods for SNNs. To facilitate
+this adaptability and the development of a range of BN variants in SNNs, we introduce an optimizing
+objective function that highlights the distinctions in defining BN methods along the time dimension.
+This framework empowers the creation of a broader spectrum of BN methods tailored to the unique
+characteristics of SNNs.
+
+
+We draw inspiration from BN techniques used in ANNs (Ioffe & Szegedy, 2015; Lian & Liu, 2019),
+and we establish a rigorous mathematical optimization objective function for BN methods in SNNs.
+Given the presence of an additional temporal/time dimension in SNNs,it is imperative to handle
+the time dimension meticulously when formulating the objective function for BN in SNNs. Refer
+to Sect. 5 for notation details.
+
+
+
+Let us define the normalization operator _f_ _W_ _[B,ϕ]_
+
+
+
+Let us define the normalization operator _f_ _W_ [(] _[·]_ [)] [ as the mapping of a function to a function, associated]
+
+with a mini-batch data samples _B_, an activation function _ϕ_, and parameters _W_ . Additionally, we
+introduce the function _g_ ( _·_ ) defined as _g_ ( _·_ ) = ( _g_ 1 ( _·_ ) _, · · ·_ _, g_ _n_ ( _·_ ) _,_ 1) _[T]_, where each _g_ _i_ ( _·_ ) maps a tensor
+to a scalar value. The normalization operator _f_ _W_ _[B,ϕ]_ [(] _[·]_ [)][ can be defined by]
+
+
+
+_W_ [(] _[·]_ [)][ can be defined by]
+
+
+
+� _T_ [�]
+
+
+
+_f_ _W_ _[B,ϕ]_ _◦_ _g_ ( _·_ ) := _f_ _W_ _[B,ϕ]_ [(] _[g]_ [)(] _[·]_ [) =] _[ ϕ]_
+
+
+
+_W_
+
+�
+
+
+
+_g_ 1 _−_ _**mean**_ ( _g_ 1 _, B_ )
+_, · · ·_ _,_ _[g]_ _[n]_ _[ −]_ _**[mean]**_ [(] _[g]_ _[n]_ _[,][ B]_ [)]
+� _**var**_ ( _g_ 1 _, B_ ) _**var**_ ( _g_ _n_ _, B_ )
+
+
+
+_,_ 1
+_**var**_ ( _g_ _n_ _, B_ )
+
+
+
+1
+where _**mean**_ ( _g_ _i_ _, B_ ) := _|B|_
+
+
+
+_b∈B_ _[g]_ _[i]_ [(] _[b]_ [)] [and] _**[var]**_ [(] _[g]_ _[i]_ _[, B]_ [)] [:=] _**[mean]**_ [(] _[g]_ _i_ [2]
+
+
+
+�
+
+
+
+_i_ [2] _[, B]_ [)] _[ −]_ [(] _**[mean]**_ [(] _[g]_ _[i]_ _[, B]_ [))] [2] [.]
+
+
+
+Note that the argument of _f_ _W_ _[B,ϕ]_
+
+
+
+_W_ _[B,ϕ]_ is a function _g_ ( _·_ ), and _f_ _W_ _[B,ϕ]_
+
+
+
+Note that the argument of _f_ _W_ is a function _g_ ( _·_ ), and _f_ _W_ _◦_ _g_ is another function, the first argument
+
+of _**mean**_ ( _g_ _i_ _, B_ ) and _**var**_ ( _g_ _i_ _, B_ ) is a function and the second augment is a set of sample from the
+mini-batch _B_ .
+
+
+
+An _m_ -layer spiking neural network with BN can be represented by a function
+
+
+
+_**W**_ _[B]_ [(] _[·]_ [) :=] _[ F]_ _[ B]_
+
+
+
+
+_[m]_ _j_ =1 [(] _[·]_ [) :=] _[ f]_ _W_ _[ B,ϕ]_ _m_ _[m]_
+
+
+
+_F_ _[B]_
+
+
+
+_{W_ _j_ _}_ _[m]_
+
+
+
+_W_ _[ B,ϕ]_ _m_ _[m]_ _◦_ _f_ _W_ _[B,ϕ]_ _m−_ _[m]_ 1 _[−]_ [1] _◦· · · ◦_ _f_ _W_ _[B,ϕ]_ 1 [1] _◦_ _I_ ( _·_ ) _,_
+
+
+
+where _I_ ( _·_ ) is the identical mapping function _I_ ( _**x**_ ) = _**x**_, and _**W**_ := _{W_ _j_ _}_ _[m]_ _j_
+
+
+
+where _I_ ( _·_ ) is the identical mapping function _I_ ( _**x**_ ) = _**x**_, and _**W**_ := _{W_ _j_ _}_ _[m]_ _j_ =1 [denote all the learnable]
+
+weights in the neural network, and _ϕ_ _j_ ’s are the activation functions for each layer. Using similar
+notations, we can represent an SNN without BN by another function _f_ [˜] _W_ _[ϕ]_
+
+
+
+_W_
+
+
+
+
+_[f]_ [˜] _[ ϕ]_ _[m]_
+
+_[m]_ _j_ =1 [(] _[·]_ [) :=] _W_ _m_
+
+
+
+_W_ _[ ϕ]_ _[m]_ _m_ _[−]_ _−_ [1] 1 _[◦· · · ◦]_ _[f]_ [˜] _W_ _[ ϕ]_ [1] 1
+
+
+
+_F_ _**W**_ ( _·_ ) := _F_ _{W_ _j_ _}_ _[m]_
+
+
+
+
+[˜] _W_ _[ ϕ]_ _[m]_ _m_ _[◦]_ _[f]_ [˜] _W_ _[ ϕ]_ _[m]_ _m_ _[−]_ _−_ [1] 1
+
+
+
+
+[1]
+
+_W_ 1 _[◦]_ _[I]_ [(] _[·]_ [)] _[,]_
+
+
+
+where _f_ [˜] _[ϕ]_
+
+
+
+_W_ _[ϕ]_ [is defined by] _[f]_ [˜] _[ ϕ]_
+
+
+
+_W_ _[◦]_ _[g]_ [(] _[·]_ [) =] _[ ϕ]_ [(] _[Wg]_ [(] _[·]_ [))][.]
+
+
+
+Besides the difference of operator functions _f_ [˜] _W_ _[ϕ]_ _[m]_
+
+
+
+
+_[ϕ]_ _[m]_
+
+_W_ _m_ [and] _[ f]_ _W_ _[ B,ϕ]_ _m_ _[m]_
+
+
+
+with BN and without BN are also different. Besides the difference of operator functions _f_ _W_ _[m]_ _m_ [and] _[ f]_ _W_ _m_ _[m]_, their optimization objective functions
+
+
+
+Given the training dataset D, the optimization objective function without BN is defined by
+
+
+
+�
+
+
+
+�
+
+( _**x**_ [ _t_ ] _,y_ ) _∈_ D _t_
+
+
+
+1
+
+_T_
+�
+
+
+
+_T_
+�
+
+
+_t_ =1
+
+
+
+_F_ _**W**_ ( _**x**_ [ _t_ ]) _,_ _y_
+
+
+
+_,_ (S.17)
+
+
+
+min
+
+_**W**_
+
+
+
+1
+
+_|_ D _|_
+
+
+
+_L_ _CE_
+
+
+
+where _L_ _CE_ ( _·, ·_ ) is a predefined Cross-Entropy loss function, D _t_ is spiking representation at time-step
+_t_, D is the training dataset consisting of spiking representations from all time-steps. Specially
+
+
+D _t_ = _{_ ( _**x**_ [ _t_ ] _, y_ ) _,_ with _**x**_ [ _t_ ] = _SpikeRep_ ( _**x**_ _, t_ ) and _∀_ ( _**x**_ _, y_ ) _∈D} ._
+
+
+At each time-step _t_, we feed spiking data _**x**_ [ _t_ ] into the network _F_ _**W**_ ( _·_ ), which produces output
+_F_ _**W**_ ( _**x**_ [ _t_ ]) . The final prediction is obtained by aggregating results over the time dimension, resulting
+ˆ _T_
+in _y_ = [1] � _[F]_ _**[W]**_ [ (] _**[x]**_ [[] _[t]_ [])][.]
+
+
+
+_T_
+
+
+
+� _Tt_ =1 _[F]_ _**[W]**_ [ (] _**[x]**_ [[] _[t]_ [])][.]
+
+
+
+The optimization objective function with BN is
+
+
+
+1
+
+_| B_ _|_
+
+
+
+�
+
+( _**x**_ [ _t_ ] _,y_ ) _∈B_ _t_
+
+
+
+1
+
+_L_ _CE_
+
+_T_
+�
+
+
+
+_T_
+�
+
+
+_t_ =1
+
+
+
+�
+
+
+
+( **BN** ) min
+
+_**W**_
+
+
+
+1
+_|_ B _|_ _B_ � _∈_ B
+
+
+
+_F_ _**W**_ _[B]_ [(] _**[x]**_ [[] _[t]_ [])] _[,]_ _[y]_
+
+
+
+_,_ (S.18)
+
+
+
+where _B_ _t_ _⊂_ D _t_ represents a subset of the dataset at time-step _t_, and B is a partition of the whole
+dataset D, that is, the set of mini-batch sets, with [�] _B∈_ B _[|][B][|]_ [ =] _[ |]_ [D] _[|]_ [.] [The mini-batch set] _[ B]_ [is used to]
+
+
+25
+
+
+Published as a conference paper at ICLR 2024
+
+
+calculate the mini-batch mean and variance. The objective function of SNN with BN is very different
+from that without BN, due to the inclusion of BN.
+
+
+The presence of the additional temporal dimension in SNNs gives rise to different BN variants,
+depending on the chosen approaches for defining mini-batches along the time dimension. Therefore,
+BN methods in SNNs are more varied than in ANNs because of the additional temporal dimension in
+SNNs.
+
+
+The mini-batch sets _B_ in SNNs differ significantly from those in ANNs due to the presence of the
+additional temporal dimension, as the mini-batch set _B_ is used to calculate the mini-batch mean
+and variance. Specifically, the mini-batch sets _B_ can be viewed as a partition function of the subset
+_{B_ _t_ _}_ _[T]_ _t_ =1 [along the temporal dimension, represented as]
+
+
+_B_ = _r_ ( _B_ 1 _, B_ 2 _, · · ·_ _, B_ _t_ _, · · ·_ _, B_ _T_ ) _._
+
+
+Denote the partition B = _{B_ _⊂_ B _, B_ = _r_ ( _B_ 1 _, · · ·_ _, B_ _t_ _, · · ·_ _, B_ _T_ ) _, B_ _t_ _⊂_ D _t_ _}_ . Moreover, it is
+noteworthy that at each time-step _t_, the data ( _**x**_ [ _t_ ] _, y_ ) always come from _B_ _t_ .
+
+
+The definition and partitioning of mini-batches along the time dimension are critical factors that
+shape BN methods in SNNs and their associated objective functions. This leads us to the following
+important observation: _**Different partition/sampling strategies along the temporal dimension give**_
+_**rise to distinct BN methods in SNNs**_ .
+
+
+F.1 S PECIAL C ASES OF THE O PTIMIZING O BJECTIVE F UNCTION
+
+
+For the optimizing objective function, the mini-batch set _B_ (or the sampling strategy) plays an
+important role, as it is used to calculate the mini-batch mean and variance. Research works on BN
+methods in SNNs primarily differ in their partition strategies along the temporal dimension. Notably,
+the proposed optimizing objective function encompasses most existing BN methods in SNNs as
+special cases, including our proposed TAB method. Refer to Append. F.2 for details.
+
+
+In the BNTT method (Kim & Panda, 2021), data are normalized _**independently**_ at each time-step
+_t_, where the mini-batch _B_ is defined _**temporal-independently**_ with data at each time-step _t_, i.e.,
+_B_ ≜ _B_ _t_ . In TEBN (Duan et al., 2022) and tdBN (Zheng et al., 2021), data are normalized _**temporal-**_
+_**jointly**_ across _**all**_ _T_ _**time-steps**_ . The mini-batch _B_ is defined with data across all _T_ time-steps, i.e.,
+_B_ ≜ _B_ 1: _T_ . However, the underlying assumption of sampling strategy _B_ 1: _T_ _implicitly assumes_ that
+at each time-step _t_, we have access to data spanning all _T_ time-steps, including the current timestep _t_ _<_ _T_ even future time-steps _T_ . Nevertheless, this assumption may not hold true in practical
+situations. In contrast, our proposed TAB method takes a different partition approach. It employs
+a strategy to _**jointly**_ normalize the data using _**temporal accumulated**_ information from time-step 1
+to _t_, denoted as _B_ ≜ _B_ 1: _t_ . By incorporating the temporal accumulated information, TAB ensures
+efficient utilization of all available information up to the current time-step _t_, while it does not look
+ahead to the future information beyond _t_ such as _T_ . The data normalization process in TAB follows
+an _**accumulative-joint**_ scheme, which aligns with the analytical closed-form solution of the neuron
+dynamics.
+
+
+F.2 S PECIAL C ASES OF BN M ETHODS IN SNN S
+
+
+For the optimizing objective function of BN methods for SNNs, the mini-batch set _B_ (or the sampling
+strategy) plays an important role, as it is used to calculate the mini-batch mean and variance. The
+research works on BN methods in SNNs primarily differ in their approaches to sampling strategies.
+Notably, the proposed optimizing objective function encompasses most existing BN methods in SNNs
+as special cases, including our proposed TAB method.
+
+
+Current research works on batch normalization methods for SNNs differ from each other from the
+perspective of sampling strategies.
+
+
+    - A typical B can be defined **temporal-independently** using data at each time-step _t_, i.e.,
+
+
+
+_{B_ _t_ _}_ = _{B_ 1 _, B_ 2 _, · · ·_ _, B_ _T_ _}_ with _B_ _t_ _⊂_ D _t_, where
+
+
+
+_B_ = _B_ _t_, by B = [�] _B_ :=
+
+
+
+_T_
+�
+
+
+
+_t_ =1
+
+
+_B_ = _B_ _t_ = _{_ ( _**x**_ [ _t_ ] _, y_ ) _,_ where _**x**_ _t_ _∈_ R _[C][×][H][×][W]_ _,_ _∀_ ( _**x**_ [ _t_ ] _, y_ ) _∈_ D _t_ _} ._
+
+
+26
+
+
+Published as a conference paper at ICLR 2024
+
+
+As D _t_ _∩_ D _s_ = _∅_ if _t_ = _̸_ _s_, then _B_ _t_ _∩B_ _s_ = _∅_ if _t_ = _̸_ _s_, and _|_ B _|_ = _T_ . As the mini-batch set
+_B_ only uses _B_ _t_, we denote _B_ ≜ _B_ _t_ . The objective function becomes,
+
+
+
+_̸_ _̸_
+
+
+�
+
+_B_ _t_ _∈_ B
+
+
+
+_̸_ _̸_
+
+
+�
+
+( _**x**_ [ _t_ ] _,y_ ) _∈B_ _t_
+
+
+
+_̸_ _̸_
+
+
+1
+
+_| B_ _t_ _|_
+
+
+
+_̸_ _̸_
+
+
+�
+
+
+
+_̸_ _̸_
+
+
+( **BN** ) min
+
+_**W**_
+
+
+
+_̸_ _̸_
+
+
+1
+
+_T_
+
+
+
+_̸_ _̸_
+
+
+_L_ _CE_
+
+
+
+_̸_ _̸_
+
+
+1
+
+_T_
+�
+
+
+
+_̸_ _̸_
+
+
+_T_
+�
+
+
+_t_ =1
+
+
+
+_̸_ _̸_
+
+
+_F_ _**W**_ _[B]_ _[t]_ [(] _**[x]**_ [[] _[t]_ [])] _[,]_ _[y]_
+
+
+
+_̸_ _̸_
+
+
+_,_
+
+
+
+_̸_ _̸_
+
+
+By using this sampling strategy, Kim & Panda (2021) proposed the BNTT method, in which
+the data are normalized _**independently**_ at each time-step _t_ .
+
+
+- Another common construction of B is defined **temporal-jointly** using information from all
+_T_ time-steps, by B = [�] _B_ with _B_ _⊂_ D, where
+
+
+_B_ = _{_ ( _**x**_ 1: _T_ _, y_ ) _,_ where _**x**_ 1: _T_ = ( _**x**_ [1] _[⊤]_ _,_ _**x**_ [2] _[⊤]_ _, · · ·_ _,_ _**x**_ [ _T_ ] _[⊤]_ ) _∈_ R _[T][ ×][C][×][H][×][W]_ _, ∀_ ( _**x**_ [ _t_ ] _, y_ ) _∈_ D _t_ _} ._
+
+
+As the mini-batch set _B_ uses all _B_ _t_ at all time-steps from _t_ = 1 to _t_ = _T_, we denote
+_B_ ≜ _B_ 1: _T_ . The objective function becomes,
+
+
+
+_̸_ _̸_
+
+
+�
+
+( _**x**_ [ _t_ ] _,y_ ) _∈B_ _t_
+
+
+
+_̸_ _̸_
+
+
+1
+
+_| B_ 1: _T_ _|_
+
+
+
+_̸_ _̸_
+
+
+1
+
+_L_ _CE_
+
+_T_
+�
+
+
+
+_̸_ _̸_
+
+
+_T_
+�
+
+
+_t_ =1
+
+
+
+_̸_ _̸_
+
+
+�
+
+
+
+_̸_ _̸_
+
+
+min
+
+_**W**_
+
+
+
+_̸_ _̸_
+
+
+�
+
+_B_ 1: _T_ _∈_ B
+
+
+
+_̸_ _̸_
+
+
+_F_ _**W**_ _[B]_ [1:] _[T]_ ( _**x**_ [ _t_ ]) _,_ _y_
+
+
+
+_̸_ _̸_
+
+
+_,_
+
+
+
+_̸_ _̸_
+
+
+Using this sampling strategy, researchers have proposed the TEBN method (Duan et al.,
+2022) and the tdBN method (Zheng et al., 2021). In these methods, the data are _**temporal-**_
+_**jointly**_ normalized across all time-steps _T_ .
+However, choosing B in this way _implicitly assumes_ that all nodes at each time-step _t_ can
+access the same dataset over all _T_ time-steps, which may not be true in practice.
+
+
+Another possible B can be defined **jointly** using the **temporal accumulated** information from all
+previous time-steps up to the current time-step _t_, represented as B := _{B_ 1 _, B_ 1:2 _, · · ·_ _, B_ 1: _t_ _}_ with
+
+
+_B_ = _B_ 1: _t_ := _{B_ 1 _∪· · · ∪_ _B_ _t_ _, B_ _t_ _⊂D_ _t_ _} ._
+
+
+The objective function becomes,
+
+
+
+_̸_ _̸_
+
+
+�
+
+( _**x**_ [ _t_ ] _,y_ ) _∈B_ _t_
+
+
+
+_̸_ _̸_
+
+
+�
+
+_B_ 1: _t_ _∈_ B
+
+
+
+_̸_ _̸_
+
+
+1
+
+_| B_ 1: _t_ _|_
+
+
+
+_̸_ _̸_
+
+
+�
+
+
+
+_̸_ _̸_
+
+
+_,_
+
+
+
+_̸_ _̸_
+
+
+1
+
+_T_
+�
+
+
+
+_̸_ _̸_
+
+
+_T_
+�
+
+
+_t_ =1
+
+
+
+_̸_ _̸_
+
+
+_F_ _**W**_ _[B]_ [1:] _[t]_ ( _**x**_ [ _t_ ]) _,_ _y_
+
+
+
+_̸_ _̸_
+
+
+_F_ _[B]_ [1:] _[t]_
+
+
+
+_̸_ _̸_
+
+
+min
+
+_**W**_
+
+
+
+_̸_ _̸_
+
+
+1
+
+_t_
+
+
+
+_̸_ _̸_
+
+
+_L_ _CE_
+
+
+
+_̸_ _̸_
+
+
+From an optimization perspective, this sampling strategy aligns with our proposed TAB method,
+where TAB normalizes the data using the accumulated information over all time-steps from 1 to _t_,
+i.e., _B_ := _B_ 1: _t_ .
+
+
+Moreover, the optimizing objective function highlights the distinctions in defining BN methods in
+SNNs along the time/temporal dimension, by which we can optimize and develop more BN variants
+along the time dimension.
+
+
+G L IMITATIONS AND S OCIETAL I MPACT
+
+
+While achieving better performance compared to existing methods, our method has only been tested
+on rate-encoding-based SNNs with surrogate gradients for back-propagation. Rate-encoding is
+popularly used in conventional SNNs where each neuron fires at most once, which is very different
+from timing-based encoding. Since timing-based encoding methods encode information in the relative
+timing across individual neurons without single-spike restrictions. Therefore, they allow each neuron
+to fire multiple times and bring better asynchronism. In our future research, we intend to investigate
+the application of our method within timing-based SNNs
+
+
+In terms of social impacts, our research primarily focuses on the direct training of high-performance
+and low-latency SNNs, which does not bring obvious negative effects. Furthermore, with the
+increasing adoption of SNNs due to their energy-saving consumption properties, SNNs will become
+indispensable in edge computing applications.
+
+
+27
+
+

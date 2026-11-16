@@ -1,0 +1,3517 @@
+# - I NFORMATION B OTTLENECK A NALYSIS OF D EEP N EU RAL N ETWORKS VIA L OSSY C OMPRESSION
+
+**Ivan Butakov** _**[∗]**_ _[,]_ [1] _[,]_ [2] _[,]_ [3] **, Alexander Tolmachev** [1] _[,]_ [2] **, Sofia Malanchuk** [1] _[,]_ [2] **, Anna Neopryatnaya** [1] _[,]_ [2] **,**
+**Alexey Frolov** [1] **, Kirill Andreev** [1]
+
+1 Skolkovo Institute of Science and Technology; 2 Moscow Institute of Physics and Technology;
+3 Sirius University of Science and Technology;
+{butakov.id,tolmachev.ad,malanchuk.sv,neopryatnaya.am}@phystech.edu,
+
+{al.frolov,k.andreev}@skoltech.ru
+
+
+A BSTRACT
+
+
+The Information Bottleneck (IB) principle offers an information-theoretic framework for analyzing the training process of deep neural networks (DNNs). Its
+essence lies in tracking the dynamics of two mutual information (MI) values:
+between the hidden layer output and the DNN input/target. According to the hypothesis put forth by Shwartz-Ziv & Tishby (2017), the training process consists
+of two distinct phases: fitting and compression. The latter phase is believed to
+account for the good generalization performance exhibited by DNNs. Due to the
+challenging nature of estimating MI between high-dimensional random vectors,
+this hypothesis was only partially verified for NNs of tiny sizes or specific types,
+such as quantized NNs. In this paper, we introduce a framework for conducting IB
+analysis of general NNs. Our approach leverages the stochastic NN method proposed by Goldfeld et al. (2019) and incorporates a compression step to overcome
+the obstacles associated with high dimensionality. In other words, we estimate the
+MI between the compressed representations of high-dimensional random vectors.
+The proposed method is supported by both theoretical and practical justifications.
+Notably, we demonstrate the accuracy of our estimator through synthetic experiments featuring predefined MI values and comparison with MINE (Belghazi et al.,
+2018). Finally, we perform IB analysis on a close-to-real-scale convolutional DNN,
+which reveals new features of the MI dynamics.
+
+
+1 I NTRODUCTION
+
+
+The information-theoretic analysis of deep neural networks (DNNs) is a developing branch of the
+deep learning theory, which may provide a robust and interpretable way to measure the performance
+of deep models during training and inference. This type of analysis might complement current
+non-transparent meta-optimization algorithms for architecture search, like ENAS (Pham et al., 2018),
+DARTS (Liu et al., 2019; Wu et al., 2019; He et al., 2020), evolutionary algorithms (Fan et al.,
+2020), and others. This method may also provide new approaches to explainable AI via estimation of
+information flows in NNs (Tishby & Zaslavsky, 2015; Xu & Raginsky, 2017; Goldfeld et al., 2019;
+Steinke & Zakynthinou, 2020; Amjad et al., 2022) or via independence testing (Berrett & Samworth,
+2017; Sen et al., 2017), as opposed to existing methods of local analysis of a model (Ribeiro et al.,
+2016; Springenberg et al., 2015; Rs et al., 2020; Ivanovs et al., 2021) or methods based on complex
+manipulations with data (Lipovetsky & Conklin, 2001; Štrumbelj & Kononenko, 2013; Datta et al.,
+2016). Information-theoretic quantities can also be considered as regularization terms or training
+objectives (Tishby & Zaslavsky, 2015; Chen et al., 2016; Belghazi et al., 2018).
+
+
+The information-theoretic analysis of DNNs relies on the _Information_ _Bottleneck_ (IB) principle
+proposed in Tishby et al. (1999). This concept was later developed in Tishby & Zaslavsky (2015) and
+applied to DNNs in Shwartz-Ziv & Tishby (2017). The major idea of the IB approach is to track the
+dynamics of two _mutual information_ (MI) values: _I_ ( _X_ ; _L_ ) between the hidden layer output ( _L_ ) and
+the DNN input ( _X_ ) and _I_ ( _Y_ ; _L_ ) between the hidden layer output and the target of the model ( _Y_ ). As
+
+
+_∗_ [Correspondence to butakov.id@phystech.edu](mailto:butakov.id@phystech.edu)
+
+
+1
+
+
+a result of the IB analysis, the authors of the latter article put forth the so-called _fitting-compression_
+hypothesis, which states that the training process consists of two phases: a feature-extraction “fitting”
+phase (both MI values grow) and a representation compression phase ( _I_ ( _Y_ ; _L_ ) grows while _I_ ( _X_ ; _L_ )
+decreases). The authors conjectured the compression phase to account for the good generalization
+performance exhibited by DNNs. However, it is still debated whether empirical confirmations of the
+compression phase are related to improper mutual information estimators, activation function choice,
+or other implementation details. For a more complete overview of current IB-related problems, we
+refer the reader to Geiger (2022).
+
+
+In the original work by Shwartz-Ziv & Tishby (2017), a quantization (or binning) approach was
+proposed to estimate MI. However, this approach encountered two primary challenges. Firstly, the
+MI estimate was highly sensitive to the bin size selection. Secondly, for a fixed training epoch, when
+the training weights are held constant, _L_ becomes a deterministic function of _X_, resulting in the MI
+being independent of the DNN parameters (and infinite for practically all regimes of interest if we
+speak about continuous case and reasonable activation functions, see e.g., Amjad & Geiger (2018)).
+The subsequent papers addressed the aforementioned problems. To tackle the infinite MI problem
+it was proposed to consider (a) stochastic NNs (Goldfeld et al., 2019; Tang Nguyen & Choi, 2019;
+Adilova et al., 2023), (b) quantized NNs (Lorenzen et al., 2022) or (c) a mixture of them (Cerrato
+et al., 2023). Simple and inconsistent binning entropy estimators have been replaced with estimators
+more appropriate for continuous random variables (Gabrié et al., 2018; Goldfeld et al., 2019; Goldfeld
+et al., 2020; Adilova et al., 2023).
+
+
+However, the high-dimensional problem still holds, as the sample complexity (the least number of
+samples required for an estimation within a fixed additive gap) of any entropy estimator is proven to
+depend on the dimension exponentially (Goldfeld et al., 2020; McAllester & Stratos, 2020). Due
+to the challenging nature of estimating MI between high-dimensional random vectors, the fittingcompression hypothesis has only been verified for tiny NNs or special classes of models with tractable
+information-theoretic quantities (e.g., Gabrié et al. (2018); Lorenzen et al. (2022)). Some existing
+works on IB-analysis of large networks also exhibit signs of the curse of dimensionality (Goldfeld
+et al., 2019; Adilova et al., 2023). We mention papers that suggest using lower bounds or other
+surrogate objectives (Belghazi et al., 2018; Elad et al., 2019; Poole et al., 2019; Darlow & Storkey,
+2020; Jónsson et al., 2020; Kirsch et al., 2021; McAllester & Stratos, 2020), advanced binning (Noshad
+et al., 2019) or even other definitions of entropy (Wickstrøm et al., 2019; Yu et al., 2021) in order to
+perform IB-analysis of large networks. It may be assumed that these methods can partially overcome
+the curse of dimensionality via utilizing the internal data structure implicitly, or simply from the fact
+that non-conventional information theory might be less prone to the curse of dimensionality.
+
+
+In contrast to the approaches mentioned above, we propose a solution to the curse of dimensionality
+problem by explicitly compressing the data. Since most datasets exhibit internal structure (according
+to the _manifold hypothesis_ (Fefferman et al., 2013)), it is usually sufficient to estimate informationtheoretic quantities using compressed or latent representations of the data. This enables the application
+of conventional and well-established information-theoretic approaches to real-world machine learning
+problems. In the recent work of Butakov et al. (2021), the compression was used to obtain the upper
+bound of the random vector entropy. However, it is necessary to precisely estimate or at least bound
+from both sides the entropy alternation under compression in order to derive the MI estimate. In the
+work of Greenewald et al. (2023), two-sided bounds are obtained, but only in the special case of
+linear compression and smoothed distributions. Our work heavily extends these ideas by providing
+new theoretical statements and experimental results for MI estimation via compression-based entropy
+estimation. We stress out the limitations of the previous approaches more thoroughly in the Appendix.
+
+
+Our contribution is as follows. We introduce a comprehensive framework for conducting IB analysis
+of general NNs. Our approach leverages the stochastic NN method proposed in Goldfeld et al. (2019)
+and incorporates a compression step to overcome the obstacles associated with high dimensionality.
+In other words, we estimate the MI between the compressed representations of high-dimensional
+random vectors. We provide a theoretical justification of MI estimation under lossless and lossy
+compression. The accuracy of our estimator is demonstrated through synthetic experiments featuring
+predefined MI values and comparison with MINE (Belghazi et al., 2018). Finally, the experiment
+with convolutional DNN classifier of the MNIST handwritten digits dataset (LeCun et al., 2010) is
+performed. The experiment shows that there may be several compression/fitting phases during the
+training process. It may be concluded that phases revealed by information plane plots are connected
+to different regimes of learning (i.e. accelerated, stationary, or decelerated drop of loss function).
+
+
+2
+
+
+It is important to note that stochastic NNs serve as proxies for analyzing real NNs. This is because
+injecting small amounts of noise have negligible effects on outputs of layers, and the introduced
+randomness allows for reasonable estimation of information-theoretic quantities that depend on NN
+parameters. We also mention that injecting noise during training is proven to enhance performance
+and generalization capabilities (Hinton et al., 2012; Srivastava et al., 2014).
+
+
+The paper is organized as follows. In Section 2, we provide the necessary background and introduce
+the key concepts used throughout the paper. Section 3 describes our proposed approach for estimating
+mutual information under compression, along with theoretical justifications and bounds. In Section 4,
+we develop a general framework for testing mutual information estimators on synthetic datasets. This
+framework is utilized in Section 5 to evaluate MINE and four selected mutual information estimators,
+complemented by the proposed compression step. The best-performing method is then applied in
+Section 6 to perform information plane analysis on a convolutional NN classifier trained on the
+MNIST dataset. Finally, the results are discussed in Section 7. We provide all the proofs in the
+Appendix, as well as discussion of state-of-the-art methods other than MINE.
+
+
+2 P RELIMINARIES
+
+
+Consider random vectors, denoted as _X_ : Ω _→_ R _[n]_ and _Y_ : Ω _→_ R _[m]_, where Ω represents the
+sample space. Let us assume that these random vectors have absolutely continuous probability density
+functions (PDF) denoted as _ρ_ ( _x_ ), _ρ_ ( _y_ ), and _ρ_ ( _x, y_ ), respectively, where the latter refers to the joint
+PDF. The differential entropy of _X_ is defined as follows
+
+
+
+_h_ ( _X_ ) = _−_ E log _ρ_ ( _x_ ) = _−_
+
+
+
+�
+
+
+
+_ρ_ ( _x_ ) log _ρ_ ( _x_ ) _dx,_
+
+
+
+supp _X_
+
+
+
+where supp _X_ _⊆_ R _[n]_ represents the _support_ of _X_, and log( _·_ ) denotes the natural logarithm. Similarly,
+we define the joint differential entropy as _h_ ( _X, Y_ ) = _−_ E log _ρ_ ( _x, y_ ) and conditional differential
+entropy as _h_ ( _X_ _| Y_ ) = _−_ E log _ρ_ ( _X|Y_ ) = _−_ E _Y_ �E _X|Y_ = _y_ log _ρ_ ( _X_ _| Y_ = _y_ )� . Finally, the mutual
+
+
+
+entropy as _h_ ( _X_ _| Y_ ) = _−_ E log _ρ_ ( _X|Y_ ) = _−_ E _Y_ �E _X|Y_ = _y_ log _ρ_ ( _X_ _| Y_ = _y_ )� . Finally, the mutual
+
+information (MI) is given by _I_ ( _X_ ; _Y_ ) = _h_ ( _X_ ) _−_ _h_ ( _X_ _| Y_ ), and the following equivalences hold
+
+
+_I_ ( _X_ ; _Y_ ) = _h_ ( _X_ ) _−_ _h_ ( _X_ _| Y_ ) = _h_ ( _Y_ ) _−_ _h_ ( _Y_ _| X_ ) _,_ (1)
+
+
+_I_ ( _X_ ; _Y_ ) = _h_ ( _X_ ) + _h_ ( _Y_ ) _−_ _h_ ( _X, Y_ ) _._ (2)
+
+
+Note that supp _X_ or supp _Y_ may have measure zero and be uncountable, indicating a singular
+distribution. In such cases, if the supports are manifolds, PDFs can be treated as induced probability
+densities, and _dx_ and _dy_ can be seen as area elements of the corresponding manifolds. Hence, all the
+previous definitions remain valid.
+
+
+In the following discussion, we make use of an important property of MI, which is its invariance
+under non-singular mappings between smooth manifolds. In the next statement we show that the MI
+can be measured between compressed representations of random vectors.
+
+**Statement 1.** _Let_ _ξ_ : Ω _→_ R _[n]_ _[′]_ _be an absolutely continuous random vector, and let_ _f_ : R _[n]_ _[′]_ _→_ R _[n]_
+_be an injective piecewise-smooth mapping with Jacobian_ _J_ _, satisfying_ _n ≥_ _n_ _[′]_ _and_ det � _J_ _[T]_ _J_ � = 0
+
+
+
+�E _X|Y_ = _y_ log _ρ_ ( _X_ _| Y_ = _y_ )
+
+
+
+_be an injective piecewise-smooth mapping with Jacobian_ _J_ _, satisfying_ _n ≥_ _n_ _[′]_ _and_ det � _J_ _[T]_ _J_ � = 0
+
+_almost everywhere._ _Let either_ _η_ _be a discrete random variable, or_ ( _ξ, η_ ) _be an absolutely continuous_
+_random vector._ _Then_
+
+_I_ ( _ξ_ ; _η_ ) = _I_ ( _f_ ( _ξ_ ); _η_ ) (3)
+
+**Remark 1.** _In what follows by_ _ξ_ : Ω _→_ R _[n]_ _[′]_ _we denote the compressed representation of_ _X_ _,_ _n_ _[′]_ _≤_ _n_ _._
+
+
+Recall that we utilize the stochastic neural network (NN) approach to address the problem of
+infinite mutual information _I_ ( _X_ ; _f_ ( _X_ )) for a deterministic mapping _f_ . As demonstrated in Goldfeld
+et al. (2019), introducing stochasticity enables proper MI estimation between layers of the network.
+The stochastic modification of a network serves as a proxy to determine the information-theoretic
+properties of the original model.
+
+
+A conventional feedforward NN can be defined as an acyclic computational graph that can be
+topologically sorted:
+
+
+_L_ 0 ≜ _X,_ _L_ 1 := _f_ 1 ( _L_ 0 ) _,_ _L_ 2 := _f_ 2 ( _L_ 0 _, L_ 1 ) _,_ _. . .,_ _Y_ ˆ ≜ _L_ _n_ := _f_ _n_ ( _L_ 0 _, . . ., L_ _n−_ 1 ) _,_
+
+
+3
+
+
+
+� _J_ _[T]_ _J_
+
+
+where _L_ 0 _, . . ., L_ _n_ denote the outputs of the network’s layers. The stochastic modification is defined
+similarly, but using the Markov chain stochastic model:
+**Definition 1.** _The sequence of random vectors_ _L_ 0 _, . . ., L_ _n_ _is said to form a_ stochastic neural network
+_with input X_ _and output_ _Y_ [ˆ] _, if L_ 0 ≜ _X,_ _Y_ [ˆ] ≜ _L_ _n_ _, and_
+
+_L_ 0 _−→_ ( _L_ 0 _, L_ 1 ) _−→_ _. . ._ _−→_ ( _L_ 0 _, . . ., L_ _n_ )
+_is a Markov chain; L_ _k_ _represents outputs of the k-th layer of the network._
+
+
+Our primary objective is to track _I_ ( _L_ _i_ ; _L_ _j_ ) during the training process. In the subsequent sections, we
+assume the manifold hypothesis to hold for _X_ . In such case, under certain additional circumstances
+(continuity of _f_ _k_, small magnitude of injected stochasticity) this hypothesis can also be assumed for
+_L_ _k_, thereby justifying the proposed method.
+
+
+3 M UTUAL INFORMATION ESTIMATION VIA COMPRESSION
+
+
+In this section, we explore the application of lossless and lossy compression to estimation of MI
+between high-dimensional random vectors. We mention the limitations of conventional MI estimators,
+propose and theoretically justify a complementary lossy compression step to address the curse of
+dimensionality, and derive theoretical bounds on the MI estimate under lossy compression.
+
+
+3.1 M UTUAL INFORMATION ESTIMATION
+
+
+Let _{_ ( _x_ _k_ _, y_ _k_ ) _}_ _[N]_ _k_ =1 [be a sequence of i.i.d.] [samples from the joint distribution of random vectors] _[ X]_ [and]
+
+_Y_ . Our goal is to estimate the mutual information between _X_ and _Y_, denoted as _I_ ( _X_ ; _Y_ ), based on
+these samples. The most straightforward way to achieve this is to estimate all the components in (1)
+or (2) via entropy estimators. More advanced methods of MI estimation, like MINE (Belghazi et al.,
+2018), are also applicable. However, according to Theorem 1 in Goldfeld et al. (2020) and Theorem
+4.1 in McAllester & Stratos (2020), sample complexity of entropy (and MI) estimation is exponential
+in dimension. We show that this obstacle can be overcome if data possesses low-dimensional internal
+
+structure.
+
+
+In our work, we make the assumption of the manifold hypothesis (Fefferman et al., 2013), which
+posits that data lie along or close to some manifold in multidimensional space. This hypothesis is
+believed to hold for a wide range of structured data, and there are datasets known to satisfy this
+assumption precisely (e.g., photogrammetry datasets, as all images are parametrized by camera
+position and orientation). In our study, we adopt a simplified definition of the manifold hypothesis:
+**Definition 2.** _A random vector_ _X_ : Ω _→_ R _[n]_ _strictly satisfies the manifold hypothesis iff there exist_
+_ξ_ : Ω _→_ R _[n]_ _[′]_ _and_ _f_ : R _[n]_ _[′]_ _→_ R _[n]_ _satisfying the conditions of Statement 1, such that_ _X_ = _f_ ( _ξ_ ) _._ _A_
+_random vector_ _X_ _[′]_ : Ω _→_ R _[n]_ _loosely satisfies the manifold hypothesis iff_ _X_ _[′]_ = _X_ + _Z_ _, where_ _X_
+_strictly satisfies the manifold hypothesis, and Z_ _is insignificant in terms of some metric._
+
+
+To overcome the curse of dimensionality, we propose learning the manifold with autoencoders (Kramer, 1991; Hinton & Salakhutdinov, 2006) and applying conventional estimators to
+the compressed representations. To address the issue of measure-zero support, we consider the
+probability measure induced on the manifold.
+
+
+Let us consider an absolutely continuous _X_, compressible via autoencoder _A_ = _D ◦_ _E_ .
+**Corollary 1.** _Let_ _E_ _[−]_ [1] : R _[n]_ _[′]_ _⊇_ _E_ (supp _X_ ) _→_ R _[n]_ _and_ _E_ ( _X_ ): Ω _→_ R _[n]_ _[′]_ _exist, let_ ( _E_ _[−]_ [1] _◦_ _E_ )( _X_ ) _≡_
+_X, let Y, E_ ( _X_ ) _and E_ _[−]_ [1] _satisfy conditions of the Statement 1._ _Then_
+
+_I_ ( _X_ ; _Y_ ) = _I_ ( _E_ ( _X_ ); _Y_ ) _,_
+
+
+In case of absolutely continuous ( _X, Y_ ), the mutual information estimate can be defined as follows:
+
+_I_ ˆ( _X_ ; _Y_ ) ≜ _h_ ˆ( _E_ ( _X_ )) + ˆ _h_ ( _Y_ ) _−_ _h_ ˆ( _E_ ( _X_ ) _, Y_ ) (4)
+In case of absolutely continuous _X_ and discrete _Y_, it is impractical to use (2), as the (induced) joined
+probability distribution is neither absolutely continuous nor discrete. However, (1) is still valid:
+
+
+
+_ρ_ _X_ ( _x | Y_ = _y_ ) log ( _ρ_ _X_ ( _x | Y_ = _y_ )) _dx_
+� �
+
+
+
+_h_ ( _X_ _| Y_ ) =
+
+
+
+�
+
+
+
+_p_ _Y_ ( _y_ ) _·_
+
+
+
+_−_
+�
+
+
+
+_y∈_ supp _Y_
+
+
+
+� �� �
+_h_ ( _X|Y_ = _y_ )
+
+
+4
+
+
+Probabilities _p_ _Y_ can be estimated using empirical frequencies: _p_ ˆ _Y_ ( _y_ ) = _N_ 1 _[·]_ _[|{][k]_ _[|]_ _[y]_ _[k]_ [=] _[y][}|]_ [.]
+Conditional ˆ entropy _h_ ( _X_ _|_ _Y_ = _y_ ) can be estimated using corresponding subsets of _{x_ _k_ _}_ _[N]_ _k_ =1 [:]
+
+_h_ ( _X_ _| Y_ = _y_ ) = ˆ _h_ ( _{x_ _k_ _| y_ _k_ = _y}_ ) . The mutual information estimate in this case can be defined as
+follows:
+
+
+
+_I_ ˆ( _X_ ; _Y_ ) ≜ _h_ ˆ( _E_ ( _X_ )) _−_
+
+
+
+�
+
+
+
+ˆ
+_p_ _Y_ ( _y_ ) _·_ _h_ [ˆ] ( _E_ ( _X_ ) _| Y_ = _y_ ) (5)
+
+
+
+_y∈_ supp _Y_
+
+
+According to the strong law of large numbers, _p_ ˆ _−→_ a.s. _p_ . That is why the convergence of the proposed
+
+MI estimation methods solely relies on the convergence of the entropy estimator used in (4) and (5) .
+Note that this method can be obviously generalized to account for compressible _Y_ .
+
+
+3.2 B OUNDS FOR MUTUAL INFORMATION ESTIMATE
+
+
+It can be shown that it is not possible to derive non-trivial bounds for _I_ ( _E_ ( _X_ ); _Y_ ) in general case if
+the conditions of Corollary 1 do not hold. Let us consider a simple linear autoencoder that is optimal
+in terms of mean squared error, which is principal component analysis-based autoencoder. The
+following statement demonstrates cases where the proposed method of estimating mutual information
+through lossy compression fails.
+**Statement 2.** _For any given_ κ _≥_ 0 _there exist random vectors_ _X_ : Ω _→_ R _[n]_ _,_ _Y_ : Ω _→_ R _[m]_ _, and a_
+_non-trivial linear autoencoder_ _A_ = _D_ _◦E_ _with latent space dimension_ _n_ _[′]_ _< n_ _that is optimal in terms_
+_of minimizing mean squared error_ E _∥X_ _−_ _A_ ( _X_ ) _∥_ [2] _, such that I_ ( _X_ ; _Y_ ) = κ _and I_ ( _E_ ( _X_ ); _Y_ ) = 0 _._
+
+
+
+This statement demonstrates that an arbitrary amount of
+information can be lost through compression of the data. It
+arises from the fact that “less significant” in terms of metric
+spaces does not align with “less significant” in terms of
+information theory. However, with additional assumptions,
+a more useful theoretical result can be obtained.
+
+**Statement** **3.** _Let_ _X_ _,_ _Y_ _,_ _and_ _Z_ _be_ _random_ _variables_
+_such_ _that_ _I_ ( _X_ ; _Y_ ) _and_ _I_ (( _X, Z_ ); _Y_ ) _are_ _defined._ _Let_
+_f_ _be a function of two arguments such that_ _I_ ( _f_ ( _X, Z_ ); _Y_ )
+_is_ _defined._ _If_ _there_ _exists_ _a_ _function_ _g_ _such_ _that_ _X_ =
+_g_ ( _f_ ( _X, Z_ )) _, then the following chain of inequalities holds:_
+
+
+
+_ξ_ = _f_ ( _X, Z_ ) _X_ = _g_ ( _ξ_ )
+
+
+
+_X_ _[′]_ _ξ_ _X_
+
+
+
+
+
+_E_ _D_
+
+
+
+_I_ (( _X,Z_ ); _Y_ ) _≥_ _I_ ( _ξ_ ; _Y_ ) _≥_ _I_ ( _X_ ; _Y_ )
+
+
+Figure 1: Conceptual scheme of Statement 3 in application to lossy compression with autoencoder _A_ = _D ◦_ _E_ .
+
+
+
+_I_ ( _X_ ; _Y_ ) _≤_ _I_ ( _f_ ( _X, Z_ ); _Y_ ) _≤_ _I_ (( _X, Z_ ); _Y_ ) _≤_ _I_ ( _X_ ; _Y_ ) + _h_ ( _Z_ ) _−_ _h_ ( _Z_ _| X, Y_ )
+
+
+In this context, _f_ ( _X, Z_ ) can be interpreted as compressed noisy data, _X_ as denoised data, and _g_ as a
+perfect denoising decoder. The term _h_ ( _Z_ ) can be upper-bounded via entropy of Gaussian distribution
+of the same variance, _h_ ( _Z_ _| X, Y_ ) can be lower-bounded in special cases (e.g., when _Z_ is a sum of
+independent random vectors, at least one of which is of finite entropy); see Section B of the Appendix
+for details. We also note the special case where the data lost by compression can be considered as
+independent random noise.
+**Corollary 2.** _Let_ _X_ _,_ _Y_ _,_ _Z_ _,_ _f_ _, and_ _g_ _satisfy the conditions of the Statement 3._ _Let random variables_
+( _X, Y_ ) _and Z_ _be independent._ _Then I_ ( _X_ ; _Y_ ) = _I_ ( _f_ ( _X, Z_ ); _Y_ ) _._
+
+
+We note that (a) the presented bounds cannot be further improved unless additional assumptions
+are made (e.g., linearity of _f_ in (Greenewald et al., 2023)); (b) additional knowledge about the
+connection between _X_, _Y_, and _Z_ is required to properly utilize the bounds. Other bounds can also be
+derived (Sayyareh, 2011; Belghazi et al., 2018; Poole et al., 2019), but they do not take advantage of
+the compression aspect.
+
+
+The provided theoretical analysis and additional results from Section B of the Appendix show that the
+proposed method allows for tracking the true value of MI within the errors of a third-party estimator
+ran on compressed data and the derived bounds imposed by the compression itself.
+
+
+4 S YNTHETIC DATASET GENERATION
+
+
+In order to test the proposed mutual information estimator, we developed a universal method for
+synthetic dataset generation with defined information-theoretic properties. This method yields two
+
+
+5
+
+
+random vectors, _X_ and _Y_, with a predefined value of mutual information _I_ ( _X_ ; _Y_ ) . The method
+requires _X_ and _Y_ to be images of normally distributed vectors under known nonsingular smooth
+mappings. The generation consists of two steps. First, a normal vector ( _ξ, η_ ) _∼N_ (0 _, M_ ) is
+considered, where _ξ_ _∼N_ (0 _, I_ _n_ _′_ ), _η_ _∼N_ (0 _, I_ _m_ _′_ ), and _n_ _[′]_, _m_ _[′]_ are dimensions of _ξ_ and _η_, respectively.
+The covariance matrix _M_ is chosen to satisfy _I_ ( _ξ_ ; _η_ ) = κ, where κ is an arbitrary non-negative
+constant.
+**Statement 4.** _For every_ κ _≥_ 0 _and every_ _n_ _[′]_ _, m_ _[′]_ _∈_ N _exists a matrix_ _M_ _∈_ R [(] _[n]_ _[′]_ [+] _[m]_ _[′]_ [)] _[×]_ [(] _[n]_ _[′]_ [+] _[m]_ _[′]_ [)] _such_
+_that_ ( _ξ, η_ ) _∼N_ (0 _, M_ ) _, ξ_ _∼N_ (0 _, I_ _n_ _′_ ) _, η_ _∼N_ (0 _, I_ _m_ _′_ ) _and I_ ( _ξ_ ; _η_ ) = κ _._
+
+
+After generating the correlated normal random vectors ( _ξ, η_ ) with the desired mutual information, we
+apply smooth non-singular mappings to obtain _X_ = _f_ ( _ξ_ ) and _Y_ = _g_ ( _η_ ) . According to Statement 1,
+this step preserves the mutual information, so _I_ ( _ξ_ ; _η_ ) = _I_ ( _X_ ; _Y_ ).
+
+
+5 C OMPARISON OF THE ENTROPY ESTIMATORS
+
+
+The MI estimate is acquired according to Subsection 3.1. To estimate the entropy terms in (1) or (2),
+we leverage conventional entropy estimators, such as kernel density-based (Turlach, 1999; Sayyareh,
+2011; Sain, 1994) and Kozachenko-Leonenko estimators (original Kozachenko & Leonenko (1987)
+and weighted Berrett et al. (2019) versions). To test the accuracy of these approaches, we use datasets
+sampled from synthetic random vectors with known MI. We generate these datasets in accordance
+with Section 4.
+
+
+To examine the impact of the compression step proposed in Subsection 3.1, we utilize a special
+type of synthetic datasets. Synthetic data lies on a manifold of small dimension. This is achieved
+by generating a low-dimensional dataset and then embedding it into a high-dimensional space by a
+smooth mapping (so Statement 1 can be applied). Then, the acquired datasets are compressed via
+autoencoders. Finally, the obtained results are fed into a mutual information estimator.
+
+
+Algorithm 1 and Figure 2 describe the proposed mutual information estimation quality measurement.
+We run several experiments with _f_ and _g_ mapping normal distributions to rasterized images of
+geometric shapes (e.g., rectangles) or 2D plots of smooth functions (e.g., Gaussian functions). [1] The
+results are presented in Figures 3 and 4. The blue and green curves correspond to the estimates of MI
+marked by the corresponding colors in Figure 2. Thus, we see that the compression step does not lead
+to poor estimation accuracy, especially for the weighted Kozachenko-Leonenko (WKL) estimator,
+which demonstrates the best performance. Note that we do not plot estimates for uncompressed
+data, as all the four tested classical estimators completely fail to correctly estimate MI for such
+high-dimensional data; for more information, we refer to Section E.3 in the Appendix. We also
+conduct experiments with MINE (without compression), for which we train a critic network of the
+same complexity, as we use for the autoencoder.
+
+
+**Algorithm 1** Measure mutual information estimation quality on high-dimensional synthetic datasets
+
+
+
+1: Generate two datasets of samples from normal vectors _ξ_ and _η_ with given mutual information as
+described in section 4 – _{_ ( _x_ _k_ _, y_ _k_ ) _}_ _[N]_ _k_ =1 [.]
+
+2: Choose functions _f_ and _g_ satisfying conditions of Statement 1 (so _I_ ( _ξ_ ; _η_ ) = _I_ ( _f_ ( _ξ_ ); _g_ ( _η_ )) ) and
+obtain datasets for _f_ ( _ξ_ ) and _g_ ( _η_ ) – _{f_ ( _x_ _k_ ) _}_ _[N]_ _k_ =1 [,] _[ {][g]_ [(] _[y]_ _[k]_ [)] _[}]_ _[N]_ _k_ =1 [.]
+
+3: Train autoencoders _A_ _X_ = _D_ _X_ _◦_ _E_ _X_, _A_ _Y_ = _D_ _Y_ _◦_ _E_ _Y_ on _{f_ ( _x_ _k_ ) _}_, _{g_ ( _y_ _k_ ) _}_ respectively.
+4: Obtain datasets for ( _E_ _X_ _◦_ _f_ )( _ξ_ ) and ( _E_ _Y_ _◦_ _g_ )( _η_ ) . We assume that _E_ _X_, _E_ _Y_ satisfy conditions of
+the Corollary 1, so we expect
+
+
+
+_I_ ( _ξ_ ; _η_ ) = _I_ ( _f_ ( _ξ_ ); _g_ ( _η_ )) = _I_
+
+
+
+�( _E_ _X_ _◦_ _f_ )( _ξ_ ); ( _E_ _Y_ _◦_ _g_ )( _η_ )�
+
+
+
+5: Estimate _I_ �( _E_ _X_ _◦_ _f_ )( _ξ_ ); ( _E_ _Y_ _◦_ _g_ )( _η_ )� and compare the estimated value with the exact one.
+
+
+1 Due to the high complexity of the used _f_ and _g_, we do not define these functions in the main text; instead,
+we refer to the source code published along with the paper (Butakov et al.).
+
+
+6
+
+
+_ξ∼N_ (0 _,I_ _n′_ )
+
+
+_I_ ( _ξ_ ; _η_ )
+
+
+_η∼N_ (0 _,I_ _m′_ )
+
+
+
+_I_ ˆ( _f_ 1 ( _ξ_ ); _g_ 1 ( _η_ )) (optional)
+
+
+
+_I_ ˆ(( _E_ _X_ _◦f_ )( _ξ_ );( _E_ _Y_ _◦g_ )( _η_ ))
+
+
+
+
+
+
+
+
+
+
+
+Figure 2: Conceptual scheme of Algorithm 1. In order to observe and quantify the loss of information
+caused by the compression step, we split _f_ : R _[n]_ _[′]_ _→_ R _[n]_ into two functions: _f_ 1 : R _[n]_ _[′]_ _→_ R _[n]_ _[′]_ maps _ξ_
+to a structured latent representation of _X_ (e.g., parameters of geometric shapes), and _f_ 2 : R _[n]_ _[′]_ _→_ R _[n]_
+maps latent representations to corresponding high-dimensional vectors (e.g., rasterized images of
+geometric shapes). The same goes for _g_ = _g_ 2 _◦_ _g_ 1 . Colors correspond to the Figures 3 and 4. For a
+proper experimental setup, we require _f_ 1 _, f_ 2 _, g_ 1 _, g_ 2 to satisfy the conditions of Statement 1.
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+0 2 4 6 8 10
+
+(f) KDE, ML
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+0 2 4 6 8 10
+
+(b) KDE, LSE
+
+
+
+0 2 4 6 8 10
+
+(c) KL
+
+
+
+0 2 4 6 8 10
+
+(d) WKL
+
+
+
+0 1 2 3 4 5 6 7 8 9 10
+
+(e) MINE
+
+
+
+0 2 4 6 8 10
+
+(a) KDE, ML
+
+
+
+0
+
+
+
+0
+
+
+
+0
+
+
+
+0
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+0 2 4 6 8 10
+
+(g) KDE, LSE
+
+
+
+0 2 4 6 8 10
+
+(h) KL
+
+
+
+0 2 4 6 8 10
+
+(i) WKL
+
+
+
+0 1 2 3 4 5 6 7 8 9 10
+
+(j) MINE
+
+
+
+0
+
+
+
+0
+
+
+
+0
+
+
+
+0
+
+
+
+Figure 3: Maximum-likelihood and Least Squares Error KDE, Non-weighted and Weighted
+Kozachenko-Leonenko, MINE for 16 _×_ 16 (first row) and 32 _×_ 32 (second row) images of 2D
+Gaussians ( _n_ _[′]_ = _m_ _[′]_ = 2), 5 _·_ 10 [3] samples. Along _x_ axes is _I_ ( _X_ ; _Y_ ), along _y_ axes is _I_ [ˆ] ( _X_ ; _Y_ ).
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+0 2 4 6 8 10
+
+(f) KDE, ML
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+12
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+0 2 4 6 8 10
+
+(b) KDE, LSE
+
+
+
+0 2 4 6 8 10
+
+(c) KL
+
+
+
+
+
+0 2 4 6 8 10
+
+(d) WKL
+
+
+
+0 1 2 3 4 5 6 7 8 9 10
+
+(e) MINE
+
+
+
+0 2 4 6 8 10
+
+(a) KDE, ML
+
+
+
+0
+
+
+
+0
+
+
+
+0
+
+
+
+0
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+12
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+
+0 2 4 6 8 10
+
+(g) KDE, LSE
+
+
+
+0 2 4 6 8 10
+
+(h) KL
+
+
+
+
+
+0 2 4 6 8 10
+
+(i) WKL
+
+
+
+0 1 2 3 4 5 6 7 8 9 10
+
+(j) MINE
+
+
+
+0
+
+
+
+0
+
+
+
+0
+
+
+
+0
+
+
+
+Figure 4: Maximum-likelihood and Least Squares Error KDE, Non-weighted and Weighted
+Kozachenko-Leonenko, MINE for 16 _×_ 16 (first row) and 32 _×_ 32 (second row) images of rectangles
+( _n_ _[′]_ = _m_ _[′]_ = 4), 5 _·_ 10 [3] samples. Along _x_ axes is _I_ ( _X_ ; _Y_ ), along _y_ axes is _I_ [ˆ] ( _X_ ; _Y_ ).
+
+
+7
+
+
+6 I NFORMATION FLOW IN DEEP NEURAL NETWORKS
+
+
+This section is dedicated to the information flow estimation in DNNs via the proposed method. We
+estimate the information flow in a convolutional classifier of the MNIST handwritten digits dataset.
+This neural network is simple enough to be quickly trained and tested, but at the same time, is
+complex enough to suffer from the curse of dimensionality. The dataset consists of images of size
+28 _×_ 28 = 784 pixels. It was shown in Hein & Audibert (2005) that these images have a relatively
+low latent space dimension, approximately 12 – 13 . If the preservation of only the main features is
+desired, the latent space can even be narrowed down to 3 – 10 . Although the proposed experimental
+setup is nowadays considered to be toy and small, it is still problematic for the IB-analysis, as it was
+shown in Goldfeld et al. (2019).
+
+
+It can be concluded from the previous section that the weighted Kozachenko-Leonenko estimator is
+superior to the other methods tested in this paper. That is why it is used in experiments with the DNN
+classifier described in the current section. The analyzed network is designed to return the output of
+every layer. To avoid the problem of a deterministic relationship between input and output, we apply
+Gaussian dropout with a small variance after each layer. This allows for the better generalization
+during the training (Srivastava et al., 2014) and finite values of MI during the IB-analysis (Adilova
+et al., 2023). Lossy compression of input images _X_ is performed via a convolutional autoencoder
+with a latent dimension of _d_ [latent] _X_ . Lossy compression of layer outputs _L_ _i_ is performed via principal
+
+component analysis with _d_ [latent] _L_ _i_ as the number of principal components, as it showed to be faster and
+
+not significantly worse than general AE approach in this particular case. The general algorithm is
+described in Algorithm 2.
+
+
+**Algorithm 2** Estimate information flow in the neural network during training
+
+
+
+1: Compress the input dataset _{x_ _k_ _}_ _[N]_ _k_ =1 [via the input encoder] _[ E]_ _[X]_ [:] _[c]_ _[X]_ _k_
+
+
+
+1: Compress the input dataset _{x_ _k_ _}_ _[N]_ _k_ =1 [via the input encoder] _[ E]_ _[X]_ [:] _[c]_ _[X]_ _k_ [=] _[ E]_ _[X]_ [(] _[x]_ _[k]_ [)][.]
+
+2: **for** epoch : 1 _, . . .,_ number of epochs **do**
+3: **for** _L_ _i_ : layers **do**
+4: Collect outputs of the layer _L_ _i_ : _y_ _k_ _[L]_ _[i]_ = _L_ _i_ ( _x_ _k_ ).
+
+
+
+
+_[i]_
+4: Collect outputs of the layer _L_ _i_ : _y_ _k_ = _L_ _i_ ( _x_ _k_ ). _Each layer must be noisy/stochastic._
+
+5: Compress the outputs via the layer encoder _E_ _L_ _i_ : _c_ _[L]_ _k_ _[i]_ [=] _[ E]_ _[L]_ _[i]_ [(] _[y]_ _k_ _[L]_ _[i]_ [)][.]
+
+
+
+
+_[L]_ _k_ _[i]_ [=] _[ E]_ _[L]_ _[i]_ [(] _[y]_ _k_ _[L]_ _[i]_
+
+
+
+5: Compress the outputs via the layer encoder _E_ _L_ _i_ : _c_ _k_ _[i]_ [=] _[ E]_ _[L]_ _[i]_ [(] _[y]_ _k_ _[i]_ [)][.]
+
+6: Estimate _I_ ( _E_ _X_ ( _X_ ); _E_ _L_ _i_ ( _L_ _i_ )) and _I_ ( _E_ _L_ _i_ ( _L_ _i_ ); _Y_ ( _X_ )), where _Y_ maps inputs to true targets.
+7: **end for**
+8: Perform one-epoch training step of the network.
+9: **end for**
+
+
+
+We use the architecture of the classification network provided in Table 1. We train our network
+with a learning rate of 10 _[−]_ [5] using the Nvidia Titan
+RTX. We use _d_ [latent] _X_ = _d_ [latent] _L_ _i_ = 4 . For other hyper
+parameters, we refer to Section F of the Appendix
+and to the source code (Butakov et al.).
+
+
+
+_L_ 1 : Conv2d(1, 8, ks=3), LeakyReLU(0.01)
+_L_ 2 : Conv2d(8, 16, ks=3), LeakyReLU(0.01)
+_L_ 3 : Conv2d(16, 32, ks=3), LeakyReLU(0.01)
+_L_ 4 : Dense(32, 32), LeakyReLU(0.01)
+_L_ 5 : Dense(32, 10), LogSoftMax
+
+
+
+The acquired information plane plots are provided Table 1: The architecture of the MNIST
+in Figure 5. As the direction of the plots with convolution-DNN classifier used in this paper.
+respect to the epoch can be deduced implicitly (the
+lower left corner of the plot corresponds to the first epochs), we color the lines according to the
+dynamics of the loss function per epoch. We do this to emphasize one of the key observations:
+the first transition from fitting to the compression phase coincides with an acceleration of the loss
+function decrease. It is also evident that there is no clear large-scale compression phase. Moreover, it
+seems that the number of fitting and compression phases can vary from layer to layer.
+
+
+7 D ISCUSSION
+
+
+An information-theoretic approach to explainable artificial intelligence and deep neural network
+analysis seems promising, as it is interpretable, robust, and relies on the well-developed information
+theory. However, the direct application of information-theoretic analysis still poses some problems.
+
+
+8
+
+
+2 _._ 5
+
+
+2
+
+
+1 _._ 5
+
+
+1
+
+
+0 _._ 5
+
+
+0
+
+
+2
+
+
+1 _._ 8
+
+
+1 _._ 6
+
+
+1 _._ 4
+
+
+1 _._ 2
+
+
+1
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+
+
+
+
+
+
+
+0 50 100 150 200 250 300
+
+
+epoch
+
+(a) Negative log likelihood loss (train data)
+
+
+
+2
+
+
+1 _._ 9
+
+
+1 _._ 8
+
+
+1 _._ 7
+
+
+1 _._ 6
+
+
+1 _._ 5
+
+
+1 _._ 4
+
+
+1 _._ 3
+
+
+1 _._ 2
+
+
+1 _._ 1
+
+
+1
+
+
+2 _._ 2
+
+
+2
+
+
+
+1 _._ 6 1 _._ 8 2 2 _._ 2 2 _._ 4 2 _I_ ˆ _._ 6( _X, L_ 2 _._ )8 3 3 _._ 2 3 _._ 4 3 _._ 6 3 _._ 8
+
+(b) _L_ 3 (convolutional, LeakyReLU)
+
+
+
+
+
+
+
+
+
+1 _._ 8
+
+
+1 _._ 6
+
+
+1 _._ 4
+
+
+1 _._ 2
+
+
+1
+
+
+0 _._ 8
+
+
+0 _._ 6
+
+
+
+
+
+0 _._ 5 1 1 _._ 5 2 _I_ ˆ( _X, L_ )2 _._ 5 3 3 _._ 5 4
+
+(c) _L_ 4 (fully-connected, LeakyReLU)
+
+
+
+0 _._ 5 1 1 _._ 5 2 _I_ ˆ( _X, L_ )2 _._ 5 3 3 _._ 5 4
+
+(d) _L_ 5 (fully-connected, LogSoftMax)
+
+
+
+Figure 5: Information plane plots for the MNIST classifier. The lower left parts of the plots (b)-(d)
+correspond to the first epochs. We use 95% asymptotic CIs for the MI estimates acquired from the
+compressed data. The colormap represents the difference of losses between two consecutive epochs.
+
+
+We have shown that it is possible to apply information analysis to compressed representations of
+datasets or models’ outputs. To justify our approach, we have acquired several theoretical results
+regarding mutual information estimation under lossless and lossy compression. These results suggest
+that this approach is applicable to real datasets. Although it has been shown that an arbitrary amount
+of information can be lost due to compression, the information required for optimal decompression is
+still preserved.
+
+
+We have also developed a framework to test conventional mutual information estimators complemented with the proposed lossy compression step. This framework allows the generation of pairs
+of high-dimensional datasets with small internal (latent) dimensions and a predefined quantity of
+mutual information. The conducted numerical experiments have shown that the proposed method performs well, especially when the entropy estimation is done via the weighted Kozachenko-Leonenko
+estimator. Other methods tend to underestimate or overestimate mutual information.
+
+
+Finally, an information plane experiment with the MNIST dataset classifier has been carried out.
+This experiment has shown that the dynamics of information-theoretic quantities during the training
+of DNNs are indeed non-trivial. However, it is not clear whether the original fitting-compression
+hypothesis holds, as there is no clear large-scale compression phase after the fitting. We suggest that
+there may be several compression/fitting phases during the training of real-scale neural networks.
+
+
+An interesting observation has also been made: the first compression phase coincides with the rapid
+decrease of the loss function. It may be concluded that the phases revealed by information plane plots
+are connected to different regimes of learning (i.e., accelerated, stationary, or decelerated drop of
+the loss function). However, we note that this observation is not the main contribution of our work,
+and further investigation has to be carried out in order to support this seeming connection with more
+evidence and theoretical basis.
+
+
+**Future work.** As further research, we consider using normalizing flows (Rezende & Mohamed,
+2015) to improve our approach. Normalizing flows are invertible smooth mappings that provide
+means of lossless and information-preserving compression. They can be used to transform the joint
+distribution to a Gaussian, thus facilitating mutual information estimation. Besides, we will apply our
+method to various large neural networks and perform corresponding information plane analysis.
+
+
+9
+
+
+R EFERENCES
+
+
+Linara Adilova, Bernhard C. Geiger, and Asja Fischer. Information plane analysis for dropout neural
+
+networks, 2023.
+
+
+Rana Ali Amjad and Bernhard Geiger. Learning representations for neural network-based classifi
+cation using the information bottleneck principle. _(submitted to) IEEE Transactions on Pattern_
+_Analysis and Machine Intelligence_, PP, 02 2018. doi: 10.1109/TPAMI.2019.2909031.
+
+
+Rana Ali Amjad, Kairen Liu, and Bernhard C. Geiger. Understanding neural networks and individual
+
+neuron importance via information-ordered cumulative ablation. _IEEE Transactions on Neural_
+_Networks and Learning Systems_, 33(12):7842–7852, 2022. doi: 10.1109/TNNLS.2021.3088685.
+
+
+Mohamed Ishmael Belghazi, Aristide Baratin, Sai Rajeshwar, Sherjil Ozair, Yoshua Bengio, Aaron
+
+Courville, and Devon Hjelm. Mutual information neural estimation. In Jennifer Dy and Andreas
+Krause (eds.), _Proceedings of the 35th International Conference on Machine Learning_, volume 80
+of _Proceedings_ _of_ _Machine_ _Learning_ _Research_, pp. 531–540. PMLR, 07 2018. URL [https:](https://proceedings.mlr.press/v80/belghazi18a.html)
+[//proceedings.mlr.press/v80/belghazi18a.html.](https://proceedings.mlr.press/v80/belghazi18a.html)
+
+
+Thomas Berrett and Richard Samworth. Nonparametric independence testing via mutual information.
+
+_Biometrika_, 106, 11 2017. doi: 10.1093/biomet/asz024.
+
+
+Thomas B. Berrett, Richard J. Samworth, and Ming Yuan. Efficient multivariate entropy estimation via
+
+_k_ -nearest neighbour distances. _Ann. Statist._, 47(1):288–318, 02 2019. doi: 10.1214/18-AOS1688.
+[URL https://doi.org/10.1214/18-AOS1688.](https://doi.org/10.1214/18-AOS1688)
+
+
+I. D. Butakov, S. V. Malanchuk, A. M. Neopryatnaya, A. D. Tolmachev, K. V. Andreev, S. A.
+
+Kruglik, E. A. Marshakov, and A. A. Frolov. High-dimensional dataset entropy estimation via
+lossy compression. _Journal of Communications Technology and Electronics_, 66(6):764–768, 7
+2021. ISSN 1555-6557. doi: 10.1134/S1064226921060061. URL [https://doi.org/10.](https://doi.org/10.1134/S1064226921060061)
+[1134/S1064226921060061.](https://doi.org/10.1134/S1064226921060061)
+
+
+Ivan Butakov, Aleksander Tolmachev, Sofia Malanchuk, Anna Neopryatnaya, Alexey Frolov, and
+
+Kirill Andreev. Package for information-theoretic data analysis. URL [https://github.com/](https://github.com/VanessB/Information-v3)
+[VanessB/Information-v3.](https://github.com/VanessB/Information-v3)
+
+
+Mattia Cerrato, Marius Köppel, Roberto Esposito, and Stefan Kramer. Invariant representations
+
+with stochastically quantized neural networks. _Proceedings of the AAAI Conference on Artificial_
+_Intelligence_, 37:6962–6970, 06 2023. doi: 10.1609/aaai.v37i6.25851.
+
+
+Xi Chen, Yan Duan, Rein Houthooft, John Schulman, Ilya Sutskever, and Pieter Abbeel. Info
+gan: Interpretable representation learning by information maximizing generative adversarial
+nets. In Daniel D. Lee, Masashi Sugiyama, Ulrike von Luxburg, Isabelle Guyon, and Roman
+Garnett (eds.), _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_ _29:_ _Annual_ _Conference_
+_on Neural Information Processing Systems 2016, December 5-10, 2016, Barcelona, Spain_, pp.
+2172–2180, 2016. URL [https://proceedings.neurips.cc/paper/2016/hash/](https://proceedings.neurips.cc/paper/2016/hash/7c9d0b1f96aebd7b5eca8c3edaa19ebb-Abstract.html)
+[7c9d0b1f96aebd7b5eca8c3edaa19ebb-Abstract.html.](https://proceedings.neurips.cc/paper/2016/hash/7c9d0b1f96aebd7b5eca8c3edaa19ebb-Abstract.html)
+
+
+Thomas M. Cover and Joy A. Thomas. _Elements of Information Theory (Wiley Series in Telecommu-_
+
+_nications and Signal Processing)_ . Wiley-Interscience, USA, 2006.
+
+
+Luke Nicholas Darlow and Amos Storkey. What information does a resnet compress?, 2020.
+
+
+Anupam Datta, Shayak Sen, and Yair Zick. Algorithmic transparency via quantitative input influence:
+
+Theory and experiments with learning systems. In _2016 IEEE Symposium on Security and Privacy_
+_(SP)_, pp. 598–617, 2016. doi: 10.1109/SP.2016.42.
+
+
+Adar Elad, Doron Haviv, Yochai Blau, and Tomer Michaeli. Direct validation of the information
+
+bottleneck principle for deep nets. In _2019 IEEE/CVF International Conference on Computer_
+_Vision Workshop (ICCVW)_, pp. 758–762, 2019. doi: 10.1109/ICCVW.2019.00099.
+
+
+Zhun Fan, Jiahong Wei, Guijie Zhu, Jiajie Mo, and Wenji Li. Evolutionary neural architecture search
+
+for retinal vessel segmentation, 2020.
+
+
+10
+
+
+Charles Fefferman, Sanjoy Mitter, and Hariharan Narayanan. Testing the manifold hypothesis.
+
+_Journal of the American Mathematical Society_, 29, 10 2013. doi: 10.1090/jams/852.
+
+
+Marylou Gabrié, Andre Manoel, Clément Luneau, jean barbier, Nicolas Macris, Florent Krza
+kala, and Lenka Zdeborová. Entropy and mutual information in models of deep neural networks. In S. Bengio, H. Wallach, H. Larochelle, K. Grauman, N. Cesa-Bianchi, and R. Garnett (eds.), _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 31. Curran Associates, Inc., 2018. URL [https://proceedings.neurips.cc/paper_files/paper/](https://proceedings.neurips.cc/paper_files/paper/2018/file/6d0f846348a856321729a2f36734d1a7-Paper.pdf)
+[2018/file/6d0f846348a856321729a2f36734d1a7-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2018/file/6d0f846348a856321729a2f36734d1a7-Paper.pdf)
+
+
+Bernhard C. Geiger. On information plane analyses of neural network classifiers—a review. _IEEE_
+
+_Transactions on Neural Networks and Learning Systems_, 33(12):7039–7051, 12 2022. doi: 10.1109/
+
+tnnls.2021.3089037. [URL https://doi.org/10.1109%2Ftnnls.2021.3089037.](https://doi.org/10.1109%2Ftnnls.2021.3089037)
+
+
+Z. Goldfeld, K. Greenewald, J. Niles-Weed, and Y. Polyanskiy. Convergence of smoothed empirical
+
+measures with applications to entropy estimation. _IEEE Transactions on Information Theory_, 66
+(7):4368–4391, 2020. doi: 10.1109/TIT.2020.2975480.
+
+
+Ziv Goldfeld, Ewout van den Berg, Kristjan H. Greenewald, Igor V. Melnyk, Nam H. Nguyen, Brian
+
+Kingsbury, and Yury Polyanskiy. Estimating information flow in deep neural networks. In _ICML_,
+2019.
+
+
+Kristjan H. Greenewald, Brian Kingsbury, and Yuancheng Yu. High-dimensional smoothed entropy
+
+estimation via dimensionality reduction. In _IEEE International Symposium on Information Theory,_
+_ISIT 2023, Taipei, Taiwan, June 25-30, 2023_, pp. 2613–2618. IEEE, 2023. doi: 10.1109/ISIT54713.
+2023.10206641. [URL https://doi.org/10.1109/ISIT54713.2023.10206641.](https://doi.org/10.1109/ISIT54713.2023.10206641)
+
+
+Wa He, Yuting Wu, Peng Liang, and Gang Hao. Using darts to improve mold id recognition
+
+model based on mask r-cnn. _Journal of Physics:_ _Conference Series_, 1518:012042, 04 2020. doi:
+10.1088/1742-6596/1518/1/012042.
+
+
+Matthias Hein and Jean-Yves Audibert. Intrinsic dimensionality estimation of submanifolds in _r_ _[d]_ . In
+
+_Proceedings of the 22nd international conference on Machine learning_, pp. 289–296, 2005.
+
+
+G. E. Hinton and R. R. Salakhutdinov. Reducing the dimensionality of data with neural networks. _Science_, 313(5786):504–507, 2006. doi: 10.1126/science.1127647. URL [https:](https://www.science.org/doi/abs/10.1126/science.1127647)
+[//www.science.org/doi/abs/10.1126/science.1127647.](https://www.science.org/doi/abs/10.1126/science.1127647)
+
+
+Geoffrey Hinton, Nitish Srivastava, Alex Krizhevsky, Ilya Sutskever, and Ruslan Salakhutdinov.
+
+Improving neural networks by preventing co-adaptation of feature detectors. _arXiv preprint_, arXiv,
+07 2012.
+
+
+Maksims Ivanovs, Roberts Kadikis, and Kaspars Ozols. Perturbation-based methods for explaining
+
+deep neural networks: A survey. _Pattern Recognition Letters_, 150:228–234, 2021. ISSN 0167-8655.
+doi: https://doi.org/10.1016/j.patrec.2021.06.030. URL [https://www.sciencedirect.](https://www.sciencedirect.com/science/article/pii/S0167865521002440)
+[com/science/article/pii/S0167865521002440.](https://www.sciencedirect.com/science/article/pii/S0167865521002440)
+
+
+Hlynur Jónsson, Giovanni Cherubini, and Evangelos Eleftheriou. Convergence behavior of dnns
+
+with mutual-information-based regularization. _Entropy_, 22(7), 2020. ISSN 1099-4300. doi:
+10.3390/e22070727. [URL https://www.mdpi.com/1099-4300/22/7/727.](https://www.mdpi.com/1099-4300/22/7/727)
+
+
+Diederik P. Kingma and Jimmy Ba. Adam: A method for stochastic optimization, 2017.
+
+
+Andreas Kirsch, Clare Lyle, and Yarin Gal. Unpacking information bottlenecks: Unifying information
+theoretic objectives in deep learning, 2021.
+
+
+L. F. Kozachenko and N. N. Leonenko. Sample estimate of the entropy of a random vector. _Problems_
+
+_Inform. Transmission_, 23:95–101, 1987.
+
+
+Mark A. Kramer. Nonlinear principal component analysis using autoassociative neural networks.
+
+_AIChE Journal_, 37(2):233–243, 1991. doi: https://doi.org/10.1002/aic.690370209. URL [https:](https://aiche.onlinelibrary.wiley.com/doi/abs/10.1002/aic.690370209)
+[//aiche.onlinelibrary.wiley.com/doi/abs/10.1002/aic.690370209.](https://aiche.onlinelibrary.wiley.com/doi/abs/10.1002/aic.690370209)
+
+
+11
+
+
+Yann LeCun, Corinna Cortes, and CJ Burges. Mnist handwritten digit database. _ATT Labs [Online]._
+
+_Available:_ _http://yann.lecun.com/exdb/mnist_, 2, 2010.
+
+
+Stan Lipovetsky and Michael Conklin. Analysis of regression in game theory approach. _Applied_
+
+_Stochastic Models in Business and Industry_, 17:319 – 330, 10 2001. doi: 10.1002/asmb.446.
+
+
+Hanxiao Liu, Karen Simonyan, and Yiming Yang. Darts: Differentiable architecture search. _ArXiv_,
+
+abs/1806.09055, 2019.
+
+
+Stephan Sloth Lorenzen, Christian Igel, and Mads Nielsen. Information bottleneck: Exact analysis
+
+of (quantized) neural networks. In _International Conference on Learning Representations_, 2022.
+[URL https://openreview.net/forum?id=kF9DZQQrU0w.](https://openreview.net/forum?id=kF9DZQQrU0w)
+
+
+David McAllester and Karl Stratos. Formal limitations on the measurement of mutual information.
+
+In Silvia Chiappa and Roberto Calandra (eds.), _Proceedings of the Twenty Third International_
+_Conference_ _on_ _Artificial_ _Intelligence_ _and_ _Statistics_, volume 108 of _Proceedings_ _of_ _Machine_
+_Learning_ _Research_, pp. 875–884. PMLR, 08 2020. URL [https://proceedings.mlr.](https://proceedings.mlr.press/v108/mcallester20a.html)
+[press/v108/mcallester20a.html.](https://proceedings.mlr.press/v108/mcallester20a.html)
+
+
+Youssef Mroueh, Igor Melnyk, Pierre Dognin, Jarret Ross, and Tom Sercu. Improved mutual
+
+information estimation. _Proceedings of the AAAI Conference on Artificial Intelligence_, 35(10):
+9009–9017, May 2021. doi: 10.1609/aaai.v35i10.17089. URL [https://ojs.aaai.org/](https://ojs.aaai.org/index.php/AAAI/article/view/17089)
+[index.php/AAAI/article/view/17089.](https://ojs.aaai.org/index.php/AAAI/article/view/17089)
+
+
+Morteza Noshad, Yu Zeng, and Alfred O. Hero. Scalable mutual information estimation using
+
+dependence graphs. In _ICASSP 2019 - 2019 IEEE International Conference on Acoustics, Speech_
+_and Signal Processing (ICASSP)_, pp. 2962–2966, 2019. doi: 10.1109/ICASSP.2019.8683351.
+
+
+Hieu Pham, Melody Y. Guan, Barret Zoph, Quoc V. Le, and Jeff Dean. Efficient neural architecture
+
+search via parameter sharing. In _ICML_, 2018.
+
+
+Ben Poole, Sherjil Ozair, Aaron Van Den Oord, Alex Alemi, and George Tucker. On variational bounds of mutual information. In Kamalika Chaudhuri and Ruslan Salakhutdinov (eds.),
+_Proceedings_ _of_ _the_ _36th_ _International_ _Conference_ _on_ _Machine_ _Learning_, volume 97 of _Pro-_
+_ceedings_ _of_ _Machine_ _Learning_ _Research_, pp. 5171–5180. PMLR, 06 2019. URL [https:](https://proceedings.mlr.press/v97/poole19a.html)
+[//proceedings.mlr.press/v97/poole19a.html.](https://proceedings.mlr.press/v97/poole19a.html)
+
+
+Danilo Jimenez Rezende and Shakir Mohamed. Variational inference with normalizing flows.
+
+In _Proceedings of the 32nd International Conference on International Conference on Machine_
+_Learning - Volume 37_, ICML’15, pp. 1530–1538. JMLR.org, 2015.
+
+
+Marco Ribeiro, Sameer Singh, and Carlos Guestrin. "why should i trust you?": Explaining the
+
+predictions of any classifier. Proceedings of the 22nd ACM SIGKDD International Conference on
+Knowledge Discovery and Data Mining, pp. 1135–1144. ACM, 08 2016. doi: 10.1145/2939672.
+2939778.
+
+
+Ramprasaath Rs, Michael Cogswell, Abhishek Das, Ramakrishna Vedantam, Devi Parikh, and
+
+Dhruv Batra. Grad-cam: Visual explanations from deep networks via gradient-based localization.
+_International Journal of Computer Vision_, 128, 02 2020. doi: 10.1007/s11263-019-01228-7.
+
+
+Stephan R. Sain. _Adaptive kernel density estimation_ . PhD thesis, Rice University, 1994.
+
+
+Abdolreza Sayyareh. A new upper bound for kullback-leibler divergence. _Applied Mathematical_
+
+_Sciences_, 5:3303–3317, 01 2011.
+
+
+Rajat Sen, Ananda Theertha Suresh, Karthikeyan Shanmugam, Alexandros G Dimakis, and
+
+Sanjay Shakkottai. Model-powered conditional independence test. In I. Guyon, U. Von
+Luxburg, S. Bengio, H. Wallach, R. Fergus, S. Vishwanathan, and R. Garnett (eds.), _Ad-_
+_vances_ _in_ _Neural_ _Information_ _Processing_ _Systems_, volume 30. Curran Associates, Inc.,
+2017. URL [https://proceedings.neurips.cc/paper_files/paper/2017/](https://proceedings.neurips.cc/paper_files/paper/2017/file/02f039058bd48307e6f653a2005c9dd2-Paper.pdf)
+[file/02f039058bd48307e6f653a2005c9dd2-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2017/file/02f039058bd48307e6f653a2005c9dd2-Paper.pdf)
+
+
+Ravid Shwartz-Ziv and Naftali Tishby. Opening the black box of deep neural networks via information,
+
+2017.
+
+
+12
+
+
+Jost Tobias Springenberg, Alexey Dosovitskiy, Thomas Brox, and Martin Riedmiller. Striving for
+
+simplicity: The all convolutional net, 2015.
+
+
+Nitish Srivastava, Geoffrey Hinton, Alex Krizhevsky, Ilya Sutskever, and Ruslan Salakhutdinov.
+
+Dropout: A simple way to prevent neural networks from overfitting. _Journal_ _of_ _Machine_
+_Learning_ _Research_, 15(56):1929–1958, 2014. URL [http://jmlr.org/papers/v15/](http://jmlr.org/papers/v15/srivastava14a.html)
+[srivastava14a.html.](http://jmlr.org/papers/v15/srivastava14a.html)
+
+
+Thomas Steinke and Lydia Zakynthinou. Reasoning About Generalization via Conditional Mu
+tual Information. In Jacob Abernethy and Shivani Agarwal (eds.), _Proceedings of Thirty Third_
+_Conference on Learning Theory_, volume 125 of _Proceedings of Machine Learning Research_, pp.
+3437–3452. PMLR, 09–12 Jul 2020. URL [https://proceedings.mlr.press/v125/](https://proceedings.mlr.press/v125/steinke20a.html)
+[steinke20a.html.](https://proceedings.mlr.press/v125/steinke20a.html)
+
+
+Thanh Tang Nguyen and Jaesik Choi. Markov information bottleneck to improve information flow in
+
+stochastic neural networks. _Entropy_, 21(10), 2019. ISSN 1099-4300. doi: 10.3390/e21100976.
+[URL https://www.mdpi.com/1099-4300/21/10/976.](https://www.mdpi.com/1099-4300/21/10/976)
+
+
+Naftali Tishby and Noga Zaslavsky. Deep learning and the information bottleneck principle. _2015_
+
+_IEEE Information Theory Workshop (ITW)_, pp. 1–5, 2015.
+
+
+Naftali Tishby, Fernando C. Pereira, and William Bialek. The information bottleneck method. In _Proc._
+
+_of the 37-th Annual Allerton Conference on Communication, Control and Computing_, pp. 368–377,
+1999. URL /brokenurl#citeseer.nj.nec.com/tishby99information.html.
+
+
+Berwin Turlach. Bandwidth selection in kernel density estimation: A review. _Technical Report_, 02
+
+1999.
+
+
+Stanislaw Weglarczyk. Kernel density estimation and its application. _ITM Web of Conferences_, 23:
+
+00037, 01 2018. doi: 10.1051/itmconf/20182300037.
+
+
+Kristoffer Wickstrøm, Sigurd Løkse, Michael Kampffmeyer, Shujian Yu, Jose Principe, and Robert
+
+Jenssen. Information plane analysis of deep neural networks via matrix-based renyi’s entropy and
+tensor kernels, 2019.
+
+
+Bichen Wu, Xiaoliang Dai, Peizhao Zhang, Yanghan Wang, Fei Sun, Yiming Wu, Yuandong Tian,
+
+Péter Vajda, Yangqing Jia, and Kurt Keutzer. Fbnet: Hardware-aware efficient convnet design via
+differentiable neural architecture search. _2019 IEEE/CVF Conference on Computer Vision and_
+_Pattern Recognition (CVPR)_, pp. 10726–10734, 2019.
+
+
+Aolin Xu and Maxim Raginsky. Information-theoretic analysis of generalization capability of learning
+
+algorithms. In I. Guyon, U. Von Luxburg, S. Bengio, H. Wallach, R. Fergus, S. Vishwanathan, and
+R. Garnett (eds.), _Advances in Neural Information Processing Systems_, volume 30. Curran Associates, Inc., 2017. URL [https://proceedings.neurips.cc/paper_files/paper/](https://proceedings.neurips.cc/paper_files/paper/2017/file/ad71c82b22f4f65b9398f76d8be4c615-Paper.pdf)
+[2017/file/ad71c82b22f4f65b9398f76d8be4c615-Paper.pdf.](https://proceedings.neurips.cc/paper_files/paper/2017/file/ad71c82b22f4f65b9398f76d8be4c615-Paper.pdf)
+
+
+Shujian Yu, Kristoffer Wickstrøm, Robert Jenssen, and José C. Príncipe. Understanding convolutional
+
+neural networks with information theory: An initial exploration. _IEEE Transactions on Neural_
+_Networks and Learning Systems_, 32(1):435–442, 2021. doi: 10.1109/TNNLS.2020.2968509.
+
+
+Erik Štrumbelj and Igor Kononenko. Explaining prediction models and individual predictions
+
+with feature contributions. _Knowledge_ _and_ _Information_ _Systems_, 41:647–665, 12 2013. doi:
+10.1007/s10115-013-0679-x.
+
+
+13
+
+
+A C OMPLETE PROOFS
+
+
+_̸_ _̸_
+
+
+
+**Statement 1.** _Let_ _ξ_ : Ω _→_ R _[n]_ _[′]_ _be an absolutely continuous random vector, and let_ _f_ : R _[n]_ _[′]_ _→_ R _[n]_
+_be an injective piecewise-smooth mapping with Jacobian_ _J_ _, satisfying_ _n ≥_ _n_ _[′]_ _and_ det � _J_ _[T]_ _J_ � = 0
+
+
+_̸_ _̸_
+
+
+
+_be an injective piecewise-smooth mapping with Jacobian_ _J_ _, satisfying_ _n ≥_ _n_ _[′]_ _and_ det � _J_ _[T]_ _J_ � = 0
+
+_almost everywhere._ _Let either_ _η_ _be a discrete random variable, or_ ( _ξ, η_ ) _be an absolutely continuous_
+_random vector._ _Then_
+
+
+_̸_ _̸_
+
+
+
+� _J_ _[T]_ _J_
+
+
+_̸_ _̸_
+
+
+
+_I_ ( _ξ_ ; _η_ ) = _I_ ( _f_ ( _ξ_ ); _η_ ) (3)
+
+
+_Proof of Statement 1._ For any function _f_, let us denote �det ( _J_ _[T]_ ( _x_ ) _J_ ( _x_ )) (area transformation
+
+coefficient) by _α_ ( _x_ ) where it exists.
+
+
+Foremost, let us note that in both cases, _ρ_ _ξ_ ( _x_ _|_ _η_ ) and _ρ_ _f_ ( _ξ_ ) ( _x_ _[′]_ _|_ _η_ ) = _ρ_ _ξ_ ( _x_ _|_ _η_ ) _/α_ ( _x_ ) exist.
+Hereinafter, we integrate over supp _ξ_ _∩{x | α_ ( _x_ ) = 0 _̸_ _}_ instead of supp _ξ_ ; as _α_ = 0 _̸_ almost everywhere
+by the assumption, the values of the integrals are not altered.
+
+
+According to the definition of the differential entropy,
+
+
+
+_̸_ _̸_
+
+
+_α_ ( _x_ ) _dx_ =
+�
+
+
+
+_̸_ _̸_
+
+
+_ρ_ _ξ_ ( _x_ )
+� _α_ ( _x_ )
+
+
+
+_̸_ _̸_
+
+
+_h_ ( _f_ ( _ξ_ )) = _−_
+
+
+= _−_
+
+
+
+_̸_ _̸_
+
+
+_ρ_ _ξ_ ( _x_ )
+� _α_ ( _x_ ) [log]
+
+
+
+_̸_ _̸_
+
+
+_ρ_ _ξ_ ( _x_ ) log ( _ρ_ _ξ_ ( _x_ )) _dx_ +
+�
+
+
+
+_̸_ _̸_
+
+
+= _h_ ( _ξ_ ) + E log _α_ ( _ξ_ ) _._
+
+
+
+_̸_ _̸_
+
+
+_ρ_ _ξ_ ( _x_ ) log ( _α_ ( _x_ )) _dx_ =
+�
+
+
+_α_ ( _x_ ) _dx_ =
+� �
+
+
+
+_̸_ _̸_
+
+
+_ρ_ _ξ_ ( _x_ _|_ _η_ )
+� _α_ ( _x_ )
+
+
+
+_̸_ _̸_
+
+
+_h_ ( _f_ ( _ξ_ ) _| η_ ) = E _η_
+
+
+= E _η_
+
+
+
+_̸_ _̸_
+
+
+_−_
+�
+
+
+_−_
+�
+
+
+
+_̸_ _̸_
+
+
+_ρ_ _ξ_ ( _x_ _|_ _η_ )
+log
+� _α_ ( _x_ )
+
+
+
+_̸_ _̸_
+
+
+_ρ_ _ξ_ ( _x | η_ ) log ( _ρ_ _ξ_ ( _x | η_ )) _dx_ +
+�
+
+
+
+_̸_ _̸_
+
+
+_ρ_ _ξ_ ( _x | η_ ) log ( _α_ ( _x_ )) _dx_ =
+� �
+
+
+
+_̸_ _̸_
+
+
+= _h_ ( _ξ_ _| η_ ) + E log _α_ ( _ξ_ )
+
+
+Finally, by the MI definition,
+
+
+_I_ ( _f_ ( _ξ_ ); _η_ ) = _h_ ( _f_ ( _ξ_ )) _−_ _h_ ( _f_ ( _ξ_ ) _| η_ ) = _h_ ( _ξ_ ) _−_ _h_ ( _ξ_ _| η_ ) = _I_ ( _ξ_ ; _η_ ) _._
+
+
+**Corollary 1.** _Let_ _E_ _[−]_ [1] : R _[n]_ _[′]_ _⊇_ _E_ (supp _X_ ) _→_ R _[n]_ _and_ _E_ ( _X_ ): Ω _→_ R _[n]_ _[′]_ _exist, let_ ( _E_ _[−]_ [1] _◦_ _E_ )( _X_ ) _≡_
+_X, let Y, E_ ( _X_ ) _and E_ _[−]_ [1] _satisfy conditions of the Statement 1._ _Then_
+
+_I_ ( _X_ ; _Y_ ) = _I_ ( _E_ ( _X_ ); _Y_ ) _,_
+
+
+_Proof of Corollary 1._
+
+
+
+_̸_ _̸_
+
+
+�( _E_ _[−]_ [1] _◦_ _E_ )( _X_ ); _Y_ � = _I_ ( _E_ ( _X_ ); _Y_ )
+
+� �� �
+from the Statement 1
+
+
+
+_̸_ _̸_
+
+
+_I_ ( _X_ ; _Y_ ) = _I_
+
+
+
+_̸_ _̸_
+
+
+�( _E_ _[−]_ [1] _◦_ _E_ )( _X_ ); _Y_
+
+
+
+_̸_ _̸_
+
+
+**Statement 2.** _For any given_ κ _≥_ 0 _there exist random vectors_ _X_ : Ω _→_ R _[n]_ _,_ _Y_ : Ω _→_ R _[m]_ _, and a_
+_non-trivial linear autoencoder_ _A_ = _D_ _◦E_ _with latent space dimension_ _n_ _[′]_ _< n_ _that is optimal in terms_
+_of minimizing mean squared error_ E _∥X_ _−_ _A_ ( _X_ ) _∥_ [2] _, such that I_ ( _X_ ; _Y_ ) = κ _and I_ ( _E_ ( _X_ ); _Y_ ) = 0 _._
+
+
+_Proof of Statement 2._ Let us consider the following three-dimensional Gaussian vector
+( _X_ 1 _, X_ 2 _, Y_ ) ≜ ( _X, Y_ ):
+
+
+
+_̸_ _̸_
+
+
+1 0 0
+0 _σ_ _a_ _,_
+�0 _a_ 1��
+
+
+
+_̸_ _̸_
+
+
+0 _,_
+
+�
+
+
+
+_̸_ _̸_
+
+
+_X_ _∼N_
+
+
+
+_̸_ _̸_
+
+
+1 0
+0 _,_ 0 _σ_ _,_ _Y_ _∼N_ (0 _,_ 1) ( _X_ 1 _, X_ 2 _, Y_ ) _∼N_
+� � ��
+
+
+
+_̸_ _̸_
+
+
+where cov( _X_ 2 _, Y_ ) = _a_ ≜
+
+
+
+_̸_ _̸_
+
+
+_√_
+
+
+
+_̸_ _̸_
+
+
+where cov( _X_ 2 _, Y_ ) = _a_ ≜ _√_ 1 _−_ _e_ _[−]_ [2][κ], cov( _X_ 1 _, Y_ ) = 0 (so _X_ 1 and _Y_ are independent). Let the
+
+intrinsic dimension be _n_ _[′]_ = 1, and _σ_ _<_ 1 . According to the principal component analysis, the optimal
+linear encoder is defined up to a scalar factor by the equality _E_ ( _X_ ) = _X_ 1 . However, _I_ ( _X_ ; _Y_ ) =
+_−_ [1] [2]
+
+
+
+_̸_ _̸_
+
+
+[1] 2 [ln] �1 _−_ _a_ [2] [�] = κ (see Statement 5), but _I_ ( _E_ ( _X_ ); _Y_ ) = 0, as _X_ 1 and _Y_ are independent.
+
+
+
+_̸_ _̸_
+
+
+14
+
+
+**Statement** **3.** _Let_ _X_ _,_ _Y_ _,_ _and_ _Z_ _be_ _random_ _variables_ _such_ _that_ _I_ ( _X_ ; _Y_ ) _and_ _I_ (( _X, Z_ ); _Y_ ) _are_
+_defined._ _Let_ _f_ _be a function of two arguments such that_ _I_ ( _f_ ( _X, Z_ ); _Y_ ) _is defined._ _If there exists a_
+_function g such that X_ = _g_ ( _f_ ( _X, Z_ )) _, then the following chain of inequalities holds:_
+
+
+_I_ ( _X_ ; _Y_ ) _≤_ _I_ ( _f_ ( _X, Z_ ); _Y_ ) _≤_ _I_ (( _X, Z_ ); _Y_ ) _≤_ _I_ ( _X_ ; _Y_ ) + _h_ ( _Z_ ) _−_ _h_ ( _Z_ _| X, Y_ )
+
+
+_Proof of Statement 3._ According to data processing inequality (Cover & Thomas, 2006),
+_I_ ( _f_ ( _X, Z_ ); _Y_ ) _≤_ _I_ ( _X, Z_ ; _Y_ ). As _I_ ( _X_ ; _Y_ ) = _I_ ( _g_ ( _f_ ( _X, Z_ )); _Y_ ), _I_ ( _X_ ; _Y_ ) _≤_ _I_ ( _f_ ( _X, Z_ ); _Y_ ).
+
+
+Note that as DPI is optimal, additional assumptions on _f_, _X_, _Y_ and _Z_ are required to tighten the
+bounds.
+
+
+The last inequality is derived via the following equations from Cover & Thomas (2006):
+
+
+_I_ ( _X, Z_ ; _Y_ ) = _I_ ( _X_ ; _Y_ ) + _I_ ( _Y_ ; _Z_ _| X_ )
+_I_ ( _X, Y_ ; _Z_ ) = _I_ ( _X_ ; _Z_ ) + _I_ ( _Y_ ; _Z_ _| X_ )
+
+
+As _I_ ( _X_ ; _Z_ ) _≥_ 0,
+
+
+_I_ ( _X_ ; _Y_ ) + _I_ ( _X, Y_ ; _Z_ ) = _I_ ( _X_ ; _Y_ ) + _I_ ( _Y_ ; _Z_ _| X_ ) + _I_ ( _X_ ; _Z_ ) _≥_
+
+_≥_ _I_ ( _X_ ; _Y_ ) + _I_ ( _Y_ ; _Z_ _| X_ ) = _I_ ( _X, Z_ ; _Y_ )
+
+
+Finally, recall that _I_ ( _X, Y_ ; _Z_ ) = _h_ ( _Z_ ) _−_ _h_ ( _Z_ _| X, Y_ ).
+
+
+**Corollary 2.** _Let_ _X_ _,_ _Y_ _,_ _Z_ _,_ _f_ _, and_ _g_ _satisfy the conditions of the Statement 3._ _Let random variables_
+( _X, Y_ ) _and Z_ _be independent._ _Then I_ ( _X_ ; _Y_ ) = _I_ ( _f_ ( _X, Z_ ); _Y_ ) _._
+
+
+_Proof of Corollary 2._ Since ( _X, Y_ ) and _Z_ are independent, _I_ ( _X, Z_ ; _Y_ ) = _I_ ( _X_ ; _Y_ ), which implies
+_I_ ( _X_ ; _Y_ ) = _I_ ( _f_ ( _X, Z_ ); _Y_ ) according to the Statement 3.
+
+
+**Statement 4.** _For every_ κ _≥_ 0 _and every_ _n_ _[′]_ _, m_ _[′]_ _∈_ N _exists a matrix_ _M_ _∈_ R [(] _[n]_ _[′]_ [+] _[m]_ _[′]_ [)] _[×]_ [(] _[n]_ _[′]_ [+] _[m]_ _[′]_ [)] _such_
+_that_ ( _ξ, η_ ) _∼N_ (0 _, M_ ) _, ξ_ _∼N_ (0 _, I_ _n_ _′_ ) _, η_ _∼N_ (0 _, I_ _m_ _′_ ) _and I_ ( _ξ_ ; _η_ ) = κ _._
+
+
+_Proof of Statement 4._ We divide the proof into the following statements:
+
+
+**Statement** **5.** _Let_ ( _ξ, η_ ) _∼N_ (0 _, M_ ) _be_ _a_ _Gaussian_ _pair_ _of_ _(scalar)_ _random_ _variables_ _with_ _unit_
+_variance such that I_ ( _ξ_ ; _η_ ) = κ _._ _Then_
+
+
+
+_M_ =
+
+
+
+1 _a_
+_a_ 1 _,_ _a_ =
+� �
+
+
+
+�1 _−_ _e_ _[−]_ [2][κ] (6)
+
+
+
+_Proof._ Differential entropy of multivariate normal distribution _N_ ( _µ,_ Σ) is _h_ = [1] 2 [ln (det (2] _[πe][ ·]_ [ Σ))] [.]
+
+This and (2) leads to the following:
+
+
+
+κ = _I_ ( _ξ_ ; _η_ ) = [1]
+
+
+
+= _−_ [1]
+�
+
+
+
+
+[1] [1] �(2 _πe_ ) [2] _·_ (1 _−_ _a_ [2] )
+
+2 [ln(2] _[πe]_ [) +] 2 [ln(2] _[πe]_ [)] _[ −]_ [1] 2 [ln]
+
+
+
+�1 _−_ _a_ [2] [�]
+2 [ln]
+
+
+
+_a_ =
+
+
+
+~~�~~ 1 _−_ _e_ _[−]_ [2][κ]
+
+
+
+**Statement 6.** _Let_ _ξ_ _and_ _η_ _be independent random variables. Then_ _I_ ( _ξ_ ; _η_ ) = 0 _,_ _h_ ( _ξ, η_ ) = _h_ ( _ξ_ )+ _h_ ( _η_ ) _._
+
+
+_Proof._ We consider only the case of absolutely continuous _ξ_ . As _ξ_ and _η_ are independent, _ρ_ _ξ_ ( _x | η_ =
+_y_ ) = _ρ_ _ξ_ ( _x_ ) . That is why _I_ ( _ξ_ ; _η_ ) = _h_ ( _ξ_ ) _−_ _h_ ( _ξ_ _| η_ ) = _h_ ( _ξ_ ) _−_ _h_ ( _ξ_ ) = 0, according to the definition
+of MI. The second equality is derived from (2).
+
+
+**Corollary 3.** _Let_ _ξ_ 1 _,_ _ξ_ 2 _and_ _η_ 1 _,_ _η_ 2 _be random variables, independent in the following tuples:_ ( _ξ_ 1 _, ξ_ 2 ) _,_
+( _η_ 1 _, η_ 2 ) _and_ (( _ξ_ 1 _, η_ 1 ) _,_ ( _ξ_ 2 _, η_ 2 )) _._ _Then I_ (( _ξ_ 1 _, ξ_ 2 ); ( _η_ 1 _, η_ 2 )) = _I_ ( _ξ_ 1 ; _η_ 1 ) + _I_ ( _ξ_ 2 ; _η_ 2 )
+
+
+15
+
+
+_Proof._ From (2) and Statement 6 the following chain of equalities is derived:
+
+
+_I_ (( _ξ_ 1 _, ξ_ 2 ); ( _η_ 1 _, η_ 2 )) = _h_ ( _ξ_ 1 _, ξ_ 2 ) + _h_ ( _η_ 1 _, η_ 2 ) _−_ _h_ ( _ξ_ 1 _, ξ_ 2 _, η_ 1 _, η_ 2 ) =
+
+= _h_ ( _ξ_ 1 ) + _h_ ( _ξ_ 2 ) + _h_ ( _η_ 1 ) + _h_ ( _η_ 2 ) _−_ _h_ ( _ξ_ 1 _, η_ 1 ) _−_ _h_ ( _ξ_ 2 _, η_ 2 ) =
+= _I_ ( _ξ_ 1 ; _η_ 1 ) + _I_ ( _ξ_ 2 ; _η_ 2 )
+
+
+The Statement 5 and Corollary 3 provide us with a trivial way of generating dependent normal
+random vectors with a defined mutual information. Firstly, we consider Ξ _∼N_ (0 _, M_ _[′]_ ), where _M_ _[′]_
+is a ( _n_ _[′]_ + _m_ _[′]_ ) _×_ ( _n_ _[′]_ + _m_ _[′]_ ) block-diagonal matrix with blocks from (6) . The number of blocks
+is _k_ = min _{n_ _[′]_ _, m_ _[′]_ _}_ (other diagonal elements are units). The parameter κ for each block equals
+_I_ ( _ξ_ ; _η_ ) _/k_, where _I_ ( _ξ_ ; _η_ ) is the desired mutual information of the resulting vectors. The components
+of Ξ are then rearranged to get ( _ξ, η_ ) _∼N_ (0 _, M_ ), where _ξ_ _∼N_ (0 _, I_ _n_ _′_ ) and _η_ _∼N_ (0 _, I_ _m_ _′_ ) . The
+final structure of _M_ is as follows:
+
+
+
+1 _a_
+
+1 _a_
+
+... ...
+
+_a_ 1
+
+_a_ 1
+
+
+
+...
+
+
+� �� �
+_n_ _[′]_
+
+
+
+_M_ =
+
+
+
+
+
+
+
+
+
+
+
+(7)
+
+
+
+...
+
+
+� �� �
+_m_ _[′]_
+
+
+
+
+
+
+
+
+
+
+
+B E NTROPY BOUNDS
+
+
+In this section, we provide several theoretical results that complement the bounds proposed in
+Section 3.2. The following inequalities can be used to bound the entropy terms in Statement 3.
+
+**Statement 7** (Cover & Thomas (2006), Theorem 8.6.5) **.** _Let_ _X_ _be a random vector with covariance_
+_matrix R._ _Then h_ ( _X_ ) _≤_ _h_ ( _N_ (0 _, R_ )) _._
+**Statement 8.** _Let X, Z_ : Ω _→_ R _[n]_ _be independent random vectors._ _Then h_ ( _X_ + _Z_ ) _≥_ _h_ ( _Z_ ) _._
+
+
+_Proof._ Recall that
+
+
+_h_ ( _X, X_ + _Z_ ) = _h_ ( _X_ + _Z_ ) + _h_ ( _X_ _| X_ + _Z_ ) = _h_ ( _X_ ) + _h_ ( _X_ + _Z_ _| X_ ) _,_
+
+
+from which the following is derived:
+
+
+_h_ ( _X_ + _Z_ ) = _h_ ( _X_ ) + _h_ ( _X_ + _Z_ _| X_ ) _−_ _h_ ( _X_ _| X_ + _Z_ )
+
+
+Note that _h_ ( _X_ + _Z_ _|_ _X_ ) = E _X_ _h_ ( _x_ + _Z_ _|_ _X_ = _x_ ) = _h_ ( _Z_ _|_ _X_ ) . As _X_ and _Z_ are independent,
+_h_ ( _Z_ _| X_ ) = _h_ ( _Z_ ). Thus, we derive the following:
+
+
+
+_h_ ( _X_ + _Z_ ) = _h_ ( _X_ ) + _h_ ( _Z_ ) _−_ _h_ ( _X_ _| X_ + _Z_ ) = _h_ ( _Z_ ) + _I_ ( _X_ ; _X_ + _Z_ )
+� �� �
+_≥_ 0
+
+
+
+_≥_ _h_ ( _Z_ )
+
+
+
+**Statement 9.** _Let_ _X_ : Ω _→_ R _[n][×][n]_ _and_ _Z_ : Ω _→_ R _[n]_ _be a random matrix and vector, correspondingly._
+_Let X_ _and Z_ _be independent._ _Then h_ ( _X_ _· Z_ ) _≥_ _h_ ( _Z_ ) + E (ln _|_ det _X|_ ) _._
+
+
+_Proof._ Note that _h_ ( _X_ _· Z_ _| X_ ) = E _X_ _h_ ( _x · Z_ _| X_ = _x_ ) = _h_ ( _Z_ _| X_ ) + E (ln _|_ det _X|_ ) . The rest of
+the proof is the same as for Statement 8:
+
+
+_h_ ( _X_ _· Z_ ) = _h_ ( _X_ ) + _h_ ( _Z_ ) + E (ln _|_ det _X|_ ) _−_ _h_ ( _X_ _| X_ _· Z_ ) =
+
+
+
+= _h_ ( _Z_ ) + _I_ ( _X_ ; _X_ _· Z_ )
+� �� �
+_≥_ 0
+
+
+16
+
+
+
++ E (ln _|_ det _X|_ ) _≥_ _h_ ( _Z_ ) + E (ln _|_ det _X|_ ) _._
+
+
+**Corollary** **4.** _Let_ _X, Z_ : Ω _→_ R _[n]_ _be_ _independent_ _random_ _vectors._ _Then_ _h_ ( _X_ _⊙_ _Z_ ) _≥_ _h_ ( _Z_ ) +
+� _ni_ =1 [E][ (ln] _[ |][X]_ _[i]_ _[|]_ [)] _[, where][ ⊙]_ _[is an element-wise product.]_
+
+
+_Proof._ Note that _X_ _⊙_ _Z_ = diag( _X_ ) _· Z_, and log _|_ det diag( _X_ ) _|_ = [�] _[n]_ _i_ =1 [ln] _[ |][X]_ _[i]_ _[|]_ [.] [We then] [appl][y]
+
+Statement 9.
+
+
+Note that entropy terms in Statements 8 and 9 can be conditioned. The independence requirement
+should then be replaced by independence under corresponding conditions.
+
+
+We also note that Statement 7 can utilize autoencoder reconstruction error (via error covariance
+matrix), and Statements 8, 9 – magnitude of random vector and injected noise, which is of particular
+use, as this information is easily accessible in a typical experimental setup.
+
+
+Practical use cases include using Statement 8 when stochasticity is introduced via additive noise
+(e.g., Goldfeld et al. (2019)) and Corollary 4 when stochasticity is introduced via multiplicative noise
+(e.g., Adilova et al. (2023)).
+
+
+C L IMITATIONS OF PREVIOUS WORKS
+
+
+In this section, we stress the novelty of our contribution to the problem of high-dimensional MI
+estimation.
+
+
+In the Introduction, we mention the works of Butakov et al. (2021) and Greenewald et al. (2023). The
+first article focuses on entropy estimation via lossy compression. The main theoretical result of the
+paper in question is the following upper bound of random vector entropy:
+
+**Statement** **10** (Butakov et al. (2021)) **.** _Let_ _X_ _be_ _a_ _random_ _vector_ _of_ _dimension_ _n_ _,_ _let_ _Z_ _∼_
+_N_ (0 _, σ_ [2] _I_ _n_ _′_ ) _._ _Let_ _A_ = _D_ _◦_ _E_ _be_ _an_ _autoencoder_ _of_ _input_ _dimension_ _n_ _and_ _latent_ _dimension_
+_n_ _[′]_ _._ _Then_
+
+
+
++ _n_
+�
+
+
+
+� _c_ + [lo][g(] 2 [Σ] [2] [)] � _,_
+
+
+
+_h_ ( _X_ ) _≤_ _h_ ( _E_ ( _X_ ) + _Z_ ) _−_ _n_ _[′]_
+
+
+
+_c_ + [lo][g(] _[σ]_ [2] [)]
+� 2
+
+
+
+_where_
+
+
+
+_c_ = [lo][g(][2] _[πe]_ [)]
+
+
+
+_n_ [E]
+
+
+
+2 [2] _[πe]_ [)] _,_ Σ [2] = _n_ [1]
+
+
+
+� _∥X_ _−_ _D_ ( _E_ ( _X_ ) + _Z_ ) _∥_ [2] [�]
+
+
+
+This bound takes advantage of the compression aspect, as it incorporates the reconstruction mean
+squared error Σ [2] . However, it is important to note several limitations of the proposed bound. Firstly,
+this Statement is insufficient to acquire any bound of MI, as MI is computed via difference of entropy
+terms (see (1) and (2) ), so a two-sided bound of entropy is required. Secondly, this bound is derived
+in case of additive Gaussian noise being injected into the latent representation of the vector. It
+is inapplicable to other cases of stochasticity injection (e.g., noise added to the vector itself) and,
+moreover, deteriorates when _σ_ _→_ 0 . That is why we consider this result inapplicable to the task of
+MI estimation in the current form.
+
+
+Now, consider the following two-sided bound derived in the work of Greenewald et al. (2023):
+
+**Statement** **11** (Greenewald et al. (2023)) **.** _Let_ _X_ _be_ _a_ _random_ _vector_ _of_ _dimension_ _n_ _,_ _let_ _Z_ _∼_
+_N_ (0 _, σ_ [2] _I_ _n_ ) _._ _Let_ _E_ _be a PCA-projector to a linear manifold of dimension_ _n_ _[′]_ _with explained variances_
+_denoted by λ_ _i_ _in the descending order._ _Then_ [2]
+
+
+
+_n −_ _n_ _[′]_
+
+log
+2
+
+
+
+�2 _πeσ_ [2] [�] _≤_ _h_ ( _X_ + _Z_ ) _−_ _h_ ( _E_ ( _X_ + _Z_ )) _≤_ _[n][ −]_ _[n]_ _[′]_ log
+
+2
+
+
+
+�2 _πeσ_ [2] [�] _≤_ _h_ ( _X_ + _Z_ ) _−_ _h_ ( _E_ ( _X_ + _Z_ )) _≤_ _[n][ −]_ _[n]_ _[′]_
+
+
+
+�2 _πe_ ( _λ_ _n_ _′_ +1 + _σ_ [2] )�
+
+
+
+This bound also takes advantage of the compression aspect, as it incorporates the reconstruction
+mean squared error via _λ_ _i_ . We also note that, as the bound is two-sided, corresponding bounds of MI
+estimate under Gaussian convolution and linear compression can be derived:
+
+**Corollary 5.** _Under the conditions of Statement 11_
+
+
+
+_|I_ ( _X_ + _Z_ ; _Y_ ) _−_ _I_ ( _E_ ( _X_ + _Z_ ); _Y_ ) _| ≤_ _[n][ −]_ _[n]_ _[′]_ log
+
+2
+
+
+
+1 + _[λ]_ _[n]_ _[′]_ [+1]
+� _σ_ [2] �
+
+
+
+2 We believe “+ _Z_ ” in “ _h_ ( _E_ ( _X_ + _Z_ ))” to be missing in the original article; counterexample: _X_ = _const_ .
+
+
+17
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+
+
+4
+
+3 _._ 5
+
+3
+
+2 _._ 5
+
+2
+
+1 _._ 5
+
+1
+
+0 _._ 5
+
+0
+
+
+
+
+
+0 2 4 6 8 10
+
+
+(a) 32 _×_ 32 images of 2D Gaussians ( _n_ _[′]_ = _m_ _[′]_ = 2)
+
+
+
+0 2 4 6 8 10
+
+
+(b) 32 _×_ 32 images of rectangles
+( _n_ _[′]_ = _m_ _[′]_ = 4)
+
+
+
+0 0 _._ 5 1 1 _._ 5 2 2 _._ 5 3 3 _._ 5 4
+
+
+(c) Highly-nonlinear manifold in
+R [32] ( _n_ _[′]_ = _m_ _[′]_ = 2)
+
+
+
+Figure 6: Comparison of nonlinear AE and linear PCA performance in task of MI estimation via
+lossy compression, 5 _·_ 10 [3] samples. Along _x_ axes is _I_ ( _X_ ; _Y_ ), along _y_ axes is _I_ [ˆ] ( _X_ ; _Y_ ) . WKL entropy
+estimator is used
+
+
+_Proof._ From the (2) we acquire
+
+
+_I_ ( _X_ + _Z_ ; _Y_ ) _−_ _I_ ( _E_ ( _X_ + _Z_ ); _Y_ ) =
+
+= [ _h_ ( _X_ + _Z_ ) _−_ _h_ ( _E_ ( _X_ + _Z_ ))] _−_ [ _h_ ( _X_ + _Z, Y_ ) _−_ _h_ ( _E_ ( _X_ + _Z_ ) _, Y_ )]
+
+
+Bounds from Statement 11 can be applied to the joint entropy, as _Y_ can be viewed as additional
+components of the vector _X_, unaffected by smoothing and compression.
+
+
+To acquire the upper bound of difference of MI terms, we apply the upper bound from Statement 11
+to the first difference of entropy terms and the lower bound to the second, and vice versa in case of
+the lower bound. After simplification, we acquire the desired formula.
+
+
+Corollary 5 provides a useful result, as (a) the difference between the true MI and MI under compression is bounded, (b) the bound converges to zero as _λ_ _n_ _′_ +1 _→_ 0 (which corresponds to the lossless
+compression). However, as the authors of the original paper mention, this bound deteriorates when
+_σ_ _→_ 0, which coincides with Statement 2.
+
+
+The linearity of the encoder _E_ is another limitation we have to mention. Although the possibility of
+extension to nonlinear dimensionality reduction approaches is mentioned in the paper, it is unclear if
+the derived bounds could be directly transferred to the nonlinear case. To accomplish this, one has
+to propose a nonlinear generalization of explained variance and provide a more general analysis of
+entropy alternation via discarding nonlinear components. We also perform tests with synthetic data to
+show that autoencoder-based approach outperforms PCA-based in case of nonlinear manifolds (see
+Figure 6). Although the gap is relatively small for the datasets we used in Section 4, it is possible
+to provide an example of a highly nonlinear manifold, in which case the linear compression is very
+lossy (see Figure 6c, the synthetic data generator is provided in the source code).
+
+
+Finally, we note that similar, or even tighter bounds can be derived from the theoretical results of our
+work.
+
+**Corollary 6.** _Under the conditions of Statement 11 the following inequalities hold:_
+
+
+
+�
+
+
+
+0 _≤_ _I_ ( _X_ + _Z_ ; _Y_ ) _−_ _I_ ( _E_ ( _X_ + _Z_ ); _Y_ ) _≤_ _[n][ −]_ _[n]_ _[′]_ log
+
+2
+
+
+
+1 + _[λ]_ _[n]_ _[′]_ [+1]
+� _σ_ [2]
+
+
+
+_Proof._ To avoid notation conflicts, we denote _X_ and _Z_ used in Statement 3 as _X_ _[′]_ and _Z_ _[′]_ correspondingly. In order to simplify the following analysis, we consider _E_ : R _[n]_ _→_ R _[n]_ ( ran _E_ _⊆_ R _[n]_ _[′]_ is
+embedded in R _[n]_ ) and _E ◦_ _E_ = _E_, _E_ _[T]_ = _E_ (PCA is used in the form of an orthogonal projector).
+We then choose _f_ = _E_, _g_ = Id, _X_ _[′]_ = _E_ ( _X_ + _Z_ ), _Z_ _[′]_ = _X_ + _Z −_ _E_ ( _X_ + _Z_ ) (so _Z_ _[′]_ _⊥_ _X_ _[′]_ ), which
+yields the following inequalities:
+
+
+_I_ ( _X_ _[′]_ ; _Y_ ) _≤_ _I_ ( _X_ _[′]_ _, Z_ _[′]_ ; _Y_ ) _≤_ _I_ ( _X_ _[′]_ ; _Y_ ) + _h_ ( _Z_ _[′]_ ) _−_ _h_ ( _Z_ _[′]_ _| X_ _[′]_ _, Y_ )
+
+
+We then utilize Statements 7 and 8 to bound the entropy terms:
+
+
+
+_h_ ( _Z_ _[′]_ ) _≤_ _[n][ −]_ _[n]_ _[′]_ log
+
+2
+
+
+
+�2 _πe_ ( _λ_ _n_ _′_ +1 + _σ_ [2] )� _,_ _h_ ( _Z_ _[′]_ _| X_ _[′]_ _, Y_ ) _≥_ _[n][ −]_ _[n]_ _[′]_ log
+
+2
+
+
+18
+
+
+
+�2 _πeσ_ [2] [�]
+
+
+Thus, the following result is acquired:
+
+_I_ ( _X_ _[′]_ ; _Y_ ) _≤_ _I_ ( _X_ _[′]_ _, Z_ _[′]_ ; _Y_ ) _≤_ _I_ ( _X_ _[′]_ ; _Y_ ) + _[n][ −]_ _[n]_ _[′]_ log
+
+2
+
+
+
+1 + _[λ]_ _[n]_ _[′]_ [+1]
+� _σ_ [2]
+
+
+
+�
+
+
+
+Now recall that _X_ _[′]_ = _E_ ( _X_ + _Z_ ), ( _X_ _[′]_ _, Z_ _[′]_ ) _∼_ _X_ _[′]_ + _Z_ _[′]_ = _X_ + _Z_ . This yields the final result.
+
+
+D L IMITATIONS OF OTHER ESTIMATORS
+
+
+In this section, we provide a brief overview of modern entropy and MI estimators that achieve a
+relative practical success in dealing with the curse of dimensionality. We provide reasoning why we
+choose MINE (Belghazi et al., 2018) as the only modern MI estimator among the mentioned in the
+Introduction to compare our results with.
+
+
+    - **MINE** is widely considered as a good benchmark estimator and featured in several recent
+works (Poole et al., 2019; Jónsson et al., 2020; McAllester & Stratos, 2020; Mroueh et al.,
+2021). As MINE is a neural estimator, it is theoretically able to grasp latent structure of data,
+thus performing compression implicitly.
+
+    - **Other lower/upper bounds and surrogate objectives.**
+
+**–**
+According to McAllester & Stratos (2020), not many methods in question outperform
+
+MINE. In fact, among the other methods mentioned in McAllester & Stratos (2020),
+only the difference of entropies (DoE) estimator achieves good results during a standard correlated Gaussians test. Unfortunately, DoE requires good parametrized and
+differentiable (by parameters) estimates of two PDFs, which is difficult to achieve in
+the case of complex multidimensional distributions.
+
+**–**
+According to an another overview (Poole et al., 2019), the methods in question have
+
+various significant trade-offs. Some of them require parts of the original distribution
+(like _ρ_ _Y |X_ ) or even some information-theoretic quantities (like _h_ ( _X_ ) ) to be tractable,
+which is not achievable without utilizing special kinds of stochastic NNs. The others
+heavily rely on fitting a critic function to partially reproduce the original distribution,
+which leads to a poor bias-variance trade-off (it is illustrated by the results of these
+estimators in a standard correlated Gaussians test, see Figure 2 in Poole et al. (2019)).
+
+**–**
+Compared to autoencoders, critic networks in methods in question are usually unstable
+
+and hard to train, see experiments in Poole et al. (2019); McAllester & Stratos (2020).
+We also have witnessed this instability while conducting experiments with MINE, see
+the attached source code.
+
+We, however, note that all these methods are of great use for building information-theoretic
+training objectives (as they are differentiable and usually represent upper or lower bounds).
+In addition to the limitations mentioned above, we would like to note that the relative
+practical success of the modern NN-based MI estimators might be attributed to the data
+compression being performed implicitly.
+In the work of Poole et al. (2019) it has been shown that other complex parametric NN-based
+estimators (NJW, JS, InfoNCE, etc.) exhibit poor performance during the estimation of MI
+between a pair of 20 -dimensional incompressible (i.e., not lying along a manifold) synthetic
+vectors. These vectors, however, are of much simpler structure than the synthetic datasets
+used in our work (Gaussian vectors and _x_ _�→_ _x_ [3] mapping applied to Gaussian vectors
+in Poole et al. (2019) versus high-dimensional images of geometric shapes and functions
+in our work). We interpret this phenomenon as a practical manifestation of the universal
+problem of MI estimation, which also affects the performance of modern NN-based MI
+estimators in the case of hard-to-compress data.
+
+    - **EDGE** (Noshad et al., 2019) is a generalized version of the original binning estimator
+proposed in Shwartz-Ziv & Tishby (2017): the binning operation is replaced by a more
+general hashing. We suppose that this method suffers from the same problems revealed
+in Goldfeld et al. (2019), unless a special hashing function admitting manifold-like or
+cluster-like structure of complex high-dimensional data is used.
+
+    - **Other definitions of entropy** . We are interested in fitting-compression hypothesis (Tishby
+& Zaslavsky, 2015; Shwartz-Ziv & Tishby, 2017) which is formulated for the classical
+
+
+19
+
+
+mutual information, so other definitions are not appropriate for this particular task. We
+also note that the classical theory of information is well-developed and provides rigorous
+theoretical results (e.g., data processing inequality, which we used to prove Statement 3).
+
+
+    - We also mention the approach proposed in Adilova et al. (2023), where _h_ ( _L_ _|_ _X_ ) is
+computed via a closed-form formula for Gaussian distribution and Monte-Carlo sampling.
+However, we note the following drawbacks of this method: (a) a closed-form formula is
+applicable to the entropy estimation only for the first stochastic NN layer, (b) a general-case
+estimator still has to be utilized to estimate _h_ ( _L_ ) (in the work of Adilova et al. (2023), the
+plug-in estimator from Goldfeld et al. (2019) is used; this estimator also suffers from the
+curse of dimensionality).
+
+
+E C LASSICAL ENTROPY ESTIMATORS
+
+
+In this section, we provide definitions of conventional entropy estimators used to conduct the
+experiments, as well as provide proofs that these estimators fail in case of high-dimensional data.
+
+
+E.1 K ERNEL DENSITY ESTIMATION
+
+
+The estimation of the probability density function for codes _c_ _k_ in the latent space plays an important
+role in the proposed method of mutual information estimation. There are many methods for probability
+density function estimation (e.g., Weglarczyk (2018); Kozachenko & Leonenko (1987); Berrett et al.
+(2019)). One of the most popular methods for solving this problem is kernel density estimation
+(KDE). In this section, we study this method in application to entropy estimation.
+
+
+Let _ρ_ _X,k_ ( _x_ ) be a density estimate at a point _x_, which is obtained from the sampling _{x_ _k_ _}_ _[N]_ _k_ =1 [without]
+
+the _k_ -th element by KDE with the kernel _K_ . We get the following expression for the density:
+
+
+_̸_
+
+
+
+(8)
+�
+
+
+_̸_
+
+
+
+ˆ 1
+_ρ_ _b,−k_ ( _x_ ) = _b_ _[n]_ ( _N_ _−_ 1)
+
+
+_̸_
+
+
+
+_N_
+�
+
+
+_l_ =0
+_l̸_ = _k_
+
+
+
+_K_
+
+
+_̸_
+
+
+
+_x −_ _x_ _l_
+� _b_
+
+
+_̸_
+
+
+
+_̸_
+
+
+is a standard Gaussian kernel. [3]
+�
+
+
+
+_̸_
+
+
+1
+Here, _K_ ( _x_ ) = (2 _π_ ) _[n/]_ [2] [exp]
+
+
+
+_̸_
+
+
+_−_ _[∥][x][∥]_ [2]
+� 2
+
+
+
+_̸_
+
+
+The entropy estimate is obtained via Leave-One-Out method. Densities at each sample _x_ _k_ are
+calculated according to the formula 8.
+
+
+
+_̸_
+
+
+_H_ ˆ ( _X_ ) = [1]
+
+_N_
+
+
+
+_̸_
+
+
+_N_
+�
+
+
+_k_ =1
+
+
+
+_̸_
+
+
+log ˆ _ρ_ _b,−k_ ( _x_ _k_ ) (9)
+
+
+
+_̸_
+
+
+E.1.1 M AXIMUM - LIKELIHOOD
+
+
+
+_̸_
+
+
+The optimal bandwidth can be selected in accordance with the minimization of the Kullback-Leibler
+divergence between the estimated distributions and the empirical one ( _ρ_ ˆ emp ( _x_ ) = _N_ [1] � _Nk_ =1 _[δ]_ [(] _[x][−][x]_ _[k]_ [)] [).]
+
+
+
+_̸_
+
+
+divergence between the estimated distributions and the empirical one ( _ρ_ ˆ emp ( _x_ ) = _N_ [1] � _Nk_ =1 _[δ]_ [(] _[x][−][x]_ _[k]_ [)] [).]
+
+This is equivalent to selecting the bandwidth as a maximum likelihood estimate:
+
+
+
+_̸_
+
+
+_N_
+
+
+
+_̸_
+
+
+ˆ _b_ = arg max
+
+_b_
+
+
+
+_̸_
+
+
+_H_ ˆ ( _X_ ) = arg max
+
+_b_
+
+
+
+_̸_
+
+
+_N_
+�
+
+
+_k_ =1
+
+
+
+_̸_
+
+
+log ˆ _ρ_ _b,−k_ ( _x_ _k_ ) (10)
+
+
+
+_̸_
+
+
+The experiments have shown that this method tends to underestimate mutual information, and the
+difference increases with an increasing true value of mutual information.
+
+
+Asymptotic: _the entropy estimation and bandwidth selection take_ _O_ ( _n_ log _n_ ) _, compression takes_
+_O_ ( _n_ ) _, resulting in a total time complexity of O_ ( _n_ log _n_ )
+
+
+3 Hereinafter, it is possible to use any kernel with infinite support as _K_, but the Gaussian one is preferable
+because of its light tails and infinite differentiability.
+
+
+20
+
+
+E.1.2 L EAST S QUARES E RROR
+
+
+Now let us consider the Least Square Cross Validation method (see Turlach (1999); Sain (1994)). In
+this method, bandwidth selection is based on the minimization of the mean squared error between the
+exact density and the corresponding kernel density estimate. We minimize the following expression:
+
+
+
+_ISE_ ( _b_ ) =
+
+�
+
+R _[n]_
+
+
+
+(ˆ _ρ_ _b_ ( _x_ ) _−_ _ρ_ ( _x_ )) [2] _dx_
+
+
+
+Here, _ρ_ is the true probability density function, and _ρ_ ˆ _b_ ( _x_ ) is the estimate with the bandwidth _b_ :
+
+
+
+�
+
+
+
+_ρ_ ˆ _b_ ( _x_ ) = 1
+_b_ _[n]_ _N_
+
+
+
+_N_
+� _K_
+
+
+_k_ =1
+
+
+
+_x −_ _x_ _k_
+� _b_
+
+
+
+ˆ
+Since the true distribution is unknown, we substitute _ρ_ with _ρ_ emp . This leads to the following objective
+function to be minimized:
+
+
+
+_N_
+�
+
+_j_ =1
+
+
+
+1
+
+_N_ [2]
+
+
+
+_N_
+�
+
+
+_i_ =1
+
+
+
+_J_ _b_ ( _x_ _i_ _−_ _x_ _j_ ) _−_ [2]
+
+_N_
+
+
+
+_N_
+�
+
+
+_i_ =1
+
+
+
+ˆ
+_ρ_ _b,−i_ ( _x_ _i_ ) _,_
+
+
+
+where
+
+
+
+_dx,_
+�
+
+
+
+_J_ _b_ ( _ξ_ ) =
+
+�
+
+R _[n]_
+
+
+
+1
+_b_ [2] _[n]_ _[K]_
+
+
+
+_x_
+
+_K_
+
+� _b_ �
+
+
+
+_x −_ _ξ_
+� _b_
+
+
+
+which can be computed via the Fourier transform.
+
+
+
+Asymptotic: _The_ _entropy_ _estimation_ _takes_ _O_ ( _n_ log _n_ ) _,_ _compression_ _takes_ _O_ ( _n_ ) _,_ _same_ _as_ _KDE_
+_ML. However, the optimal bandwidth selection takes_ _O_ � _n_ [2] [�] _due to the quadratic complexity of the_
+
+_minimized objective._ _Therefore, this algorithm has a total time complexity of_ _O_ � _n_ [2] [�] _, making KDE_
+
+_LSE asymptotically the slowest algorithm implemented within this research._
+
+
+
+� _n_ [2] [�]
+
+
+
+� _n_ [2] [�]
+
+
+
+E.2 K OZACHENKO -L EONENKO
+
+
+There is another method of entropy estimation, which was proposed by Kozachenko and Leonenko
+in Kozachenko & Leonenko (1987). The main feature of this method is that it utilizes _k_ -nearest
+neighbor density estimation instead of KDE.
+
+
+E.2.1 N ON - WEIGHTED K OZACHENKO -L EONENKO
+
+
+Let _{x_ _k_ _}_ _[N]_ _k_ =1 _[⊆]_ [R] _[n]_ [be the sampling of random vector] _[ X]_ [.] [Let us denote][ ˆ] _[r]_ [(] _[x]_ [) =] min
+
+1 _≤k≤N_ _[r]_ [(] _[x, x]_ _[k]_ [)][ the]
+
+distance to the nearest neighbour using the metric _r_ (by default, _r_ is Euclidean metric).
+
+
+According to Kozachenko & Leonenko (1987), the density estimation at _x_ is given by:
+
+_ρ_ ˆ( _x_ ) = _γ ·_ ˆ _r_ ( _x_ ) _[n]_ _· c_ 1 1( _n_ ) _·_ ( _N_ _−_ 1) _[,]_
+
+
+where _c_ 1 ( _n_ ) = _π_ _[n/]_ [2] _/_ Γ( _n/_ 2 + 1) is a unit _n_ -dimensional ball volume and _γ_ is a constant which
+makes the entropy estimate unbiased (ln _γ_ = _c_ 2 _≈_ 0 _._ 5772 is the Euler constant).
+
+
+Asymptotic: _the entropy estimation takes_ _O_ ( _n_ log _n_ ) _, compression takes_ _O_ ( _n_ ) _, resulting in a total_
+_time complexity of O_ ( _n_ log _n_ ) _._
+
+
+E.2.2 W EIGHTED K OZACHENKO -L EONENKO
+
+
+The main drawback of the conventional Kozachenko-Leonenko estimator is the bias that occurs
+in dimensions higher than 3 . This issue can be addressed by using weighted nearest neighbors
+estimation. A modified estimator is proposed in Berrett et al. (2019):
+
+
+
+_N_ _[w]_ [=] [1]
+
+
+
+_H_ ˆ _[w]_
+
+
+
+_N_
+
+
+
+_N_ _k_
+� �
+
+_i_ =1 _j_ =1
+
+
+21
+
+
+
+_w_ _i_ log _ξ_ ( _j_ ) _,i_
+
+
+where _w_ is the weight vector, _ξ_ ( _j_ ) _,i_ = _e_ _[−]_ [Ψ(] _[j]_ [)] _· c_ 1 ( _n_ ) _·_ ( _N_ _−_ 1) _· ρ_ _[d]_ ( _j_ ) _,i_ [,] [Ψ] [denotes] [the] [digamma]
+
+function. We choose the weight vector _w_ = ( _w_ 1 _, . . ., w_ _k_ ) as follows. For _k_ _∈_ N let
+
+
+_̸_
+
+
+
+� _j_ + [2] _n_ _[ℓ]_
+
+
+_̸_
+
+
+
+Γ( _j_ ) _n_ = 0 for _ℓ_ = 1 _, . . .,_
+
+
+_̸_
+
+
+
+_W_ [(] _[k]_ [)] =
+
+
+_̸_
+
+
+
+
+
+_[∈]_ [R] _[k]_ [:]
+
+
+
+ _[w]_
+
+
+_̸_
+
+
+
+_k_
+�
+
+_j_ =1
+
+
+_̸_
+
+
+
+_w_ _j_ _·_ [Γ]
+
+
+_̸_
+
+
+
+_n_
+
+
+_,_
+
+� 4 �
+
+
+_̸_
+
+
+
+_n_
+
+
+_̸_
+
+
+
+�
+
+
+_̸_
+
+
+
+_k_
+� _̸_
+
+_j_ =1
+
+
+
+_̸_ _,_
+
+�
+
+
+
+2 _k_
+
+_̸_
+
+� _n_
+
+
+
+_̸_ _, . . ., k_
+
+�
+
+
+
+_̸_
+
+� []
+
+
+
+
+
+_̸_
+
+� []
+
+
+
+_w_ _j_ = 1 and _w_ _j_ = 0 if _j̸_ _∈_
+
+
+
+_k_
+
+_̸_
+
+�� _n_
+
+
+
+_̸_
+
+
+and let the _w_ be a vector from _W_ [(] _[k]_ [)] with the least _l_ 2 -norm.
+
+
+
+_̸_
+
+
+Asymptotic: _the entropy estimation takes O_ ( _n_ log _n_ ) _, weight selection – O_
+
+
+
+_̸_
+
+
+Asymptotic: _the entropy estimation takes O_ ( _n_ log _n_ ) _, weight selection – O_ � _k_ [3] [�] = _O_ (1) _, compres-_
+
+_sion – O_ ( _n_ ) _, resulting in a total time complexity of O_ ( _n_ log _n_ ) _._
+
+
+
+_̸_
+
+
+� _k_ [3] [�]
+
+
+
+_̸_
+
+
+E.3 L IMITATIONS OF CLASSICAL ENTROPY ESTIMATORS
+
+
+Although the entropy estimation is an example of a classical problem, it is still difficult to acquire
+estimates for high-dimensional data, as the estimation requires an exponentially (in dimension)
+large number of samples (see Goldfeld et al. (2020); McAllester & Stratos (2020)). As the mutual
+information estimation is tightly connected to the entropy estimation, this problem also manifests
+itself in our task. Although this difficulty affects every MI estimator, classical estimators may be
+assumed to be more prone to the curse of dimensionality, as they are usually too basic to grasp a
+manifold-like low-dimensional structure of high-dimensional data.
+
+
+In this section, we provide experimental proofs of classical estimators’ inability to yield correct MI
+estimates in the high-dimensional case. We utilize the same tests with images of 2D Gaussians used
+in Section 5 Figure 3. However, due to computational reasons, the size of the images is reduced to
+4 _×_ 4 and 8 _×_ 8 (so the data is of even smaller dimension compared to Section 5). The results are
+presented int Table 2. For a comparison we also provide the results for WKL estimator fed with the
+PCA-compressed data.
+
+
+Table 2: MSE (in nats) of classical MI estimation methods ran on 5 _·_ 10 [3] images of 2D Gaussians.
+The character “–” denotes cases, in which the method failed to work due computational reasons
+(numerical overflows, ill-conditioned matrices, etc.).
+
+
+Images size KDE ML KDE LSE KL WKL WKL, PCA-compressed
+
+
+4 _×_ 4 4 _._ 1 _·_ 10 [3] 1 _,_ 95 _·_ 10 [1] 9 _,_ 7 2 _,_ 9 _·_ 10 [1] 1 _,_ 87
+8 _×_ 8 2 _._ 8 _·_ 10 [3] – 6 _,_ 6 _·_ 10 [1] 7 _,_ 5 _·_ 10 [1] 1 _,_ 71
+16 _×_ 16 – – – – 0 _,_ 67
+
+
+Note that although WKL estimator performs better in Section 5 due to lower bias, it is outperformed
+by the original KL estimator in the case of uncompressed data due to lower variance. However, this
+observation is not of great importance, as all the four methods perform poorly in the case of 8 _×_ 8
+images and bigger.
+
+
+F T ECHNICAL DETAILS
+
+
+In this section, we describe the technical details of our experimental setup: architecture of the neural
+networks, hyperparameters, etc.
+
+
+For the tests described in Section 5, we use architectures listed in Table 3. The autoencoders are
+trained via Adam (Kingma & Ba, 2017) optimizer on 5 _·_ 10 [3] images with a batch size 5 _·_ 10 [3], a
+learning rate 10 _[−]_ [3] and MAE loss for 2 _·_ 10 [3] epochs. The MINE critic network is trained via Adam
+optimizer on 5 _·_ 10 [3] images with a batch size 512, a learning rate 10 _[−]_ [3] for 5 _·_ 10 [3] epochs.
+
+
+For the experiments described in Section 6, we use architectures listed in Table 4. The input data
+autoencoder is trained via Adam optimizer on 5 _·_ 10 [4] images with a batch size 1024, a learning rate
+
+
+22
+
+
+Table 3: The NN architectures used to conduct the synthetic tests in Section 5.
+
+
+NN Architecture
+
+
+
+AEs,
+16 _×_ 16 (32 _×_ 32)
+images
+
+
+MINE, critic NN,
+16 _×_ 16 (32 _×_ 32)
+images
+
+
+
+_×_ 1: Conv2d(1, 4, ks=3), BatchNorm2d, LeakyReLU(0.2), MaxPool2d(2)
+_×_ 1: Conv2d(4, 8, ks=3), BatchNorm2d, LeakyReLU(0.2), MaxPool2d(2)
+_×_ 2(3): Conv2d(8, 8, ks=3), BatchNorm2d, LeakyReLU(0.2), MaxPool2d(2)
+_×_ 1: Dense(8, dim), Tanh, Dense(dim, 8), LeakyReLU(0.2)
+_×_ 2(3): Upsample(2), Conv2d(8, 8, ks=3), BatchNorm2d, LeakyReLU(0.2)
+_×_ 1: Upsample(2), Conv2d(8, 4, ks=3), BatchNorm2d, LeakyReLU(0.2)
+_×_ 1: Conv2d(4, 1, ks=3), BatchNorm2d, LeakyReLU(0.2)
+
+
+[in parallel]
+_×_ 1: [Conv2d(1, 8, ks=3), MaxPool2d(2), LeakyReLU(0.01)] _[×]_ [2]
+
+[in parallel]
+_×_ 1(2): [Conv2d(8, 8, ks=3), MaxPool2d(2), LeakyReLU(0.01)] _[×]_ [2]
+
+_×_ 1: Dense(128, 100), LeakyReLU(0.01)
+_×_ 1: Dense(100, 100), LeakyReLU(0.01)
+_×_ 1: Dense(100, 1)
+
+
+
+10 _[−]_ [3] and MAE loss for 2 _·_ 10 [2] epochs; the latent dimension equals 4 . The convolutional classifier is
+trained via Adam optimizer on 5 _·_ 10 [4] images with a batch size 1024, a learning rate 10 _[−]_ [5] and NLL
+loss for 300 epochs. The noise-to-signal ratio used for the Gaussian dropout is 10 _[−]_ [3] . Outputs of
+the layers are compressed via PCA into 4-dimensional vectors. Mutual information is estimated via
+WKL estimator with 5 nearest neighbours.
+
+
+Table 4: The NN architectures used to conduct the information plane experiments in Section 6.
+
+
+NN Architecture
+
+
+
+Input data AE,
+24 _×_ 24 images
+
+
+CNN classifier
+
+
+
+_×_ 1: Dropout(0.1), Conv2d(1, 8, ks=3), MaxPool2d(2), LeakyReLU(0.01)
+_×_ 1: Dropout(0.1), Conv2d(8, 16, ks=3), MaxPool2d(2), LeakyReLU(0.01)
+_×_ 1: Dropout(0.1), Conv2d(16, 32, ks=3), MaxPool2d(2), LeakyReLU(0.01)
+_×_ 1: Dense(288, 128), LeakyReLU(0.01)
+_×_ 1: Dense(128, dim), Sigmoid
+
+
+_L_ 1 : Conv2d(1, 8, ks=3), LeakyReLU(0.01)
+_L_ 2 : Conv2d(8, 16, ks=3), LeakyReLU(0.01)
+_L_ 3 : Conv2d(16, 32, ks=3), LeakyReLU(0.01)
+_L_ 4 : Dense(32, 32), LeakyReLU(0.01)
+_L_ 5 : Dense(32, 10), LogSoftMax
+
+
+
+Here we do not define _f_ _i_ and _g_ _i_ used in the tests with synthetic data, as these functions smoothly
+map low-dimensional vectors to high-dimensional images and, thus, are very complex. A Python
+implementation of the functions in question is available in the supplementary material, see the file
+source/source/python/mutinfo/utils/synthetic.py.
+
+
+23
+
+

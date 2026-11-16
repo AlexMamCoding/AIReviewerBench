@@ -1,0 +1,3517 @@
+Published as a conference paper at ICLR 2025
+
+# O N THE P ERFORMANCE A NALYSIS OF M OMENTUM M ETHOD : A F REQUENCY D OMAIN P ERSPECTIVE
+
+
+**Xianliang Li** _[∗]_ [1] _[,]_ [2] **,** **Jun Luo** _[∗]_ [1] _[,]_ [2] **,** **Zhiwei Zheng** _[∗]_ [3] **,** **Hanxiao Wang** [2] _[,]_ [4] **,**
+**Li Luo** [5] **,** **Lingkun Wen** [2] _[,]_ [6] **,** **Linlong Wu** [7] **,** **Sheng Xu** _[†]_ [1]
+
+
+1 Shenzhen Institutes of Advanced Technology, Chinese Academy of Sciences
+2 University of Chinese Academy of Sciences 3 University of California, Berkeley
+4 Institute of Automation, Chinese Academy of Sciences 5 Sun Yat-sen University
+6 Shanghai Astronomical Observatory, Chinese Academy of Sciences 7 University of Luxembourg
+yinleung.ley@gmail.com, _{_ j.luo3,sheng.xu _}_ @siat.ac.cn,
+zhiwei.zheng@berkeley.edu, wanghanxiao18@mails.ucas.ac.cn,
+
+luoli33@mail2.sysu.edu.cn, wenlingkun@shao.ac.cn, linlong.wu@uni.lu
+
+
+A BSTRACT
+
+
+Momentum-based optimizers are widely adopted for training neural networks.
+However, the optimal selection of momentum coefficients remains elusive. This
+uncertainty impedes a clear understanding of the role of momentum in stochastic
+gradient methods. In this paper, we present a frequency domain analysis framework that interprets the momentum method as a time-variant filter for gradients,
+where adjustments to momentum coefficients modify the filter characteristics. Our
+experiments support this perspective and provide a deeper understanding of the
+mechanism involved. Moreover, our analysis reveals the following significant
+findings: high-frequency gradient components are undesired in the late stages of
+training; preserving the original gradient in the early stages, and gradually amplifying low-frequency gradient components during training both enhance performance. Based on these insights, we propose _Frequency_ _Stochastic_ _Gradient_
+_Descent_ _with_ _Momentum_ (FSGDM), a heuristic optimizer that dynamically adjusts the momentum filtering characteristic with an empirically effective dynamic
+magnitude response. Experimental results demonstrate the superiority of FSGDM
+over conventional momentum optimizers. [1]
+
+
+1 I NTRODUCTION
+
+
+Momentum has achieved great success in deep learning applications when combined with _Stochastic_
+_Gradient Descent_ (SGD) (Robbins & Monro, 1951). Among various momentum methods (Polyak,
+1964; Nesterov, 1983; Van Scoy et al., 2017; Ma & Yarats, 2018; Kidambi et al., 2018), one of the
+most prevalent variants is the momentum method utilized within _Stochastic Gradient Descent with_
+_Momentum_ (SGDM) (Sutskever et al., 2013; Paszke et al., 2019), which can be expressed as:
+
+
+**Standard-SGDM** (decoupled) : _m_ _t_ = _u_ _t_ _m_ _t−_ 1 + _v_ _t_ _g_ _t_ _,_ _x_ _t_ = _x_ _t−_ 1 _−_ _α_ _t_ _m_ _t_ _,_ (1)
+
+
+where _g_ _t_ denotes the gradient at iteration _t_, _m_ _t_ is the momentum buffer, and _x_ _t_ represents the
+learnable parameters. The momentum coefficients _u_ _t_ and _v_ _t_ control the influence of the previous
+momentum and the current gradient, respectively, and _α_ _t_ is the learning rate. For these time-variant
+momentum coefficients, a multistage setting has been commonly adopted in the machine learning
+community (Aybat et al., 2019; Kulunchakov & Mairal, 2019; Liu et al., 2020). Throughout this
+paper, we refer to this formulation, which decouples the two momentum coefficients, as StandardSGDM. In contrast, another prevalent variant couples the two momentum coefficients using the
+_Exponential Moving Average_ (EMA) method (Gardner Jr, 1985), leading to the formulation of EMASGDM:
+
+
+**EMA-SGDM** (coupled) : _m_ _t_ = _u_ _t_ _m_ _t−_ 1 + (1 _−_ _u_ _t_ ) _g_ _t_ _,_ _x_ _t_ = _x_ _t−_ 1 _−_ _α_ _t_ _m_ _t_ _,_ (2)
+
+
+_∗_ : Equal contribution. _†_ : Corresponding author.
+1
+[Our implementation of FSGDM is available at https://github.com/yinleung/FSGDM.](https://github.com/yinleung/FSGDM)
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+where _u_ _t_ _∈_ [0 _,_ 1) is the momentum coefficient. Notably, this coupled momentum formulation
+is a special case of the decoupled one, i.e., Standard-SGDM with _v_ _t_ = 1 _−_ _u_ _t_ . Our experiments
+show performance gaps between these two formulations. Moreover, how the momentum coefficients
+change over time can significantly affect the test accuracy (see Section 3). The existence of these
+two distinct momentum formulations and their differing performances raise two primary questions
+in modern deep learning:
+
+
+1. **Decoupling vs.** **Coupling** : Should the coefficients _u_ _t_ and _v_ _t_ be decoupled or coupled?
+
+
+2. **Temporal** **Variation** : How should the momentum coefficients evolve over time during
+training to achieve better model performance?
+
+
+For Question 1, some literature has investigated the convergence of the coupled method (Mai &
+Johansson, 2020; Li et al., 2022). Liu et al. (2020) argued that coupling the coefficients leads only to
+a constant scaling difference. Wang et al. (2024) further demonstrated that the mathematical equivalence between EMA-SGDM and Standard-SGDM can be achieved by adjusting the momentum
+coefficients and the learning rates in a coupled way. However, in practice, learning rate schedules
+are typically independent of momentum coefficient tuning during network training. On the other
+hand, popular frameworks like PyTorch (Paszke et al., 2019) adopt a decoupled momentum strategy
+by default. In our framework, we tackle the first question from the frequency domain perspective,
+revealing the relationship between the coupled and decoupled constructions.
+
+
+Regarding Question 2, prior research offered diverse opinions on how the momentum coefficients
+should vary over time. Some studies preferred fixed decoupled momentum coefficients (Yan et al.,
+2018; Liu et al., 2018; Yu et al., 2019), commonly selecting _u_ _t_ values as 0.9 and _v_ _t_ value as 1. Liu
+et al. (2020) highlighted the benefits of stagewise learning rate schedules in EMA-SGDM, noting
+that _u_ _t_ can either remain constant or increase along with the stagewise adjustments. Conversely,
+Smith (2018) demonstrated that decreasing the momentum coefficients while increasing the learning
+rate improves test performance. Moreover, Adaptive momentum methods (Kingma & Ba, 2014;
+Reddi et al., 2018; Luo et al., 2019; Chen et al., 2018) proved the convergence of decreasing coupled
+momentum coefficients in the context of online convex optimization. Nonetheless, a consensus
+regarding the optimal time-variant pattern of the momentum coefficients has yet to be reached.
+
+
+To answer these questions, one has to understand how the momentum method affects the training
+process. Goh (2017) analyzed the momentum method from the aspect of convergence and dynamics. Several prior studies (Cutkosky & Orabona, 2019; Ma & Yarats, 2018) speculated that averaging
+past stochastic gradients through momentum might reduce the variance of the noise in the parameter
+update, thus making the loss decrease faster. Polyak (1964); Rumelhart et al. (1986) argued that the
+EMA momentum can cancel out oscillations along high-curvature directions and add up contributions along low-curvature directions. From the signal processing perspective, the EMA method acts
+as a discrete low-pass filter for smoothing out high-frequency fluctuations while retaining the lowfrequency baseband pattern of the signal (Gardner Jr, 1985). These points of view bring us a new
+insight into connecting the momentum update processes with the specific filters. In this aspect, the
+momentum methods with different coefficient selections can be interpreted in a unified frequency
+domain analysis framework, whereby Questions 1 and 2 are resolved.
+
+
+In this paper, we propose a novel frequency domain analysis framework to address the two questions
+and provide a deeper understanding of the role of momentum in stochastic optimization. To the
+best of our knowledge, this paper, for the first time, reveals the fundamental difference between
+Standard-SGDM and EMA-SGDM and uncovers the effects of the dynamic momentum coefficients
+clearly from the frequency domain perspective. This perspective not only explains the difference
+between various momentum methods but also provides practical guidelines for designing efficient
+optimizers. Accordingly, we introduce FSGDM, an optimizer that dynamically adjusts momentum
+filter characteristics during training. Experiments show that FSGDM outperforms traditional SGDbased momentum optimizers.
+
+
+2 F REQUENCY D OMAIN A NALYSIS F RAMEWORK
+
+
+This section introduces the background of Z-transform (Zadeh, 1950) in signal processing and then
+proposes a new frequency domain analysis framework for momentum methods.
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+2.1 Z-T RANSFORM AND Q UASI -S TATIONARY A PPROXIMATION
+
+
+Frequency analysis is a crucial technique for understanding how systems react to varying frequency components of input signals. Specifically, for discrete-time linear time-invariant systems,
+Z-transform is leveraged to examine how systems attenuate or amplify signals at specific frequencies, especially in the study of system stability, pole-zero behavior, etc. (Oppenheim et al., 1996).
+
+
+Interestingly, in neural network training, the momentum update process at time _t_ can be seen as
+a recursive filter where the gradient _g_ _t_ and the momentum _m_ _t_ act as input and output signals, respectively. The momentum coefficients affect the gradient adjustments across different frequency
+components. The high-frequency gradient components correspond to large and more abrupt changes
+in the gradient; while the low-frequency components indicate smooth and more gradual adjustments.
+
+
+However, one key issue is that the momentum system can be inherently time-variant, as its coefficients may change stagewise throughout the training process. This variability makes it difficult
+to apply traditional Z-transform analysis. To overcome this, inspired by the Zadeh (1961); Jury
+(1964), we approximate the system as time-invariant in each discrete interval stage. By holding the
+momentum coefficients constant over every interval, we construct a time-invariant quasi-stationary
+system (Hubner & Tran-Gia, 1991), enabling us to apply the Z-transform validly.
+
+
+In our following analysis framework and our later optimizer design, we follow this multistage strategy for changing momentum coefficients. Particularly, for a predefined stage whose length is denoted by _δ_, the momentum coefficients are redefined using the floor function to ensure they remain
+constant over the whole stage:
+
+
+_u_ _t_ = _u_ ( _⌊t/δ⌋× δ_ ) and _v_ _t_ = _v_ ( _⌊t/δ⌋× δ_ ) _,_ (3)
+
+
+where _u_ ( _t_ ) _, v_ ( _t_ ) are the continuous dynamic sequence functions with respect to _t_ . While there
+are multiple sequences with different designs, in this paper, we use the following increasing and
+decreasing sequences:
+
+
+_t_
+Increasing : _u_ ( _t_ ) or _v_ ( _t_ ) = Decreasing : _u_ ( _t_ ) or _v_ ( _t_ ) = 1 _−_ _[t]_ [ + 1] (4)
+_t_ + _µ_ _[,]_ _t_ + _ν_ _[,]_
+
+
+where _µ_ and _ν_ are the increasing and decreasing factors [2] . In Appendix C.1, we also examined the
+test set performance using other kinds of dynamic sequences. Under the above settings, for a given
+stage _k_ ( _k_ = 1 _, · · ·_ _, N_ ), with _t ∈_ [( _k −_ 1) _δ, kδ −_ 1], the momentum system becomes:
+
+
+_m_ _t_ = _u_ _k_ _m_ _t−_ 1 + _v_ _k_ _g_ _t_ (5)
+
+
+where _u_ _k_ = _u_ (( _k_ _−_ 1) _δ_ ) and _v_ _k_ = _v_ (( _k_ _−_ 1) _δ_ ) are constants for the duration of the _k_ -th stage.
+Additionally, we set the total number of stages, denoted by _N_, to a constant value of 300 for all the
+experiments in this paper.
+
+
+2.2 F REQUENCY D OMAIN A NALYSIS OF THE M OMENTUM M ETHOD
+
+
+In this subsection, we introduce our frequency domain analysis framework and analyze the impacts
+of the momentum method on neural network training. We first apply Z-transform, denoted by _Z_, to
+Equation 5:
+
+_M_ ( _z_ ) = _u_ _k_ _z_ _[−]_ [1] _M_ ( _z_ ) + _v_ _k_ _G_ ( _z_ ) _,_ (6)
+where _G_ ( _z_ ) = _Z{g_ _t_ _}_, _M_ ( _z_ ) = _Z{m_ _t_ _}_, and _z_ _[−]_ [1] _M_ ( _z_ ) = _Z{m_ _t−_ 1 _}_ . To obtain the frequency
+response of the momentum system during stage _k_, we evaluate the transfer function _H_ _k_ ( _z_ ) on the
+unit circle (Oppenheim et al., 1996):
+
+
+_v_ _k_ _z_ = _e_ _[jω]_ _v_ _k_
+
+_H_ _k_ ( _z_ ) = _[M]_ _G_ ( [(] _z_ _[z]_ ) [)] [=] 1 _−_ _u_ _k_ _z_ _[−]_ [1] ==== _⇒_ _H_ _k_ ( _ω_ ) = 1 _−_ _u_ _k_ _e_ _[−][jω]_ _[,]_ (7)
+
+
+where _ω_ _∈_ [0 _, π_ ] is the normalized angular frequency of the real-value signal. The frequency response of the momentum system describes how the input gradient signal _G_ ( _z_ ) is altered to the output
+momentum signal _M_ ( _ω_ ) when it passes through the system. Note that this transfer function is valid
+for the entire duration of the _k_ -th quasi-stationary stage.
+
+
+2 Note that different from the increasing sequence, the numerator of the decreasing sequence is _t_ + 1. This
+design avoids the zero gradients at the first training stage.
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Magnitude Response.** The magnitude response of the momentum system in the _k_ -th stage can be
+calculated by taking the magnitude of _H_ _k_ ( _ω_ ):
+
+
+
+_|v_ _k_ _|_
+_|H_ _k_ ( _ω_ ) _|_ =
+�1 _−_ 2 _u_ _k_ cos _ω_ + _u_ [2] _k_
+
+
+
+_._ (8)
+
+
+
+The magnitude response describes the amplitude scaling effect of the system at different frequencies. It indicates how the momentum system amplifies or attenuates different frequency components
+during each stage. This characteristic of the momentum system plays a key role in affecting the
+optimization process. Notably, when _|H_ _k_ ( _ω_ ) _|_ _<_ 1, the momentum system attenuates the signals
+with frequency _ω_ ; when _|H_ _k_ ( _ω_ ) _|_ _>_ 1, the momentum system amplifies the signals with _ω_ . Consequently, we divide the momentum systems into two categories: _Orthodox Momentum Systems_ and
+_Unorthodox Momentum Systems_ .
+
+
+_Orthodox_ _Momentum_ _Systems_ are the ones whose amplitude of the magnitude response will not
+surpass 1, like the EMA-SGDM (2). This kind of momentum system only shows attenuating characteristics. Specifically, the momentum system behaves as a **low-pass** filter when _u_ _k_ _>_ 0 and a
+**high-pass** filter when _u_ _k_ _<_ 0. Additionally, when _u_ _k_ gets close to 1, the momentum system will
+prefer to attenuate the gradient components with high frequencies. The visualization of the (dynamic) magnitude responses of orthodox momentum systems is in Section 3.1 and Appendix C.2.
+
+
+For _Unorthodox_ _Momentum_ _Systems_ where the amplitude of magnitude response will surpass 1,
+such as selecting _u_ _t_ = 0 _._ 9 and _v_ _t_ = 1 in Standard-SGDM (1), the momentum system possesses
+both amplifying and attenuating characteristics. In this paper, we refer to these kinds of unorthodox filters as **low/high-pass gain** filters. Specifically, the momentum system behaves as a low-pass
+gain filter when _u_ _k_ _>_ 0 _, v_ _k_ = 1 and a high-pass gain filter when _u_ _k_ _<_ 0 _, v_ _k_ = 1. Additionally,
+if _u_ _k_ is close to 1, the momentum system attenuates high-frequency gradient components while
+strongly amplifying low-frequency components; if _u_ _k_ is close to _−_ 1, the momentum system attenuates low-frequency gradient components while strongly amplifying high-frequency components.
+The visualization of the (dynamic) magnitude responses of unorthodox momentum systems is in
+Section 3.2 and Appendix C.2.
+
+
+To demonstrate the momentum effects from the frequency perspective, in Figure 1, we compare an
+original sinusoidal signal, a noisy version injected with Gaussian noise, and the signal after applying
+the momentum method (which is called momentum signal for short) in the time domain. The red
+curve represents the noisy signal, the black dashed curve corresponds to the original noise-free true
+signal, and the cyan curve shows the momentum signal. We can see that different selections of _u_ _k_
+and _v_ _k_ significantly affect the amplifying or attenuating effects of the momentum system.
+
+
+
+100
+
+
+50
+
+
+0
+
+
+-50
+
+
+
+100
+
+
+
+
+
+
+
+
+
+100
+
+
+50
+
+
+0
+
+
+-50
+
+
+
+
+
+800
+
+
+600
+
+
+400
+
+
+200
+
+
+0
+
+
+-200
+
+
+-400
+
+
+|Col1|Col2|Col3|Noisy|Signal|Col6|
+|---|---|---|---|---|---|
+|||<br>|~~True S~~<br>Mome|~~ ignal~~<br>ntum Sign|al|
+|||||||
+|||||||
+|||||||
+|||||||
+
+
+
+0 50 100 150 200 250 300
+
+Time Step
+
+
+(c) Low-pass Gain Filter
+
+
+
+0 50 100 150 200 250 300
+
+Time Step
+
+
+(a) Dynamic Low-pass Filter
+
+
+
+50
+
+
+0
+
+
+-50 0 50 100 150 200 250 300
+
+
+Time Step
+
+
+(b) Dynamic High-pass Filter
+
+
+
+0 50 100 150 200 250 300
+
+Time Step
+
+
+(d) High-pass gain Filter
+
+
+
+Figure 1: Visualization of different filters towards the noisy sinusoidal signal. (a) _u_ _k_ = 0 _→_ 1 _, v_ _k_ =
+1 _−_ _u_ _k_, with the system gradually shifting from an all-pass filter to a narrow low-pass filter; (b)
+_u_ _k_ = 0 _→−_ 1 _, v_ _k_ = 1 + _u_ _k_, with the system gradually shifting from an all-pass filter to a narrow
+high-pass filter; (c) _u_ _k_ = 0 _._ 9 _, v_ _k_ = 1, which indicates the momentum behaves like a low-pass gain
+filter with amplification on low-frequency gradient components; (d) _u_ _k_ = _−_ 0 _._ 9 _, v_ _k_ = 1, which
+indicates the momentum behaves like a high-pass gain filter with amplification on high-frequency
+components. The amplifying and attenuating effects of different momentum systems are verified.
+
+
+Similarly, we also have the phase response of the momentum system (see Appendix A). While the
+phase response of the momentum only provides limited insights, understanding the behavior of the
+magnitude response across stages is essential for analyzing the time-variant characteristics of the
+momentum system. By plotting the dynamic magnitude response value _|H_ _k_ ( _ω_ ) _|_ on the normalized
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+angular frequency axis for each stage _k_, we can track how the frequency-dependent behavior of the
+multistage momentum system evolves. This provides valuable insights into the amplifying or attenuating characteristics of the momentum system. Further results on the comparisons of momentum
+systems with different dynamic magnitude responses are presented in the next section.
+
+
+3 D YNAMIC M AGNITUDE R ESPONSE OF THE M OMENTUM S YSTEMS
+
+
+In this section, we present an empirical study to discover the influence of the momentum coefficients by comparing the test performance on momentum systems with different dynamic magnitude
+responses. We train VGG (Simonyan & Zisserman, 2014) on the CIFAR-10 (Krizhevsky et al.,
+2009) dataset and ResNet50 (He et al., 2016) on the CIFAR-100 dataset using different momentum
+coefficients, while keeping all other hyperparameters unchanged. For each experiment, we report
+the mean and standard error (as subscripts) of test accuracy for 3 runs with random seeds from 0-2.
+The detailed experimental settings can be found in Appendix D. The experimental results in CIFAR10 show high similarity to those in CIFAR-100. Thus, here, we mainly focus on the analysis based
+on CIFAR-100 and defer the experimental results of VGG16 on CIFAR-10 in Appendix C.3.
+
+
+3.1 O RTHODOX M OMENTUM S YSTEMS
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+
+
+
+|Col1|Col2|Col3|u ut = 0<br>u t = 0<br>t = 0|.3<br>.6<br>.9|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+||||||
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(b) Magnitude Response
+
+
+gradient norm (u t =0.3)
+
+|Col1|moment<br>gradient<br>moment<br>gradient<br>moment|u nm n mo r (m<br>or u<br>u nm n mo r (m<br>or u<br>umnorm|t .<br>=(u 0t .= 6)0.3)<br>t<br>=(u 0t .= 9)0.6)<br>t<br>(u=09)|
+|---|---|---|---|
+||||t~~.~~|
+
+
+
+0 50 100 Epoch 150 200 250 300
+
+
+(e) Norm Comparisons
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||= 1<br>= 1|e3<br> e4|
+||||= 1|e5|
+||||||
+||||||
+||||||
+
+
+|Col1|Col2|Col3|Col4|
+|---|---|---|---|
+|||||
+|||~~= 1~~<br>= 1<br>= 1|~~e2~~<br>e3<br>e4|
+|||||
+|||||
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(a) Dynamic Magnitude Response
+
+
+6
+
+
+gradient norm ( =1e3)
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+7
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+
+0
+
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+|Col1|gradientnorm(=1e2)|Col3|
+|---|---|---|
+||<br>momentum norm<br>gradient norm ( <br>~~momentum norm~~<br>gradient norm ( <br>momentum norm|( =1e2)<br>=1e3)<br>~~ ( =1e3)~~<br>=1e4)<br> (=1e4)|
+||||
+
+
+0 50 100 Epoch 150 200 250 300
+
+
+(f) Norm Comparisons
+
+
+
+
+
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+
+0
+
+
+
+|Col1|moment<br>gradient<br>moment<br>gradient|u nm n mo r (m<br>or =<br>u nm n mo r (m<br>or =|( e= 41 )e3)<br>1<br>( e= 51 )e4)<br>1|
+|---|---|---|---|
+||moment|m norm|( =1e5)|
+
+
+0 50 100 Epoch 150 200 250 300
+
+
+(d) Norm Comparisons
+
+
+
+
+
+
+
+
+
+Figure 2: ( **Up** ) Analysis of the (dynamic) magnitude responses in the early and late training stages
+for EMA-SGDM with low-pass momentum defined in Equation 9. The _solid lines_ denote the magnitude responses in the _early_ _stages_, and the _dashed_ _lines_ denote the magnitude responses in the
+_late stages_ . ( **Down** ) The comparison between the gradient norms and momentum norms for EMASGDM with low-pass momentum. Left Column: increasing sequence. Middle Column: fixed sequence. Right Column: decreasing sequence.
+
+
+We first focus on the orthodox momentum systems with the following two main types: low-pass and
+high-pass momentum, defined as:
+
+
+**Low-pass** : _m_ _t_ = _u_ _t_ _m_ _t−_ 1 + (1 _−_ _u_ _t_ ) _g_ _t_ _,_ **High-pass** : _m_ _t_ = _−u_ _t_ _m_ _t−_ 1 + (1 _−_ _u_ _t_ ) _g_ _t_ _,_ (9)
+
+
+where _u_ _t_ _∈_ [0 _,_ 1) can be set as increasing, decreasing sequences, or fixed value. For time-variant
+momentum systems, different strategies of _u_ _t_ result in different time-variant filtering characteristics during training. According to Section 2.1, scaling the increasing and decreasing factors affects the changing rates of _u_ _t_ . In the following, we demonstrate the dynamic magnitude responses,
+comparisons between gradient norms and momentum norms, and test accuracy results of orthodox
+momentum systems under different _u_ _t_ sequences [3] .
+
+
+3 4
+Note that selecting _µ_ = 100 and _ν_ = 10 lead to a long stage of the super narrow-band filter. To avoid this
+problem, we select _µ_ = 10 [3] _,_ 10 [4] _,_ 10 [5] and _ν_ = 10 [2] _,_ 10 [3] _,_ 10 [4] in this paper.
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Example 1:** **Low-Pass Momentum.** We first explore the effect of increasing, fixed, and decreasing
+_u_ _t_ sequences in low-pass momentum. Figure 2(a) - 2(c) show the corresponding dynamic magnitude
+responses over time. With increasing _u_ _t_, the system transits from an all-pass to a progressively narrower low-pass filter, gradually attenuating high-frequency components. Larger _µ_ results in slower
+transitions. Decreasing _u_ _t_ shows a reverse behavior, with larger _ν_ resulting in slower transitions. _u_ _t_
+with a fixed value maintains a constant filter, with larger _u_ _t_ leading to more aggressive smoothing
+and noise reduction characteristics. The norm comparisons in Figure 2(d) - 2(f) show that the momentum norms in low-pass momentum systems are always less than corresponding gradient norms.
+Larger _u_ _t_ _, ν_ and smaller _µ_ lead to more reduced momentum norms, which validates the time-variant
+filtering characteristics of orthodox momentum systems.
+
+
+Test accuracy results in Table 1 reveal that increasing or fixing _u_ _t_ can achieve higher accuracy
+compared to applying decreasing sequences of _u_ _t_ . In particular, momentum systems with proper
+increasing sequences of _u_ _t_ can outperform those with fixed _u_ _t_ . We also find that larger _ν_ results
+in poorer model performance. These phenomena indicate that gradually attenuating high-frequency
+components during training improves test set performance, while excessive suppression of lowfrequency gradient components in early stages and retention of high-frequency components in late
+stages degrade model performance.
+
+
+**Example** **2:** **High-Pass** **Momentum.** High-pass momentum systems exhibit symmetric dynamic
+magnitude responses and similar norm comparisons, compared to their low-pass counterparts (see
+Figure 6 in Appendix C.2). With increasing _u_ _t_, the system shifts from an all-pass to a narrow
+high-pass filter, progressively attenuating low-frequency components. Decreasing sequences act in
+reverse. Fixed sequences with larger _u_ _t_ lead to more aggressive attenuation of low-frequency components. The comparison of gradient norms and momentum norms can be found in Appendix C.2.
+
+
+Test accuracy in Table 1 shows that dynamic high-pass systems with larger _µ_ and smaller _ν_ yield
+better top-1 accuracy performance. When selecting fixed values, momentum systems with larger _u_ _t_
+perform more poorly. These results confirm that suppressing low-frequency gradient components
+is harmful. Moreover, high-pass systems generally outperform low-pass systems when applying
+decreasing strategies with the same _ν_, suggesting that high-frequency components play a crucial
+role in the early training stages, which is also supported by the studies in Appendix C.4.
+
+
+From Examples 1 and 2, we empirically verify that high-frequency gradient components are detrimental in late training stages, while their preservation in early stages leads to higher test accuracy,
+which matches the viewpoint that gradient noise has a generalization benefit early in training (Smith
+et al., 2020).
+
+
+Table 1: Top-1 ACC. (%) comparisons of different momentum coefficient strategies of orthodox
+momentum systems of ResNet50 on CIFAR-100.
+
+
+Increasing Factor ( _µ_ ) Fixed Value ( _u_ _t_ ) Decreasing Factor ( _ν_ )
+Parameters 1k 10k 100k 0.3 0.6 0.9 100 1k 10k
+
+
+Low-pass 77.12 0.07 77.06 0.14 76.86 0.12 76.98 0.09 76.82 0.18 76.84 0.06 72.58 0.44 70.53 0.31 69.69 0.75
+High-pass 51.59 0.78 67.55 0.22 74.72 0.06 72.46 0.13 65.14 0.17 53.43 0.26 76.82 0.25 75.92 0.12 70.99 0.18
+
+
+3.2 U NORTHODOX M OMENTUM S YSTEMS
+
+
+Unorthodox momentum systems allow magnitude responses larger than 1, meaning they can both
+attenuate and amplify gradients in different frequency bands. We focus on two main types: low-pass
+gain and high-pass gain momentum, defined as:
+
+
+**Low-pass gain** : _m_ _t_ = _u_ _t_ _m_ _t−_ 1 + _g_ _t_ _,_ **High-pass gain** : _m_ _t_ = _−u_ _t_ _m_ _t−_ 1 + _g_ _t_ _,_ (10)
+
+
+where _u_ _t_ _∈_ [0 _,_ 1) can follow increasing, fixed, or decreasing sequences. For simplification reasons,
+we use the PyTorch setting with _v_ _t_ = 1. We show the dynamic magnitude responses, comparisons
+between gradient norms and momentum norms, and test accuracy results of unorthodox momentum
+systems under different _u_ _t_ sequences as follows.
+
+
+**Example** **3:** **Low-Pass** **Gain** **Momentum.** In low-pass gain momentum, the system transits from
+an all-pass to a narrower low-pass gain filter as _u_ _t_ increases, amplifying low-frequency components
+while attenuating high-frequency components. Figure 3(a) - 3(c) show the corresponding dynamic
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+100
+
+
+80
+
+
+60
+
+
+
+|Col1|Col2|u ut = 0<br>t = 0|.3<br>.6|
+|---|---|---|---|
+|||~~ut = 0~~|~~ .9~~|
+|||||
+|||||
+|||||
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0
+Frequency (radians)
+
+
+(b) Magnitude Response
+
+|grad<br>mo|mi ee nn tt n mor nm r( mut = (u0 t. =3)<br>u o 0.3|)|
+|---|---|---|
+|grad<br>mo<br>grad<br>mo|ient norm (ut=0.6)<br>mentum norm (ut=0.6<br>ient norm (ut=0.9)<br>mentum norm (ut=0.9|)<br>)|
+||||
+||||
+||||
+
+
+
+0 50 100 150 200 250 300
+Epoch
+
+
+(e) Norm Comparisons
+
+
+|5|Col2|Col3|Col4|
+|---|---|---|---|
+||= 1e3<br>= 1e4<br>|4||
+||~~= 1e5~~|2<br>3||
+|||1||
+|||0.0<br>0.5<br>0|1.0<br>1.5<br>2.0<br>2|
+|||||
+|||||
+|||||
+
+
+|2.00|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|= 1e2<br>= 1e3<br>= 14<br>~~1.50~~<br>1.75|||||
+|e<br>0.75<br>1.00<br>1.25|||||
+|0.25<br>0.50|||||
+|0.0<br>0.5<br>0.00|1.0<br>1.5<br>2.0|2.5|2.5|3.0|
+||||||
+||||||
+||||||
+
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+
+
+
+
+
+
+14
+
+
+12
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+
+
+20
+
+
+0
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0
+Frequency (radians)
+
+
+(a) Dynamic Magnitude Response
+
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+12
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0
+Frequency (radians)
+
+
+(c) Dynamic Magnitude Response
+
+
+10
+
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+|gra<br>mo|dient no<br>mentum|r nm r( = (1 e<br>o m|3)<br>=1e3)|
+|---|---|---|---|
+|gra<br>mo<br>~~gra~~<br>mo|dient no<br>mentum<br>~~dient no~~<br>mentum|rm ( =1e<br> norm ( <br>~~ rm ( =1e~~<br> norm (|4)<br>=1e4)<br>~~5)~~<br>=1e5)|
+|||||
+|||||
+
+
+0 50 100 150 200 250 300
+Epoch
+
+
+(d) Norm Comparisons
+
+
+
+|Col1|Col2|Col3|
+|---|---|---|
+|g<br>m|radient norm ( <br>omentum nor|=1e2)<br> m ( =1e2)|
+|~~g~~<br>m<br>g<br>m|~~radient norm ( ~~<br>omentum nor<br>radient norm ( <br>omentum nor|~~=1e3)~~<br> m ( =1e3)<br> =1e4)<br> m ( =1e4)|
+||||
+||||
+
+
+0 50 100 150 200 250 300
+Epoch
+
+
+(f) Norm Comparisons
+
+
+
+Figure 3: ( **Up** ) Analysis of the (dynamic) magnitude responses in the early and late training stages
+for Standard-SGDM with low-pass gain momentum defined in Equation 10. The _solid lines_ denote
+the magnitude responses in the _early_ _stages_, and the _dashed_ _lines_ denote the magnitude responses
+in the _late_ _stages_ . ( **Down** ) The comparison between the gradient norms and momentum norms
+for Standard-SGDM with low-pass gain momentum. Left Column: increasing sequence. Middle
+Column: fixed sequence. Right Column: decreasing sequence.
+
+
+magnitude responses over time. A large _µ_ corresponds to the slow shifts. Decreasing _u_ _t_ reverses
+the trend, heavily amplifying low-frequency components early and relaxing this effect over time.
+Fixed _u_ _t_ maintains constant filters, in which larger _u_ _t_ amplifies low-frequency components more
+aggressively. Figure 3(d) - 3(f) demonstrate larger momentum norms compared to gradient norms,
+indicating the amplification effects in gain filters. Larger _u_ _t_ _, ν_ and smaller _µ_ lead to more reduced
+momentum norms, which validates the time-variant filtering characteristics of orthodox momentum
+systems. Test results in Table 2 indicate that increasing _u_ _t_ with appropriate _µ_ outperforms the scenarios using fixed and decreasing sequences of _u_ _t_ . We also find that smaller _ν_ yields worse accuracy
+in test sets. From these results, we conclude that amplifying low-frequency gradient components and
+properly attenuating high-frequency ones, improves test set performance.
+
+
+**Example 4:** **High-Pass Gain Momentum.** High-pass gain momentum mirrors the dynamic magnitude response behavior of low-pass gain systems (see Figure 7 in App C.2). Increasing _u_ _t_ gradually
+amplifies high-frequency gradient components and attenuates low-frequency ones. Decreasing _u_ _t_
+reverses this pattern, heavily amplifying high-frequency components early on. Fixed constructions
+more aggressively amplify high-frequency components for larger _u_ _t_ . The comparison of gradient
+norms and momentum norms can be found in Appendix C.2. Test accuracy in Table 2 shows that
+fixed constructions with larger _u_ _t_ and decreasing _u_ _t_ with larger _ν_ perform worse. These findings
+confirm that amplifying high-frequency gradients in training might be undesirable.
+
+
+From Examples 3 and 4, we empirically verify that proper amplification in unorthodox momentum systems can improve model performance, particularly when amplifying low-frequency gradient
+components.
+
+
+Table 2: Top-1 ACC. (%) comparisons of different momentum coefficient strategies of unorthodox
+momentum systems of ResNet50 on CIFAR-100.
+
+
+Increasing Factor ( _µ_ ) Fixed Value ( _u_ _t_ ) Decreasing Factor ( _ν_ )
+Parameters 1k 10k 100k 0.3 0.6 0.9 100 1k 10k
+
+
+Low-Pass Gain 76.10 0.14 80.48 0.03 78.02 0.03 78.01 0.04 79.51 0.15 79.71 0.25 70.37 0.67 71.53 0.62 76.18 0.38
+High-Pass Gain 75.47 0.21 74.54 0.16 75.97 0.27 75.68 0.18 74.56 0.09 73.77 0.18 76.41 0.41 74.00 0.26 68.90 0.82
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+3.3 D ISCUSSION
+
+
+The differences in norm comparison and test accuracy between orthodox and unorthodox momentum
+systems validate the distinctions between EMA-SGDM and Standard-SGDM. While EMA-SGDM
+possesses attenuating filter effects, Standard-SGDM can both amplify and attenuate different frequency gradient components. Moreover, our findings indicate that with appropriate momentum
+coefficients, Standard-SGDM consistently outperforms EMA-SGDM, showing the advantages of
+decoupling momentum coefficients, which answers Question 1.
+
+
+Regarding Question 2, the test results show that decoupled momentum coefficients with a properly
+increasing _u_ _t_ and fixed _v_ _t_ can achieve better performance. In particular, our empirical findings reveal the following insights in training convolutional neural networks (CNNs): **(1)** high-frequency
+gradient components are undesired in the late stages of training; **(2)** preserving the original gradient in the early stages leads to improved test set accuracy; **(3)** gradually amplifying low-frequency
+gradient components enhances performance. Furthermore, we find that these insights are also adaptable in various learning areas (see Section 5). Based on these insights, it may be possible to design
+a more effective optimizer by appropriately adjusting the momentum coefficients.
+
+
+4 F REQUENCY - BASED O PTIMIZER
+
+
+As suggested by our frequency domain analysis framework, achieving better test performance is
+equivalent to finding an appropriate dynamic filter-changing pattern for momentum systems. Based
+on this idea, we propose FSGDM, a heuristic optimizer that dynamically adjusts momentum filtering
+characteristics. Furthermore, to explore the potential optimal strategies of our proposed FSGDM
+based on the findings in Section 3.3, several sets of experiments in various deep-learning tasks are
+conducted.
+
+
+4.1 F REQUENCY S TOCHASTIC G RADIENT D ESCENT WITH M OMENTUM
+
+
+
+Generally, determining the _best_ optimization strategy
+
+**Algorithm 1:** FSGDM by tuning _u_ _t_ and _v_ _t_ according to our frequency domain
+**Input:** Σ, _c_, _v_, _N_ ; analysis is challenging. In the field of signal process**Initialization:** _m_ 0, _µ_ = _c_ Σ, ing, how to select the best filters for different problems
+
+_δ_ = Σ _/N_ ; is still an open problem. However, we can design a _bet-_
+**for** _each t_ = 1 _,_ 2 _, . . ._ **do** _ter_ optimizer based on the findings in Section 3.3. Still,
+
+_g_ _t_ = _∇L_ _t_ ( _x_ _t−_ 1 _, ζ_ _t−_ 1 ); there are infinite dynamic magnitude responses that can
+_u_ ( _t_ ) = _t_ + _tµ_ _[,]_ _u_ _t_ = _u_ ( _⌊t/δ⌋×δ_ ); meet the requirements of the aforementioned findings.
+_m_ _t_ = _u_ _t_ _m_ _t−_ 1 + _vg_ _t_ ; Based on Occam’s Razor principle, we provide a mini_x_ _t_ = _x_ _t−_ 1 _−_ _α_ _t_ _m_ _t_ ; malist form of our proposed optimizer in Algorithm 1,
+**end** where Σ is the total gradient update steps in the whole
+
+training process determined by the epoch number and
+the size of the dataset, _c_ is a scaling factor, _L_ _t_ : R _[d]_ _→_ R is the loss for the _t_ -th step, _ζ_ _t−_ 1 denotes
+a minibatch drawn from the training data, and _N_ is the number of stages. _µ_ and _v_ are adjustable
+parameters that dominate the filtering characteristic of FSGDM. Moreover, since _µ_ is a function
+of Σ, the dynamic magnitude response can be inherited when Σ varies. In particular, we have the
+following proposition.
+
+
+
+**Algorithm 1:** FSGDM
+
+**Input:** Σ, _c_, _v_, _N_ ;
+**Initialization:** _m_ 0, _µ_ = _c_ Σ,
+
+
+
+_δ_ = Σ _/N_ ;
+**for** _each t_ = 1 _,_ 2 _, . . ._ **do**
+
+
+
+_g_ _t_ = _∇L_ _t_ ( _x_ _t−_ 1 _, ζ_ _t−_ 1 );
+_u_ ( _t_ ) = _t_ + _tµ_ _[,]_ _u_ _t_ = _u_ ( _⌊t/δ⌋×δ_ );
+_m_ _t_ = _u_ _t_ _m_ _t−_ 1 + _vg_ _t_ ;
+
+_x_ _t_ = _x_ _t−_ 1 _−_ _α_ _t_ _m_ _t_ ;
+**end**
+
+
+
+**Proposition 1.** _By fixing the number of stages N_ _and the scaling factor c, the dynamic magnitude_
+_response of Algorithm 1 keeps invariant with respect to changes in the total number of training steps._
+
+
+The proof of Proposition 1 is deferred in Appendix B.3. By this, we show that the dynamic magnitude response of a well-performed FSGDM can be adaptable to various tasks. In the following
+subsection, we explore the optimal scaling factor _c_ and momentum coefficient _v_ for FSGDM.
+
+
+4.2 E MPIRICAL E XPLORATION OF O PTIMAL S ETTINGS FOR FSGDM
+
+
+As discussed in Section 3, different choices of _c_ and _v_ can significantly affect the filtering characteristics of FSGDM. To understand their impact on optimization performance and to identify optimal
+parameter settings, we conduct a comprehensive empirical study.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+Specifically, we empirically explore the optimal parameter selection of FSGDM across three different image classification tasks by first sweeping _c_ and _v_ within the ranges of (0 _,_ 1) and [0 _._ 5 _,_ 3],
+respectively. Specifically, we conduct three sets of experiments using the same codebase (See Appendix D for more training details): (1) training ResNet18 for 100 epochs on CIFAR-10, (2) training
+ResNet34 for 100 epochs on Tiny-ImageNet (Le & Yang, 2015), and (3) training ResNet50 for 300
+epochs on CIFAR-100. We also explore the optimal parameter selection on one natural language
+processing task in Appendix C.7. By finding the parameter selections with better test performance
+in different tasks, we try to empirically summarize the law of optimal parameter selection.
+
+
+
+CIFAR10-ResNet18
+
+
+
+Tiny-ImageNet-ResNet34
+
+
+
+CIFAR100-ResNet50
+
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+
+
+
+5.5269
+
+
+5.4295
+
+
+5.3321
+
+
+5.2346
+
+
+5.1372
+
+
+5.0397
+
+
+4.9423
+
+
+4.8449
+
+
+4.7474
+
+
+4.6500
+
+
+
+35.208
+
+
+34.820
+
+
+34.431
+
+
+34.042
+
+
+33.654
+
+
+33.265
+
+
+32.876
+
+
+32.487
+
+
+32.099
+
+
+31.710
+
+
+
+21.254
+
+
+20.926
+
+
+20.597
+
+
+20.269
+
+
+19.941
+
+
+19.613
+
+
+19.285
+
+
+18.956
+
+
+18.628
+
+
+18.300
+
+
+
+
+
+
+
+0.01 0.1 1
+
+Scaling Factor c
+
+
+
+0.01 0.1 1
+
+Scaling Factor c
+
+
+
+0.01 0.1 1
+
+Scaling Factor c
+
+
+
+Figure 4: The Top-1 test errors of training ResNet18 on CIFAR-10, ResNet34 on Tiny-ImageNet
+and ResNet50 on CIFAR-100. The results show that the optimal parameter selections across these
+three training settings exhibit a high similarity. The black points denote the parameter selections
+with better test performance. The optimal zone of the parameter selection is circled in red.
+
+
+The results in Figure 4 show that there exists an optimal zone where relatively better test accuracy
+results can be achieved. When the momentum coefficient _v_ is fixed, the test accuracy shows an
+initial increase followed by a decline as the scaling factor _c_ increases. In Appendix C.8, we plot the
+magnitude responses and the test accuracy results of the black points in Figure 4 and find that these
+parameter selections have similar dynamic magnitude responses and test accuracy curves. Thus,
+we assume the parameter selections with similar dynamic magnitude responses will lead to close
+performance. More discussions are in Appendix C.8.
+
+
+5 E XPERIMENTS
+
+
+To verify the generalization of the proposed FSGDM, we perform a large-scale comparison across
+vision classification tasks, natural language processing (NLP) tasks, and reinforcement learning
+(RL) tasks. We compare the test performance of FSGDM and conventional SGD-based momentum
+optimizers, including Standard-SGDM and EMA-SGDM. We set _u_ _t_ = 0 _._ 9 _, v_ _t_ = 1 for StandardSGDM, and _u_ _t_ = 0 _._ 9 for EMA-SGDM, which are the common momentum coefficient selections in
+training neural networks. For a fair comparison and convenience, we set _c_ = 0 _._ 033 _, v_ = 1, which is
+one of the black points in the optimal zone in Figure 4, for FSGDM. Note that other combinations of
+_c_ and _v_ in the optimal zone can also be selected. For the other adjustable parameters in Algorithm 1,
+we set N to 300 as mentioned at the end of Section 2.1, and set Σ as the number of total training
+steps. Notably, since our focus is on comparing the performance of different optimizers, we do not
+fine-tune every parameter for each model but use the same hyperparameters across all models for
+convenience. See Appendix D for more experimental details.
+
+
+Table 3: Performance on Image Classification Experiments
+
+
+Dataset CIFAR-10 CIFAR-100 Tiny-ImageNet ImageNet
+Model VGG16 ResNet18 ResNet50 DenseNet121 ResNet34 MobileNet ResNet50
+
+
+EMA-SGDM 93.71 0.07 94.19 0.07 76.84 0.06 76.18 0.23 62.28 0.17 55.00 0.10 74.24 0.04
+Standard-SGDM 94.08 0.07 95.57 0.06 79.71 0.25 80.49 0.09 67.51 0.08 58.31 0.20 76.66 0.09
+**FSGDM** **94.19** 0.07 **95.66** 0.07 **81.44** 0.06 **81.14** 0.05 **67.74** 0.06 **59.61** 0.11 **76.91** 0.05
+
+
+**Image Classification.** We perform four sets of experiments with different datasets in computer vision tasks and use various CNN architectures for training them. Specifically, we select: (a) VGG16
+and ResNet18 for CIFAR-10; (b) ResNet50 and DenseNet121 (Huang et al., 2017) for CIFAR-100;
+(c) ResNet34 and MobileNet (Howard, 2017) for Tiny-ImageNet; (d) ResNet50 for ILSVRC 2012
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+ImageNet Russakovsky et al. (2015). For each task, we report the mean and standard error (as
+subscripts) of test accuracy for 3 runs with random seeds from 0-2. The results in Table 3 show
+that our FSGDM consistently achieves better test set performance. Additionally, we can observe
+that Standard-SGDM steadily outperforms EMA-SGDM, which aligns with our discoveries in Section 3.3.
+
+
+**Natural Language Processing.** We conduct experiments on the IWSLT14 German-English translation task (Cettolo et al., 2014) to represent NLP tasks, a widely used benchmark in the community.
+Specifically, we train six different models encompassing a variety of architectures: two convolutionbased models, FConv (Gehring et al., 2017) and LightConv (Wu et al., 2019); two LSTM-based
+models, vanilla LSTM (Hochreiter & Schmidhuber, 1997) and LSTM-W (Wiseman & Rush, 2016);
+and two Transformer-based models (Vaswani et al., 2017) with different sizes, Transformer-tiny and
+Transformer. Model performance is reported using BLEU scores, where higher scores indicate better performance, and we summarize all results in Table 4. Compared with the baseline optimizers,
+FSGDM outperforms all others in this task across six different models. This shows the effectiveness
+of our optimizer in improving translation quality. Moreover, the consistent improvement highlights
+the robustness of FSGDM and its ability to generalize across different neural network structures in
+natural language processing tasks.
+
+
+Table 4: Performance on IWSLT14 Dataset
+
+
+Model FConv LightConv LSTM LSTM-W Transformer-tiny Transformer
+
+
+EMA-SGDM 13.97 0.01 10.56 0.01 4.99 0.01 1.20 0.07 5.17 0.01 6.27 0.01
+Standard-SGDM 27.41 0.02 33.05 0.04 28.12 0.06 24.66 0.06 18.16 0.03 31.50 0.05
+**FSGDM** **28.30** **0.01** **33.44** **0.02** **29.27** **0.02** **27.41** **0.03** **19.94** **0.07** **32.40** **0.05**
+
+
+
+HalfCheetah­v4
+
+|EMA­SGDM<br>Standard­SGD|M|
+|---|---|
+|FSGDM||
+|||
+|||
+|||
+|||
+|||
+
+
+
+0 1 M 2 M 3 M 4 M 5 M 6 M
+Timesteps
+
+
+
+3500
+
+
+3000
+
+
+2500
+
+
+2000
+
+
+1500
+
+
+1000
+
+
+500
+
+
+0
+
+
+
+Ant­v4
+
+|Col1|Col2|
+|---|---|
+|~~EMA­SGDM~~<br>Standard­SGDM||
+|FSGDM||
+|||
+|||
+|||
+|||
+|||
+|||
+
+
+
+0 1 M 2 M 3 M 4 M 5 M 6 M
+Timesteps
+
+
+
+3000
+
+
+2500
+
+
+2000
+
+
+1500
+
+
+1000
+
+
+500
+
+
+0
+
+
+
+Walker2d­v4
+
+|Col1|Col2|
+|---|---|
+|~~EMA­SGDM~~<br>Standard­SGDM||
+|~~FSGDM~~||
+|||
+|||
+|||
+|||
+|||
+
+
+
+0 1 M 2 M 3 M 4 M 5 M 6 M
+Timesteps
+
+
+
+6000
+
+
+5000
+
+
+4000
+
+
+3000
+
+
+2000
+
+
+1000
+
+
+0
+
+
+
+Figure 5: The reward curves of EMA-, Standard-SGDM, and FSGDM on three MuJoCo tasks.
+
+
+**Reinforcement Learning.** We evaluate FSGDM on PPO (Schulman et al., 2017), one of the most
+popular policy gradient methods in reinforcement learning. We replace the default Adam optimizer (Kingma & Ba, 2014) in PPO with FSGDM, Standard-SGDM, and EMA-SGDM. We test
+the three optimizers on Walked2d-v4, HalfCheetah-v4, and Ant-V4, which are continuous control
+environments simulated by the standard and widely-used engine, MuJoCo (Todorov et al., 2012).
+Following standard evaluation, we run each game under 10 random seeds (range from 0-9) and test
+the performance for 10 episodes every 30,000 steps. All experiments are conducted using the Tianshou codebase (Weng et al., 2022), a widely known RL framework. Figure 5 presents the results
+on three tasks, where the solid line represents the average episode rewards during evaluation, and
+the shaded region indicates the 75% confidence interval. It can be easily observed that on three test
+games, our FSGDM achieves higher rewards than Standard-SGDM and EMA-SGDM.
+
+
+6 C ONCLUSIONS
+
+
+This paper proposes a frequency domain analysis framework for the momentum method. Based on
+the proposed framework, we find that different selections of momentum coefficients correspond to
+different filter characteristics of the momentum methods. Performance will be significantly different
+under different time-variant momentum coefficients. Furthermore, we develop a heuristic optimizer
+named FSGDM which outperforms the conventional SGD-based momentum optimizers in various
+learning tasks. Future work may explore the _best_ filtering strategy for all general scenarios and
+extend the frequency domain analysis framework to other optimizers such as Adam.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+A CKNOWLEDGMENTS
+
+
+We would like to especially thank Prof. K. C. Ho for many enlightening discussions. The work of
+Xianliang Li and Sheng Xu was supported by the National Natural Science Foundation of China
+(62273327) and the Shenzhen Science and Technology Program (KCXFZ20211020165003005).
+The work of Linlong Wu was supported by Luxembourg FNR CORE METSA project
+C22/IS/17391632.
+
+
+R EFERENCES
+
+
+N. S. Aybat, A. Fallah, M. Gurbuzbalaban, and A. Ozdaglar. A universally optimal multistage
+accelerated stochastic gradient method. _Advances in Neural Information Processing Systems_, 32,
+2019.
+
+
+M. Cettolo, J. Niehues, S. St¨uker, L. Bentivogli, and M. Federico. Report on the 11th IWSLT
+
+evaluation campaign. In _Proceedings_ _of_ _the_ _11th_ _International_ _Workshop_ _on_ _Spoken_ _Language_
+_Translation:_ _Evaluation Campaign_, pp. 2–17, 2014.
+
+
+X. Chen, S. Liu, R. Sun, and M. Hong. On the convergence of a class of Adam-type algorithms for
+
+non-convex optimization. _International Conference on Learning Representations_, 2018.
+
+
+A. Cutkosky and F. Orabona. Momentum-based variance reduction in non-convex SGD. _Advances_
+
+_in Neural Information Processing Systems_, 32, 2019.
+
+
+E. S. Gardner Jr. Exponential smoothing: The state of the art. _Journal_ _of_ _forecasting_, 4(1):1–28,
+
+1985.
+
+
+J. Gehring, M. Auli, D. Grangier, D. Yarats, and Y. N. Dauphin. Convolutional sequence to sequence
+
+learning. In _International Conference on Machine Learning_, pp. 1243–1252. PMLR, 2017.
+
+
+G. Goh. Why momentum really works. _Distill_, 2017. doi: 10.23915/distill.00006.
+
+
+K. He, X. Zhang, S. Ren, and J. Sun. Delving deep into rectifiers: Surpassing human-level per
+formance on imagenet classification. In _Proceedings_ _of_ _the_ _IEEE_ _International_ _Conference_ _on_
+_Computer Vision_, pp. 1026–1034, 2015.
+
+
+K. He, X. Zhang, S. Ren, and J. Sun. Deep residual learning for image recognition. In _Proceedings_
+
+_of the IEEE Conference on Computer Vision and Pattern Recognition_, pp. 770–778, 2016.
+
+
+S. Hochreiter and J. Schmidhuber. Long short-term memory. _Neural Computation_, 1997.
+
+
+A. G. Howard. Mobilenets: Efficient convolutional neural networks for mobile vision applications.
+
+_arXiv preprint arXiv:1704.04861_, 2017.
+
+
+G. Huang, Z. Liu, L. Van Der Maaten, and K. Q. Weinberger. Densely connected convolutional
+
+networks. In _Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition_,
+pp. 4700–4708, 2017.
+
+
+F. Hubner and P. Tran-Gia. Quasi-stationary analysis of a finite capacity asynchronous multiplexer
+
+with modulated deterministic input. _ITC-13, Copenhagen_, 1991.
+
+
+E. I. Jury. Theory and application of the z-transform method. _Electronics and Power_, 11(3):291–299,
+
+1964.
+
+
+R. Kidambi, P. Netrapalli, P. Jain, and S. Kakade. On the insufficiency of existing momentum
+
+schemes for stochastic optimization. In _2018_ _Information_ _Theory_ _and_ _Applications_ _Workshop_
+_(ITA)_, pp. 1–9. IEEE, 2018.
+
+
+D. P. Kingma and J. L. Ba. Adam: A method for stochastic optimization. _International Conference_
+
+_on Learning Representations_, 2014.
+
+
+A. Krizhevsky, G. Hinton, et al. Learning multiple layers of features from tiny images. _Master’s_
+
+_thesis, Department of Computer Science, University of Toronto_, 2009.
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+A. Kulunchakov and J. Mairal. A generic acceleration framework for stochastic composite opti
+mization. _Advances in Neural Information Processing Systems_, 32, 2019.
+
+
+Y. Le and X. Yang. Tiny imagenet visual recognition challenge. _CS231N_, 7(7):3, 2015.
+
+
+X. Li, M. Liu, and F. Orabona. On the last iterate convergence of momentum methods. In _Interna-_
+
+_tional Conference on Algorithmic Learning Theory_, pp. 699–717. PMLR, 2022.
+
+
+T. Liu, Z. Chen, E. Zhou, and T. Zhao. A diffusion approximation theory of momentum SGD in
+
+nonconvex optimization. _arXiv preprint arXiv:1802.05155_, 2018.
+
+
+Y. Liu, Y. Gao, and W. Yin. An improved analysis of stochastic gradient descent with momentum.
+
+In _Advances in Neural Information Processing Systems_, volume 33, pp. 18261–18271, 2020.
+
+
+I. Loshchilov and F. Hutter. SGDR: Stochastic gradient descent with warm restarts. _International_
+
+_Conference on Learning Representations_, 2016.
+
+
+L. Luo, Y. Xiong, Y. Liu, and X. Sun. Adaptive gradient methods with dynamic bound of learning
+
+rate. _International Conference on Learning Representations_, 2019.
+
+
+J. Ma and D. Yarats. Quasi-hyperbolic momentum and Adam for deep learning. In _International_
+
+_Conference on Learning Representations_, 2018.
+
+
+V. Mai and M. Johansson. Convergence of a stochastic gradient method with momentum for non
+smooth non-convex optimization. In _International Conference on Machine Learning_, pp. 6630–
+6639. PMLR, 2020.
+
+
+Y. Nesterov. A method for solving the convex programming problem with convergence rate o (1/k2).
+
+In _Dokl Akad Nauk SSSR_, volume 269, pp. 543, 1983.
+
+
+A. V. Oppenheim, A. S. Willsky, and S. H. Nawab. _Signals & systems (2nd ed.)_ . Prentice-Hall, Inc.,
+
+USA, 1996. ISBN 0138147574.
+
+
+A. Paszke, S. Gross, F. Massa, A. Lerer, J. Bradbury, G. Chanan, T. Killeen, Z. Lin, N. Gimelshein,
+
+L. Antiga, et al. Pytorch: An imperative style, high-performance deep learning library. _Advances_
+_in Neural Information Processing Systems_, 32, 2019.
+
+
+B. Polyak. Some methods of speeding up the convergence of iteration methods. _USSR_ _Computa-_
+
+_tional Mathematics and Mathematical Physics_, 4(5):1–17, 1964. ISSN 0041-5553.
+
+
+S. J. Reddi, S. Kale, and S. Kumar. On the convergence of Adam and beyond. In _International_
+
+_Conference on Learning Representations_, 2018.
+
+
+H. Robbins and S. Monro. A stochastic approximation method. _The Annals of Mathematical Statis-_
+
+_tics_, pp. 400–407, 1951.
+
+
+D. E. Rumelhart, G. Hinton, and R. J. Williams. Learning internal representations by error prop
+agation, parallel distributed processing, explorations in the microstructure of cognition, ed. de
+rumelhart and j. mcclelland. vol. 1. 1986. _Biometrika_, 71(599-607):6, 1986.
+
+
+O. Russakovsky, J. Deng, H. Su, J. Krause, S. Satheesh, S. Ma, Z. Huang, A. Karpathy, A. Khosla,
+
+M. Bernstein, et al. Imagenet large scale visual recognition challenge. _International Journal of_
+_Computer Vision_, 115:211–252, 2015.
+
+
+J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov. Proximal policy optimization
+
+algorithms. _arXiv preprint arXiv:1707.06347_, 2017.
+
+
+K. Simonyan and A. Zisserman. Very deep convolutional networks for large-scale image recogni
+tion. _arXiv preprint arXiv:1409.1556_, 2014.
+
+
+L. N. Smith. A disciplined approach to neural network hyper-parameters: Part 1–learning rate, batch
+
+size, momentum, and weight decay. _arXiv preprint arXiv:1803.09820_, 2018.
+
+
+S. Smith, E. Elsen, and S. De. On the generalization benefit of noise in stochastic gradient descent.
+
+In _International Conference on Machine Learning_, pp. 9058–9067. PMLR, 2020.
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+I. Sutskever, J. Martens, G. Dahl, and G. Hinton. On the importance of initialization and momentum
+
+in deep learning. In _International Conference on Machine Learning_, volume 28 of _Proceedings_
+_of Machine Learning Research_, pp. 1139–1147. PMLR, 2013.
+
+
+E. Todorov, T. Erez, and Y. Tassa. MuJoCo: A physics engine for model-based control. In _2012_
+
+_IEEE/RSJ_ _International_ _Conference_ _on_ _Intelligent_ _Robots_ _and_ _Systems_, pp. 5026–5033. IEEE,
+2012.
+
+
+B. Van Scoy, R. A. Freeman, and K. M. Lynch. The fastest known globally convergent first-order
+
+method for minimizing strongly convex functions. _IEEE_ _Control_ _Systems_ _Letters_, 2(1):49–54,
+2017.
+
+
+A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, Ł. Kaiser, and I. Polo
+sukhin. Attention is all you need. _Advances in Neural Information Processing Systems_, 2017.
+
+
+R. Wang, S. Malladi, T. Wang, K. Lyu, and Z. Li. The marginal value of momentum for small
+
+learning rate SGD. In _International Conference on Learning Representations_, 2024.
+
+
+J. Weng, H. Chen, D. Yan, K. You, A. Duburcq, M. Zhang, Y. Su, H. Su, and J. Zhu. Tianshou: A
+
+highly modularized deep reinforcement learning library. _Journal of Machine Learning Research_,
+23(267):1–6, 2022.
+
+
+S. Wiseman and A. M. Rush. Sequence-to-sequence learning as beam-search optimization. _Pro-_
+
+_ceedings of the 2016 Conference on Empirical Methods in Natural Language Processing_, 2016.
+
+
+F. Wu, A. Fan, A. Baevski, Y. N. Dauphin, and M. Auli. Pay less attention with lightweight and
+
+dynamic convolutions. _International Conference on Learning Representations_, 2019.
+
+
+Y. Yan, T. Yang, Z. Li, Q. Lin, and Y. Yang. A unified analysis of stochastic momentum methods
+
+for deep learning. _Proceedings of the Twenty-Seventh International Joint Conference on Artificial_
+_Intelligence_, 2018.
+
+
+H. Yu, R. Jin, and S. Yang. On the linear speedup analysis of communication efficient momentum
+
+SGD for distributed non-convex optimization. In _International Conference on Machine Learning_,
+pp. 7184–7193. PMLR, 2019.
+
+
+L. A. Zadeh. Frequency analysis of variable networks. _Proceedings_ _of_ _the_ _IRE_, 38(3):291–299,
+
+1950.
+
+
+L. A. Zadeh. Time-varying networks, i. _Proceedings of the IRE_, 49(10):1488–1503, 1961.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+A P HASE R ESPONSE
+
+
+The phase response of the momentum system in the _k_ -th stage can be written as,
+
+
+
+_,_ (11)
+�
+
+
+
+arg( _H_ _k_ ( _ω_ )) = arg( _v_ _k_ ) _−_ tan _[−]_ [1]
+
+
+
+_u_ _k_ sin _ω_
+� 1 _−_ _u_ _k_ cos _ω_
+
+
+
+where arg( _·_ ) is the argument operator. For any real value _v_ _k_, arg( _v_ _k_ ) = 0 if _v_ _k_ _>_ 0 and arg( _v_ _k_ ) = _π_
+if _v_ _k_ _<_ 0; for any _ω_ _∈_ [0 _, π_ ] and _u_ _k_ _∈_ ( _−_ 1 _,_ 1), tan _[−]_ [1] ( _u_ _k_ sin _ω/_ (1 _−_ _u_ _k_ cos _ω_ )) _∈_ ( _−_ _[π]_ 2 _[,]_ _[π]_ 2 [)][.] [The]
+
+phase response describes the phase-shifting effect of the momentum system at different frequencies.
+In the context of gradient-based optimization, the phase shift indicates a change in the optimization
+direction. Therefore, when _v_ _k_ _<_ 0, the phase shift of the momentum adds up an extra _π_ rad on the
+shifted direction, indicating that the direction of the update is greatly reversed, which can lead to
+oscillations, instability, or divergence in the optimization process. Thus, it is necessary to select a
+positive _v_ _k_ when applying momentum methods.
+
+
+B A DDITIONAL D ERIVATIONS AND P ROOF
+
+
+B.1 D ERIVATION OF E QUATION 8
+
+
+
+_|H_ _k_ ( _ω_ ) _|_ =
+
+
+=
+
+
+=
+
+
+=
+
+
+=
+
+
+
+~~�~~ _H_ _k_ ( _ω_ ) _H_ _k_ _[†]_ [(] _[ω]_ [)]
+
+
+_v_ _k_ _v_ _k_
+~~�~~ 1 _−_ _u_ _k_ _e_ _[−][jω]_ _[·]_ 1 _−_ _u_ _k_ _e_ _[jω]_
+
+
+_v_ _k_ [2]
+~~�~~ 1 _−_ _u_ _k_ _e_ _[−][jω]_ _−_ _u_ _k_ _e_ _[jω]_ + _u_ [2] _k_ _[e]_ _[−][jω]_ _[e]_ _[jω]_
+
+
+_v_ _k_ [2]
+~~�~~ 1 _−_ _u_ _k_ (cos _ω −_ _j_ sin _ω_ ) _−_ _u_ _k_ (cos _ω_ + _j_ sin _ω_ ) + _u_ [2] _k_ [(cos] [2] _[ ω]_ [ + sin] [2] _[ ω]_ [)]
+
+
+_v_ _k_ [2]
+~~�~~ 1 _−_ 2 _u_ _k_ cos _ω_ + _u_ [2] _k_
+
+
+
+= _|v_ _k_ _|_
+�1 _−_ 2 _u_ _k_ cos _ω_ + _u_ [2] _k_
+
+
+B.2 D ERIVATION OF E QUATION 11
+
+
+arg( _H_ _k_ ( _ω_ )) = arg( _v_ _k_ ) _−_ arg(1 _−_ _u_ _k_ _e_ _[−][jω]_ )
+
+= arg( _v_ _k_ ) _−_ arg ((1 _−_ _u_ _k_ cos _ω_ ) + _j_ ( _u_ _k_ sin _ω_ ))
+
+
+
+�
+
+
+
+= arg( _v_ _k_ ) _−_ tan _[−]_ [1]
+
+
+B.3 P ROOF OF P ROPOSITION 1
+
+
+
+_u_ _k_ sin _ω_
+� 1 _−_ _u_ _k_ cos _ω_
+
+
+
+According to Algorithm 1, the momentum coefficient in the _k_ -th stage ( _k_ = 1 _,_ 2 _, · · ·_ _, N_ ) is
+
+
+_u_ _k_ = ( _k −_ 1) _δ_ ( _k −_ 1) _δ_ ( _k −_ 1) _δ_ _k −_ 1 (12)
+( _k −_ 1) _δ_ + _µ_ [=] ( _k −_ 1) _δ_ + Σ _/c_ [=] ( _k −_ 1) _δ_ + _cNδ_ [=] _k −_ 1 + _cN_ _[.]_
+
+
+This guarantees that the number of training steps, which may be different when choosing other
+training strategies or changing datasets, is independent of _u_ _k_ when the scaling factor _c_ and the
+number of stages _N_ are already determined.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+C A DDITIONAL E XPERIMENTS
+
+
+In this section, we present several supplementary experiments. The detailed experimental settings
+are shown in Appendix D.
+
+
+C.1 D YNAMIC S EQUENCE C ONSTRUCTION
+
+
+There are infinite increasing or decreasing sequences. In this part, we compare the test set performance of the sequence mentioned in Equation 4 with four other dynamic sequences. Specifically,
+we compare with the following four dynamic increasing sequences within Algorithm 1:
+
+
+Linear: _u_ ( _t_ ) = _a_ 1 _t_ ;
+
+Exponential: _u_ ( _t_ ) = 1 _−_ _e_ _[−][a]_ [2] _[t]_ ;
+Sine: _u_ ( _t_ ) = sin( _a_ 3 _t_ );
+Logarithmic: _u_ ( _t_ ) = ln( _a_ 4 _t_ );
+
+
+where _a_ 1 to _a_ 4 are scaling coefficients. For a fair comparison, we adjust the coefficients to keep the
+_u_ _t_ of all sequences unchanged in the beginning and ending stages. To make other types of sequences
+unique, we keep the _u_ _t_ of different dynamic sequences nearly unchanged in the beginning and
+ending stages. Table 5 displays their test accuracy results after 300 epochs of training on CIFAR100 using ResNet50. We ran each experiment under 3 different random seeds (0, 1, 2). Clearly, the
+dynamic sequence we use in Equation 4 shows its superiority over other constructions.
+
+
+Table 5: Top-1 ACC. (%) comparisons of using linear, exponential, sine, logarithmic, and our sequences when adopting FSGDM.
+
+
+Dynamic Sequence Type Ours Linear Exponential Sine Logarithmic
+
+
+ACC-1 (%) **81.44** 0.06 78.24 0.24 80.38 0.04 78.76 0.29 78.70 0.09
+
+
+Specifically, ( _a_ 1 _, a_ 2 _, a_ 3 _, a_ 4 ) = (8 _._ 271 _×_ 10 _[−]_ [6] _,_ 3 _._ 793 _×_ 10 _[−]_ [5] _,_ 1 _._ 125 _×_ 10 _[−]_ [5] _,_ 1 _._ 394 _×_ 10 _[−]_ [5] ).
+
+
+C.2 A DDITIONAL F IGURES OF H IGH - PASS M OMENTUM S YSTEMS ON CIFAR-100
+
+
+This subsection provides the figures of the dynamic magnitude responses and norm of high-pass
+(gain) momentum systems mentioned in Section 3. Figure 6 and Figure 7 show the magnitude responses and norm comparisons of high-pass and high-pass gain momentum systems, respectively.
+The high-pass (gain) momentum systems preserve or even amplify rapidly fluctuating gradient components, leading to sharp oscillations in gradient norm curves and momentum norm curves across
+iterations.
+
+
+C.3 A DDITIONAL E XPERIMENTS OF VGG16 ON CIFAR-10
+
+
+In this subsection, we provide experiments of training VGG16 on CIFAR-10. The experimental
+settings follow Section 3 and Appendix D. From the test accuracy in Table 6 and Table 7, we observe that the test performances and norm comparisons in different momentum methods in training
+VGG16 on CIFAR-10 are similar to those in training ResNet50 on CIFAR-100. This similarity
+implies that the empirical findings in Section 3 are applicable to various CNNs.
+
+
+Table 6: Comparison of Top-1 Accuracy (%) among different momentum coefficient methods in
+orthodox momentum systems using VGG16 on CIFAR-10.
+
+
+Increasing Factor ( _µ_ ) Fixed Value ( _u_ _t_ ) Decreasing Factor ( _ν_ )
+Parameters 1k 10k 100k 0.3 0.6 0.9 100 1k 10k
+
+
+Low-Pass 93.80 0.05 93.78 0.12 93.79 0.09 93.68 0.18 93.64 0.08 93.71 0.07 92.33 0.04 90.89 0.11 90 _._ 56 0 _._ 19
+High-Pass 90.02 0.05 92.64 0.09 93.41 0.01 93.52 0.16 92.71 0.07 90.32 0.07 93.86 0.09 93.73 0.08 93.38 0.09
+
+
+15
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+|||= 1e3<br>= 1e4|||
+|||= 1e5|||
+||||||
+||||||
+||||||
+
+
+|ut<br>ut<br>ut|= 0 0. .3<br>= 0 . 6<br>= 9|
+|---|---|
+|||
+|||
+|||
+|||
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+(d) Norm Comparisons
+
+
+
+(e) Norm Comparisons
+
+
+
+(f) Norm Comparisons
+
+
+
+Figure 6: ( **Up** ) Analysis of the (dynamic) magnitude responses in the early and late training stages
+for EMA-SGDM with high-pass momentum defined in Equation 9. The _solid lines_ denote the magnitude responses in the _early_ _stages_, and the _dashed_ _lines_ denote the magnitude responses in the
+_late stages_ . ( **Down** ) The comparison between the gradient norms and momentum norms for EMASGDM with high-pass momentum. Left Column: increasing sequence. Middle Column: fixed
+sequence. Right Column: decreasing sequence.
+
+
+Table 7: Comparison of Top-1 Accuracy (%) among different momentum coefficient methods in
+unorthodox momentum systems using VGG16 on CIFAR-10.
+
+
+Increasing Factor ( _µ_ ) Fixed Value ( _u_ _t_ ) Decreasing Factor ( _ν_ )
+Parameters 1k 10k 100k 0.3 0.6 0.9 100 1k 10k
+
+
+Low-Pass Gain 84.01 0.13 94.19 0.07 93.85 0.07 93.86 0.11 93.98 0.09 94.08 0.07 92.00 0.05 92.27 0.12 92.97 0.23
+High-Pass Gain 93.34 0.03 93.56 0.06 93.79 0.13 93.71 0.11 93.46 0.06 93.33 0.02 93.79 0.07 93.33 0.12 93.05 0.08
+
+
+C.4 T HE E ARLY S TAGES OF T RAINING
+
+
+This subsection focuses on the test performance affected by the momentum coefficients in the very
+early training stages. We plot the test accuracy curves for the first 10 epochs of different momentum
+systems in Section 3 and study the early behaviors of different momentum systems.
+
+
+Figure 8 demonstrates the early test accuracy curves of different momentum coefficient methods.
+For orthodox momentum systems, preserving the original gradient (i.e., all-pass momentum system, low-pass momentum system with an increasing _u_ _t_, and high-pass momentum system with an
+increasing _u_ _t_ ) or attenuating high-frequency gradient components(i.e., static low-pass momentum
+system with _u_ _t_ = 0 _._ 9) results in better initial performance, while greatly attenuating high-frequency
+gradient components (i.e., low-pass momentum system with a decreasing _u_ _t_ ) or attenuating lowpass components (i.e., static high-pass and high-pass momentum system with a decreasing _u_ _t_ ) lead
+to bad test performance at the beginning.
+
+
+On the other hand, for unorthodox momentum systems, preserving the original gradient (i.e., allpass momentum system, low-pass gain momentum system with an increasing _u_ _t_, and high-pass
+gain momentum system with an increasing _u_ _t_ ) can achieve better early performance, while greatly
+amplifying high-frequency gradient components (i.e., static high-pass gain momentum system and
+high-pass gain momentum system with a decreasing _u_ _t_ ) leads to bad initial accuracy results.
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+0.50
+
+
+0.256
+
+
+
+100
+
+
+80
+
+
+60
+
+
+
+
+
+101.00
+
+
+0.758
+
+
+
+4
+
+
+2
+
+
+0
+
+|Col1|Col2|
+|---|---|
+||= 1e2<br>~~= 13~~|
+||~~e~~<br>= 1e4|
+|||
+|||
+|2.0<br>2.5<br>3.0||
+|||
+|||
+|||
+
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(c) Dynamic Magnitude Response
+
+
+
+142.00
+
+
+1.75
+
+
+
+
+
+10
+
+
+8
+
+
+6
+
+
+
+121. ~~50~~
+
+
+1.25
+
+
+
+
+
+20
+
+
+0
+
+
+30
+
+
+
+4
+
+
+2
+
+
+16
+
+
+14
+
+
+12
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+
+|u ut = 0 0. .3<br>u t = 0 . 6<br>t = 9|Col2|
+|---|---|
+|||
+|||
+|||
+|||
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+|5|Col2|Col3|
+|---|---|---|
+|4||= 1e3<br>= 1e4<br>~~= 1e5~~|
+|2<br>3|||
+|1|||
+|0.0<br>0.5<br>1.0<br>1.5<br>0|2.0<br>2.5<br>3.0||
+||||
+||||
+||||
+
+
+
+|Col1|gradient norm (ut=0.3 momentum norm (ut=|
+|---|---|
+||~~momentum norm (u~~t<br>gradient norm (ut=0.<br>momentum norm (ut<br>radient norm (u=0|
+||g~~t~~.<br>momentum norm (ut|
+|||
+
+
+(e) Norm Comparisons
+
+
+
+|gradient norm ( =1e2)|Col2|
+|---|---|
+|momentum norm<br>~~gradient norm ( ~~<br>momentum norm<br>~~radient norm (~~|( =1e<br>~~=1e3)~~<br> ( =1e3<br>~~=1e4)~~|
+|~~g ~~<br>momentum norm|( =1e4|
+|||
+
+
+0 50 100 Epoch 150 200 250 300
+
+
+(f) Norm Comparisons
+
+
+
+
+
+
+
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+12
+
+
+10
+
+
+8
+
+
+6
+
+
+4
+
+
+2
+
+
+0
+
+
+|Col1|gradient norm ( =1e3)|Col3|
+|---|---|---|
+||momentum norm<br>gradient norm ( <br>momentum norm<br>i|( =1e3)<br>=1e4)<br>  ( =1e4)<br>|
+||gradent norm ( <br>momentum norm|=1e5)<br>  ( =1e5)|
+||||
+
+
+
+
+
+Figure 7: ( **Up** ) Analysis of the (dynamic) magnitude responses in the early and late training stages
+for Standard-SGDM with high-pass gain momentum defined in Equation 10. The _solid lines_ denote
+the magnitude responses in the _early_ _stages_, and the _dashed_ _lines_ denote the magnitude responses
+in the _late_ _stages_ . ( **Down** ) The comparison between the gradient norms and momentum norms
+for Standard-SGDM with high-pass gain momentum. Left Column: increasing sequence. Middle
+Column: fixed sequence. Right Column: decreasing sequence.
+
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+
+
+50
+
+
+40
+
+
+
+|L Fo gw D- -p Msa ss ss g ga 0i in u=t= =1 1ee 044<br>L o w - p a s s g a i n u == 10 e. 9<br>L o w - p a s s g a n 1<br>H Sli lg G-ph a- p a s us =g a i n t= e 44<br>H i g h - p a s s g a i n . 9<br>H i h p a s a i n<br>A t|Col2|
+|---|---|
+|Low-pass gain =1e4<br>Low-pass gainut=0.9<br>Low-pass gain =1e4<br>High-pass gain=1e4||
+|<br>High-pass gainut = 0.9<br>High-pass gain =1e4<br>All-passut=0<br>FSGDM||
+|||
+|||
+|||
+
+
+0 2 4 6 8 10
+Epoch
+
+
+(b) Unorthodox Momentum Systems
+
+
+|=1e4<br>u =t= 10 e. 49<br>=t= 11 ee 44<br>u = 0 . 9<br>=0|Col2|
+|---|---|
+|=1e4<br>ut=0.9<br> =1e4<br> =1e4||
+|<br> ut=0.9<br> =1e4<br>=0||
+|||
+|||
+|||
+
+
+
+0 2 4 6 8 10
+Epoch
+
+
+(a) Orthodox Momentum Systems
+
+
+
+Figure 8: The first 10 epochs of the test accuracy curves with different momentum coefficient methods. We choose 10 [4] for both increasing and decreasing factors ( _µ_ and _ν_ ) in dynamic momentum
+systems and _u_ _t_ = 0 _._ 9 for static momentum coefficient.
+
+
+These observations significantly validate that preserving the original gradient in early stages enhances test performance, which matches the findings in Section 3. Additionally, our proposed FSGDM retains the all-pass characteristic and possesses the same quick start property in test accuracy
+
+curves.
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|||||||||
+|||~~St~~<br>St<br>|~~age = 1~~<br>age = 1<br>|50<br>||||
+|||St|age = 3|00|00|||
+|||||||||
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(a) LP2HP
+
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|Col9|
+|---|---|---|---|---|---|---|---|---|
+||||||||||
+||||~~Sta~~<br>Sta<br>|~~ge =~~<br>ge =<br>|~~ 1~~<br> 150<br>||||
+||||Sta|ge =|300|300|||
+||||||||||
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(b) HP2LP
+
+
+
+|Col1|Col2|Sta<br>Sta<br>Sta|g ge = 1<br>g e = 1<br>e = 3|50<br>00|Col6|Col7|
+|---|---|---|---|---|---|---|
+||||||||
+||||||||
+||||||||
+||||||||
+||||||||
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(c) LPG2HPG
+
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+|Col1|Col2|St<br>St<br>St|a ag ge = 1<br>a g e = 1<br>e = 3|50<br>00|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+|||||||||
+|||||||||
+|||||||||
+|||||||||
+|||||||||
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(d) HPG2LPG
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+Figure 9: The magnitude response curves of Stage 1 _,_ 150 _,_ 300 in different momentum systems.
+
+
+C.5 C OMPARISON WITH S PECIAL M OMENTUM S YSTEMS
+
+
+In this subsection, we investigate the test performance of the following four types of momentum
+systems: 1) low-pass to high-pass momentum system (LP2HP); 2) high-pass to low-pass momentum system (HP2LP); 3) low-pass gain to high-pass gain momentum system (LPG2HPG); 4) highpass gain to low-pass gain momentum system (HPG2LPG). Their dynamic magnitude responses are
+shown in Figure 9. Note that the maximum values _|H_ ( _ω_ ) _|_ of these four systems are the same as the
+default setting in FSGDM. We run each experiment under 3 different random seeds (0-2). Table 8
+displays the test accuracy results of four types of momentum systems and FSGDM. Our proposed
+FSGDM outperforms all four special momentum systems. Specifically, the test accuracy of the momentum systems shifting from high-pass to low-pass is better than that shifting from low-pass to
+high-pass. This indicates that compared to the low-frequency gradient components, high-frequency
+components are more undesired in the late training stages, which supports the finding in Section 3.
+
+
+Table 8: Comparison of Top-1 Accuracy (%) among the low-pass to high-pass, high-pass to lowpass, low-pass gain to high-pass gain, high-pass gain to low-pass gain momentum systems and
+FSGDM.
+
+
+Dynamic Magnitude Response FSGDM LP2HP HP2LP LPG2HPG HPG2LPG
+
+
+ACC-1 (%) **81.44** 0.06 74.77 0.21 77.00 0.13 72.60 0.58 78.91 0.25
+
+
+C.6 T RAINING WITH E XTREME M OMENTUM C OEFFICIENTS
+
+
+
+1.0
+
+
+
+
+
+
+
+40
+
+
+35
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+
+
+|.0<br>.8<br>.6<br>.4<br>.2<br>.0|Col2|Col3|Col4|Col5|u u u ut t t t = = = = 0 0 0 0. . . .9 9 9 9,3 6 9|v,,, t v v v = t t t = = = 0 .0 0 01 . . .0 0 0|7<br>4<br>1|
+|---|---|---|---|---|---|---|---|
+|.0<br>.2<br>.4<br>.6<br>.8<br>.0||||||||
+|.0<br>.2<br>.4<br>.6<br>.8<br>.0||||||||
+|.0<br>.2<br>.4<br>.6<br>.8<br>.0|||||ut = 0.99|9, vt = 0.|001|
+|.0<br>.2<br>.4<br>.6<br>.8<br>.0||||||||
+|.0<br>.2<br>.4<br>.6<br>.8<br>.0||||||||
+|.0<br>.2<br>.4<br>.6<br>.8<br>.0||||||||
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(a) Extreme _u_ _t_ in EMA Setting
+
+
+
+100
+
+
+80
+
+
+60
+
+
+40
+
+
+20
+
+
+0
+
+
+|Col1|Col2|Col3|Col4|Col5|u ut<br>u t<br>u t<br>t|= = = = 0 0 0 0. . . .9 9 9 9,3 6 9 v,,, t v v v = t t t|1<br>= 1<br>= 1<br>= 1|
+|---|---|---|---|---|---|---|---|
+|||||||||
+|||||||||
+|||||||||
+|||||||||
+
+
+|Col1|Col2|Col3|Col4|u ut<br>t|= 0 0. .9 9, v vt<br>=, t|= 1<br>= 2|
+|---|---|---|---|---|---|---|
+|||||ut <br>ut|= 0.9, vt<br> = 0.9, vt|= 3<br> = 4|
+||||||||
+||||||||
+||||||||
+||||||||
+||||||||
+||||||||
+
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(b) Extreme _u_ _t_ with _v_ _t_ = 1
+
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(c) Extreme _v_ _t_ with _u_ _t_ = 0 _._ 9
+
+
+
+Figure 10: The magnitude responses of different _u_ _t_ and _v_ _t_ with extreme value ranges. (a): EMASGDM; (b), (c): Standard-SGDM.
+
+
+Why do researchers usually choose _u_ _t_ = 0 _._ 9 or _v_ _t_ = 1 instead of larger values? From the frequency
+domain perspective, we discover that 1) when _u_ _t_ is extremely close to 1 in EMA-SGDM, the momentum system will behave like a super narrow low-pass filter, with an extreme reduction in most
+of the high-frequency gradient components; 2) when _u_ _t_ is extremely close to 1 in Standard-SGDM,
+the momentum system will behave like a super narrow low-pass gain filter, with a reduction in highfrequency gradient components and high amplification in a narrow band of low-frequency gradient
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+components; 3) when _v_ _t_ is larger than 1 in Standard-SGDM, the attenuation of high-frequency gradient components is then reduced. We speculate that all these poor filtering characteristics of the
+momentum systems will lead to bad test performance. Figure 10 displays the magnitude response
+of these three situations. As shown in Figure 11, the test performance results validate our previous
+speculations and support our frequency domain analysis framework.
+
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+
+|Col1|Col2|Col3|Col4|Col5|
+|---|---|---|---|---|
+||||||
+||||||
+||||||
+|||09   01|663%|006|
+||u<br>~~u~~<br>u<br>|t = ., vt = . (<br>t~~ = 0.93, v~~t~~ = 0.07~~<br>t = 0.96, vt = 0.04<br>~~  099   00~~|. ±<br>~~   (75.91%~~<br>   (75.63%<br>~~   7309%~~|.)<br>~~    ± 0.34)~~<br>    ± 0.30)<br>~~     041~~|
+||~~u~~<br>u|t~~ = ., v~~t~~ = .~~<br>t = 0.999, vt = 0.0|~~   (.~~<br>  01 (63.87|~~    ± .)~~<br>   % ± 0.02)|
+
+
+|Col1|Col2|
+|---|---|
+|||
+|||
+||ut = 0.9, vt = 1 (79.70% ± 0.25)<br>ut = 0.93, vt = 1 (79.37% ± 0.37)|
+||ut = 0.96, vt = 1 (72.84% ± 1.82)<br>ut = 0.99, vt = 1 (28.27% ± 1.75)|
+|||
+|||
+
+
+|Col1|Col2|
+|---|---|
+|||
+|||
+|||
+|||
+||~~ut = 0.9, vt = 1 (79.70% ± 0.25)~~<br>ut = 0.9, vt = 2 (78.17% ± 0.51)<br>~~  09   3 7533%  145~~|
+||~~ut = ., vt =  (. ± .)~~<br>ut = 0.9, vt = 4 (72.08% ± 1.45)|
+
+
+
+0 50 100 Epoch 150 200 250 300
+
+
+(a) Extreme _u_ _t_ in EMA Setting
+
+
+
+0 50 100 Epoch 150 200 250 300
+
+
+(b) Extreme _u_ _t_ with _v_ _t_ = 1
+
+
+
+0 50 100 Epoch 150 200 250 300
+
+
+(c) Extreme _v_ _t_ with _u_ _t_ = 0 _._ 9
+
+
+
+Figure 11: The test accuracy curves of different _u_ _t_ and _v_ _t_ in extreme value ranges. (a): EMASGDM; (b), (c): Standard-SGDM.
+
+
+C.7 A DDITIONAL E XPLORATION OF O PTIMAL S ETTINGS F OR NLP T ASKS
+
+
+In this subsection, we provide experiments that explore the optimal parameter selection of FSGDM
+for the IWSLT14 translation task by training LSTM-W and Transformer-tiny. The experimental
+settings follow Section 5 and Appendix D.
+
+
+
+IWSLT14-LSTM-W
+
+
+
+IWSLT14-Transformer-tiny
+
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+
+
+
+
+
+27.255
+
+
+26.449
+
+
+25.643
+
+
+24.837
+
+
+24.031
+
+
+23.225
+
+
+22.418
+
+
+21.612
+
+
+20.806
+
+
+20.000
+
+
+
+19.597
+
+
+18.753
+
+
+17.909
+
+
+17.065
+
+
+16.221
+
+
+15.376
+
+
+14.532
+
+
+13.688
+
+
+12.844
+
+
+12.000
+
+
+
+0.01 0.1 1
+
+Scaling Factor c
+
+
+
+0.01 0.1 1
+
+Scaling Factor c
+
+
+
+Figure 12: The BLEU scores of training LSTM-W and Transformer-tiny on IWSLT14 GermanEnglish translation task. The results show that the optimal parameter selections across these two
+training settings exhibit a high similarity. The black points denote the parameter selections with
+better test performance. The optimal zone of the parameter selection is circled in blue.
+
+
+The results in Figure 12 indicate that similar optimal zones can be observed on the NLP task. When
+the momentum coefficient _v_ is fixed, the BLEU score shows an initial increase followed by a decline
+as the scaling factor _c_ increases, which is highly consistent with the results in Section 4.2. In
+addition, we find that the empirical insights discussed in Section 3.3 are also applicable to various
+deep learning models beyond CNNs, as well as NLP tasks.
+
+
+C.8 O PTIMAL Z ONE OF FSGDM
+
+
+In this subsection, we go deeper into the optimal zone. We suspect that the similarity of the dynamic
+magnitude responses may lead to close test set performance. The dynamic magnitude responses of
+the black points with different parameters in the optimal zone (Figure 4) are shown in Figure 13.
+We train ResNet50 on CIFAR-100 and visualize the training losses and the test accuracy curves of
+different points in the optimal zone. The results are shown in Figure 14.
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+|Col1|Col2|Col3|Col4|S<br>S<br>S|t ta ag ge = 1<br>t a e = 5<br>e = 1|0<br>00|
+|---|---|---|---|---|---|---|
+|||||<br>S<br>S|g<br>tage = 1<br>tage= 2|<br>  50<br> 00|
+|||||S<br>S|tage = 2<br>tage = 3|50<br>  00|
+||||||||
+||||||||
+||||||||
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+||||||<br> <br>|
+||||||<br>|
+|||||||
+|||||||
+|||||||
+
+
+|Col1|Col2|Col3|Col4|S<br>S<br>S|t ta ag ge = 1<br>t a e = 5<br>e = 1|0<br>00|
+|---|---|---|---|---|---|---|
+|||||<br>S<br>S|g<br>tage = 1<br>tage = 2|<br>  50<br>  00|
+|||||S<br>S|tage = 2<br>tage = 3|50<br>  00|
+||||||||
+||||||||
+||||||||
+
+
+|Col1|Col2|Col3|Col4|Col5|Col6|
+|---|---|---|---|---|---|
+||||||<br> <br>|
+||||||<br>|
+|||||||
+|||||||
+|||||||
+
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(e) _c_ = 0 _._ 088 _, v_ = 2 _._ 5
+
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(a) _c_ = 0 _._ 016 _, v_ = 0 _._ 5
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(d) _c_ = 0 _._ 069 _, v_ = 2 _._ 0
+
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+
+
+
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(b) _c_ = 0 _._ 033 _, v_ = 1 _._ 0
+
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(c) _c_ = 0 _._ 051 _, v_ = 1 _._ 5
+
+
+
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+0
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+
+
+
+0.0 0.5 Frequency 1.0 1.5 (radians) 2.0 2.5 3.0
+
+
+(f) _c_ = 0 _._ 107 _, v_ = 3 _._ 0
+
+
+
+Figure 13: The dynamic magnitude responses of the black points in the optimal zone.
+
+
+
+6
+
+
+5
+
+
+4
+
+
+3
+
+
+2
+
+
+1
+
+
+0
+
+
+
+|Col1|Col2|Col3|Col4|Col5|c = 0 .107<br>c = 0 .088|, v = 3 .0<br>, v = 2 .5|Col8|
+|---|---|---|---|---|---|---|---|
+||||||c = 0.069<br>c = 0.051<br>|, v = 2.0<br>, v = 1.5<br>|<br> <br>|
+||||||~~c = 0.033~~<br>c = 0.016|~~, v = 1.0~~<br>, v = 0.5|<br>|
+|||||||||
+|||||||||
+|||||||||
+
+
+0 50 100 150 200 250 300
+Epoch
+
+
+(a) Training Losses
+
+
+
+80
+
+
+70
+
+
+60
+
+
+50
+
+
+40
+
+
+30
+
+
+20
+
+
+10
+
+
+0
+
+
+
+|Col1|Col2|
+|---|---|
+|||
+|||
+|||
+|||
+||c = 0.107, v = 3.0 (81.20%)<br>~~ 0088  25 8098%~~|
+||~~c = ., v = . (.)~~<br>c = 0.069, v = 2.0 (81.21%)|
+||c = 0.051, v = 1.5 (81.70%)<br>~~c = 0033 v = 10 (8154%)~~|
+||~~ .,  . .~~<br>c = 0.016, v = 0.5 (81.35%)|
+
+
+0 50 100 150 200 250 300
+Epoch
+
+
+(b) Test Accuracy
+
+
+
+Figure 14: The training losses and test accuracy of different parameter settings in the optimal zone.
+
+
+
+From the training loss and test accuracy curves, we find that the optimization processes of different
+black points in the optimal zone resemble each other. According to the existing parameter settings
+of the black points, one can find that the mathematical relationship between _c_ and _v_ in training
+
+4
+
+ResNet50 on CIFAR-100 is approximately [30] _[.]_ [992] _≈_ 1 + [1] .
+
+
+
+
+[992]
+
+_v_ _≈_ 1 + [1] _c_
+
+
+
+4
+
+.
+
+
+
+_c_
+
+
+
+C.9 A BLATION S TUDY ON D IFFERENT B ATCH S IZE
+
+
+This subsection provides the ResNet50 training experiments on CIFAR-100 with different batch size
+settings. We compare the Top-1 accuracy of the test set by using our FSGDM with _c_ = 0 _._ 033 _, v_ = 1,
+Standard-SGDM with _u_ _t_ = 0 _._ 9 _, v_ _t_ = 1, and EMA-SGDM with _u_ _t_ = 0 _._ 9, as shown in Table 9.
+The test results show that our FSGDM consistently outperforms popular conventional SGD-based
+momentum optimizers.
+
+
+4 This relationship can be better approximated and generalized with continued experimentations across diverse tasks.
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 9: Comparison of Top-1 Accuracy (%) among the FSGDM, Standard-SGDM, and EMASGDM with different batch size settings.
+
+
+Batch size 64 128 256
+
+
+EMA-SGDM 79.42 0.11 76.84 0.06 69.03 0.39
+Standard-SGDM 79.55 0.13 79.71 0.25 78.96 0.33
+FSGDM **80.92** 0.13 **81.44** 0.06 **80.34** 0.01
+
+
+D E XPERIMENTAL S ETTINGS
+
+
+D.1 T RAINING S ETTINGS FOR V ISION C LASSIFICATION T ASKS
+
+
+We use custom training code based on the PyTorch tutorial code for all our visual classification
+experiments (including the experiments in Section 3, Section 4.2 and Section 5) We choose the
+CosineAnnealingLR (Loshchilov & Hutter, 2016) as our training scheduler. Additionally, we set
+the learning rate as 1 _×_ 10 _[−]_ [1] for all experiments, while the weight decay is set as 5 _×_ 10 _[−]_ [4] for
+experiments on CIFAR-10, CIFAR-100, and Tiny-ImageNet, and 1 _×_ 10 _[−]_ [1] for ImageNet. All models
+we used are simply following their paper’s original architecture, and adopt the weight initialization
+introduced by He et al. (2015). Additionally, we train 300 epochs for experiments on CIFAR10 and CIFAR-100 and train 100 epochs for Tiny-ImageNet and ImageNet. We use a 128 batch
+size for experiments on CIFAR-10, CIFAR-100, and Tiny-ImageNet, and 256 for ImageNet. All
+experiments are conducted on RTX 4090 or A100 GPUs.
+
+
+**Data** **Augmentation.** For experiments on CIFAR-10, CIFAR-100, and Tiny-ImageNet, we adopt
+PyTorch’s RandomCrop, followed by random horizontal flips. Specifically, the random crop size is
+set to 32x32 for CIFAR-10 and CIFAR-100 and set to 64x64 for Tiny-ImageNet. For experiments
+on ImageNet, we adopt PyTorch’s RandomResizedCrop, cropping to 224x224 followed by random
+horizontal flips. Test images use a fixed resize to 256x256 followed by a center crop to 224x224. At
+last, a data normalization is adopted to input images.
+
+
+D.2 T RAINING S ETTINGS FOR N ATURAL L ANGUAGE P ROCESSING T ASKS
+
+
+All models used in our experiments are directly adopted from the FairSeq [5] framework. We retain
+the original architecture of each model and train all models for 100 epochs using a single NVIDIA
+RTX 4090 GPU. We set the maximum batch size to 4,096 tokens and apply gradient clipping with
+a threshold of 0.1. The baseline learning rate is set to 0.25, and for the optimizer, we use a weight
+decay of 0.0001.
+
+
+D.3 T RAINING S ETTINGS FOR R EINFORCEMENT L EARNING T ASKS
+
+
+For the experiments in RL tasks, we do not make any changes except for replacing the original Adam
+optimizer with Standard-SGDM, EMA-SGDM, and our proposed FSGDM. To ensure fairness, we
+use Tianshou’s (Weng et al., 2022) default hyperparameters for PPO training. However, since SGDbased optimizers are highly sensitive to the learning rate, we searched for suitable learning rates
+across the three games, ultimately setting 10 _[−]_ [2], 10 _[−]_ [2] and 10 _[−]_ [3] for Walker2d-v4, HalfCheetah-v4,
+and Ant-v4, respectively.
+
+
+5 https://github.com/facebookresearch/fairseq
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+E C HALLENGES IN THE F REQUENCY D OMAIN A NALYSIS FOR A DAPTIVE
+
+O PTIMIZERS
+
+
+
+**Algorithm** **2:** RMSprop
+
+**Input** _β_ 2, _ϵ_, _v_ 0 ;
+**for** _each t_ = 1 _,_ 2 _, . . ._ **do**
+
+_g_ _t_ = _∇L_ _t_ ( _x_ _t−_ 1 _, ζ_ _t−_ 1 );
+_v_ _t_ = _β_ 2 _v_ _t−_ 1 + (1 _−_ _β_ 2 ) _g_ _t_ [2] [;]
+
+_x_ _t_ = _x_ _t−_ 1 _−_ _α_ _t_ _g_ _t_ _/_ ( _[√]_ _v_ _t_ + _ϵ_ );
+**end**
+
+
+
+**Algorithm 3:** Adam
+
+**Input** _β_ 1, _β_ 2, _ϵ_, _m_ 0, _v_ 0 ;
+**for** _each t_ = 1 _,_ 2 _, . . ._ **do**
+
+_g_ _t_ = _∇L_ _t_ ( _x_ _t−_ 1 _, ζ_ _t−_ 1 );
+_m_ _t_ = _β_ 1 _m_ _t−_ 1 + (1 _−_ _β_ 1 ) _g_ _t_ ;
+_vm_ � _t_ _t_ == _β_ 12 _−m_ _v_ _tβ_ _t_ _−_ 1 _[t]_ 1 [,] + (1 _[v]_ [�] _[t]_ [=] _−_ 1 _−v_ _β_ _t_ _β_ 2 2 _[t]_ ) [;] _g_ _t_ [2] [;]
+
+
+�
+_x_ _t_ = _x_ _t−_ 1 _−_ _α_ _t_ � _m_ _t_ _/_ ( _[√]_ _v_ _t_ + _ϵ_ );
+**end**
+
+
+
+In this section, we make a discussion on the potential challenges for the extension of the frequency
+domain analysis framework to adaptive optimizers like RMSprop and Adam as shown in Algorithm 2 and 3. The first-moment estimate of Adam is in the form of EMA and thus acts as a
+low-pass filter. However, the second-moment estimate presents additional obstacles for frequency
+domain analysis in the following ways:
+
+
+1. The second-moment estimates of Adam and RMSprop involve the squared gradient term
+_g_ _t_ [2] [, resulting in nonlinearity that complicates the direct application of the Z-transform.]
+
+
+2. Adam introduces both the first- and second-moment estimates ( _m_ _t_ and _v_ _t_ ), and adopts
+_m_ � _t_ _/_ ( _[√]_ _v_ � _t_ + _ϵ_ ) as the update step. This intricate interaction between _m_ _t_ and _v_ _t_ also makes
+the analysis more challenging.
+
+
+At this stage, we believe that our argument regarding the three insights discussed in Section 3.3 is
+also applicable to other optimizers. However, it remains unclear how the different frequency gradient
+components in the model parameter updates are processed by the Adam optimizer. We anticipate
+that resolving these issues will provide deeper insight.
+
+
+22
+
+

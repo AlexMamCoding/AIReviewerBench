@@ -1,0 +1,5791 @@
+Under review as a conference paper at ICLR 2024
+
+# B IDIRECTIONAL -R EACHABLE H IERARCHICAL RL WITH M UTUALLY R ESPONSIVE P OLICIES
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Hierarchical reinforcement learning (HRL) addresses complex long-horizon tasks
+by skillfully decomposing them into subgoals. Therefore, the effectiveness of HRL
+is greatly influenced by subgoal reachability. Typical HRL methods only consider
+subgoal reachability from the unilateral level, where a dominant level enforces
+compliance to the subordinate level. However, we observe that when the dominant
+level becomes trapped in local exploration or generates unattainable subgoals, the
+subordinate level is negatively affected and cannot follow the dominant level’s
+actions. This can potentially make both levels stuck in local optima, ultimately
+hindering subsequent subgoal reachability. Allowing real-time bilateral information
+sharing and error correction would be a natural cure for this issue, which motivates
+us to propose a mutual response mechanism. Based on this, we propose the
+Bidirectional-reachable Hierarchical Policy Optimization (BrHPO)—a simple yet
+effective algorithm that also enjoys computation efficiency. Experiment results on
+a variety of long-horizon tasks showcase that BrHPO outperforms other state-ofthe-art HRL baselines, coupled with a significantly higher exploration efficiency.
+
+
+1 I NTRODUCTION
+
+
+Reinforcement learning (RL) has demonstrated impressive capabilities in decision-making scenarios,
+ranging from achieving superhuman performance in games (Mnih et al., 2015; Lample & Chaplot,
+2017; Silver et al., 2018), developing complex skills in robotics (Levine et al., 2016; Schulman et al.,
+2015) and enabling smart policies in autonomous driving (Jaritz et al., 2018; Kiran et al., 2021;
+Cao et al., 2023). Most of these accomplishments are attributed to single-level methods (Sutton
+& Barto, 2018), which learn a flat policy by trial and error without extra task decomposition or
+subgoal guidance. While single-level methods excel at short-horizon tasks involving inherently
+atomic behaviors (Levy et al., 2018; Nachum et al., 2018b; Pateria et al., 2021b), they often struggle
+to optimize effectively in long-horizon complex tasks that require multi-stage reasoning or sparse
+reward signals. To address this challenge, hierarchical reinforcement learning (HRL) has been
+proposed, aiming to decompose complex tasks into a hierarchy of subtasks or skills (Kulkarni et al.,
+2016; Bacon et al., 2017; Vezhnevets et al., 2017). By exploiting subtask structure and acquiring
+reusable skills, HRL empowers agents to efficiently solve long-horizon tasks.
+
+
+Subgoal-based HRL methods, a prominent paradigm in HRL, partition complex tasks into simpler
+subtasks by strategically selecting subgoals to guide exploration (Vezhnevets et al., 2017; Nachum
+et al., 2018b). Subgoal reachability is crucial in evaluating how effectively the low-level policies’
+exploration trajectory aligns with the high-level policy’s subgoal, ultimately determining task performance (Vezhnevets et al., 2017; Zhang et al., 2020). However, existing approaches for improving
+subgoal reachability predominantly focus on one level of the hierarchical policy, imposing dominance on the other level. This can be categorized as either low-level dominance or high-level
+dominance (Nachum et al., 2018b; Zhang et al., 2020; Andrychowicz et al., 2017; Chane-Sane et al.,
+2021; Eysenbach et al., 2019; Jurgenson et al., 2020). Low-level dominance (Figure 1a) refers to
+the accommodation of low-level passive exploratory behaviour by the high-level policy, causing the
+agent to get stuck near the starting position. On the other hand, high-level dominance (Figure 1b) may
+result in unattainable subgoals, causing repeated failure and sparse learning signals for the low-level
+policy. To assess these methods, we applied them to two HRL benchmarks, AntMaze and AntPush,
+and generated state-subgoal trajectories for visualization. The results reveal that the former methods
+exhibit lower exploration efficiency as the high level must generate distant subgoals to guide the low
+
+
+1
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+
+
+
+
+
+
+
+
+
+|Subgoal<br>Relabeling<br>✘passive exploration<br>(a) Low-level dominance|S Se ut F gi ox ae ld<br>b s<br>✘unattainable subgoals<br>(b) High-level dominance|B Reid ai cre hc at bio lenal<br>✓mutually responsive<br>(c) Ours|
+|---|---|---|
+|State<br>Target<br>Subgoal<br>Updated<br>subgoal<br>Subtask trajectory<br>(Updated) subtask<br>trajectory<br>Final state<br>(Updated)<br>final state|State<br>Target<br>Subgoal<br>Updated<br>subgoal<br>Subtask trajectory<br>(Updated) subtask<br>trajectory<br>Final state<br>(Updated)<br>final state|State<br>Target<br>Subgoal<br>Updated<br>subgoal<br>Subtask trajectory<br>(Updated) subtask<br>trajectory<br>Final state<br>(Updated)<br>final state|
+
+
+
+Figure 1: A motivating example of our proposed
+BrHPO. The earth, brain, and robot symbols stand
+for the environment, high-level policy, and lowlevel policy, respectively.
+
+
+
+Figure 2: The state-subgoal trajectory comparison
+of HIRO (a), RIS (b) and BrHPO (c). BrHPO
+can improve the alignment between states and
+subgoals, thus benefitting overall performance.
+
+
+
+level (Figure 2a), while the latter methods may create unattainable subgoals, resulting in the low-level
+policy’s inability to track them (Figure 2b).
+
+
+Enforcing subgoal reachability through unidirectional communication between the two levels has
+limitations in overall performance improvement. A bidirectional reachability approach, illustrated
+in Figure 1c, holds the potential to be more effective in HRL. From an optimization perspective,
+bidirectional reachability provides two key benefits: 1) the high-level policy can generate subgoals
+that strike a balance between incentive and accessibility, and 2) the low-level policy can take
+more effective actions that drive subtask trajectories closer to the subgoal. Despite its potential
+advantages, bidirectional subgoal reachability has not been extensively studied in previous research,
+and its effectiveness in enhancing HRL performance requires further investigation. We explore the
+theoretical benefits of bidirectional insights, and empirically demonstrate its effectiveness through
+visualizing the alignment between states and subgoals in Figure 2 and our ablation studies.
+
+
+This paper aims to investigate the potential of bidirectional subgoal reachability in improving subgoalbased HRL performance, both theoretically and empirically. Specially, we propose a joint value
+function and then derive a performance difference bound for hierarchical policy optimization. The
+analysis suggests that enhancing subgoal reachability, from the mutual response of both-level policies,
+can effectively benefit overall performance. Motivated by these, our main contribution is a simple
+yet effective algorithm, Bidirectional-reachable Hierarchical Policy Optimization (BrHPO) which
+incorporates a mutual response mechanism to efficiently compute subgoal reachability and integrate
+it into hierarchical policy optimization. Through empirical evaluation, we demonstrate that BrHPO
+achieves promising asymptotic performance and exhibits superior training efficiency compared to
+state-of-the-art HRL methods. Additionally, we investigate different variants of BrHPO to showcase
+the effectiveness and robustness of the proposed mechanism.
+
+
+2 P RELIMINARIES
+
+
+We consider an infinite-horizon discounted Markov Decision Process (MDP) with state space _S_,
+action space _A_, goal/subgoal space _G_, unknown transition probability _P_ _s,s_ _[a]_ _[′]_ [:] _[ S]_ _[× A × S]_ _[→]_ [[0] _[,]_ [ 1]] [,]
+
+reward function _r_ : _S × A × G_ _→_ R, and discounted factor _γ_ _∈_ (0 _,_ 1).
+
+
+**Framework** **of** **subgoal-based** **HRL.** Subgoal-based HRL, also called Feudal HRL (Dayan &
+Hinton, 1992; Vezhnevets et al., 2017), comprises two hierarchies: a high-level policy generating
+subgoals, and a low-level policy pursuing subgoals in each subtask. Assume that each subtask
+contains a fixed length of _k_ timesteps. At the beginning of the _i_ -th subtask where _i ∈_ N, the highlevel policy _π_ _h_ observes state _s_ _ik_ and then outputs a subgoal _g_ ( _i_ +1) _k_ _∼_ _π_ _h_ ( _·|s_ _ik_ ) _∈G_ . Then, in
+each subtask, the low-level policy _π_ _l_ performs actions conditioned on the subgoal and the current
+state, _a_ _ik_ + _j_ _∼_ _π_ _l_ ( _·|s_ _ik_ + _j_ _, g_ ( _i_ +1) _k_ ) _∈A_, where _j_ _∈_ [0 _, k −_ 1] is a pedometer in a subtask. With the
+
+
+2
+
+
+Under review as a conference paper at ICLR 2024
+
+
+guidance from the subgoal, the state-subgoal-action trajectory in the _i_ -th subtask comes out to be
+
+
+
+_τ_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ ≜
+
+
+
+_k−_ 1
+
+�( _s_ _ik_ + _j_ ) _|s_ _ik_ _, g_ ( _i_ +1) _k_ _∼_ _π_ _h_ ( _·|s_ _ik_ _,_ ˆ _g_ ) _, a_ _ik_ + _j_ _∼_ _π_ _l_ ( _·|s_ _ik_ + _j_ _, g_ ( _i_ +1) _k_ )� _j_ =0 _[,]_ (2.1)
+
+
+
+
+_[∞]_ _i_ =0 [(] _[τ]_ _[ π]_ _i_ _[h]_ _[,π]_ _[l]_
+
+
+
+and the whole task trajectory forms by stitching all subtask trajectories as _τ_ = _∪_ _[∞]_ _i_
+
+
+
+
+_[ π]_ _i_ _[h]_ _[,π]_ _[l]_ ).
+
+
+
+Following prior methods (Andrychowicz et al., 2017; Nachum et al., 2018b; Zhang et al., 2020), we
+optimize _π_ _h_ based on the high-level reward _r_ _h_, defined as the environment reward feedback summed
+over a subtask
+
+
+
+_r_ _h_ ( _τ_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ ) = _r_ _h_ ( _s_ _ik_ _, g_ ( _i_ +1) _k_ ) =
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+_r_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _,_ ˆ _g_ ) _,_ (2.2)
+
+
+
+and the intrinsic reward for the low-level policy _π_ _l_ is
+
+
+_r_ _l_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _, g_ ( _i_ +1) _k_ ) = _−D_ ( _ψ_ ( _s_ _ik_ + _j_ +1 ) _, g_ ( _i_ +1) _k_ ) _._ (2.3)
+
+
+where _ψ_ : _S_ _�→G_ is a pre-defined state-to-goal mapping function and _D_ : _G × G_ _→_ R _≥_ 0 is a chosen
+binary or continuous distance measurement.
+
+
+**Unilateral subgoal reachability in hierarchical policy optimization.** To optimize both _π_ _h_ and _π_ _l_,
+previous methods would establish the separated value functions with the initial state _s_ 0 _∈_ _d_ 0 ( _s_ ),
+
+
+
+_πl,gik_ ( _·|s_ 0 ) _,g∼π_ _h_ ( _·|s,g_ ˆ)
+
+
+
+_V_ _[π]_ _[h]_ ( _s_ 0 ) =
+
+
+_V_ _[π]_ _[l]_ ( _s_ 0 ) =
+
+
+
+_∞_
+�
+
+
+_i_
+
+
+_∞_
+�
+
+
+_t_
+
+
+
+_γ_ _[i]_ E _s∼_ P
+
+
+
+_γ_ _[t]_ E _s,a∼_ P
+
+
+
+� _r_ _h_ ( _s_ _ik_ _, g_ ( _i_ +1) _k_ )� _,_ (2.4)
+
+
+
+_πl,gt_ ( _·,·|s_ 0 ) _,g∼π_ _h_ ( _·|s,g_ ˆ) [[] _[r]_ _[l]_ [(] _[s]_ _[t]_ _[, a]_ _[t]_ _[, g]_ [)]] _[,]_ (2.5)
+
+
+
+where P _[π]_ _[l]_ _[,g]_
+
+
+
+where P _[π]_ _t_ _[l]_ _[,g]_ ( _s, a|s_ 0 ) represents the probability of _π_ _l_ ( _·|s, g_ ) reaching the state-action pair ( _s, a_ ) at
+
+time step _t_ and P _[π]_ _t_ _[l]_ _[,g]_ ( _s|s_ 0 ) = [�] _a_ [P] _t_ _[π]_ _[l]_ _[,g]_ ( _s, a|s_ 0 ) as the state reaching probability.
+
+
+Directly maximizing the high- and low-level value functions in isolation through off-policy training
+methods, such as Vanilla HRL (Kulkarni et al., 2016; Wöhlke et al., 2021), would result in performance oscillation or task failure due to the dynamically varying and inter-nested nature of the
+hierarchical policies. To mitigate these issues, recent studies (Pateria et al., 2021b) have proposed
+incorporating subgoal reachability to bridge the high- and low-level optimization. However, relying
+solely on unilateral subgoal reachability can lead to the over-optimization of the value function in
+the dominant layer, while imposing additional constraints (Zhang et al., 2020) or changing training
+experience (Nachum et al., 2018b) for the follower level’s optimization, both of which can lead to
+increased computational complexity and passive exploration.
+
+
+3 I NVESTIGATION ON B IDIRECTIONAL S UBGOAL R EACHABILITY IN HRL
+
+
+In this section, we investigate the theoretical benefits of bidirectional subgoal reachability compared
+with the unilateral one. Specifically, we first construct a joint value function to estimate the performance of hierarchical policies. Following up, a performance difference bound of subgoal-based HRL
+is derived, which supplies the design insight of the mutual response mechanism.
+
+
+3.1 J OINT VALUE FUNCTION FOR SUBGOAL - BASED HRL
+
+
+To evaluate the overall performance of subgoal-based HRL, we construct a joint value function by
+calculating the discounted sum of step-wise rewards accumulated along the trajectory generated by
+both the high- and low-level policies, as presented below:
+
+
+**Definition** **3.1** (Joint Value Function of Hierarchical Policies) **.** _The_ _long-term_ _cumulative_ _return_
+_V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 ) _of the subgoal-based HRL in the real environment can be defined as,_
+
+
+
+_a_ [P] _t_ _[π]_ _[l]_ _[,g]_
+
+
+
+
+_[π]_ _t_ _[l]_ _[,g]_ ( _s|s_ 0 ) = [�]
+
+
+
+_t_ _[π]_ _[l]_ _[,g]_ ( _s, a|s_ 0 ) as the state reaching probability.
+
+
+
+_πl,gt_ ( _·,·|s_ 0 ) _,g∼π_ _h_ ( _·|s_ ) [[] _[r]_ [(] _[s]_ _[t]_ _[, a]_ _[t]_ _[,]_ [ ˆ] _[g]_ [)]] _[ .]_ (3.1)
+
+
+3
+
+
+
+_V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 ) =
+
+
+
+_∞_
+�
+
+
+_t_
+
+
+
+_γ_ _[t]_ E _s,a∼_ P
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Then, we turn to derive a refined joint value function, by decomposing it via the summation of
+subtasks (refer to the blue part),
+
+
+
+_k−_ 1
+
+
+
+�
+
+ _j_ =0
+
+
+
+_∞_
+
+_V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 ) = �
+
+
+_i_ =0
+
+
+
+_πl,g_
+_ik_ + _j_ [(] _[·][,][·|][s]_ [0] [)] _[r]_ [(] _[s]_ _[ik]_ [+] _[j]_ _[, a]_ _[ik]_ [+] _[j]_ _[,]_ [ ˆ] _[g]_ [)]
+
+
+
+
+
+
+
+
+
+
+
+
+
+_._ (3.2)
+
+
+
+
+E _g∼π_ _h_ ( _·|s_ )
+
+
+
+
+
+_γ_ _[ik]_
+
+
+
+
+_γ_ _[j]_ E _s,a∼_ P
+
+
+
+With the joint value function established, we could use a single value function to assess the overall
+performance of bi-level policies, which enables us to easily construct a performance difference bound.
+
+
+3.2 T HEORETICAL INSIGHTS FROM PERFORMANCE DIFFERENCE BOUND
+
+
+
+To investigate the optimality of the policies, we derive a performance difference bound between an
+induced optimal hierarchical policy Π _[∗]_ = _{π_ _h_ _[∗]_ _[, π]_ _l_ _[∗]_ _[}]_ [ and a learned one] [ Π =] _[ {][π]_ _[h]_ _[, π]_ _[l]_ _[}]_ [, which can be]
+
+formulated as _V_ [Π] _[∗]_ ( _s_ ) _−_ _V_ [Π] ( _s_ ) _≤_ _C_ . Hence, the learned hierarchical policy Π can be optimized by
+minimizing the upper bound _C_ .
+**Theorem 3.2** (Sub-optimal performance difference bound of HRL) **.** _The performance difference_
+_bound C_ _between the induced optimal hierarchical policies_ Π _[∗]_ _and the learned one_ Π _can be_
+
+
+
+_π_ _h_ _π_ _l_ _[,π]_ _[l]_
+
+� �� �
+_(i) hierarchical policies’ inconsistency_
+
+
+
+2 _r_ _max_
+_C_ ( _π_ _h_ _, π_ _l_ ) =
+(1 _−_ _γ_ ) [2]
+
+
+
+�
+
+
+
+(1 + _γ_ )E _g∼π_ _h_
+
+
+
+1 + _[π]_ _h_ _[∗]_
+� _π_ _h_
+
+
+
+_ϵ_ _[g]_ _π_
+�
+
+
+
+_π_ _[∗]_
+
+
+
++ 2 � _R_ _[π]_ _max_ _[h]_ _[,π]_ _[l]_ [+ 2] _[γ]_ _[k]_ [�]
+
+� �� � �
+_(ii) subgoal reachability penalty_
+
+
+
+_,_ (3.3)
+
+
+
+_where_ _ϵ_ _[g]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[is]_ _[the]_ _[distribution]_ _[shift]_ _[between]_ _[π]_ _l_ _[∗]_
+
+
+
+_where_ _ϵ_ _π_ _l_ _[∗]_ _[,π]_ _[l]_ _[is]_ _[the]_ _[distribution]_ _[shift]_ _[between]_ _[π]_ _l_ _[∗]_ _[and]_ _[π]_ _[l]_ _[,]_ _[and]_ _[R]_ _max_ _[π]_ _[h]_ _[,π]_ _[l]_ _[is]_ _[the]_ _[maximum]_ _[subgoal]_
+
+_reachability penalty from the learned one_ Π _, both of which are formulated as,_
+
+
+
+_π_ _[∗]_
+
+
+
+_ϵ_ _[g]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [=] _s∈S_ max _,g∼π_ _h_ [D] _[T V]_ [(] _[π]_ _l_ _[∗]_
+
+
+
+_i_ _._
+
+
+
+_i_
+
+_i∈_ N _[R]_ _[π]_ _[h]_ _[,π]_ _[l]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ [(] _[·|][s, g]_ [)] _[∥][π]_ _[l]_ [(] _[·|][s, g]_ [))] _and_ _R_ _[π]_ _max_ _[h]_ _[,π]_ _[l]_ [= max]
+
+
+
+_Summary_ _of_ _proof._ We first divide the bound into three parts, _V_ [Π] _[∗]_ ( _s_ ) _−_ _V_ [Π] ( _s_ ) =
+_V_ _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_ _s_ _−_ _V_ _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ _s_ + _V_ _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ _s_ _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_ _s_ + _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_ _s_ _−_ _V_ _[π]_ _[h]_ _[,π]_ _[l]_ _s_ . Then, we
+
+
+
+_l_ _[∗]_ ( _s_ 0 ) _−_ _V_ _[π]_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+. Then, we find
+
+
+
+_V_ _[π]_ _h_ _[,π]_ _l_ ( _s_ 0 ) _−_ _V_ _[π]_ _h_ _[,π]_ _[l]_ ( _s_ 0 )
+
+� �� �
+_L_ 1
+
+
+
++ _V_ _[π]_ _h_ _[∗]_
+
+
+
+
+_[π]_ _h_ _[,π]_ _[l]_ ( _s_ 0 ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ ( _s_ 0 )
+
+� �� �
+_L_ 2
+
+
+
+_h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
++ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_V_ _[π]_ _[h]_ _[,π]_ _l_ ( _s_ 0 ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 )
+
+� �� �
+_L_ 3
+
+
+
+the similarity of _L_ 1 and _L_ 3, both of which denote that under the same high-level policy ( _π_ _h_ _[∗]_ [in] _[ L]_ [1]
+
+while _π_ _h_ in _L_ 3 ). By Performance Difference Lemma (Kakade & Langford, 2002), we have
+
+
+
+_L_ 1 + _L_ 3 _≤_ (12 _−r_ _max_ _γ_ ) [2] [E] _[g][∼][π]_ _[h]_
+
+
+
+1 + _[π]_ _h_ _[∗]_
+� _π_ _h_
+
+
+
+_ϵ_ _[g]_ _π_
+�
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[.]_ (3.4)
+
+
+
+_π_ _[∗]_
+
+
+
+To deal with the middle term _L_ 2, in each subtask we define the variable _R_ _[π]_ _i_ _[h]_ _[,π]_ _[l]_
+
+
+
+To deal with the middle term _L_ 2, in each subtask we define the variable _R_ _i_ _[h]_ _[l]_ by
+
+_R_ _[π]_ _[h]_ _[,π]_ _[l]_ = E _πh,πl_ _D_ _s_ _D_ _s_
+
+
+
+� _._ (3.5)
+
+
+
+_i_ _[h]_ _[l]_ = E _g_ ( _i_ +1) _k_ _∼π_ _h_ _,s_ ( _i_ +1) _k_ _∼τ_
+
+
+
+_πh,πl_
+_i_
+
+
+
+� _D_ ( _ψ_ ( _s_ ( _i_ +1) _k_ ) _, g_ ( _i_ +1) _k_ ) _/D_ ( _ψ_ ( _s_ _ik_ ) _, g_ ( _i_ +1) _k_ )
+
+
+
+Then, we derive that
+
+_L_ 2 _≤_ (1 _r −_ _max_ _γ_ ) [2] [(] _[R]_ _max_ _[π]_ _[h]_ _[,π]_ _[l]_ [+ 2] _[γ]_ _[k]_ [)] _[.]_ (3.6)
+
+Thus, we take the results of Equations (3.4) and (3.6) and achieve the final bound.
+
+
+
+The variable _R_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ emerges as a pivotal element for several reasons. Firstly, it serves as a crucial
+
+bridge connecting high- and low-level policies. The denominator reflects subgoal guidance by _π_ _h_,
+while the numerator represents the final distance achieved through exploration by _π_ _l_ . This dual
+perspective highlights its significance in the hierarchical framework. Secondly, in contrast to prior
+work where subgoal reachability relies on environmental dynamics (Zhang et al., 2020) or policy
+behavior (Nachum et al., 2018b; Kreidieh et al., 2019), our metric focuses on task completion,
+measured by the final distance divided by the initial distance. This shift of focus allows us to centre
+our attention squarely on the task itself. As a result, we propose _R_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ as a novel subgoal reachability
+
+metric in this paper, which lays the foundation for our algorithm design.
+
+
+3.3 A LGORITHMIC I NSTANTIATION
+
+
+Motivated by theoretical insights in the previous section, here we turn to design the core mutual
+response mechanism, which prompts the hierarchical policy optimization. Instantiating mutual
+response mechanism amounts to specify two main designs: 1) how to measure the dynamically
+varying subgoal reachability; 2) how to incorporate subgoal reachability into the high-level policy
+optimization and low-level policy optimization?
+
+
+4
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Efficient** **subgoal** **reachability** **computation.** Although equation (3.5) provides a method for
+computing subgoal reachability, the computational efficiency may be hindered when the low-level
+distance function _D_ is complex. Fortunately, by recognizing that the low-level intrinsic reward
+shares the same form as the distance computation, we can replace the distance computation with the
+low-level reward. Thus, we can calculate the subgoal reachability by
+
+
+
+_r_ _l,_ ( _i_ +1) _k_
+
+
+_r_ _l,ik_
+
+
+
+_R_ _[π]_ _[h]_ _[,π]_ _[l]_
+
+
+
+_πh,πl_
+_i_
+
+
+
+_i_ _[h]_ _[l]_ = E _g_ ( _i_ +1) _k_ _∼π_ _h_ _,s_ ( _i_ +1) _k_ _∼τ_
+
+
+
+_D_ ( _ψ_ ( _s_ ( _i_ +1) _k_ ) _, g_ ( _i_ +1) _k_ )
+� _D_ ( _ψ_ ( _s_ _ik_ ) _, g_ ( _i_ +1) _k_ )
+
+
+
+= E _r_ _l_ _∼τ_ _iπh,πl_
+�
+
+
+
+_._ (3.7)
+
+
+
+Specifically, we use a temporary replay buffer for storing subtask trajectory _τ_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_
+
+
+
+Specifically, we use a temporary replay buffer for storing subtask trajectory _τ_ _i_ _[h]_ _[l]_ upon subtask
+
+completion. Then, we can sample the first low-level reward _r_ _l,ik_ = _r_ _l_ ( _s_ _ik_ _, a_ _ik_ _, g_ ( _i_ +1) _k_ ) and the last
+one _r_ _l,_ ( _i_ +1) _k_ = _r_ _l_ ( _s_ ( _i_ +1) _k_ _, a_ ( _i_ +1) _k_ _, g_ ( _i_ +1) _k_ ) from the temporary buffer to calculate the reachability.
+If _r_ _l,ik_ = 0, it indicates that the initial state has already reached the subgoal, and the subtask is
+deemed complete. Then, we set _R_ _[π]_ _i_ _[h]_ _[,π]_ _[l]_ = 0, and _π_ _l_ can be inactive for the remainder of the subtask.
+
+
+Notably, our design mitigates over-reliance on the summation of step-wise low-level reward or the
+environmental dynamic property, but merely considers the start and end point of the subtask trajectory,
+consequently relaxing the constraint on low-level policy exploration. Further, such a design is quite
+lightweight, incurring _O_ (1) computational complexity, without introducing additional training costs.
+
+
+
+_i_ _[h]_ _[l]_ = 0, and _π_ _l_ can be inactive for the remainder of the subtask.
+
+
+
+**High-level** **policy** **optimization.** In our approach, we opt to use _R_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ as a regularization for
+
+optimizing _π_ _h_ rather than reward penalties. This choice offers several advantages. During the
+high-level policy evaluation phase, we exclusively rely on rewards from the environment to iteratively
+compute Q-values, which ensures the accuracy of guidance performance evaluation. Furthermore, in
+the policy improvement phase, using _R_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ as the regularization explicitly constrains the high-level
+
+policy’s subgoal generation. This focus allows it to concern the subgoal-reaching performance of the
+low-level policy within a subtask. Specifically, when using soft-actor-critic (SAC) (Haarnoja et al.,
+2018b) as the backbone, we evaluate the high-level policy in the usual manner,
+
+
+
+_Q_ _[π]_ _[h]_ ( _s, g_ ) = arg min
+
+_Q_
+
+
+
+1
+(3.8)
+2 [E] _[s,g][∼][D]_ _[h]_ [ [] _[r]_ _[h]_ [(] _[s, g]_ [) +] _[ γ]_ [E] _[s]_ _[′]_ _[∼][D]_ _[h]_ _[,g]_ _[′]_ _[∼][π]_ _[h]_ _[Q]_ _[π]_ _[h]_ [(] _[s]_ _[′]_ _[, g]_ _[′]_ [)] _[ −]_ _[Q]_ _[π]_ _[h]_ [(] _[s, g]_ [)]] [2] _[,]_
+
+
+
+while the policy updates by minimizing the expected KL-divergence with the reachability term as,
+
+
+
+
+_[π]_ _[h]_ [(] _[s]_ [))) +] _[ λ]_ [1] _[R]_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_
+_π_ _h_ [E] _[s][∼][D]_ _[h]_ [ [D] _[KL]_ [(] _[π]_ _[h]_ [(] _[·|][s]_ [)] _[∥]_ [exp(] _[Q]_ _[π]_ _[h]_ [(] _[s, g]_ [)] _[ −]_ _[V]_
+
+
+
+_π_ _h_ = arg min
+
+
+
+_i_ _[π]_ _[h]_ _[,π]_ _[l]_ ] _,_ (3.9)
+
+
+
+where _V_ _[π]_ _[h]_ ( _s_ ) = E _g∼π_ _h_ ( _·|s_ ) [ _Q_ _[π]_ _[h]_ ( _s, a_ ) _−_ log _π_ _h_ ( _·|s_ )] is the high-level soft state value function and
+_λ_ 1 is a weight factor. Thus, we can adjust the response of the high level through tuning _λ_ 1 .
+
+
+**Low-level** **policy** **optimization.** In contrast to high-level policy, we utilize _R_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ as a reward
+
+bonus for low-level policy. This approach is designed to enable _π_ _l_ to simultaneously focus on both
+low-level rewards and subgoal reachability during subgoal exploration. It’s important to note that
+enhancing low-level rewards by _π_ _l_ can not guarantee improved subgoal reachability. For instance, in
+Subtask 1, a subgoal that is nearby yet challenging may result in poor subgoal reachability (e.g., initial
+distance is 10, but final distance is 5). Conversely, in Subtask 2, distant yet accessible subgoals can
+achieve better subgoal reachability (e.g., initial distance is 20, and final distance is 8). To address this,
+we introduce subgoal reachability as well as the low-level reward in low-level policy optimization,
+aiming to enhance the overall performance of _π_ _l_ . Thus, the surrogate low-level reward is
+
+
+ˆ
+_r_ _l_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _, g_ ( _i_ +1) _k_ ) = _r_ _l_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _, g_ ( _i_ +1) _k_ ) _−_ _λ_ 2 _R_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ _._ (3.10)
+
+
+With the surrogate low-level reward established, various policy optimizers (Fujimoto et al., 2018;
+Haarnoja et al., 2018b) could be adopted, here we also opt for SAC as the backbone algorithm for
+low-level policy optimization,
+
+
+
+_Q_ _[π]_ _[l]_ ( _s, a_ ) = arg min
+
+_Q_
+
+
+
+1
+
+[(3.11)]
+2 [E] _[s,g,a][∼][D]_ _[l]_ [ [ˆ] _[r]_ _[l]_ [(] _[s, a, g]_ [) +] _[ γ]_ [E] _[s]_ _[′]_ _[,g][∼][D]_ _[l]_ _[,a]_ _[′]_ _[∼][π]_ _[l]_ _[Q]_ _[π]_ _[l]_ [(] _[s]_ _[′]_ _[, a]_ _[′]_ [)] _[ −]_ _[Q]_ _[π]_ _[l]_ [(] _[s, a]_ [)]] [2] _[,]_
+
+
+
+_π_ _l_ = arg min _[π]_ _[l]_ [(] _[s]_ [)))]] _[ .]_ (3.12)
+
+_π_ _l_ [E] _[s,g][∼][D]_ _[l]_ [ [D] _[KL]_ [(] _[π]_ _[l]_ [(] _[·|][s, g]_ [)] _[∥]_ [exp(] _[Q]_ _[π]_ _[l]_ [(] _[s, a]_ [)] _[ −]_ _[V]_
+
+
+5
+
+
+Under review as a conference paper at ICLR 2024
+
+
+(a) AntMaze (b) AntBigMaze (c) AntPush (d) AntFall (e) Reacher3D (f) Pusher
+
+
+Figure 3: Environments used in our experiments. In maze tasks, the red square indicates the start
+point and the blue square represents the target point. In manipulation tasks, a robotic arm aims to
+make its end-effector and (puck-shaped) grey object reach the target position, which is marked as a
+red ball, respectively.
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0
+Timesteps 1e6
+
+
+(a) AntMaze
+
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+0 1 2 3 4 5
+Timesteps 1e6
+
+
+(b) AntBigMaze
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0
+Timesteps 1e6
+
+
+(c) AntPush
+
+
+
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+0 1 2 3 4 5
+Timesteps 1e6
+
+
+(d) AntFall
+
+
+
+0 1 2 3 4 5
+Timesteps 1e5
+
+
+(e) Reacher3D (Sparse)
+
+
+
+0 1 2 3 4 5
+Timesteps 1e5
+
+
+(f) Pusher (Sparse)
+
+
+
+Figure 4: The average success rate in various continuous control tasks of BrHPO and baselines. The
+solid lines are the average success rate, while the shades indicate the standard error of the average
+performance. All algorithms are evaluated with 5 random seeds.
+
+
+4 E XPERIMENT
+
+
+Our experimental evaluation aims to investigate the following questions: 1) How does BrHPO’s
+performance on long-term goal-conditioned benchmark tasks compare to that of state-of-the-art
+counterparts in terms of sample efficiency and asymptotic performance? 2) How effective is the
+mutual response mechanism in enhancing subgoal reachability and improving performance?
+
+
+4.1 E XPERIMENTAL SETUP
+
+
+We evaluate BrHPO on two categories of challenging long-horizon continuous control tasks, which
+feature both _dense_ and _sparse_ environmental reward, as illustrated in Figure 3. In the maze navigation
+environments, the reward is determined by the negative _L_ 2 distance between the current state and the
+target position within the goal space. In the robotics manipulation environments with sparse rewards,
+the reward is set to 0 when the distance is below a predefined threshold; otherwise, it’s set to _−_ 1 .
+Task success is defined as achieving a final distance to the target point of _d ≤_ 5 for the maze tasks
+and _d ≤_ 0 _._ 25 for the manipulation tasks. To ensure a fair comparison, all agents are initialized at the
+same position, eliminating extra environmental information introduction from random initialization,
+as discussed in (Lee et al., 2022). Detailed settings can be found in Appendix B.
+
+
+6
+
+
+Under review as a conference paper at ICLR 2024
+
+
+4.2 C OMPARATIVE EVALUATION
+
+
+We compared BrHPO with the following baselines. 1) _HIRO_ (Nachum et al., 2018b): designed an
+off-policy correction mechanism which required high-level experience to obey the current low-level
+policy; 2) _HIGL_ (Kim et al., 2021): relied on the off-policy correction mechanism and introduced a
+_k_ -step adjacent constraint (Zhang et al., 2020) and the novelty to discover appropriate subgoals; 3)
+_RIS_ (Chane-Sane et al., 2021): utilized the hindsight method to generate the least-cost middle points
+as subgoals, forcing the low-level policy to follow the given subgoals; 4) _CHER_ (Kreidieh et al.,
+2019): considered the cooperation of hierarchical policies, and the high-level policy needs to care
+about the low-level behaviour per step; 5) _SAC_ (Haarnoja et al., 2018b): served as a benchmark of
+flat off-policy model-free algorithm and was applied as the backbone of BrHPO. Simply put, HIRO
+and HIGL focused on low-level domination, and RIS focused on high-level domination. CHER also
+considers the cooperation of different level policies while it requires step-by-step consideration.
+
+
+The learning curves of BrHPO and the baselines across all tasks are plotted in Figure 4. Overall, the
+results demonstrate that BrHPO outperforms all baselines both in exploration efficiency and asymptotic performance. In particular, when dealing with large-scale (AntBigMaze) and partially-observed
+environments (AntPush and AntFall), BrHPO achieves better exploration and training stability, benefitting from the mutual response mechanism with information sharing and error correction for both
+levels. In contrast, acceptable baselines like HIRO, HIGL and CHER exhibit performance fluctuations
+and low success rates. It’s worth noting that BrHPO can handle _sparse_ reward environments without
+any reward shaping or hindsight relabeling modifications, indicating that our proposed mechanism
+can capture serendipitous success and provide intrinsic guidance.
+
+
+4.3 A BLATION STUDY
+
+
+Next, we make ablations and modifications to our method to validate the effectiveness and robustness
+of the mechanism we devised.
+
+
+**Ablation on design choices.** To investigate the effectiveness of each component, we compared
+BrHPO with several variants through AntMaze and AntPush tasks. The BrHPO variants include, 1)
+_Vanilla_, which removes the mutual response mechanism in both-level policies, resulting in _π_ _h_ and _π_ _l_
+
+being trained solely by conventional SAC; 2) _NoReg_, which keeps the low-level reward bonus but
+disables the regularization term in high-level policy training; 3) _NoBonus_, where only the high-level
+policy concerns subgoal reachability but the low-level reward bonus is removed.
+
+
+The learning curves and state-subgoal trajectory visualizations from different variants are presented in
+Figure 6. BrHPO outperforms all three variants by a significant margin, highlighting the importance
+of the mutual response mechanism at both levels. Interestingly, the _NoBonus_ variant achieves better
+performance than the _NoReg_ variant, suggesting that the subgoal reachability addressed by the highlevel policy has a greater impact on overall performance. This observation is further supported by the
+trajectory visualization results.
+
+
+
+**Computation load.** The training wall-time is reported
+in Figure 5, where methods are benchmarked on a single RTX3090 GPU. Our method demonstrates efficient
+computational performance, with training times comparable to a flat SAC policy. Notably, compared to previous
+approaches that utilize adjacency matrices or graphs to
+model subgoal reachability, our method achieves at least
+a 2x improvement in training efficiency with performance
+guarantee. More details are provided in Table 4 of Appendix B.5.
+
+
+**Hyperparameters.** We empirically studied the sensitivity of weight factors _λ_ 1 and _λ_ 2 in Figure 7. The results
+show that _λ_ 1 and _λ_ 2 within a certain range are acceptable. Upon closer analysis, we observed that when _λ_ 1
+is too small, the regularization term in high-level policy
+
+
+7
+
+
+
+35
+
+
+30
+
+
+25
+
+
+20
+
+
+15
+
+
+10
+
+
+5
+
+
+
+
+
+
+
+
+
+
+
+
+
+0
+SAC BrHPO HIRO HIGL CHER RIS
+
+
+Figure 5: Training wall-time
+
+
+Under review as a conference paper at ICLR 2024
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+0.0 0.5 1.0 Timesteps 1.5 2.0 2.5 1e6 3.0
+
+
+(a) AntMaze
+
+
+
+0.0 0.5 1.0 Timesteps 1.5 2.0 2.5 1e6 3.0
+
+
+(b) AntPush
+
+
+
+(a) NoReg (b) NoBonus (c) BrHPO
+
+
+(c) State-subgoal trajectory visualization
+
+
+
+Figure 6: The performance and state-subgoal trajectory visualization from different BrHPO variants.
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+0.0 0.5 1.0 Timesteps 1.5 2.0 2.5 1e6 3.0
+
+
+(a) Ablation on _λ_ 1
+
+
+
+0.0 0.5 1.0 Timesteps 1.5 2.0 2.5 1e6 3.0
+
+
+(b) Ablation on _λ_ 2
+
+
+
+0.0 0.5 1.0 steps1.5 2.0 2.5 1e6 3.0
+
+
+(a) Diff. distance norms
+
+
+
+0.0 0.5 1.0 steps1.5 2.0 2.5 1e6 3.0
+
+
+(b) Diff. subtask horizons
+
+
+
+Figure 7: The learning curves with different
+weight factors _λ_ 1 and _λ_ 2 by AntMaze task.
+
+
+
+Figure 8: The learning curves from different _D_
+and _k_ to verify the robustness of the mechanism.
+
+
+
+optimization has minimal influence. Consequently, the high-level policy tends to disregard the performance of the low-level policy during tuning, resembling a high-level dominance scenario. Conversely,
+when _λ_ 1 is too large, the high-level policy overly prioritizes subgoal reachability, diminishing its
+exploration capability and resembling a low-level dominance scenario. These observations validate
+the effectiveness of the mutual response mechanism in maintaining a balanced interaction between the
+high- and low-level policies. Additionally, the results for _λ_ 2 suggest that a larger value can generally
+improve subgoal reachability from the perspective of the low-level policy, leading to performance
+improvements and enhanced stability.
+
+
+
+**Robustness of mutual response mechanism.** We conducted additional experiments on the AntMaze task to 0.6 BrHPO
+verify the robustness of the proposed mechanism. The 0.5 HIRO ~~HIGL~~
+computation of subgoal reachability, a key factor in the CHER
+mutual response mechanism, depends on the choice of 0.4 ~~RIS~~ SAC
+the distance measurement _D_ and the subtask horizon _k_ . 0.3
+To test the distance measurement _D_, we compared three 0.2
+distance functions: _L_ 2 norm, _L_ _∞_ norm, and _L_ 1 norm. 0.1
+Figure 8a shows that our method performs well regardless
+of the distance function used, highlighting the adaptability 0.0 0 1 2 3 4 5
+
+
+1e6
+
+of the proposed mechanism. Additionally, we varied the Timesteps
+subtask horizon by setting _k_ = 5 _,_ 10 _,_ 20 _,_ 50 (Figure 8b).
+Surprisingly, we achieved success rates of around 0.9 with Figure 9: Performance comparison bedifferent subtask horizons, indicating that the performance tween BrHPO and baselines by Huis robust to variations in the subtask horizon, only with manoidMaze. Mean and std by 4 runs.
+a slight effect on the convergence speed during training.
+This flexibility of BrHPO in decoupling the high- and low-level horizons without the need for extra
+graphs, as required in DHRL (Lee et al., 2022), is noteworthy. More ablations by Reacher3D task are
+provided in Figure 14 of Apppendix B.5.
+
+
+In addition to evaluating parametric robustness, we subjected BrHPO to testing in stochastic environments to further evaluate its robustness. As depicted in Figure 15 of Apppendix B.5, we introduce
+varying levels of Gaussian noise into the state space. The results demonstrate our BrHPO can
+effectively mitigate the impact of noise and ensure consistent final performance.
+
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+
+
+
+0 1 2 3 4 5
+Timesteps 1e6
+
+
+
+1e6
+
+
+
+Figure 9: Performance comparison between BrHPO and baselines by HumanoidMaze. Mean and std by 4 runs.
+
+
+
+**Extension in complex environment.** To further evaluate BrHPO’s performance, we introduce a
+challenging HumanoidMaze task, where a humanoid robot navigates through a maze with right-angled
+turns. In this task, the simulated humanoid operates in a state space comprising 274 dimensions and
+
+
+8
+
+
+Under review as a conference paper at ICLR 2024
+
+
+an action space of 17 dimensions. The primary goal of _π_ _l_ is to maintain body balance while following
+subgoals generated by the high-level policy. Consequently, extensive training is required for the _π_ _l_
+to enable the humanoid to acquire proficient walking skills. This training process demands that _π_ _h_
+exhibits “patience”, gradually adjusting subgoals to effectively guide the humanoid’s progress. As
+shown in Figure 9, the performance comparison clearly demonstrates the significant advantage of
+BrHPO over the baselines, even when dealing with high-dimensional continuous tasks. For additional
+insights, trajectory visualizations are available in Figure 12 of Appendix B.5.
+
+
+5 R ELATED W ORKS
+
+
+Hierarchical Reinforcement Learning (HRL) methods have emerged as promising solutions for
+addressing long-horizon complex tasks, primarily due to the synergistic collaboration between highlevel task division and low-level exploration (Jong et al., 2008; Haarnoja et al., 2018a; Nachum et al.,
+2019; Pateria et al., 2021b; Eppe et al., 2022). Generally, HRL methods can be broadly categorized
+into two groups, option-based HRL (Sutton et al., 1999; Precup et al., 1998; Zhang et al., 2021;
+Mannor et al., 2004) and subgoal-based HRL (Dayan & Hinton, 1992; Nachum et al., 2019; Campos
+et al., 2020; Li et al., 2021b; Islam et al., 2022), that highlights the scope of guidance provided by the
+high-level policy. The first avenue in HRL involves the use of options to model the policy-switching
+mechanism in long-term tasks, which provides guidance to the low-level policy on when to terminate
+the current subtask and transition to a new one (Machado et al., 2017; Zhang & Whiteson, 2019).
+In contrast, the subgoal-based HRL avenue (Vezhnevets et al., 2017; Nachum et al., 2018a; Gürtler
+et al., 2021; Czechowski et al., 2021; Li et al., 2021a) focuses on generating subgoals in fixed horizon
+subtasks rather than terminal signals, and our work falls under this category. Notably, subgoal-based
+HRL approaches prioritize subgoal reachability as a means of achieving high performance (Stein
+et al., 2018; Paul et al., 2019; Li et al., 2020; Czechowski et al., 2021; Pateria et al., 2021a).
+
+
+Various methods have been proposed to enhance subgoal reachability, from either the high-level
+or low-level perspectives. When the low level is considered to be dominant, several works have
+proposed relabeling or correcting subgoals based on the exploration capacity of the low-level policy.
+Examples include off-policy correction in HIRO (Nachum et al., 2018b) and hindsight relabeling
+in HER (Andrychowicz et al., 2017), RIS (Chane-Sane et al., 2021) and HAC (Levy et al., 2019).
+On the other hand, when the high-level dominates, subgoals are solved from given prior experience
+or knowledge, and the low-level policy is trained merely to track the given subgoals (Savinov et al.,
+2018; Huang et al., 2019; Eysenbach et al., 2019; Jurgenson et al., 2020). In contrast to the listed
+prior works, BrHPO proposes a mutual response mechanism for ensuring bidirectional reachability.
+
+
+Meanwhile, our method relates to previous research that encourages cooperation between the highlevel policy and the low-level one, where they explored various techniques for modelling subgoal
+reachability, including _k_ -step adjacency matrix (Ferns et al., 2004; Castro, 2020; Zhang et al., 2020)
+or state-subgoal graph (Zhang et al., 2018; Kim et al., 2021; Lee et al., 2022). However, these
+methods can be computationally intensive and conservative. Our proposed method provides a more
+computationally efficient and flexible approach to gain subgoal reachability. By avoiding an explicit
+representation of the state-subgoal adjacency, our method can be more easily deployed and applied to
+a variety of different environments.
+
+
+6 C ONCLUSION
+
+
+In this work, we identify that bilateral information sharing and error correction have been long
+neglected in previous HRL works. This will potentially cause local exploration and unattainable
+subgoal generation, which hinders overall performance and sample efficiency. To address this
+issue, we delve into the mutual response of hierarchical policies, both theoretically and empirically,
+revealing the crucial role of the mutual response mechanism. Based on these findings, we proposed
+the Bidirectional-reachable Hierarchical Policy Optimization (BrHPO) algorithm. BrHPO not only
+matches the best HRL algorithms in asymptotic performance, but it also shines in low computational
+load. Although BrHPO offers many advantages, a main challenge is to design an appropriate low-level
+reward to compute the subgoal reachability, thus limiting the application in sparse low-level reward
+settings (Lee et al., 2022). Future work that merits investigation are integrating up-to-date reachability
+measurement and policy optimization backbone to develop strong HRL algorithm.
+
+
+9
+
+
+Under review as a conference paper at ICLR 2024
+
+
+R EFERENCES
+
+
+Rishabh Agarwal, Max Schwarzer, Pablo Samuel Castro, Aaron C Courville, and Marc Bellemare.
+
+Deep reinforcement learning at the edge of the statistical precipice. In _Advances_ _in_ _neural_
+_information processing systems_, 2021.
+
+
+Marcin Andrychowicz, Filip Wolski, Alex Ray, Jonas Schneider, Rachel Fong, Peter Welinder, Bob
+
+McGrew, Josh Tobin, OpenAI Pieter Abbeel, and Wojciech Zaremba. Hindsight experience replay.
+In _Advances in Neural Information Processing Systems_, 2017.
+
+
+Pierre-Luc Bacon, Jean Harb, and Doina Precup. The option-critic architecture. In _Proceedings of_
+
+_the AAAI conference on artificial intelligence_, 2017.
+
+
+Víctor Campos, Alexander Trott, Caiming Xiong, Richard Socher, Xavier Giró-i Nieto, and Jordi Tor
+res. Explore, discover and learn: Unsupervised discovery of state-covering skills. In _International_
+_Conference on Machine Learning_, 2020.
+
+
+Zhong Cao, Kun Jiang, Weitao Zhou, Shaobing Xu, Huei Peng, and Diange Yang. Continuous
+
+improvement of self-driving cars using dynamic confidence-aware reinforcement learning. _Nature_
+_Machine Intelligence_, 5(2):145–158, 2023.
+
+
+Pablo Samuel Castro. Scalable methods for computing state similarity in deterministic markov
+
+decision processes. In _the AAAI Conference on Artificial Intelligence_, 2020.
+
+
+Elliot Chane-Sane, Cordelia Schmid, and Ivan Laptev. Goal-conditioned reinforcement learning with
+
+imagined subgoals. In _International Conference on Machine Learning_, 2021.
+
+
+Konrad Czechowski, Tomasz Odrzygó´zd´z, Marek Zbysi´nski, Michał Zawalski, Krzysztof Olejnik,
+
+Yuhuai Wu, Łukasz Kuci´nski, and Piotr Miło´s. Subgoal search for complex reasoning tasks. In
+_Advances in Neural Information Processing Systems_, 2021.
+
+
+Peter Dayan and Geoffrey E Hinton. Feudal reinforcement learning. In _Advances in Neural Informa-_
+
+_tion Processing Systems_, 1992.
+
+
+Manfred Eppe, Christian Gumbsch, Matthias Kerzel, Phuong DH Nguyen, Martin V Butz, and Stefan
+
+Wermter. Intelligent problem-solving as integrated hierarchical reinforcement learning. _Nature_
+_Machine Intelligence_, 4(1):11–20, 2022.
+
+
+Ben Eysenbach, Russ R Salakhutdinov, and Sergey Levine. Search on the replay buffer: Bridging
+
+planning and reinforcement learning. In _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_,
+2019.
+
+
+Norm Ferns, Prakash Panangaden, and Doina Precup. Metrics for finite markov decision processes.
+
+In _UAI_, 2004.
+
+
+Scott Fujimoto, Herke Hoof, and David Meger. Addressing function approximation error in actor
+critic methods. In _International conference on machine learning_, 2018.
+
+
+Nico Gürtler, Dieter Büchler, and Georg Martius. Hierarchical reinforcement learning with timed
+
+subgoals. In _Advances in Neural Information Processing Systems_, 2021.
+
+
+Tuomas Haarnoja, Kristian Hartikainen, Pieter Abbeel, and Sergey Levine. Latent space policies for
+
+hierarchical reinforcement learning. In _International Conference on Machine Learning_, 2018a.
+
+
+Tuomas Haarnoja, Aurick Zhou, Pieter Abbeel, and Sergey Levine. Soft actor-critic: Off-policy
+
+maximum entropy deep reinforcement learning with a stochastic actor. In _International Conference_
+_on Machine Learning_, 2018b.
+
+
+Zhiao Huang, Fangchen Liu, and Hao Su. Mapping state space using landmarks for universal goal
+
+reaching. In _Advances in Neural Information Processing Systems_, 2019.
+
+
+Riashat Islam, Hongyu Zang, Anirudh Goyal, Alex M Lamb, Kenji Kawaguchi, Xin Li, Romain
+
+Laroche, Yoshua Bengio, and Remi Tachet des Combes. Discrete compositional representations as
+an abstraction for goal conditioned reinforcement learning. In _Advances in Neural Information_
+_Processing Systems_, 2022.
+
+
+10
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Michael Janner, Justin Fu, Marvin Zhang, and Sergey Levine. When to trust your model: Model-based
+
+policy optimization. In _Advances in neural information processing systems_, 2019.
+
+
+Maximilian Jaritz, Raoul De Charette, Marin Toromanoff, Etienne Perot, and Fawzi Nashashibi.
+
+End-to-end race driving with deep reinforcement learning. In _2018 IEEE International Conference_
+_on Robotics and Automation (ICRA)_, pp. 2070–2075. IEEE, 2018.
+
+
+Nicholas K Jong, Todd Hester, and Peter Stone. The utility of temporal abstraction in reinforcement
+
+learning. In _International Joint Conference on Autonomous Agents and Multiagent Systems_, 2008.
+
+
+Tom Jurgenson, Or Avner, Edward Groshev, and Aviv Tamar. Sub-goal trees a framework for
+
+goal-based reinforcement learning. In _International Conference on Machine Learning_, 2020.
+
+
+Sham Kakade and John Langford. Approximately optimal approximate reinforcement learning. In
+
+_International Conference on Machine Learning_, 2002.
+
+
+Junsu Kim, Younggyo Seo, and Jinwoo Shin. Landmark-guided subgoal generation in hierarchical
+
+reinforcement learning. In _Advances in Neural Information Processing Systems_, 2021.
+
+
+Diederik P Kingma and Jimmy Ba. Adam: A method for stochastic optimization. _arXiv preprint_
+
+_arXiv:1412.6980_, 2014.
+
+
+B Ravi Kiran, Ibrahim Sobh, Victor Talpaert, Patrick Mannion, Ahmad A Al Sallab, Senthil Yogamani,
+
+and Patrick Pérez. Deep reinforcement learning for autonomous driving: A survey. _IEEE_
+_Transactions on Intelligent Transportation Systems_, 23(6):4909–4926, 2021.
+
+
+Abdul Rahman Kreidieh, Glen Berseth, Brandon Trabucco, Samyak Parajuli, Sergey Levine, and
+
+Alexandre M Bayen. Inter-level cooperation in hierarchical reinforcement learning. _arXiv preprint_
+_arXiv:1912.02368_, 2019.
+
+
+Tejas D Kulkarni, Karthik Narasimhan, Ardavan Saeedi, and Josh Tenenbaum. Hierarchical deep
+
+reinforcement learning: Integrating temporal abstraction and intrinsic motivation. In _Advances in_
+_neural information processing systems_, 2016.
+
+
+Guillaume Lample and Devendra Singh Chaplot. Playing fps games with deep reinforcement learning.
+
+In _Proceedings of the AAAI Conference on Artificial Intelligence_, 2017.
+
+
+Seungjae Lee, Jigang Kim, Inkyu Jang, and H Jin Kim. Dhrl: A graph-based approach for long
+horizon and sparse hierarchical reinforcement learning. In _Advances_ _in_ _Neural_ _Information_
+_Processing Systems_, 2022.
+
+
+Sergey Levine, Chelsea Finn, Trevor Darrell, and Pieter Abbeel. End-to-end training of deep
+
+visuomotor policies. _The Journal of Machine Learning Research_, 17(1):1334–1373, 2016.
+
+
+Andrew Levy, George Konidaris, Robert Platt, and Kate Saenko. Learning multi-level hierarchies
+
+with hindsight. In _International Conference on Learning Representations_, 2018.
+
+
+Andrew Levy, George Konidaris, Robert Platt, and Kate Saenko. Learning multi-level hierarchies
+
+with hindsight. In _International Conference on Learning Representations_, 2019.
+
+
+Siyuan Li, Lulu Zheng, Jianhao Wang, and Chongjie Zhang. Learning subgoal representations with
+
+slow dynamics. In _International Conference on Learning Representations_, 2020.
+
+
+Siyuan Li, Jin Zhang, Jianhao Wang, Yang Yu, and Chongjie Zhang. Active hierarchical explo
+ration with stable subgoal representation learning. In _International_ _Conference_ _on_ _Learning_
+_Representations_, 2021a.
+
+
+Siyuan Li, Lulu Zheng, Jianhao Wang, and Chongjie Zhang. Learning subgoal representations with
+
+slow dynamics. In _International Conference on Learning Representations_, 2021b.
+
+
+Marlos C Machado, Marc G Bellemare, and Michael Bowling. A laplacian framework for option
+
+discovery in reinforcement learning. In _International Conference on Machine Learning_, 2017.
+
+
+Shie Mannor, Ishai Menache, Amit Hoze, and Uri Klein. Dynamic abstraction in reinforcement
+
+learning via clustering. In _International Conference on Machine Learning_, 2004.
+
+
+11
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Volodymyr Mnih, Koray Kavukcuoglu, David Silver, Andrei A Rusu, Joel Veness, Marc G Bellemare,
+
+Alex Graves, Martin Riedmiller, Andreas K Fidjeland, Georg Ostrovski, et al. Human-level control
+through deep reinforcement learning. _nature_, 518(7540):529–533, 2015.
+
+
+Ofir Nachum, Shixiang Gu, Honglak Lee, and Sergey Levine. Near-optimal representation learning
+
+for hierarchical reinforcement learning. In _International Conference on Learning Representations_,
+2018a.
+
+
+Ofir Nachum, Shixiang Shane Gu, Honglak Lee, and Sergey Levine. Data-efficient hierarchical
+
+reinforcement learning. In _Advances in Neural Information Processing Systems_, 2018b.
+
+
+Ofir Nachum, Haoran Tang, Xingyu Lu, Shixiang Gu, Honglak Lee, and Sergey Levine. Why does
+
+hierarchy (sometimes) work so well in reinforcement learning? _arXiv preprint arXiv:1909.10618_,
+2019.
+
+
+Shubham Pateria, Budhitama Subagdja, Ah-Hwee Tan, and Chai Quek. End-to-end hierarchical
+
+reinforcement learning with integrated subgoal discovery. _IEEE Transactions on Neural Networks_
+_and Learning Systems_, 2021a.
+
+
+Shubham Pateria, Budhitama Subagdja, Ah-hwee Tan, and Chai Quek. Hierarchical reinforcement
+
+learning: A comprehensive survey. _ACM Computing Surveys_, 54(5):1–35, 2021b.
+
+
+Sujoy Paul, Jeroen Vanbaar, and Amit Roy-Chowdhury. Learning from trajectories via subgoal
+
+discovery. In _Advances in Neural Information Processing Systems_, 2019.
+
+
+Doina Precup, Richard S Sutton, and Satinder Singh. Theoretical results on reinforcement learning
+
+with temporally abstract options. In _Machine Learning:_ _ECML-98:_ _10th European Conference on_
+_Machine Learning Chemnitz, Germany, April 21–23, 1998 Proceedings 10_, 1998.
+
+
+Nikolay Savinov, Alexey Dosovitskiy, and Vladlen Koltun. Semi-parametric topological memory for
+
+navigation. In _International Conference on Learning Representations_, 2018.
+
+
+John Schulman, Philipp Moritz, Sergey Levine, Michael Jordan, and Pieter Abbeel. High-dimensional
+
+continuous control using generalized advantage estimation. _arXiv_ _preprint_ _arXiv:1506.02438_,
+2015.
+
+
+David Silver, Thomas Hubert, Julian Schrittwieser, Ioannis Antonoglou, Matthew Lai, Arthur Guez,
+
+Marc Lanctot, Laurent Sifre, Dharshan Kumaran, Thore Graepel, et al. A general reinforcement
+learning algorithm that masters chess, shogi, and go through self-play. _Science_, 362(6419):
+1140–1144, 2018.
+
+
+Gregory J Stein, Christopher Bradley, and Nicholas Roy. Learning over subgoals for efficient
+
+navigation of structured, unknown environments. In _Conference on robot learning_, 2018.
+
+
+Richard S Sutton and Andrew G Barto. _Reinforcement learning:_ _An introduction_ . MIT press, 2018.
+
+
+Richard S Sutton, Doina Precup, and Satinder Singh. Between mdps and semi-mdps: A framework
+
+for temporal abstraction in reinforcement learning. _Artificial intelligence_, 112(1-2):181–211, 1999.
+
+
+Alexander Sasha Vezhnevets, Simon Osindero, Tom Schaul, Nicolas Heess, Max Jaderberg, David
+
+Silver, and Koray Kavukcuoglu. Feudal networks for hierarchical reinforcement learning. In
+_International Conference on Machine Learning_, 2017.
+
+
+Jan Wöhlke, Felix Schmitt, and Herke van Hoof. Hierarchies of planning and reinforcement learning
+
+for robot navigation. In _2021 IEEE International Conference on Robotics and Automation (ICRA)_,
+pp. 10682–10688. IEEE, 2021.
+
+
+Amy Zhang, Sainbayar Sukhbaatar, Adam Lerer, Arthur Szlam, and Rob Fergus. Composable
+
+planning with attributes. In _International Conference on Machine Learning_, 2018.
+
+
+Jesse Zhang, Haonan Yu, and Wei Xu. Hierarchical reinforcement learning by discovering intrinsic
+
+options. In _International Conference on Learning Representations_, 2021.
+
+
+Shangtong Zhang and Shimon Whiteson. Dac: The double actor-critic architecture for learning
+
+options. _Advances in Neural Information Processing Systems_, 32, 2019.
+
+
+12
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Tianren Zhang, Shangqi Guo, Tian Tan, Xiaolin Hu, and Feng Chen. Generating adjacencyconstrained subgoals in hierarchical reinforcement learning. In _Advances in Neural Information_
+_Processing Systems_, 2020.
+
+
+Tianren Zhang, Shangqi Guo, Tian Tan, Xiaolin Hu, and Feng Chen. Adjacency constraint for
+
+efficient hierarchical reinforcement learning. _IEEE Transactions on Pattern Analysis and Machine_
+_Intelligence_, 2022.
+
+
+13
+
+
+Under review as a conference paper at ICLR 2024
+
+
+A T HEORETICAL A NALYSIS
+
+
+A.1 O MITTED P ROOFS
+
+
+**Theorem A.1** (Sub-optimal performance difference bound of HRL) **.** _The performance difference_
+_bound C_ _between the induced optimal hierarchical policies_ Π _[∗]_ _and the learned one_ Π _can be_
+
+
+
+�
+
+
+
+2 _r_ _max_
+_C_ ( _π_ _h_ _, π_ _l_ ) =
+(1 _−_ _γ_ ) [2]
+
+
+
+_π_ _h_ _π_ _l_ _[,π]_ _[l]_
+
+� �� �
+_(i) hierarchical policies’ inconsistency_
+
+
+
+_,_ (A.1)
+
+�
+
+
+
+(1 + _γ_ )E _g∼π_ _h_
+
+
+
+1 + _[π]_ _h_ _[∗]_
+� _π_ _h_
+
+
+
+_ϵ_ _[g]_ _π_
+�
+
+
+
+_π_ _[∗]_
+
+
+
++ 2 � _R_ _max_ _[π]_ _[h]_ _[,π]_ _[l]_ [+ 2] _[γ]_ _[k]_ [�]
+
+� �� �
+_(ii) subgoal reachability penalty_
+
+
+
+_where_ _ϵ_ _[g]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[is]_ _[the]_ _[distribution]_ _[shift]_ _[between]_ _[π]_ _l_ _[∗]_
+
+
+
+_where_ _ϵ_ _π_ _l_ _[∗]_ _[,π]_ _[l]_ _[is]_ _[the]_ _[distribution]_ _[shift]_ _[between]_ _[π]_ _l_ _[∗]_ _[and]_ _[π]_ _[l]_ _[,]_ _[and]_ _[R]_ _max_ _[π]_ _[h]_ _[,π]_ _[l]_ _[is]_ _[the]_ _[maximum]_ _[subgoal]_
+
+_reachability penalty from the learned one_ Π _, both of which are formulated as,_
+
+
+
+_π_ _[∗]_
+
+
+
+_ϵ_ _[g]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [=] _s∈S_ max _,g∼π_ _h_ [D] _[T V]_ [(] _[π]_ _l_ _[∗]_
+
+
+
+_i_
+
+_i∈_ N _[R]_ _[π]_ _[h]_ _[,π]_ _[l]_
+
+
+
+_i_ _._
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ [(] _[·|][s, g]_ [)] _[∥][π]_ _[l]_ [(] _[·|][s, g]_ [))] _and_ _R_ _[π]_ _max_ _[h]_ _[,π]_ _[l]_ [= max]
+
+
+
+_Proof._ To derive the performance difference bound between Π _[∗]_ and Π, we first divide the bound into
+three terms,
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+_V_ [Π] _[∗]_ ( _s_ 0 ) _−_ _V_ [Π] ( _s_ 0 ) = _V_ _[π]_ _h_ _[∗]_
+
+
+
+_l_ ( _s_ 0 ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 )
+
+
+
+= _V_ _[π]_ _h_ _[∗]_
+
+
+
+_l_ _[∗]_ ( _s_ 0 ) _−_ _V_ _[π]_ _h_ _[∗]_
+
+
+
+_V_ _[π]_ _h_ _[,π]_ _l_ ( _s_ 0 ) _−_ _V_ _[π]_ _h_ _[,π]_ _[l]_ ( _s_ 0 )
+
+� �� �
+_L_ 1
+
+
+
++ _V_ _[π]_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_V_ _[π]_ _h_ _[,π]_ _l_ ( _s_ 0 ) _−_ _V_ _[π]_ _h_ _[,π]_ _[l]_ ( _s_ 0 ) + _V_ _[π]_ _h_ _[,π]_ _[l]_ ( _s_ 0 ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ ( _s_ 0 )
+
+� �� � � �� �
+_L_ 1 _L_ 2
+
++ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_ ( _s_ 0 ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 ) _._
+
+
+
+_V_ _[π]_ _[h]_ _[,π]_ _l_ ( _s_ 0 ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 )
+
+� �� �
+_L_ 3
+
+
+
+_._ (A.2)
+
+
+
+Then, our proof can be obtained to by tackling _L_ 1, _L_ 2 and _L_ 3, respectively.
+
+
+    - **Derivation of** _L_ 1
+
+
+By adding and subtracting the same term in _L_ 1, we obtain
+
+
+
+�
+
+
+
+_L_ 1 = _V_ _[π]_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ 0 ) _−_
+
+
+
+_V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_
+�
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+0 _[π]_ _h_ _[,π]_ _l_ ( _s_ 0 ) + _γ_ _[k]_ E
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+_l_ _[,g]_
+
+
+
+_kπl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+_V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_
+�
+
+
+
+_−_ _V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ 0 )
+
+
+
++
+
+
+
+0 _[π]_ _h_ _[,π]_ _l_ ( _s_ 0 ) + _γ_ _[k]_ E
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+_l_ _[,g]_
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_πkl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+_←_ By Lemma A.3
+�
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+=
+
+
+
+_V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_
+�
+
+
+
+0 _[π]_ _h_ _[,π]_ _l_ ( _s_ 0 ) + _γ_ _[k]_ E
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_πkl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+_l_ _[,g]_
+
+
+
+_V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_
+�
+
+
+
+�
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+_−_
+
+
+
+0 _[π]_ _h_ _[,π]_ _l_ ( _s_ 0 ) + _γ_ _[k]_ E
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+_l_ _[,g]_
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_πkl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+�
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
++
+
+
+
+_V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_
+�
+
+
+
+0 _[π]_ _h_ _[,π]_ _l_ ( _s_ 0 ) + _γ_ _[k]_ E
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+_l_ _[,g]_
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_πkl_ _[∗][,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_
+
+
+
+�
+
+
+
+_−_
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+�
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+�
+
+
+
++
+
+
+
+= _γ_ _[k]_ E
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+_V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_
+�
+
+
+
+0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_ ( _s_ 0 ) _−_ _V_ [�] 0 _[π]_ _h_ _[∗]_
+
+
+
+0 _[π]_ _h_ _[,π]_ _[l]_ ( _s_ 0 )
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_l_ _[∗]_ ( _s_ _k_ ) _−_ _V_ _[π]_ _h_ _[∗]_
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_kl_ ( _·|s_ 0 )
+
+
+
+_l_ _[,g]_
+
+
+
+� �� �
+
+part a
+
+
+
+� �� �
+part b
+
+
+
+�
+
+
+
++ _γ_ _[k]_
+
+
+
+E
+�
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+_._ (A.3)
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ ) _−_ E _g∼π_ _∗_
+
+
+
+_∗_
+
+_h_ _[,s][∼]_ [P]
+
+
+
+_l_ _[,g]_
+
+
+
+_πkl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+� �� �
+
+part c
+
+
+Then, we can deal with the three parts one by one to obtain the derivation of _L_ 1 . Note that, part b
+represents the performance discrepancy in the first subtask, caused by different low-level policies _π_ _l_ _[∗]_
+
+and _π_ _l_ . Thus, consider the policy shift of the low-level policies, we suppose
+
+
+
+_ϵ_ _[g]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [=] _s∈S_ max _,g∼π_ _h_ [D] _[T V]_ [(] _[π]_ _l_ _[∗]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ [(] _[·|][s, g]_ [)] _[∥][π]_ _[l]_ [(] _[·|][s, g]_ [))] _[ .]_ (A.4)
+
+
+
+14
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Then, recall _r_ _max_ to be the maximum environmental reward, i.e., _r_ _≤_ _r_ _max_, we have
+
+
+
+_h_
+
+part b = _V_ [�] 0 _[π]_ _[∗]_
+
+
+
+0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_ ( _s_ 0 ) _−_ _V_ [�] 0 _[π]_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+0 _[π]_ _h_ _[,π]_ _[l]_ ( _s_ 0 )
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E _g_ _k_ _∼π_ _h∗_ _[,s,a][∼]_ [P]
+
+
+
+E _g_ _k_ _∼π_ _∗_
+
+
+
+_πj_ _l_ _[∗]_ _[,g]_ ( _·,·|s_ 0 )
+
+
+
+_π_ _[∗]_
+
+
+
+_πl,gj_ ( _·,·|s_ 0 )
+
+
+
+=
+
+
+_≤_
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E
+
+
+
+E _g_ _k_ _∼π_ _h_ _[∗]_ [2]
+
+
+
+E _g_ _k_ _∼π_ _[∗]_
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )�
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )� _−_
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )
+
+
+
+_g_ _k_ _∼π_ _h_ _[∗]_ _[,s,a][∼]_ [P]
+
+
+
+_h_ _[∗]_ _[,s,a][∼]_ [P]
+
+
+
+���P _jπ_ _l_ _,g_ ( _·, ·|s_ 0 )
+
+
+
+P _[π]_ _l_ _[∗]_
+� _j_
+
+
+
+
+_[π]_ _j_ _l_ _[,g]_ ( _·, ·|s_ 0 )
+
+
+
+�
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )� D _T V_
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[.]_ _←_ By Lemma A.4 (A.5)
+
+
+
+_≤_ 2 _r_ _max_
+
+
+
+E _g_ _k_ _∼π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[γ]_ _[j]_ _[jϵ]_ _π_ _[g]_
+
+
+
+For part c, note that the joint value function can be bounded as _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 ) _≤_ _r_ _max_ _/_ (1 _−_ _γ_ ) . We can
+apply Lemma A.4 to bound the discrepancy of the low-level policies, and have
+
+
+
+E
+�
+
+
+
+�
+
+
+
+part c = _γ_ _[k]_
+
+
+= _γ_ _[k]_
+
+
+
+_π_ _h_ _[∗]_ [(] _[g][|][s]_ _[k]_ [)]
+
+
+
+_h_ _[∗]_ [(] _[g][|][s]_ _[k]_ [)]
+
+
+
+P _[π]_ _l_ _[∗]_
+
+_k_
+
+�
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ ) _−_ E _g∼π_ _∗_
+
+
+
+_∗_
+
+_h_ _[,s][∼]_ [P]
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+_l_ _[,g]_
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_πkl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+� _g∈G_
+
+
+
+�
+
+
+
+� _s∈S_
+
+
+
+�
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ ) _dsdg_
+
+
+
+_l_ _[,g]_
+
+_[π]_ _k_ ( _s|s_ 0 ) _−_ P _k_ _[π]_ _[l]_ _[,g]_
+
+
+
+_k_ _[π]_ _[l]_ _[,g]_ ( _s|s_ 0 )
+
+
+
+_≤_ [2] _[γ]_ _[k]_ _[r]_ _[max]_
+
+
+
+_h_
+
+
+
+��
+
+
+
+1 _−_ _γ_ E _g∼π_ _h_ _[∗]_
+
+
+
+D _T V_
+�
+
+
+
+P _[π]_ _l_ _[∗]_
+
+_k_
+
+�
+
+
+
+_k_ _[π]_ _l_ _[,g]_ ( _·|s_ 0 ) _∥_ P _[π]_ _k_ _[l]_ _[,g]_
+
+
+
+
+_[π]_ _k_ _[l]_ _[,g]_ ( _·|s_ 0 )
+
+
+
+_≤_ [2] _[γ]_ _[k]_ _[r]_ _[max]_
+
+
+
+_h_ _[∗]_ _[kϵ]_ _π_ _[g]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[,]_ (A.6)
+
+
+
+1 _−_ _γ_ E _g∼π_ _h_ _[∗]_
+
+
+
+At last, for part a, we can apply the same recursion every _k_ steps,
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+�
+
+
+
+part a = _γ_ _[k]_ E
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_l_ _[∗]_ ( _s_ _k_ ) _−_ _V_ _[π]_ _h_ _[∗]_
+
+
+
+_l_ _[,g]_
+
+
+
+_g∼π_ _[∗]_
+
+
+
+_kl_ ( _·|s_ 0 )
+
+
+
+�
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ 2 _k_ )
+
+
+
+_≤_ _γ_ [2] _[k]_ E
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+2 _k−_ 1
+�
+
+_j_ = _k_
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_l_ _[∗]_ ( _s_ 2 _k_ ) _−_ _V_ _[π]_ _h_ _[∗]_
+
+
+
+_l_ _[,g]_
+
+
+
+_g∼π_ _[∗]_
+
+
+
+2 _kl_ ( _·|s_ 0 )
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[.]_ (A.7)
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [+] [2] _[γ]_ [2] _[k]_ _[r]_ _[max]_
+
+
+
++ 2 _r_ _max_
+
+
+
+E _g∼π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[γ]_ _[j]_ _[jϵ]_ _π_ _[g]_
+
+
+
+1 _−_ _γ_ E _g∼π_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ [2] _[kϵ]_ _π_ _[g]_
+
+
+
+_π_ _[∗]_
+
+
+
+Now, with the derivation of part a, part b and part c, we can combine these andrepeat the recursion
+step for infinitely many times
+
+
+_L_ 1 = part a + part b + part c
+
+
+
+_l_ _[,π]_ _[l]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [+] [2] _[γ]_ _[k]_ _[r]_ _[max]_
+
+
+
+_≤_ 2 _r_ _max_
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E _g_ _k_ _∼π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[γ]_ _[j]_ _[jϵ]_ _π_ _[g]_
+
+
+
+1 _−_ _γ_ E _g∼π_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[kϵ]_ _π_ _[g]_
+
+
+
+_π_ _[∗]_
+
+
+
+2 _k−_ 1
+�
+
+_j_ = _k_
+
+
+
+_l_ _[,π]_ _[l]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [+] [2] _[γ]_ [2] _[k]_ _[r]_ _[max]_
+
+
+
++ 2 _r_ _max_
+
+
+
+E _g_ 2 _k_ _∼π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[γ]_ _[j]_ _[jϵ]_ _π_ _[g]_
+
+
+
+1 _−_ _γ_ E _g∼π_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ [2] _[kϵ]_ _π_ _[g]_
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ 2 _k_ )
+
+
+
+�
+
+
+
++ _γ_ [2] _[k]_ E
+
+
+
+_h_ _[∗]_ _[,s][∼]_ [P]
+
+
+
+_π_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_l_ _[∗]_ ( _s_ 2 _k_ ) _−_ _V_ _[π]_ _h_ _[∗]_
+
+
+
+_l_ _[,g]_
+
+
+
+_g∼π_ _[∗]_
+
+
+
+2 _kl_ ( _·|s_ 0 )
+
+
+
+...
+
+
+_≤_ 2 _r_ _max_
+
+
+_≤_ 2 _r_ _max_
+
+
+
+1 + _γ_
+(1 _−_ _γ_ ) [2] [E] _[g][∼][π]_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[ϵ]_ _π_ _[g]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[.]_ (A.8)
+
+
+
+_l_ _[,π]_ _[l]_
+
+
+
+_∞_
+�
+
+
+_i_ =0
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+_h_ _[∗]_ _[γ]_ [(] _[ik]_ [+] _[j]_ [)] [(] _[ik]_ [ +] _[ j]_ [)] _[ϵ]_ _π_ _[g]_
+
+
+
+E _g∼π_ _[∗]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [+] _[γ]_ [(] _[i]_ [+1)] _[k]_
+
+
+
+1 _−_ _γ_ [E] _[g][∼][π]_ _h_ _[∗]_ [(] _[i]_ [ + 1)] _[kϵ]_ _π_ _[g]_
+
+
+
+_π_ _[∗]_
+
+
+
+Thus, we complete the derivation of _L_ 1 .
+
+
+
+15
+
+
+Under review as a conference paper at ICLR 2024
+
+
+    - **Derivation of** _L_ 3
+
+
+Compared with _L_ 1, the term _L_ 3 replaces the high-level policy from _π_ _h_ _[∗]_ [to] _[ π]_ _[h]_ [.] [Thus, we directly can]
+
+get _L_ 3 from the results of _L_ 1 as
+
+
+
+1 + _γ_
+(1 _−_ _γ_ ) [2] [E] _[g][∼][π]_ _[h]_ _[ϵ]_ _π_ _[g]_
+
+
+
+_L_ 3 _≤_ 2 _r_ _max_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[.]_ (A.9)
+
+
+
+
+    - **Derivation of** _L_ 2
+
+
+Similar to the derivation of _L_ 1, by adding and subtracting the same term in _L_ 2, we have
+
+
+
+_L_ 2 = _V_ _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) _−_
+
+
+
+_L_ 2 = _V_ _[π]_ _h_ _[∗]_
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+�
+
+
+
+_−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+�
+
+
+
+_l_ ( _s_ 0 )
+
+
+
++
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+�
+
+
+
+=
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _h_ _[∗]_
+
+
+
+_h_ _[,π]_ _[l]_ ( _s_ _k_ )
+
+
+
+�
+
+
+
+_−_
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+�
+
+
+
++
+
+
+
+� _V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+�
+
+
+
+_−_
+
+
+
+� _V_ � 0 _[π]_ _[h]_ _[,π]_ _l_ _[∗]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h_ _,s∼_ P
+
+
+
+_V_ � 0 _[π]_ _[h]_ _[,π]_ _l_ _[∗]_ ( _s_ 0 ) + _γ_ _[k]_ E
+�
+
+
+
+_πkl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[,g]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+�
+
+
+
+�
+
+
+
+= _γ_ _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P] _πl,gk_ ( _·|s_ 0 )
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_h_ _[∗]_ _[,π]_ _[l]_ ( _s_ _k_ ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
++
+
+
+
+_V_ � 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) _−_ _V_ [�] 0 _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+�
+
+
+
+0 _[h]_ _l_ ( _s_ 0 )
+
+
+
+� �� �
+part d
+
+
+
+� �� �
+
+part e
+
+
+
+_g∼π_ _h_ _,s∼_ P
+
+
+
+�
+
+
+
++ _γ_ _[k]_
+
+
+
+E _g∼π_ _h∗_ _[,s][∼]_ [P]
+�
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ ) _−_ E
+
+
+
+_πkl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+_._ (A.10)
+
+
+
+_l_ _[,g]_
+
+
+
+� �� �
+part f
+
+
+According to Assumption A.5, we suppose _r_ ( _s_ _t_ _, a_ _t_ _,_ ˆ _g_ ) = E _g∼π_ _h_ _,s,a∼_ P _πl,gt_ _r_ _l_ ( _s_ _t_ _, a_ _t_ _, g_ ) _/D_ ( _g,_ ˆ _g_ ), thus
+
+we summate the _k_ -step reward in the first subtask in part e as
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E _g∼π_ _h_ _,s,a∼_ P
+
+
+
+_γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )
+� �
+
+
+
+_γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )
+�
+
+
+
+_πl,gj_ ( _·,·|s_ 0 )
+
+
+
+_k−_ 1
+
+= _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ ) �
+
+_j_ =0
+
+
+_k−_ 1
+
+= _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ ) �
+
+_j_ =0
+
+
+_k−_ 1
+
+= _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ ) �
+
+_j_ =0
+
+
+
+
+_[r]_ [(] _[s]_ _[j]_ _[,][ a]_ _[j]_ _[,]_ [ ˆ] _[g]_ [)]
+_γ_ _[j]_
+� _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ )
+
+
+
+
+_[r]_ [(] _[s]_ _[j]_ _[,][ a]_ _[j]_ _[,]_ [ ˆ] _[g]_ [)]
+_γ_ _[j]_
+� _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ )
+
+
+
+E _g∼π_ _h_ _,s,a∼_ P _πl,gj_ ( _·,·|s_ 0 )
+
+
+
+�
+
+
+
+
+_[g]_ [)]
+
+E _g∼π_ _h_ _,s,a∼_ P _πl,gj_ ( _·,·|s_ 0 ) � _γ_ _[j]_ _[ r]_ _[l]_ [(] _D_ _[s]_ _[j]_ ( _[,]_ _g,_ _[ a]_ ˆ _[j]_ _g_ _[,]_ )
+
+
+
+_D_ ( _g,_ ˆ _g_ )
+_r_ _l_ ( _s_ 0 _, a_ 0 _, g_ )
+
+
+
+�
+
+
+
+
+_[r]_ _[l]_ [(] _[s]_ _[j]_ _[,][ a]_ _[j]_ _[,]_ _[g]_ [)]
+_γ_ _[j]_
+� _r_ _l_ ( _s_ 0 _, a_ 0 _, g_ )
+
+
+
+E _g∼π_ _h_ _,s,a∼_ P _πl,gj_ ( _·,·|s_ 0 )
+
+
+
+_._ (A.11)
+�
+
+
+
+Since the low-level policy is trained as a goal-conditioned policy, we have _r_ _l_ ( _s_ _j_ _, a_ _j_ _, g_ ) _≤_ _r_ _l_ ( _s_ _k_ _, a_ _k_ _, g_ ) .
+And the summation in the first subtask can be
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+_γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )
+� �
+
+
+
+_γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )
+�
+
+
+
+E _g∼π_ _h_ _,s,a∼_ P _πl,gj_ ( _·,·|s_ 0 )
+
+
+
+�
+
+
+
+_≤_ _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ )
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E _g∼π_ _h_ _,s,a∼_ P
+
+
+
+_πl,gj_ ( _·,·|s_ 0 )
+
+
+
+
+_[g]_ [)]
+_γ_ _[j]_ _[ r]_ _[l]_ [(] _[s]_ _[k]_ _[,][ a]_ _[k]_ _[,]_
+� _r_ _l_ ( _s_ 0 _, a_ 0 _, g_ )
+
+
+
+= _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ ) [1] _[ −]_ _[γ]_ _[k]_ _r_ _l_ ( _s_ _k_ _, a_ _k_ _,_ _g_ ) (A.12)
+
+1 _−_ _γ_ _r_ _l_ ( _s_ 0 _, a_ 0 _, g_ ) _[.]_
+
+
+16
+
+
+Under review as a conference paper at ICLR 2024
+
+
+Thus, we let the fraction _R_ _[π]_ _i_ _[h]_ _[,π]_ _[l]_ = _r_ _l_ ( _s_ _k_ _, a_ _k_ _, g_ ) _/r_ _l_ ( _s_ 0 _, a_ 0 _, g_ ) be the subgoal reachability definition,
+
+and the part e in _L_ 2 can be
+
+
+
+_h_
+
+part e = _V_ [�] 0 _[π]_ _[∗]_
+
+
+
+0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 0 ) _−_ _V_ [�] 0 _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+0 _[h]_ _l_ ( _s_ 0 )
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E
+
+_g∼π_ _h_ _,s,a∼_ P
+
+
+
+_πj_ _l_ _[∗]_ _[,g]_ ( _·,·|s_ 0 )
+
+
+
+_πl,gj_ ( _·,·|s_ 0 )
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )� _−_
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )
+
+
+
+=
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E _g∼π_ _h∗_ _[,s,a][∼]_ [P]
+
+
+
+E _g∼π_ _∗_
+
+
+
+_π_ _[∗]_
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )�
+
+
+
+_≤_ _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ ) [1] 1 _[ −]_ _−_ _[γ]_ _γ_ _[k]_ _[R]_ 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ _−_
+
+
+
+_≤_ _r_ ( _s_ 0 _, a_ 0 _,_ ˆ _g_ ) [1] _[ −]_ _[γ]_ _[k]_
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E _g∼π_ _h_ _,s,a∼_ P _πj_ _l_ _[∗][,g]_ ( _·,·|s_ 0 )
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )�
+
+
+
+0 _[π]_ _h_ _[∗]_ _[,π]_ _l_ _[∗]_ _←_ Π _[∗]_ can achieve best subgoal reachability
+�
+
+
+
+_≤_ _r_ _max_
+
+
+_≤_ _r_ _max_
+
+
+
+1 _−_ _γ_ _[k]_
+
+
+1 _−_ _γ_
+
+
+
+1 _−_ _γ_ _[k]_
+
+1 _−_ _γ_ _[R]_ 0 _[π]_ _[h]_ _[,π]_ _[l]_ _._ (A.13)
+
+
+
+_R_ 0 _[π]_ _[h]_ _[,π]_ _[l]_
+�
+
+
+
+0 _[π]_ _[h]_ _[,π]_ _[l]_ _−R_ 0 _[π]_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+The penultimate inequality is based on the property of the induced optimal hierarchical policies.
+Compared with the learned _π_ _h_, Figure 3 shows that _π_ _h_ _[∗]_ [can balance the subgoal reachability and the]
+
+guidance, thus _R_ 0 _[π]_ _[h]_ _[,π]_ _[l]_ _≥R_ 0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ (note that the smaller _R_ implies the better subgoal reachability).
+
+
+
+0 _[π]_ _[h]_ _[,π]_ _[l]_ _≥R_ 0 _[π]_ _h_ _[∗]_
+
+
+
+guidance, thus _R_ 0 _[π]_ _[h]_ _[,π]_ _[l]_ _≥R_ 0 _[π]_ _h_ _[,π]_ _[l]_ (note that the smaller _R_ implies the better subgoal reachability).
+
+_h_ _[,π]_ _l_ _[∗]_ _l_
+
+And, the optimal policies Π _[∗]_ can achieve the optimal subgoal reachability, i.e. _R_ _[π]_ 0 _[∗]_ _≤R_ _[π]_ 0 _[h]_ _[,π]_ _[∗]_ .
+
+
+
+
+_[π]_ 0 _h_ _[∗]_ _[,π]_ _l_ _[∗]_ _≤R_ _[π]_ 0 _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_
+0 .
+
+
+
+_R_ _[π]_ 0 _[h]_ _[,π]_ _[l]_
+�
+
+
+
+_h_ _[,π]_ _l_ _[∗]_
+
+0 _[π]_ _[∗]_ .
+�
+
+
+
+0 _[π]_ _[h]_ _[,π]_ _l_ _[∗]_ _≤_
+�
+
+
+
+
+_[π]_ 0 _[h]_ _[,π]_ _[l]_ _−R_ 0 _[π]_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[,π]_ _l_ _[∗]_
+
+
+
+Thus, we have
+
+
+
+_R_ 0 _[π]_ _h_ _[∗]_
+�
+
+
+
+0 _[π]_ _h_ _[∗]_ _[,π]_ _[l]_ _−R_ 0 _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+Then, we turn to part f in _L_ 2 . Consider the upper bound of joint value function, we have
+
+
+
+�
+
+
+
+_g∼π_ _h_ _,s∼_ P
+
+
+
+part f = _γ_ _[k]_
+
+
+_≤_ _γ_ _[k]_
+
+
+
+E _g∼π_ _h∗_ _[,s][∼]_ [P]
+�
+
+
+
+E _g∼π_ _h∗_
+�
+
+
+
+� _g∈G_
+
+
+
+
+[ _π_ _h_ _[∗]_ [(] _[g][|][s]_ [)] _[ −]_ _[π]_ _[h]_ [(] _[g][|][s]_ [)]]
+
+
+
+_πl,gk_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_h_ _[∗]_ [(] _[g][|][s]_ [)] _[ −]_ _[π]_ _[h]_ [(] _[g][|][s]_ [)]]
+
+
+
+P _[π]_ _[l]_ _[,g]_
+
+_k_
+
+�
+
+
+
+_l_ ( _s_ _k_ ) _−_ E
+
+
+
+_kπl_ _[∗]_ _[,g]_ ( _·|s_ 0 ) _[V]_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+_l_ _[,g]_
+
+
+
+� _s∈S_
+
+
+
+�
+
+
+
+_r_ _max_
+� 1 _−_ _γ_ [d] _[s]_ [d] _[g]_
+
+
+
+_k_ _[π]_ _[l]_ _[,g]_ ( _s|s_ 0 ) _−_ P _[π]_ _k_ _l_ _[∗]_
+
+
+
+
+_[π]_ _k_ _l_ _[,g]_ ( _s|s_ 0 )
+
+
+
+� _g∈G_
+
+
+
+�
+
+
+
+� _s∈S_
+
+
+
+�
+
+
+
+_r_ _max_
+1 _−_ _γ_ [d] _[s]_ [d] _[g]_
+
+
+
+_≤_ 2 _γ_ _[k]_
+
+
+
+= [2] _[γ]_ _[k]_ _[r]_ _[max]_ _._ (A.14)
+
+1 _−_ _γ_
+
+
+
+With the derivation of part e and part f, we deal with part d by the recursion each _k_ -steps as
+
+
+
+�
+
+
+
+part d = _γ_ _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_πl,gk_ ( _·|s_ 0 )
+
+
+
+_h_ _[∗]_ _[,π]_ _[l]_ ( _s_ _k_ ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ _k_ )
+
+
+
+�
+
+
+
+_≤_ _γ_ [2] _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
+_≤_ _γ_ [2] _[k]_ E _g∼π_ _∗_
+
+
+
+_πl,g_ 2 _k_ ( _·|s_ 0 )
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 2 _k_ ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ 2 _k_ )
+
+
+
+_γ_ _[k]_ _−_ _γ_ [2] _[k]_
+
+
+
+
+_[π]_ 1 _[h]_ _[,π]_ _[l]_ + [2] _[γ]_ [2] _[k]_ _[r]_ _[max]_
+
+
+
+_._ (A.15)
+1 _−_ _γ_
+
+
+
++ _r_ _max_
+
+
+
+1 _−_ _γ_ _R_ _[π]_ 1 _[h]_ _[,π]_ _[l]_
+
+
+
+Thus, we combine the result of part d, part e and part f to obtain the results of _L_ 2 as
+
+
+_L_ 2 = part d + part e + part f
+
+
+
+
+_[π]_ 1 _[h]_ _[,π]_ _[l]_ + [2] _[γ]_ _[k]_ _[r]_ _[max]_
+
+
+
+1 _−_ _γ_
+
+
+
+1 _−_ _γ_ _[k]_
+
+1 _−_ _γ_ _[R]_ 0 _[π]_ _[h]_ _[,π]_ _[l]_ + _r_ _max_
+
+
+
+1 _−_ _γ_ _[k]_
+
+
+
+_γ_ _[k]_ _−_ _γ_ [2] _[k]_
+
+
+
+1 _−_ _γ_ _R_ _[π]_ 1 _[h]_ _[,π]_ _[l]_
+
+
+
+
+_[k]_ _[r]_ _[max]_
+
++ [2] _[γ]_ [2] _[k]_ _[r]_ _[max]_
+1 _−_ _γ_ 1 _−_ _γ_
+
+
+
+_≤_ _r_ _max_
+
+
+
+�
+
+
+
++ _γ_ [2] _[k]_ E _g∼π_ _h∗_ _[,s][∼]_ [P]
+
+
+
++ _γ_ [2] _[k]_ E _g∼π_ _∗_
+
+
+
+_πl,g_ 2 _k_ ( _·|s_ 0 )
+
+
+
+_V_ _[π]_ _h_ _[∗]_
+�
+
+
+
+_h_ _[∗]_ _[,π]_ _[l]_ ( _s_ 2 _k_ ) _−_ _V_ _[π]_ _[h]_ _[,π]_ _l_ _[∗]_
+
+
+
+_l_ ( _s_ 2 _k_ )
+
+
+
+...
+
+
+_∞_
+
+_≤_ _r_ _max_ �
+
+
+_i_ =0
+
+
+
+(1 _−_ _γ_ _[k]_ ) _γ_ _[ik]_
+
+
+
+
+_[π]_ _i_ _[h]_ _[,π]_ _[l]_ + [2] _[γ]_ [(] _[i]_ [+1)] _[k]_
+
+
+
+1 _−_ _γ_ _R_ _[π]_ _i_ _[h]_ _[,π]_ _[l]_
+
+
+
+1 _−_ _γ_
+
+
+
+_≤_ (1 _r −_ _max_ _γ_ ) [2] [(] _[R]_ _max_ _[π]_ _[h]_ _[,π]_ _[l]_ [+ 2] _[γ]_ _[k]_ [)] _[.]_ (A.16)
+
+
+17
+
+
+Under review as a conference paper at ICLR 2024
+
+
+In the last inequality, we define
+
+
+
+_i_
+
+_i∈_ N _[R]_ _[π]_ _[h]_ _[,π]_ _[l]_
+
+
+
+_R_ _[π]_ _max_ _[h]_ _[,π]_ _[l]_ [= max]
+
+
+
+
+_[h]_ _[l]_
+
+_i_ _._ (A.17)
+
+
+
+Now, we have the results of _L_ 1, _L_ 2 and _L_ 3 . The performance difference bound between Π _[∗]_ and Π
+can be obtained as
+
+
+_V_ [Π] _[∗]_ ( _s_ 0 ) _−_ _V_ [Π] ( _s_ 0 ) = _L_ 1 + _L_ 2 + _L_ 3
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [+] (1 _r −_ _max_ _γ_ ) [2] [(] _[R]_ _max_ _[π]_ _[h]_ _[,π]_ _[l]_ [+ 2] _[γ]_ _[k]_ [)]
+
+
+
+_≤_ 2 _r_ _max_
+
+
+
+1 + _γ_
+(1 _−_ _γ_ ) [2] [E] _[g][∼][π]_ _h_ _[∗]_
+
+
+
+_h_ _[∗]_ _[ϵ]_ _π_ _[g]_
+
+
+
+_π_ _[∗]_
+
+
+
+1 + _γ_
+(1 _−_ _γ_ ) [2] [E] _[g][∼][π]_ _[h]_ _[ϵ]_ _π_ _[g]_
+
+
+
++ 2 _r_ _max_
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[,π]_ _[l]_
+
+
+
+1 + _[π]_ _h_ _[∗]_
+� _π_ _h_
+
+
+
+_ϵ_ _[g]_ _π_
+�
+
+
+
+2 _r_ _max_
+
+=
+(1 _−_ _γ_ ) [2]
+
+
+And the proof is complete.
+
+
+
+(1 + _γ_ )E _g∼π_ _h_
+�
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [+ 2]
+
+
+
+� _R_ _[π]_ _max_ _[h]_ _[,π]_ _[l]_ [+ 2] _[γ]_ _[k]_ [��]
+
+
+
+_._ (A.18)
+
+
+
+_π_ _[∗]_
+
+
+
+**Proposition** **A.2** (Equivalence between _π_ _[∗]_ and Π _[∗]_ ) **.** _With_ _the_ _k_ _-step_ _trajectory_ _slicing_ _and_ _the_
+_alignment method, the performance of_ Π _[∗]_ _and π_ _[∗]_ _is equivalent, i.e., V_ _[π]_ _[∗]_ ( _s_ ) = _V_ [Π] _[∗]_ ( _s_ ) _._
+
+
+_Proof._ According to the _k_ -step trajectory slicing and the alignment method, the induced optimal
+hierarchical policies Π _[∗]_ can be generated by aligning with the _k_ -step trajectory slice derived by _π_ _[∗]_,
+thus we have
+
+
+
+_h_ _[∗]_ [(] _[·|][s]_ _[ik]_ [) =][ P] _k_ _[π]_ _[∗]_
+
+
+
+_g_ ( _i_ +1) _k_ _∼_ _π_ _h_ _[∗]_
+
+
+
+
+_[π]_ _k_ [(] _[s]_ ( _i_ +1) _k_ _[|][s]_ _[ik]_ [)]
+
+
+
+_k−_ 1
+
+= _p_ ( _s_ _ik_ ) �
+
+_j_ =0
+
+
+
+_P_ ( _s_ _ik_ + _j_ +1 _|s_ _ik_ + _j_ _, a_ _ik_ + _j_ ) _π_ _[∗]_ ( _a_ _ik_ + _j_ _|s_ _ik_ + _j_ ) _,_ (A.19)
+
+
+
+_a_ _ik_ + _j_ _∼_ _π_ _l_ _[∗]_ [(] _[·|][s]_ _[ik]_ [+] _[j]_ _[, g]_ ( _i_ +1) _k_ [) =] _[ π]_ _[∗]_ [(] _[a]_ _[ik]_ [+] _[j]_ _[|][s]_ _[ik]_ [+] _[j]_ [)] _[.]_ (A.20)
+
+
+
+Thus, the value function for _π_ _[∗]_ and the joint value function for Π _[∗]_ can be
+
+
+
+_V_ _[π]_ _[∗]_ ( _s_ 0 ) =
+
+
+=
+
+
+=
+
+
+=
+
+
+
+_∞_
+�
+
+
+_t_
+
+
+_∞_
+�
+
+
+_i_ =0
+
+
+_∞_
+�
+
+
+_i_ =0
+
+
+_∞_
+�
+
+
+_i_ =0
+
+
+
+E _g∼π_ _h_ _[∗]_ [(] _[·|][s]_ [)]
+
+
+
+_π_ _[∗]_
+
+
+
+_γ_ _[t]_ E _s∼p_ ( _s_ _′_ _|s,a_ ) _,a∼π_ _∗_ [ _r_ ( _s_ _t_ _, a_ _t_ _,_ ˆ _g_ )]
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E _s∼p_ ( _s_ _′_ _|s,a_ ) _,a∼π_ _∗_ _γ_ _[ik]_ [+] _[j]_ [ _r_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _,_ ˆ _g_ )]
+
+
+
+E _g∼π_ _h_ _[∗]_
+
+
+
+
+
+
+ _[γ]_ _[ik]_
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+E _s∼p_ ( _s_ _′_ _|s,a_ ) _,a∼π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[γ]_ _[j]_ [ [] _[r]_ [(] _[s]_ _[ik]_ [+] _[j]_ _[, a]_ _[ik]_ [+] _[j]_ _[,]_ [ ˆ] _[g]_ [)]]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+_πl_ _[∗]_ _[,g]_
+
+_ik_ + _j_ [(] _[·][,][·|][s]_ [0] [)] _[r]_ [(] _[s]_ _[ik]_ [+] _[j]_ _[, a]_ _[ik]_ [+] _[j]_ _[,]_ [ ˆ] _[g]_ [)]
+
+
+
+_l_ _[,g]_
+
+
+
+
+
+
+
+
+
+
+
+_γ_ _[ik]_
+
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+_γ_ _[j]_ E _s,a∼_ P
+
+
+
+_γ_ _[j]_ E
+
+
+
+
+
+
+
+
+
+= _V_ [Π] _[∗]_ ( _s_ 0 ) (A.21)
+
+
+Thus, through the _k_ -step trajectory slicing and the alignment method, the performance of Π _[∗]_ and _π_ _[∗]_
+is equivalent. And the proof is complete.
+
+
+A.2 U SEFUL L EMMA AND A SSUMPTION
+
+
+**Lemma A.3** (Bellman Backup in HRL) **.** _Consider that the joint value function can be decomposed_
+_by the summation of subtasks._ _Given the initial state_ _s_ _ik_ _at the_ _i_ _-th subtask, the Bellman Backup of_
+_HRL defined in each subtask can be_
+
+
+
+_V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ _ik_ ) = _V_ [�] _i_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ _ik_ ) + _γ_ _[k]_ E _g∼π_ _h_ _,s∼_ P _πl,g_ ( _i_ +1) _k_ [(] _[·|][s]_ _[ik]_ [)]
+
+
+18
+
+
+
+� _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ ( _i_ +1) _k_ )� _,_ (A.22)
+
+
+Under review as a conference paper at ICLR 2024
+
+
+_where_ _V_ [�] _i_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ _ik_ ) _is the the environment return of_ Π _with the i-th subtask, formulated as_
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+_V_ � _i_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ _ik_ ) =
+
+
+
+E _g∼π_ _h_ _,s,a∼_ P
+
+
+
+_πl,g_
+_ik_ + _j_ [(] _[·][,][·|][s]_ _[ik]_ [)]
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _,_ ˆ _g_ )� _._ (A.23)
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _,_ ˆ _g_ )
+
+
+
+_Proof._ According to the decomposition of the joint value function _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ ), we have
+
+
+
+
+
+
+
+
+
+_∞_
+
+_V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 ) = �
+
+
+_i_ =0
+
+
+_k−_ 1
+
+
+=
+
+�
+
+_j_ =0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+E _g∼π_ _h_
+
+
+
+
+
+_γ_ _[ik]_
+
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+_γ_ _[j]_ E _s,a∼_ P
+
+
+
+_πl,g_
+_ik_ + _j_ [(] _[·][,][·|][s]_ [0] [)] _[r]_ [(] _[s]_ _[ik]_ [+] _[j]_ _[, a]_ _[ik]_ [+] _[j]_ _[,]_ [ ˆ] _[g]_ [)]
+
+
+
+E _g∼π_ _h_ _,s,a∼_ P
+
+
+
+_πl,gj_ ( _·,·|s_ 0 )
+
+
+
+� _γ_ _[j]_ _r_ ( _s_ _j_ _, a_ _j_ _,_ ˆ _g_ )�
+
+
+
+_∞_
+
+
++
+
+�
+
+
+_i_ =1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+E _g∼π_ _h_
+
+
+
+
+
+_γ_ _[ik]_
+
+
+
+
+
+
+
+
+
+
+_k−_ 1
+�
+
+_j_ =0
+
+
+
+_γ_ _[j]_ E _s,a∼_ P
+
+
+
+_πl,g_
+_ik_ + _j_ [(] _[·][,][·|][s]_ [0] [)] _[r]_ [(] _[s]_ _[ik]_ [+] _[j]_ _[, a]_ _[ik]_ [+] _[j]_ _[,]_ [ ˆ] _[g]_ [)]
+
+
+
+= _V_ [�] 0 _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ 0 ) + _γ_ _[k]_ E _g∼π_ _h_ _,s∼_ P
+
+
+
+_πl,gk_ ( _·|s_ _k_ ) [[] _[V]_ _[π]_ _[h]_ _[,π]_ _[l]_ [(] _[s]_ _[k]_ [)]] _[ .]_ (A.24)
+
+
+
+Thus, we can conclude that
+
+
+
+_V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ _ik_ ) = _V_ [�] _i_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ _ik_ ) + _γ_ _[k]_ E _g∼π_ _h_ _,s∼_ P
+
+
+And the proof is complete.
+
+
+
+� _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ ( _i_ +1) )� _._ (A.25)
+
+
+
+� _V_ _[π]_ _[h]_ _[,π]_ _[l]_ ( _s_ ( _i_ +1) )
+
+
+
+_πl,g_
+( _i_ +1) _k_ [(] _[·|][s]_ _[ik]_ [)]
+
+
+
+**Lemma A.4** (Markov chain TVD bound, time-varying) **.** _Suppose the expected KL-divergence between_
+_two policy distributions is bounded as_ _ϵ_ _[g]_ _π_ _l_ _[∗]_ _[,π]_ _[l]_ [= max] _[s][∈S][,g][∼][π]_ _[h]_ [ D] _[T V]_ [(] _[π]_ _l_ _[∗]_ [(] _[·|][s, g]_ [)] _[∥][π]_ _[l]_ [(] _[·|][s, g]_ [))] _[, and the]_
+
+_initial state distributions are the same._ _Then, the distance in the state-action marginal is bounded as,_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ [= max] _[s][∈S][,g][∼][π]_ _[h]_ [ D] _[T V]_ [(] _[π]_ _l_ _[∗]_
+
+
+
+_π_ _[∗]_
+
+
+
+P _t_ _[π]_ _l_ _[∗]_
+�
+
+
+
+P _πt_ _l_ _,g_ ( _·, ·|s_ 0 )
+���
+
+
+
+_≤_ _tϵ_ _[g]_ _π_
+�
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ (A.26)
+
+
+
+D _T V_
+
+
+
+_t_ _[π]_ _l_ _[,g]_ ( _·, ·|s_ 0 )
+
+
+
+_Proof._ Let _p_ ( _s_ _[′]_ _|s_ ) as the adjacent state transition probability, which can be defined as
+
+
+_p_ ( _s_ _[′]_ _|s_ ) = _p_ ( _s_ ) _P_ ( _s_ _[′]_ _|s, a_ ) _π_ ( _a|s_ ) _._ (A.27)
+
+
+Replacing the policy as the low-level policy _π_ _l_, we can derive the Markov chain TVD bound caused
+by the different low-level policy,
+
+
+
+_t_ E _s∼p_ _t_ 1
+
+
+
+max
+
+
+
+_t_
+
+1 [(] _[s]_ [)] [D] _[KL]_ [(] _[p]_ [1] [(] _[s]_ _[′]_ _[|][s]_ [)] _[∥][p]_ [2] [(] _[s]_ _[′]_ _[|][s]_ [))]
+
+
+
+_t_ E _s∼p_ _t_ 1
+
+_t_ E _s∼p_ _t_ 1
+
+
+
+_l_ _[∗]_ [(] _[a][|][s, g]_ [)] _[||][π]_ _[l]_ [(] _[a][|][s, g]_ [))]
+
+
+
+= max
+
+
+
+_t_ 1 [(] _[s]_ [)] _[p]_ [(] _[s]_ [)] _[P]_ _s,s_ _[ a]_ _[′]_ [(] _[s]_ _[′]_ _[|][s, a]_ [)D] _[KL]_ [(] _[π]_ _l_ _[∗]_
+
+
+
+_≤_ max
+
+
+
+_t_ 1 [(] _[s]_ [)] [D] _[KL]_ [(] _[π]_ _l_ _[∗]_ [(] _[a][|][s, g]_ [)] _[||][π]_ _[l]_ [(] _[a][|][s, g]_ [))]
+
+
+
+_≤_ max [(] _[π]_ _l_ _[∗]_ [(] _[·|][s, g]_ [)] _[∥][π]_ _[l]_ [(] _[·|][s, g]_ [))]
+_s∈S,g∼π_ _h_ [D] _[T V]_
+
+
+
+= _ϵ_ _[g]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ (A.28)
+
+
+
+_π_ _[∗]_
+
+
+
+Thus, follow the Lemma B.2 in Janner et al. (2019), the distance in the state-action marginal is
+bounded as,
+
+
+
+P _[π]_ _t_ _l_ _[∗]_
+�
+
+
+
+P _πt_ _l_ _,g_ ( _·, ·|s_ 0 )
+���
+
+
+
+_≤_ _tϵ_ _[g]_ _π_
+�
+
+
+
+_π_ _[∗]_
+
+
+
+_l_ _[∗]_ _[,π]_ _[l]_ _[.]_ (A.29)
+
+
+
+D _T V_
+
+
+And the proof is complete.
+
+
+
+
+_[π]_ _t_ _l_ _[,g]_ ( _·, ·|s_ 0 )
+
+
+
+**Assumption A.5** (Refer to Assumption 1 in Zhang et al. (2022)) **.** _For all_ _s_ _∈S_ _and_ _g_ _∈G_ _,_ _the_
+_environmental reward can be written as_
+
+
+
+_r_ ( _s, a,_ ˆ _g_ ) =
+
+
+
+�
+
+
+_s_ _[′]_
+
+
+
+_P_ _s,s_ _[a]_ _[′]_ [(] _[s]_ _[′]_ _[|][s, a]_ [)] _[π]_ _[l]_ [(] _[a][|][s, g]_ [)] _[r]_ [�][(] _[s, s]_ _[′]_ [) =][ E] _g∼π_ _h_ _,s,a∼_ P
+
+
+
+_s,s_ _[a]_ _[′]_ [(] _[s]_ _[′]_ _[|][s, a]_ [)] _[π]_ _[l]_ [(] _[a][|][s, g]_ [)] _[r]_ [�][(] _[s, s]_ _[′]_ [) =][ E] _g∼π_ _h_ _,s,a∼_ P
+
+
+
+_πl,gt_ _r_ _l_ ( _s_ _t_ _, a_ _t_ _, g_ ) _/D_ ( _g,_ ˆ _g_ ) _._ (A.30)
+
+
+
+_where_ � _r_ : _S × G_ _→_ [0 _, r_ _max_ ] _is a state-reachability reward function._
+
+
+19
+
+
+Under review as a conference paper at ICLR 2024
+
+
+In this assumption, the subgoal _g_ generated by the high-level policy represents the desired state to
+be reached, while the intermediate low-level state and action details are controlled by the low-level
+policy. Therefore, consider that the subgoals are generated towards the environmental goal ˆ _g_, when
+given a low-level optimal/learned policy, it is natural to assume that the _k_ -step stage reward only
+depends on the state where the agent starts and the state where the agent arrives.
+
+
+B E XPERIMENTAL D ETAILS
+
+
+B.1 I MPLEMENTATION D ETAILS
+
+
+Our method BrHPO and all baselines are implemented based on PyTorch.
+
+
+**BrHPO.** We employ the soft actor-critic (SAC) algorithm Haarnoja et al. (2018b) as the backbone
+framework for both high- and low-level policies. For the high-level policy, considering that the
+subtask trajectory _τ_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ in each subtask would be abstracted as one transition in high level, we
+
+convert the trajectory ( _s_ _ik_ :( _i_ +1) _k−_ 1 _, a_ _ik_ :( _i_ +1) _k−_ 1 _, g_ ( _i_ +1) _k_ _, r_ _h,ik_ _, s_ ( _i_ +1) _k_ ) into a high-level transition
+tuple ( _s_ _ik_ _, g_ ( _i_ +1) _k_ _, r_ _h,ik_ _, s_ ( _i_ +1) _k_ ). Then, when a subtask ends, we compute the subgoal reachability
+by
+
+
+
+_R_ _[π]_ _[h]_ _[,π]_ _[l]_
+
+
+
+_πh,πl_
+_i_
+
+
+
+_i_ _[h]_ _[l]_ = E _r_ _l_ _∼τ_
+
+
+
+_r_ _l,_ ( _i_ +1) _k_
+
+
+_r_ _l,ik_
+
+
+
+_._
+
+
+
+Then, we can optimize the high-level policy by
+
+
+
+_Q_ _[π]_ _[h]_ ( _s, g_ ) = arg min
+
+_Q_
+
+
+
+1
+2 [E] _[s,g][∼][D]_ _[h]_ [ [] _[r]_ _[h]_ [(] _[s, g]_ [) +] _[ γ]_ [E] _[s]_ _[′]_ _[∼][D]_ _[h]_ _[,g]_ _[′]_ _[∼][π]_ _[h]_ _[Q]_ _[π]_ _[h]_ [(] _[s]_ _[′]_ _[, g]_ _[′]_ [)] _[ −]_ _[Q]_ _[π]_ _[h]_ [(] _[s, g]_ [)]] [2] _[,]_
+
+
+
+
+_[π]_ _[h]_ [(] _[s]_ [))) +] _[ λ]_ [1] _[R]_ _[π]_ _i_ _[h]_ _[,π]_ _[l]_
+_π_ _h_ [E] _[s][∼][D]_ _[h]_ [ [D] _[KL]_ [(] _[π]_ _[h]_ [(] _[·|][s]_ [)] _[∥]_ [exp(] _[Q]_ _[π]_ _[h]_ [(] _[s, g]_ [)] _[ −]_ _[V]_
+
+
+
+_π_ _h_ = arg min
+
+
+
+
+_[π]_ _i_ _[h]_ _[,π]_ _[l]_ ] _._
+
+
+
+For the low-level policy which can be trained as a goal-conditioned one, we design the reachabilityaware low-level policy as
+
+
+ˆ
+_r_ _l_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _, g_ ( _i_ +1) _k_ ) = _r_ _l_ ( _s_ _ik_ + _j_ _, a_ _ik_ + _j_ _, g_ ( _i_ +1) _k_ ) _−_ _λ_ 2 _R_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ _._
+
+
+The training tuples for the low-level policy are formed as the per-step state-action transitions
+( _s_ _ik_ + _j_ _, g_ ( _i_ +1) _k_ _, a_ _ik_ + _j_ _, r_ _l,ik_ + _j_ _, s_ _ik_ + _j_ +1 _, g_ ( _i_ +1) _k_ ) [1], which then are stored in the low-level buffer _D_ _l_ .
+
+Thus, with the training tuples, we can optimize the low-level policy as,
+
+
+
+_Q_ _[π]_ _[l]_ ( _s, a_ ) = arg min
+
+_Q_
+
+
+
+1
+2 [E] _[s,g,a][∼][D]_ _[l]_ [ [ˆ] _[r]_ _[l]_ [(] _[s, a, g]_ [) +] _[ γ]_ [E] _[s]_ _[′]_ _[,g][∼][D]_ _[l]_ _[,a]_ _[′]_ _[∼][π]_ _[l]_ _[Q]_ _[π]_ _[l]_ [(] _[s]_ _[′]_ _[, a]_ _[′]_ [)] _[ −]_ _[Q]_ _[π]_ _[l]_ [(] _[s, a]_ [)]] [2] _[,]_
+
+
+
+_π_ _l_ = arg min _[π]_ _[l]_ [(] _[s]_ [)))]] _[ .]_
+
+_π_ _l_ [E] _[s,g][∼][D]_ _[l]_ [ [D] _[KL]_ [(] _[π]_ _[l]_ [(] _[·|][s, g]_ [)] _[∥]_ [exp(] _[Q]_ _[π]_ _[l]_ [(] _[s, a]_ [)] _[ −]_ _[V]_
+
+
+**Algorithm** **framework.** We briefly give an overview of our proposed BrHPO in algorithm 1.
+Notably, the mutual response mechanism effectively calculates the subgoal reachability for bilateral
+information and then incorporates it into hierarchical policy optimization for mutual error correction,
+promoting performance and reducing computation load.
+
+
+**HIRO.** In this work Nachum et al. (2018b), to deal with the non-stationarity, where old off-policy
+experience may exhibit different transitions conditioned on the same goals, they heuristically relabel
+the subgoal ˜ _g_ as
+
+
+
+log _µ_ _[lo]_ ( _a_ _t_ : _t_ + _c_ +1 _|s_ _t_ : _t_ + _c_ +1 _,_ ˜ _g_ _t_ : _t_ + _c_ +1 ) _∝−_ [1]
+
+2
+
+
+
+_t_ + _c−_ 1
+�
+
+
+_i_ = _t_
+
+
+
+_∥a_ _i_ _−_ _µ_ _[lo]_ ( _s_ _i_ _,_ ˜ _g_ _i_ ) _∥_ 2 [2] [+][ const] _[.]_
+
+
+
+To solve this problem efficiently, they calculated the quantity on eight candidate goals sampled
+randomly from a Gaussian centred at _s_ _t_ + _c_ _−_ _s_ _t_ . Then, with the correcting high-level experience,
+the high-level policy can be optimized by off-policy methods. Compared with our methods, the offcorrection can be regard as a low-level domination method, which requires the high-level experience
+to be modified by the subgoal reachability demonstrated at low level.
+
+
+1 We use the absolute subgoal in this paper, that is, _g_ ( _i_ +1) _k_ = _s_ _ik_ + _π_ _h_ ( _·|s_ _ik_ ).
+
+
+20
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Algorithm 1** Bidirectional-reachable Hierarchical Policy Optimization (BrHPO)
+
+
+**initialize:** policy networks _π_ _h_, _π_ _l_, _Q_ -networks _Q_ _[π]_ _[h]_, _Q_ _[π]_ _[l]_, replay buffers for high-level _D_ _h_ and
+low-level _D_ _l_
+**for** each training episode **do**
+
+**while** not _done_ **do**
+
+sample subgoals _g_ _∼_ _π_ _h_ ( _·|s_ )
+**for** each step in a subtask **do**
+
+
+
+Sample actions _a ∼_ _π_ _l_ ( _·|s, g_ )
+Store ( _s, g, a, r_ _l_ _, s_ _[′]_ _, g_ ) into a temp buffer
+Update _π_ _l_ by (3.11) and (3.12) from _D_ _l_ _▷_ low-level policy optimization
+**end for**
+Calculate _R_ _i_ _[π]_ _[h]_ _[,π]_ _[l]_ by (3.7) _▷_ subgoal reachability computation
+
+Compute ˆ _r_ _l_ by (3.10) and push the tuples in _D_ _l_ _▷_ reachability-aware low-level reward
+Store ( _s, g, r_ _h_ _, s_ _[′]_ _,_ _R_ [ˆ] _i_ _[π]_ _[h]_ _[,π]_ _[l]_ ) into _D_ _h_
+
+Update _π_ _h_ by (3.8) and (3.9) from _D_ _l_ _▷_ high-level policy optimization
+**end while**
+
+**end for**
+
+
+
+**HIGL.** In this work Kim et al. (2021), to restrict the high-level action space from the whole goal
+space to a _k_ -step adjacent region, they introduced the shortest transition distance as a constraint in
+high-level policy optimization. Besides, they utilized farthest point sampling and priority queue _Q_ to
+improve the subgoal coverage and novelty. To enhance the subgoal reachability, they made pseudo
+landmark be placed between the selected landmark and the current state in the goal space as follows:
+
+
+
+_t_ [cur] _[∥]_ [2] _[.]_
+
+
+
+_g_ _t_ [pseudo]
+
+
+
+_t_ [cur] + _δ_ pseudo _·_ _g_ [sel] _t_ [sel]
+
+
+
+_t_ := _g_ _t_ [cur]
+
+
+
+_t_ _t_
+
+_∥g_ _t_ [sel] _[−]_ _[g]_ _t_
+
+
+
+_t_ _[−]_ _[g]_ _t_ [cur]
+
+_t_ [sel] _[−]_ _[g]_ _t_ [cur]
+
+
+
+To establish the adjacency constraint by the shortest transition distance, they refer to HRAC Zhang
+et al. (2020) and adopt an adjacent matrix to model it. Specifically, we note that the performance of
+HIGL in AntMaze task is different from the original report in their paper, mainly due to the different
+scales. Thus, we set the same scale for all tasks for fairness. To ensure that HIGL performs well in
+these tasks, we adjusted hyper-parameters such as "landmark coverage" and "n landmark novelty".
+
+
+BrHPO HIGL
+
+
+Figure 10: Comparison of the scales in the maze tasks between BrHPO and HIGL.
+
+
+**CHER.** This work Kreidieh et al. (2019) proposed a cooperation framework for HRL. In this work,
+the HRL problem can similarly be framed as a constrained optimization problem,
+
+
+
+_λδ −_ _λ_ min
+� _π_ _w_ _[J]_ _[w]_
+
+
+
+_λδ −_ _λ_ min
+� _π_ _w_
+
+
+
+_._
+��
+
+
+
+max
+
+
+_π_ _m_
+
+
+
+_J_ _m_ + min
+� _λ≤_ 0
+
+
+
+To deal with this problem, they update the high- ( _π_ _m_ ) and low-level ( _π_ _w_ ) policies by
+
+
+_θ_ _w_ _←_ _θ_ _w_ + _α∇_ _θ_ _w_ _J_ _w_ _,_ and _,_ _θ_ _m_ _←_ _θ_ _m_ + _α∇_ _θ_ _w_ ( _J_ _w_ + _λJ_ _w_ ) _._
+
+
+Compared to CHER, our BrHPO method distinguishes itself in several key aspects. In CHER,
+hierarchical cooperation is achieved solely through high-level policy optimization, while the low-level
+
+
+21
+
+
+Under review as a conference paper at ICLR 2024
+
+
+policy is trained as a generally goal-conditioned policy without further improvement. Moreover,
+the high-level optimization in CHER introduces _J_ _w_ as ( _J_ _w_ + _λJ_ _w_ ), necessitating a focus on the
+step-by-step behavior of the low-level policy.
+
+
+In contrast, our BrHPO method incorporates the concept of subgoal reachability, which considers the
+initial and final states of the subtasks. This design choice empowers the high-level policy to relax the
+exploration burden on the low-level policy. By leveraging subgoal reachability, our approach enables
+more efficient exploration for the low-level policy and facilitates effective hierarchical cooperation
+between the high-level and low-level policies.
+
+
+**RIS.** In this work Chane-Sane et al. (2021), based on hindsight method, they collected feasible
+state trajectories and predicted an appropriate distribution of imagined subgoals. They first defined
+subgoals _s_ _g_ as midpoints on the path from the current state _s_ to the goal _g_, and further minimized the
+length of the paths from _s_ to _s_ _g_ and _s_ _g_ to _g_ . Thus, the high-level policy can be updated as
+
+
+
+_π_ _[H]_
+
+
+
+_π_ _[H]_ [E] [(] _[s,g]_ [)] _[∼][D,s]_ _[g]_ _[∼][π]_ _[H]_ [(] _[·|][s,g]_ [)] [[] _[C]_ _[π]_ [(] _[s]_ _[g]_ _[|][s, g]_ [)]] _[.]_
+
+
+
+_k_ +1 [= arg min]
+
+
+
+Then, with the imagined subgoals, the low-level policy can be trained by
+
+
+
+_._
+��
+
+
+
+_π_ _θ_ _∥π_ _k_ _[prior]_
+�
+
+
+
+_π_ _θ_ _k_ +1 = arg max E ( _s,g_ ) _∼D_ E _a∼π_ _θ_ ( _·|s,g_ )
+
+_θ_
+
+
+
+_Q_ _[π]_ ( _s, a, g_ ) _−_ _αD_ _KL_
+�
+
+
+
+B.2 N ETWORK A RCHITECTURE
+
+
+For the hierarchical policy network, we employ SAC Haarnoja et al. (2018b) as both the high-level
+and the low-level policies. Each actor and critic network for both high level and low level consists
+of 3 fully connected layers with ReLU nonlinearities. The size of each hidden layer is (256 _,_ 256) .
+The output of the high- and low-level actor are activated using the linear function and is scaled to the
+range of corresponding action space.
+
+
+We use Adam optimizer Kingma & Ba (2014) for all networks in BrHPO.
+
+
+B.3 E NVIRONMENTAL S ETUP
+
+
+
+We adopt six challenging long-term task to evaluate BrHPO, which can be categorized into the
+_dense_ case and the _sparse_ case. For the maze navigation tasks, a simulated ant starts at (0 _,_ 0) and
+the the environment reward is defined as _r_ = _−_ ~~�~~ ( _x −_ _g_ _x_ ) [2] + ( _y −_ _g_ _y_ ) [2] (except for AntFall, _r_ =
+
+_−_ ~~�~~ ( _x −_ _g_ _x_ ) [2] + ( _y −_ _g_ _y_ ) [2] + ( _z −_ _g_ _z_ ) [2] ). While in the robotics manipulation tasks, a manipulator
+
+is initialized with horizontal stretch posture. The environmental reward is defined as a binary one,
+determined by the distance between the end-effector (or the object in Pusher) to the target point
+
+
+
+_r_ =
+
+
+
+_−_ 1 _,_ _d >_ 0 _._ 25 _,_ (B.1)
+�0 _,_ _d ≤_ 0 _._ 25 _._
+
+
+
+And, the success indicator is defined as whether the final distance is less than a pre-defined threshold,
+where the maze navigation tasks require _d <_ 5 and the robotics manipulation tasks require _d <_ 0 _._ 25 .
+
+
+**AntMaze.** A simulated eight-DOF ant starts from the left bottom (0 _,_ 0) and needs to approach the
+left top corner (0 _,_ 16) . At each training episode, a target position is sampled uniformly at random from
+_g_ _x_ _∼_ [ _−_ 4 _,_ 20] _, g_ _y_ _∼_ [ _−_ 4 _,_ 20]. At the test episode, the target point are fixed at ( _g_ _x_ _, g_ _y_ ) = (0 _,_ 16).
+
+
+**AntBigMaze.** Similar to AntMaze task, we design a big maze to evaluate the exploration capability
+of BrHPO. Specially, the target position is chosen randomly from one of ( _g_ _x_ _, g_ _y_ ) = (32 _,_ 8) and
+( _g_ _x_ _, g_ _y_ ) = (66 _,_ 0), which makes it harder to find feasible path.
+
+
+**AntPush.** A movable block at (0 _,_ 8) is added into this task. The ant needs to move to the left side
+of the block and push it into the right side of the room, for a chance to reach the target point above,
+which requires the agent to avoid training a greedy algorithm. At each episode, the target position is
+fixed to ( _g_ _x_ _, g_ _y_ ) = (0 _,_ 19).
+
+
+22
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**AntFall.** In this task, the agent is initialized on a platform of height 4. Like AntPush environment,
+the ant has to push a movable block at (8 _,_ 8) into a chasm to create a feasible road to the target, which
+is at the opposite side of the chasm, while a greedy policy would cause the ant to walk towards target
+and fall into the chasm. At each episode, the target position is fixed to ( _g_ _x_ _, g_ _y_ _, g_ _z_ ) = (0 _,_ 27 _,_ 4 _._ 5).
+
+
+**Reacher3D.** A simulated 7-DOF robot manipulator needs to move its end-effector to a desired
+position. The initial position of the end-effector is at (0 _,_ 0 _,_ 0) while the target is sampled from a
+Normal distribution with zero mean and 0.1 standard deviation.
+
+
+**Pusher.** Pusher additionally includes a puck-shaped object based on the Reacher3D task, and the
+end-effector needs to find the object and push it to a desired position. At the initialization, the object
+is placed randomly and the target is fixed at ( _g_ _x_ _, g_ _y_ _, g_ _z_ ) = (0 _._ 45 _, −_ 0 _._ 05 _, −_ 0 _._ 323).
+
+
+We summary these six tasks in Table 1.
+
+
+Table 1: Overview on Environment settings.
+
+
+Environment state action environment reward episode step success indicator
+
+
+AntMaze 32 8 negative x-y distance 500 _r_ final _≥−_ 5
+
+
+AntBigMaze 32 8 negative x-y distance 1000 _r_ final _≥−_ 5
+
+
+AntPush 32 8 negative x-y distance 500 _r_ final _≥−_ 5
+
+
+AntFall 33 8 negative x-y-z distance 500 _r_ final _≥−_ 5
+
+
+Reacher3D 20 7 negative x-y-z distance 100 _d_ final _≤_ 0 _._ 25
+
+
+Pusher 23 7 negative x-y-z distance 100 _d_ final _≤_ 0 _._ 25
+
+
+23
+
+
+Under review as a conference paper at ICLR 2024
+
+
+B.4 H YPER - PARAMETERS
+
+
+Table 2 lists the hyper-parameters used in training BrHPO over all tasks.
+
+
+Table 2: The hyper-parameters settings for BrHPO.
+
+
+AntMaze AntBigMaze AntPush AntFall Reacher3D Pusher
+
+
+
+_Q_ -value
+network (both
+
+high and low)
+
+
+policy network
+(both high and
+
+low)
+
+
+
+MLP with hidden size 256
+
+
+Gaussian MLP with hidden size 256
+
+
+
+discounted
+
+0.99
+factor _γ_
+
+
+soft update
+
+0.005
+factor _τ_
+
+
+_Q_ -network
+0.001
+learning rate
+
+
+policy network
+
+0.0001
+learning rate
+
+
+
+automatic
+entropy tuning
+
+(high-level)
+
+
+automatic
+entropy tuning
+
+(low-level)
+
+
+
+False True False
+
+
+False
+
+
+
+batch size 128
+
+
+update per step 1
+
+
+target update
+
+2
+interval
+
+
+high-level
+1e5
+replay buffer
+
+
+low-level
+1e6
+replay buffer
+
+
+start steps 5e3
+
+
+subtask
+20 10
+horizon
+
+
+reward scale 1
+
+
+
+high-level
+responsive
+
+factor _λ_ 1
+
+
+low-level
+responsive
+
+factor _λ_ 2
+
+
+
+2 0.5 2
+
+
+10 5
+
+
+24
+
+
+Under review as a conference paper at ICLR 2024
+
+
+B.5 A DDITIONAL EXPERIMENTS
+
+
+**Mutual response mechanism in complex en-**
+**vironment.** In our main experiment, AntBigMaze uses a more complex maze than AntMaze,
+which requires more guidance ability from the
+high-level policy. Conversely, given simpler
+maze, we consider a more complex robot which
+is controlled by the low-level policy, to further
+evaluate the mutual response mechanism. In
+the HumanoidMaze task, the simulated ant is
+replaced by a high-dimensional simulated humanoid. At each episode, the target point is set
+at ( _g_ _x_ _, g_ _y_ ) = [6 _,_ 6] which is the up-right corner
+of the maze.
+
+
+|BrHP|O|Col3|Col4|
+|---|---|---|---|
+|HIR<br>~~HIG~~|O<br>|||
+|CHE<br>~~RIS~~|R|||
+|SAC||||
+|||||
+|||||
+|||||
+|||||
+
+
+
+0 1 2 3 4 5
+Timesteps 1e6
+
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+
+
+
+1e6
+
+
+
+We need to specify that, the simulated humanoid,
+where the state space contains 274 dimensions
+and the action space is 17, needs to maintain Figure 11: The performance comparison between
+body balance while being guided by the subgoal BrHPO and baselines by HumanoidMaze. Mean
+from the high-level policy. Consequently, the and std by 4 runs.
+low-level policy necessitates extensive training to facilitate the humanoid’s ability to learn how
+to walk proficiently. This training process requires the high-level policy to exhibit “patience”,
+gradually adjusting the subgoals to guide the humanoid’s progress effectively. Figure 11 demonstrates
+the performance comparison, which showcases the superior advantage of BrHPO over HIRO. We
+additionally visualize the trajectory by Figure 12. We find that, our mutual response mechanism can
+encourage cooperation between the high- and the low-level policies, while the erroneous guidance
+from HIRO makes it difficult for humanoid to maintain balance and easily fall, thus failing the task.
+
+
+
+Figure 11: The performance comparison between
+BrHPO and baselines by HumanoidMaze. Mean
+and std by 4 runs.
+
+
+
+(a) HumanoidMaze by BrHPO
+
+
+(b) HumanoidMaze by HIRO
+
+
+Figure 12: The performance comparison of HumanoidMaze task by BrHPO and HIRO.
+
+
+25
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Additional Metrics.** We report additional (aggregate) performance metrics of BrHPO and other
+baselines on the six tasks using the rliable toolkit Agarwal et al. (2021). As show in Figure 13,
+BrHPO outperforms other baselines in terms of Median, interquantile mean (IQM), Mean and
+Optimality Gap results.
+
+
+
+Mean
+
+
+0.25 0.50 0.75
+
+
+
+Median
+
+
+
+IQM
+
+
+0.0 0.5
+
+
+
+Optimality Gap
+
+
+0.5 1.0
+
+
+
+RIS
+
+
+
+HIRO
+
+
+CHER
+
+
+HIGL
+
+
+
+SAC
+
+
+BrHPO
+
+
+0.0 0.5
+
+
+
+Figure 13: Median, IQM, Mean (higher values are better) and Optimality Gap (lower values are
+better) performance of BrHPO and all baselines on six tasks.
+
+
+
+**Subgoal reachability report.** We report the average subgoal reachability _R_ _[π]_ _i_ _[h]_ _[,π]_ _[l]_ of each environ
+ment by Table 3. Note that, the value _R_ _[π]_ _i_ _[h]_ _[,π]_ _[l]_ _→_ 0 means the final distance _D_ ( _ψ_ ( _s_ ( _i_ +1) _k_ ) _, g_ ( _i_ +1) _k_ ) _→_
+
+0, thus implying the better subgoal reachability. From the results, our implementation is simple yet
+effective, which can improve subgoal reachability significantly. Besides, the results shows that when
+there are contact dynamics in the environment, such as AntPush, AntFall and Pusher, the subgoal
+reachability may be decreased, which inspires us to further develop investigation in these cases.
+
+
+Table 3: The average subgoal reachability of BrHPO.
+
+
+Environment AntMaze AntBigMaze AntPush AntFall Reacher3D Pusher
+
+
+subgoal
+0.22 0.29 0.33 0.32 0.13 0.18
+reachability
+
+
+**Ablation by the sparse environment.** Additionally, we provide ablation studies conducted on
+Reacher3D task ( _**sparse**_ ) instead of the AntMaze task ( _**dense**_ ). We investigate the effectiveness of
+mutual response mechanism by 1) the three variants of BrHPO, containing _**Vanilla**_, _**NoReg**_ and
+_**NoBonus**_, and 2) the weighted factors _λ_ 1 and _λ_ 2 . We show the results in Figure 14. Overall, we
+find that the tendency from the Reacher3D task are similar to the AntMaze task, which verifies the
+effectiveness of our BrHPO in the _sparse_ reward case.
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+0 1 2 3 4 5
+Timesteps 1e5
+
+
+(a) Diff. variants
+
+
+
+0 1 2 3 4 5
+Timesteps 1e5
+
+
+(b) Diff. _λ_ 1
+
+
+
+0 1 2 3 4 5
+Timesteps 1e5
+
+
+(c) Diff. _λ_ 2
+
+
+
+Figure 14: The ablation of mutual response mechanism by Reacher3D task. Mean and std by 4 runs.
+
+
+26
+
+
+Under review as a conference paper at ICLR 2024
+
+
+**Empirical study in stochastic environments.** To empirically verify the stochasticity robustness
+of BrHPO, we utilize it the a set of stochastic tasks, including stochastic AntMaze, AntPush and
+Reacher3D, which are modified from the original tasks. Referring to HRAC Zhang et al. (2020), we
+interfere with the position of the ant (x,y) and the position of the end-effector (x,y,z) with Gaussian
+noise of different standard deviations, including _σ_ = 0 _._ 01, _σ_ = 0 _._ 05 and _σ_ = 0 _._ 1, to verify the
+robustness against the increasing environmental stochasticity. As shown in Figure 15, BrHPO can
+achieve similar asymptotic performance with different noise magnitudes in stochastic AntMaze,
+AntPush and Reacher3D, which shows the robustness to stochastic environments.
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+
+
+
+|Col1|= 0|
+|---|---|
+||~~= 0.01~~<br>= 0.05<br>= 0.1|
+|||
+|||
+|||
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0
+steps 1e6
+
+
+(a) Stochastic AntMaze
+
+
+
+0.0 0.5 1.0 1.5 2.0 2.5 3.0
+steps 1e6
+
+
+(b) Stochastic AntPush
+
+
+
+0 1 2 3 4 5
+steps 1e5
+
+
+(c) Stochastic Reacher3D
+
+
+
+Figure 15: The empirical evaluation of BrHPO by stochastic environments. Mean and std by 4 runs.
+
+
+B.6 C OMPUTING I NFRASTRUCTURE AND T RAINING T IME
+
+
+For completeness, we list the computing infrastructure and benchmark training times for BrHPO and
+all baselines by Table 4. As discussed in section 4.3, the training complexity of BrHPO is much less
+than other HRL methods, which can be comparable to the flat policy.
+
+
+Table 4: Computing infrastructure and training time on each task (in hours).
+
+
+AntMaze AntBigMaze AntPush AntFall Reacher3D Pusher
+
+
+CPU AMD EPYC™7763
+
+
+GPU NVIDIA GeForce RTX 3090
+
+
+HIRO 16.66 23.14 18.29 25.43 3.42 4.25
+
+
+HIGL 31.59 48.45 30.95 49.60 5.96 7.05
+
+
+CHER 15.38 20.53 16.71 21.37 2.96 3.16
+
+
+RIS 40.83 53.49 38.46 57.05 8.63 9.88
+
+
+**SAC** **10.57** **11.36** **11.75** **15.64** **2.35** **2.68**
+
+
+**BrHPO** **12.75** **18.74** **13.43** **19.17** **2.73** **3.53**
+
+
+**comparison**
+**2.18** **7.38** **1.68** **3.53** **0.38** **0.85**
+**(Ours - SAC)**
+
+
+27
+
+

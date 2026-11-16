@@ -1,0 +1,4108 @@
+Published as a conference paper at ICLR 2025
+
+# T RAIN S MALL, I NFER L ARGE : M EMORY -E FFICIENT L O RA T RAINING FOR L ARGE L ANGUAGE M ODELS
+
+
+**Jun Zhang** [1] _[,]_ [3] _[∗]_ **, Jue Wang** [1] _[,]_ [3] **, Huan Li** [1] _[,]_ [2] _[†]_ **, Lidan Shou** [1] _[,]_ [2] _[†]_ **, Ke Chen** [1] _[,]_ [2] **,**
+**Yang You** [4] **, Guiming Xie** [5] **, Xuejian Gong** [5] **, and Kunlong Zhou** [5]
+
+1 The State Key Laboratory of Blockchain and Data Security, Zhejiang University
+2 Hangzhou High-Tech Zone (Binjiang) Institute of Blockchain and Data Security
+3 College of Computer Science and Technology, Zhejiang University
+4 Department of Computer Science, National University of Singapore
+5 AI Center, Guangdong OPPO Mobile Telecommunications Corp., Ltd.
+_{_ zj.cs,zjuwangjue,lihuan.cs,should,chenk _}_ @zju.edu.cn,
+youy@comp.nus.edu.sg, _{_ xieguiming,gongxuejian,zhoukunlong _}_ @oppo.com
+
+
+A BSTRACT
+
+
+Large Language Models (LLMs) have significantly advanced natural language
+processing with exceptional task generalization capabilities. Low-Rank Adaption
+(LoRA) offers a cost-effective fine-tuning solution, freezing the original model parameters and training only lightweight, low-rank adapter matrices. However, the
+memory footprint of LoRA is largely dominated by the original model parameters.
+To mitigate this, we propose L O RAM, a memory-efficient LoRA training scheme
+founded on the intuition that many neurons in over-parameterized LLMs have low
+training utility but are essential for inference. L O RAM presents a unique twist:
+it trains on a pruned (small) model to obtain pruned low-rank matrices, which
+are then recovered and utilized with the original (large) model for inference. Additionally, minimal-cost continual pre-training, performed by the model publishers in advance, aligns the knowledge discrepancy between pruned and original
+models. Our extensive experiments demonstrate the efficacy of L O RAM across
+various pruning strategies and downstream tasks. For a model with 70 billion
+parameters, L O RAM enables training on a GPU with only 20G HBM, replacing
+an A100-80G GPU for LoRA training and 15 GPUs for full fine-tuning. Specifically, QL O RAM implemented by structured pruning combined with 4-bit quantization, for LLaMA-3.1-70B (LLaMA-2-70B), reduces the parameter storage cost
+that dominates the memory usage in low-rank matrix training by 15.81× (16.95×),
+while achieving dominant performance gains over both the original LLaMA-3.170B (LLaMA-2-70B) and LoRA-trained LLaMA-3.1-8B (LLaMA-2-13B). Code
+is available at **[https://github.com/junzhang-zj/LoRAM](https://github.com/junzhang-zj/LoRAM)** .
+
+
+1 I NTRODUCTION
+
+
+Large language models (LLMs), such as GPT-4 (OpenAI, 2023), LLaMA (Touvron et al., 2023a;b;
+Dubey et al., 2024), and PaLM (Chowdhery et al., 2023), have recently revolutionized natural language applications. These models excel in task generalization, driven by their exponential increase
+in scale, with some exceeding 400 billion parameters (Dubey et al., 2024). Fine-tuning pre-trained
+LLMs is critical for task-specific customization, enhancing desired behaviors while mitigating undesired ones (Qi et al., 2024). However, this process is constrained by substantial memory requirements; for instance, fine-tuning a 70B LLaMA in 16-bit precision demands over 1178GB [1] of
+memory, necessitating an expensive setup of 15 GPUs (A100 or H100, each with 80GB HBM).
+
+
+_∗_ Work done during an internship at OPPO AI Center.
+
+_†_ Huan Li and Lidan Shou are the corresponding authors.
+1 Training is performed on one sample with a length of 4K using BF16 mixed precision with the Adam
+optimizer, incorporating gradient checkpointing.
+
+
+1
+
+
+Published as a conference paper at ICLR 2025
+
+
+To mitigate the high cost of fine-tuning LLMs, parameter-efficient fine-tuning (Li & Liang, 2021;
+Lester et al., 2021; Liu et al., 2021; Qiu et al., 2023; Liu et al., 2024b; 2022), particularly LowRank Adaption (LoRA) (Hu et al., 2022) and its variants (Liu et al., 2024a; Ding et al., 2023; Zi
+et al., 2023; Zhang et al., 2023b; Kalajdzievski, 2023), freezes the original LLM weights and only
+updates the injected low-rank matrices to adapt to new tasks under limited resources. However,
+during training, they still struggle with the significant memory footprint of the parameters of the
+base LLM, even with quantization (Dettmers et al., 2023; Xu et al., 2024; Li et al., 2024; Guo et al.,
+2024; Frantar et al., 2023; Chai et al., 2023). Typically, they reduce the precision to 4 bits at most
+due to quality considerations. This memory dilemma raises an interesting and necessary question:
+
+
+_Can_ _we_ _further_ _reduce_ _the_ _memory_ _overhead_ _of_ _the_ _base_ _model_ _during_ _LoRA_ _training_ _while_ _still_
+_maintaining the inference accuracy?_
+
+
+Our answer is a resounding _Yes_ ! In this paper, we propose **M** emory-efficient **LoRA** training, coined
+L O RAM, a novel scheme to reduce the memory overhead of LoRA fine-tuning for LLMs. We revisit
+the training and inference process of the LoRA paradigm, building on it with a unique twist: Unlike
+typical LoRA, which uses the same original model for training and inference, L O RAM employs
+different models at each stage, i.e., it trains a _pruned (small)_ model by updating the pruned LoRA
+weights and then performs inference on the _original (large)_ model with the recovered low-rank matrices. This recovery process reshapes the pruned matrices to ensure be merged into the original
+model, allowing for the updating of unpruned weights while utilizing the pruned weights during inference. The key insight driving our approach comes from reconciling two seemingly contradictory
+concepts. The scaling laws (Hoffmann et al., 2022; Kaplan et al., 2020; Hernandez et al., 2021)
+suggest that a large number of parameters of LLMs is essential for effective model generalization.
+
+
+
+Conversely, sparsity in LLMs (Zhang et al., 2024b; Ma et al.,
+2023; Sun et al., 2024; Frantar & Alistarh, 2023a; Xia et al., 2024)
+show that these pre-trained models can be compressed by removing redundant weights. The goal is to minimize the difference
+in the model’s output before and after pruning. However, such
+methods tend to falter at higher pruning ratios and aggressively
+pruned models lose critical reasoning capabilities, e.g., only pruning 10% _∼_ 20% (Ma et al., 2023; Frantar & Alistarh, 2023a). Our
+intuition builds on this: some critical parameters contribute significantly to fine-tuning, while other parameters, though essential for
+inference, usually remain unchanged during fine-tuning. Therefore,
+L O RAM leverages this insight by updating the weights retained
+through pruning from LoRA training (yellow blocks in Fig. 1) to
+significantly reduce memory usage and training time, while employing the pruned weights (blue blocks in Fig. 1) during inference
+to enhance generation performance (see Section 3.5).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|T:Trainvia I:Infer<br>T&I I T&I I<br>I T&I I T&I<br>T&I I I T&I<br>I T&I T&I I|Col2|Col3|Col4|
+|---|---|---|---|
+|**I**|**T&I**|**I**|**T&I**|
+|**T&I**|**I**|**I**|**T&I**|
+|**I**|**T&I**|**T&I**|**I**|
+
+
+
+**Pre-trained Weights**
+
+Figure 1: Idea of L O RAM
+
+
+
+Despite the significant reduction in memory cost achieved by the pruning-recovery process of L O RAM, maintaining gains at more aggressive pruning rates (e.g., 65% or higher) remains challenging.
+We attribute this to the knowledge inconsistency between the pruned model used for training and
+the original model used for inference. To address this, we propose an effective alignment strategy:
+low-cost continual pre-training of the pruned model on a small dataset. This alignment is performed
+once offline, allowing the model’s publisher to execute it. For instance, Meta AI could release a set
+of aligned pruned models for LLaMA-3, enabling low-resource users to fine-tune large models for
+customized tasks using L O RAM. Notably, as a bonus, L O RAM seamlessly integrates with existing quantization schemes designed for LoRA, such as QLoRA, forming QL O RAM, which further
+reduces memory overhead.
+
+
+The contributions of this work are summarized as follows:
+
+
+(1) _Novel_ _Training_ _Scheme_ : We propose L O RAM, a memory-efficient LoRA training scheme.
+
+L O RAM trains a pruned model by updating the pruned low-rank matrices and then uses dimensionally recovered low-rank matrices to integrate with the original model for inference.
+The process significantly reduces the memory consumption incurred by the model parameters
+during training, and synergistically boosts performance by leveraging the full original parameters during inference. Thus, L O RAM efficiently enhances performance under limited device
+
+memory resources.
+
+
+2
+
+
+Published as a conference paper at ICLR 2025
+
+
+(2) _Effective Alignment Strategy_ : We identify that the knowledge inconsistency between the pruned
+
+model used for training and the original model used for inference limits the performance gain
+of L O RAM under aggressive pruning rates. To tackle this, we train the pruned model on a
+small amount of general corpus to achieve alignment, which is a one-shot offline process and
+can be easily performed by the model publisher.
+
+
+(3) _Extensive Experimental Evaluation_ : We conduct comprehensive experiments to validate the ef
+fectiveness of L O RAM across various pruning algorithms, models of different sizes, and tasks
+in different domains. Notably, QL O RAM which combines L O RAM with structured pruning and 4-bit quantization reduces the memory cost of LLaMA-2-70B parameters by 16.95 _×_
+while effectively achieving performance gains superior to both the original LLaMA-2-70B and
+LLaMA-2-13B fine-tuned with LoRA.
+
+
+2 M EMORY -E FFICIENT L O RA T RAINING — L O RAM
+
+
+2.1 L OW -R ANK A DAPTATION
+
+
+Given a pre-trained weight matrix **W** 0 _∈_ R _[m][×][n]_, a typical full-parameter fine-tuning (Li et al.,
+2023b) process adapts to new tasks by updating the entire full-rank matrix **W** 0 . Inspired by the
+insight that pre-trained weights of LLMs exhibit low “intrinsic dimension” when adapting to specific
+tasks (Aghajanyan et al., 2021), LoRA (Hu et al., 2022) further suggests that the updated weights
+have a low “intrinsic rank”. Consequently, LoRA reparameterizes the model weights as **W** 0 +
+**W** ∆ = **W** 0 + **BA**, where **B** _∈_ R _[m][×][r]_ and **A** _∈_ R _[r][×][n]_, and **W** ∆ = **BA** represents a low-rank
+decomposition matrix with the rank _r_ _≪_ min( _m, n_ ).
+
+
+During training, as illustrated in Fig. 2 (a), the pre-trained weight matrix **W** 0 is frozen to avoid
+gradient computation. Instead, the low-rank matrices **B** and **A** are updated to enable parameterefficient fine-tuning, which defaults to standard supervised fine-tuning, with the objective function
+_L_ `SFT` defined as the cross-entropy loss between the predicted logits and the ground-truth answers.
+Given an input feature vector **x** of length _m_, the forward pass of LoRA modifies the output activation
+from fully fine-tuning, represented by **h** = **xW** 0 (of length _n_ ), to:
+
+
+**h** = **xW** 0 + **xW** ∆ = **xW** 0 + **xBA** _._ (1)
+
+
+Once low-rank matrices **B** _[⋆]_ and **A** _[⋆]_ are trained by minimizing the _L_ `SFT`, as shown in the Fig. 2 (c),
+the computation of activation **h** for **x** is reformulated to improve inference efficiency:
+
+
+**h** = **x** ( **W** 0 + **W** ∆ _[⋆]_ [) =] **[ x]** [(] **[W]** [0] [+] **[ B]** _[⋆]_ **[A]** _[⋆]_ [)] _[.]_ (2)
+
+
+2.2 M EMORY -E FFICIENT L O RA T RAINING
+
+
+Consider the LLaMA-2-13B model, we introduce low-rank matrices ( _r_ = 8) for the four projection
+matrices ( **W** q, **W** k, **W** v, and **W** o ) in the attention layer, the three projection matrices ( **W** up, **W** gate,
+and **W** down ) in the MLP layer, and the weight matrix **W** lm ~~h~~ ead in output layer. Despite the additional
+32 million parameters, the number of trainable parameters is reduced by 406 _×_ compared to the full
+parameters. Many LoRA variats (Zhou et al., 2024; Zhang et al., 2023a; Kopiczko et al., 2024;
+Azizi et al., 2024; Wang et al., 2024) aim to address the significant memory overhead associated
+with **W** ∆ as **W** 0 scales, but they still necessitate storing a complete copy of **W** 0 in memory, which
+dominates training memory usage. Even with quantization methods designed for LoRA (Dettmers
+et al., 2023; Xu et al., 2024; Li et al., 2024; Guo et al., 2024; Frantar et al., 2023; Chai et al., 2023),
+training performance constraints often limit the representation of **W** 0 to 4 bits. Consequently, for the
+LLaMA-2-13B, storage requirements are reduced from 26 GB in FP16 to 6.5GB in NF4. However,
+this is still significantly higher than the memory required for **W** ∆ in BF16, which occupies only
+64MB of storage and has a peak memory requirement of 576MB during training. Thus, the memory
+needed for the frozen quantized **W** 0 is 11.5 _×_ greater than that required for learnable **W** ∆ .
+
+
+To mitigate the memory overhead dominated by **W** 0 while achieving inference performance gain,
+we propose a memory-efficient LoRA training called L O RAM. L O RAM first prunes the model to
+a smaller size and performs LoRA fine-tuning on the pruned model. After training, it recovers the
+LoRA weights, applies them to the original model, and then conducts inference. We now describe
+the various stages of L O RAM. The complete algorithm of L O RAM is presented in Appendix F.
+
+
+3
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+**Offline Stages of**
+
+
+
+🔥 🔥
+
+
+(e) (f)
+
+
+
+**Online Stages of**
+
+
+
+**LoRA Training**
+
+
+
+**LoRAM Training**
+
+
+
+**LoRA Inference**
+
+
+(c)
+
+
+**LoRAM Inference**
+
+
+(d)
+
+
+
+
+
+
+
+(a) (b)
+
+
+
+Figure 2: Comparison of L O RAM and LoRA: Training (subfigures a and b) and Inference (c and d).
+Key stages include the offline process of the frozen full-rank matrix **W** 0 _[∗]_ [(subfigure e) and the online]
+
+generation of the learnable low-rank matrix **W** ∆ _[∗]_ [(f) during L] [O] [RAM training (b) and inference (d).]
+
+
+
+**Pruned Full-Rank Weight Generation.** First, we employ a pruning algorithm `P` ( _·_ ) to derive the
+pruned weight matrix **W** 0 `[P]` [from the original weights] **[ W]** [0] [.] [Specifically,] **[ W]** 0 `[P]` [is computed as:]
+
+
+
+**W** 0 `[P]` [=] `[ P]` [(] **[W]** [0] [) =] **[ W]** [0] _[◦]_ **[M]** `[P]` _[,]_ (3)
+
+
+
+where **M** `[P]` _∈{_ 0 _,_ 1 _}_ _[m][×][n]_ is a binary mask matrix indicating retained parameters (‘1’) and pruned
+parameters (‘0’), and _◦_ denotes the Hadamard product.
+
+
+
+**Pruned Low-Rank Matrix Training.** After obtaining the pruned weight matrix **W** 0 `[P]`
+
+
+
+**Pruned Low-Rank Matrix Training.** After obtaining the pruned weight matrix **W** 0 [, we modify]
+
+the standard LoRA training process. Instead of updating the low-rank matrices **B** and **A** for the
+original **W** 0, we train the pruned low-rank decomposition matrix **W** ∆ `[P]` [=] **[W]** [∆] _[◦]_ **[M]** `[P]` [=] **[B]** `[P]` **[A]** `[P]` [,]
+
+
+
+original **W** 0, we train the pruned low-rank decomposition matrix **W** ∆ `[P]` [=] **[W]** [∆] _[◦]_ **[M]** `[P]` [=] **[B]** `[P]` **[A]** `[P]` [,]
+
+while keeping **W** 0 `[P]` [frozen as shown in Fig.][ 2][ (b).] [The output activation] **[ h]** [ for an input feature vector]
+
+**x** is calculated as:
+
+
+
+0 `[P]` [+] **[ xW]** ∆ `[P]` [=] **[ xW]** 0 `[P]`
+
+
+
+**h** = **xW** `[P]`
+
+
+
+0 `[P]` [+] **[ x]** [(] **[B]** `[P]` **[A]** `[P]` [)] _[.]_ (4)
+
+
+
+**Recovered Low-Rank Matrix Generation.** By optimizing the objective function _L_ SFT, we obtain
+the trained pruned low-rank matrix **W** ∆ `[P]` _[⋆]_ [.] [To fully leverage the original model weights for improved]
+
+inference performance, we introduce a recovery function `R` ( _·_ ), guided by the pruning mask **M** `[P]` .
+This function recovers the shape of the trained low-rank matrix by filling zeros at pruned positions,
+resulting in **W** ∆ `[R]` _[⋆]_ [as follows:]
+
+
+
+∆ [as follows:]
+
+
+
+∆ `[R]` _[⋆]_ [=] **[ B]** `[R]` _[⋆]_ **[A]** `[R]` _[⋆]_ [=] `[ R]` [(] **[W]** ∆ `[P]` _[⋆]_
+
+
+
+**W** `[R]` _[⋆]_
+
+
+
+∆ `[P]` _[⋆]_ [) =] **[ W]** ∆ `[P]` _[⋆]_
+
+
+
+∆ `[P]` _[◦]_ [(1] _[ −]_ **[M]** `[P]` [)] _[.]_ (5)
+
+
+
+This operation ensures that the recovered low-rank matrix **W** ∆ `[R]` _[⋆]_
+
+
+
+This operation ensures that the recovered low-rank matrix **W** ∆ [can be seamlessly merged with the]
+
+original pre-trained weights **W** 0, forming **W** 0 + **W** ∆ `[R]` _[⋆]_ [as follows:]
+
+
+
+∆ [as follows:]
+
+
+
+( **W** 0 + **W** ∆ `[R]` _[⋆]_ [)[] _[i, j]_ [] =]
+
+
+
+**W** 0 [ _i, j_ ] if **M** `[P]` [ _i, j_ ] = 1
+
+(6)
+
+� **W** 0 [ _i, j_ ] + **W** ∆ `[R]` _[⋆]_ [[] _[i, j]_ []] if **M** `[P]` [ _i, j_ ] = 0
+
+
+
+This formula indicates that, for positions where the pruning mask **M** `[P]` is ‘1’, the merged matrix
+**W** 0 + **W** ∆ `[R]` _[⋆]_ [retains] [the] [original] [values] [from] [the] [pre-trained] [matrix] **[W]** [0] [.] [For] [positions] [where] [the]
+
+mask is ‘0’, the elements in the merged matrix are updated to be the sum of the corresponding
+values from **W** 0 and the recovered low-rank matrix **W** ∆ `[R]` _[⋆]_ [.]
+
+
+
+**Recovered** **Low-Rank** **Matrix** **Inference.** Once we obtain the recovered low-rank matrix **W** ∆ `[R]` _[⋆]_ [,]
+
+during inference, the forward pass output activation **h** for an input feature **x** is computed as follows:
+
+
+
+**h** = **x** ( **W** 0 + **W** ∆ `[R]` _[⋆]_ [) =] **[ x]** [(] **[W]** [0] [+] **[ B]** `[R]` _[⋆]_ **[A]** `[R]` _[⋆]_ [)] _[.]_ (7)
+
+
+
+Our experiments (see Section 3.2 and Section 3.3) show that L O RAM maintains high performance
+across various pruning strategies `P` ( _·_ ), including structured (Ma et al., 2023) and non-structured
+pruning (semi-structured & unstructured pruning) (Frantar & Alistarh, 2023a). The four stages outlined above summarize the core steps of L O RAM. To avoid notational clutter, we have streamlined
+the algorithmic details. Nonetheless, three key considerations for deployment must be emphasized:
+
+
+4
+
+
+Published as a conference paper at ICLR 2025
+
+
+C 1 **Pruned** **Full-Rank** **Weight** **Generation:** For non-structured pruning, the matrix dimension
+
+
+
+remains unchanged, with **W** 0 `[P]`
+
+
+
+remains unchanged, with **W** 0 [compressed into a sparse matrix populated by zeros. In structured]
+
+pruning, weights are physically removed, yielding a compact, dense **W** 0 `[P]` [.]
+
+
+
+0 [.]
+
+
+
+C 2 **Recovered Low-Rank Matrix Generation:** For non-structured pruning, the weights in **W** ∆ `[P]`
+
+corresponding to pruned positions in **M** `[P]` are excluded from backpropagation by setting their
+gradients to zero, ensuring that only the retained components are updated during training.
+
+
+C 3 **Recovered Low-Rank Matrix Inference:** For non-structured pruning, the shapes of both the
+
+pre-trained and low-rank weights are identical (see C 1 ), and the gradients of the pruned weights
+are blocked (see C 2 ). Consequently, we can bypass the recovery phase, resulting in **W** ∆ `[R]` _[⋆]_ [=]
+
+**B** `[R]` _[⋆]_ **A** `[R]` _[⋆]_ = **B** `[P]` _[⋆]_ **A** `[P]` _[⋆]_ . In the case of structured pruning, the shapes of the weight matrices vary
+significantly across different pruning strategies. To simplify the definitions, we standardize the
+recovery process using the pruning mask.
+
+
+
+To clearly illustrate the evolution of weight matrix dimensions across these stages, we take LLMPruner (Ma et al., 2023) as an example in Appendix C, visualizing the transformation from **W** 0 _⇒_
+**W** `[P]` **[ W]** _[⇒]_ **[W]** `[P]` [, and] **[ W]** `[P]` _[⋆]_ _[⇒]_ **[W]** `[R]` _[⋆]_ [under L] [O]
+
+
+
+0 `[P]` [,] **[ W]** [∆] _[⇒]_ **[W]** ∆ `[P]` [, and] **[ W]** ∆ `[P]` _[⋆]_
+
+
+
+∆ `[P]` _[⋆]_ _[⇒]_ **[W]** ∆ `[R]` _[⋆]_
+
+
+
+∆ [under L] [O] [RAM with structured pruning.]
+
+
+
+**Pruned Full-Rank Weight Alignment.** Given the original pre-trained weights **W** 0, the optimal
+low-rank matrix learned is **W** ∆ _[⋆]_ [.] [Similarly, for pruned weights] **[ W]** 0 `[P]` [, the optimal low-rank counter-]
+
+part is **W** ∆ `[P]` _[⋆]_ [.] [If the knowledge encoded in] **[ W]** [0] [ and] **[ W]** 0 `[P]` [is closely aligned, the knowledge embedded]
+
+in **W** ∆ `[P]` _[⋆]_ [should] [approximate] [that] [of] **[W]** ∆ _[⋆]_ [.] [Consequently,] [the] [recovered] [matrix] **[W]** ∆ `[R]` _[⋆]_ [should] [effec-]
+
+tively pair with **W** 0, yielding performance improvements similar to those from **W** ∆ _[⋆]_ [.] [However, the]
+
+pruning function `P` ( _·_ ) disrupts some of the knowledge embedded in the original weights, leading to
+a mismatch between **W** 0 and **W** `[P]` [.] [Such knowledge mismatch causes] **[ W]** `[R]` _[⋆]_ [, when paired with] **[ W]** [0] [,]
+
+
+
+∆ _[⋆]_ [.] [Similarly, for pruned weights] **[ W]** 0 `[P]`
+
+
+
+∆ `[P]` [.] [If the knowledge encoded in] **[ W]** [0] [ and] **[ W]** 0 `[P]`
+
+
+
+∆ _[⋆]_ [.] [Consequently,] [the] [recovered] [matrix] **[W]** ∆ `[R]` _[⋆]_
+
+
+
+∆ `[P]` [should] [approximate] [that] [of] **[W]** _[⋆]_
+
+
+
+a mismatch between **W** 0 and **W** 0 `[P]` [.] [Such knowledge mismatch causes] **[ W]** ∆ `[R]` _[⋆]_ [, when paired with] **[ W]** [0] [,]
+
+to deliver suboptimal performance, particularly at higher pruning ratios.
+
+
+To address the knowledge mismatch, we propose an efficient alignment scheme, namely continual
+pre-training of pruned weights **W** 0 `[P]` [into] **[ W]** 0 `[P]` _[,]_ `[A]` on a small, general corpus _D_ `A` . Formally, we minimize
+
+the alignment loss _L_ `A` defined as following:
+
+
+
+To address the knowledge mismatch, we propose an efficient alignment scheme, namely continual
+pre-training of pruned weights **W** 0 `[P]` [into] **[ W]** 0 `[P]` _[,]_ `[A]` on a small, general corpus _D_ `A` . Formally, we minimize
+
+
+
+ _,_ (8)
+
+
+
+_L_ `A` = _−_ E **s** _∈D_ `A`
+
+
+
+ _|_ **s** _|_
+
+�
+
+
+_t_ =1
+
+
+
+
+
+log _p_
+
+
+
+� **s** _t_ +1 _|_ **s** _<t_ ; **W** 0 `[P]` _[,]_ `[A]`
+
+
+
+0 `[P]` _[,]_ `[A]` �
+
+
+
+where _p_ ( **s** _t_ +1 _|_ **s** _<t_ ; **W** 0 `[P]` _[,]_ `[A]` [)] [represents] [the] [model’s] [predict] [likelihood] [of] [generating] [the] [next] [token]
+
+**s** _t_ +1 given the first _t_ tokens **s** _<t_ of input sequence **s** (token number is _|_ **s** _|_ ) and current parameter
+matrices **W** 0 `[P]` _[,]_ `[A]` [.] [This alignment process is a one-time, offline operation on a relatively small corpus]
+
+(about 105 million tokens), making it a cost-effective solution for model publishers. Alongside the
+base model, they can release the aligned pruned model, enabling low-resource users to fine-tune the
+base model via L O RAM for specific downstream tasks.
+
+
+**Pruned Full-Rank Weight Quantization.** The design of L O RAM inherently supports the seamless integration of quantization techniques, further reducing memory consumption during training
+by applying quantization to pruned models. For example, by adapting the LoRA-specific quantization scheme QLoRA (Dettmers et al., 2023), L O RAM extends into QL O RAM, the pruned full-rank
+weight matrix is quantized into the NF4 format, while the pruned low-rank matrices **B** `[P]` and **A** `[P]` remain in full or half precision, striking a balance between memory efficiency and fine-tuning quality.
+
+
+Formally, given a quantization function `Q` ( _·_ ), during training, the forward pass output activation
+vector **h** for an input feature vector **x** is computed as:
+
+
+**h** = **x** `Q` ( **W** 0 `[P]` [) +] **[ xB]** `[P]` **[A]** `[P]` [=] **[ xW]** 0 `[P]` _[,]_ `[Q]` + **xB** `[P]` **A** `[P]` _,_ (9)
+
+
+
+where **W** 0 `[P]` _[,]_ `[Q]` represents the full-rank weight **W** 0 after undergoing pruning via `P` ( _·_ ), followed by
+
+quantization using `Q` ( _·_ ). We can also quantize the pruned full-rank weight after alignment to **W** 0 `[P]` _[,]_ `[A]` _[,]_ `[Q]` .
+
+For inference, unless additional quantization is required, QL O RAM operates identically to L O RAM, as shown in Fig. 2 (d). It utilizes the original full-rank weights **W** 0 alongside the recovered
+low-rank matrices **B** `[R]` _[⋆]_ and **A** `[R]` _[⋆]_ to perform the forward pass according to Eq. (7). In summary, for
+
+
+5
+
+
+Published as a conference paper at ICLR 2025
+
+
+L O RAM, as shown in Fig. 2 (e), the offline processing path of the frozen full-rank matrix **W** 0 _[∗]_ [, which]
+
+
+
+`Q` ( _·_ )
+0 `[P]` _[,]_ `[A]` _−→_ **W** 0 `[P]` _[,]_ `[A]` _[,]_ `[Q]`
+
+
+
+0 _[,]_ _[,]_ ; Fig. 2 (f) shows that the
+
+
+
+minimizes GPU memory usage, is **W** 0
+
+
+
+`P` ( _·_ )
+_−→_ **W** `[P]`
+
+
+
+0 `[P]` _−→_ _L_ `A` **W** 0 `[P]` _[,]_ `[A]`
+
+
+
+_−→_ _L_ `SFT` **W** ∆ `[P]` _[⋆]_
+
+
+
+`Q` ( _·_ )
+_−→_ **W** ∆ `[R]` _[⋆]_ [.]
+
+
+
+online generation path for the trained low-rank matrix **W** ∆ _[∗]_ [is] **[ W]** [∆]
+
+
+
+`P` ( _·_ )
+_−→_ **W** ∆ `[P]`
+
+
+
+3 E XPERIMENTS
+
+
+3.1 S ETUP
+
+
+**Pre-train Corpus.** To align the inconsistent knowledge between the pruned model during training
+and the original model during inference, we apply L O RAM to continual pre-training LLMs on a
+mixed corpus of FineWeb (Penedo et al., 2024) and OpenWebMath (Paster et al., 2023). Notably,
+this alignment process is a one-time, offline operation that can be executed by model publishers.
+
+
+**Fine-tuning Data.** Following the fine-tuning setup of LoRA (Hu et al., 2022), we primarily conduct supervised fine-tuning (SFT) on the OpenHermes-2.5 (Teknium, 2023) (referred to as OpenHermes) and OpenOrca (Lian et al., 2023) datasets. To effectively assess the overall fine-tuning
+performance, we evaluate test perplexity not only on in-domain test sets constructed from the instruction fine-tuning data but also on out-of-domain test sets built from Alpaca (Taori et al., 2023).
+
+
+**Downstream** **Task.** We focus on the performance of L O RAM in various downstream tasks, including MathQA (Amini et al., 2019) and GSM8K (Cobbe et al., 2021) in mathematical reasoning, six tasks—Arc Challenge & Easy (Clark et al., 2018), HellaSwag (Zellers et al., 2019), OpenBookQA (Mihaylov et al., 2018), PIQA (Bisk et al., 2020), and WinoGrande (Sakaguchi et al., 2021)
+in common sense reasoning, and HumanEval (Chen et al., 2021) in code generation.
+
+
+**Sparsification** **&** **Quantization.** For sparsification `P` ( _·_ ), we first establish a variant L O RAMR AND randomly structured pruning and adapt L O RAM to another three variants based on leading approaches: L O RAM-S TRU with the structured pruning LLM-Pruner [2] (Ma et al., 2023) and
+L O RAM-S EMI and L O RAM-U NST with the non-structured (semi-structured & unstructured) pruning SparseGPT [3] (Frantar & Alistarh, 2023a). For quantization `Q` ( _·_ ), we achieve QL O RAM by combining L O RAM with the LoRA-tailored quantization algorithm QLoRA (Dettmers et al., 2023). The
+storage cost of the original model primarily drives the memory consumption during LoRA weights
+training. Thus, we define the _parameter reduction ratio_ as the count of parameters before and after
+pruning, to evaluate the memory efficiency of baselines. The details of our experiment setups and
+hyperparameters are provided in Appendix B.
+
+
+3.2 F INE - TUNING C ONVERGENCE
+
+
+We investigate the convergence trends of L O RAM across varying model scales (LLaMA-2-13B &
+LLaMA-2-70B) and different instruction-tuning datasets (OpenHermes & OpenOrca). To assess
+training performance, we track perplexity over training iterations on both out-of-domain (Alpaca)
+and in-domain (OpenHermes or OpenOrca) test sets, as shown in Fig. 3 and Fig. 4.
+
+
+**Out-of-Domain** **Performance.** L O RAM consistently achieves out-of-domain performance with
+similar trends, positioned between the LoRA fine-tuned models of the same scale and smaller models, across different models and datasets. As shown in Figs. 3 and 4 (a), for the 13B model, the perplexity of L O RAM variants pruned by different algorithms is lower than that of the LoRA-trained
+7B model but higher than the LoRA-trained 13B model, with L O RAM-R AND and L O RAM-S TRU
+achieving a 2.17 _×_ parameter reduction. Similarly, as shown Figs. 3 and 4 (c), for the 70B model,
+this reduction extends to 12.84 _×_ under similar convergence trends.
+
+
+**In-Domain Performance.** L O RAM shows limited improvement in in-domain performance, likely
+due to overfitting when the base models are fine-tuned with LoRA, resulting in relatively lower
+
+
+2 [https://github.com/horseee/LLM-Pruner (Apache-2.0 license)](https://github.com/horseee/LLM-Pruner)
+3 [https://github.com/IST-DASLab/sparsegpt (Apache-2.0 license)](https://github.com/IST-DASLab/sparsegpt)
+
+
+6
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+(a) LLaMA-2-13B / Alpaca
+
+
+
+(b) LLaMA-2-13B / OpenHermes
+
+
+
+(c) LLaMA-2-70B / Alpaca
+
+
+
+(d) LLaMA-2-70B / OpenHermes
+
+
+
+2.9
+
+
+2.8
+
+
+2.7
+
+
+2.6
+
+
+2.5
+
+
+2.4
+
+
+2.9
+
+
+2.8
+
+
+2.7
+
+
+2.6
+
+
+2.5
+
+
+
+
+
+2.4
+
+
+2.3
+
+
+2.2
+
+
+2.1
+
+
+2.0
+
+
+1.9
+
+
+
+
+
+2.6
+
+
+2.5
+
+
+2.4
+
+
+2.3
+
+
+
+2.2
+
+
+2.1
+
+
+2.0
+
+
+1.9
+
+
+1.8
+
+
+
+
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+Figure 3: The test perplexity of training LLaMA-2-13B & LLaMA-2-70B on OpenHermes.
+
+
+
+(a) LLaMA-2-13B / Alpaca
+
+
+
+(b) LLaMA-2-13B / OpenOrca
+
+
+7B LoRA (1.93×)
+
+|1 13 3B L<br>1 3 B L<br>B L|o oR RA M(1<br>o R A A M - -|R.0 a0 n×<br>d<br>Stru (|)<br>2(2 .1.1<br>7|7×)<br>×)|
+|---|---|---|---|---|
+|13B L<br>~~13B L~~|oRAM-<br>~~ oRAM-~~|Semi<br>~~ Unst~~|(1.95<br>~~ (2.16~~|×)<br>~~ ×)~~|
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+2.65
+
+
+2.60
+
+
+2.55
+
+
+2.50
+
+
+2.45
+
+
+2.40
+
+
+2.35
+
+
+2.30
+
+
+
+|aMA-2-70B / Alpaca 3B LoRA (5.30×) 0B LoRA (1.00×)|Col2|
+|---|---|
+|~~B LoRA (1.00×)~~<br>~~B QLoRAM-Rand (12.8~~<br>B QLoRAM-Stru (12.84|~~ 4×)~~<br> ×)|
+|||
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+(d) LLaMA-2-70B / OpenOrca
+
+|7 7 70 0 0B B B L Q Qo L LR o oA R R A A(1 M M. - -0 R S0|×)<br>ta rn ud 1(<br>(|1 22 .8.8<br>4|4×)<br>×)|
+|---|---|---|---|
+|||||
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+
+
+2.5
+
+
+2.4
+
+
+2.3
+
+
+2.2
+
+
+2.1
+
+
+2.0
+
+
+1.9
+
+
+1.8
+
+
+
+2.2
+
+
+2.1
+
+
+2.0
+
+
+1.9
+
+
+1.8
+
+
+1.7
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+Figure 4: The test perplexity of training LLaMA-2-13B & LLaMA-2-70B on OpenOrca.
+
+
+perplexity. This is further supported by downstream evaluations, where models that excel in indomain perplexity often underperform in downstream tasks. As shown in Figs. 3 and 4 (b), while
+the LoRA-trained 7B model outperforms 13B L O RAM-R AND and L O RAM-S TRU on in-domain
+tests, it underperforms on several downstream tasks as shown in Section 3.3.
+
+
+**Non-Structured** **L** **O** **RAM** **Excels** **in** **In-Domain.** The non-structured variants (L O RAM-S EMI
+& L O RAM-U NST ) consistently outperform their structured counterparts (L O RAM-R AND &
+L O RAM-S TRU ) on in-domain test sets. As shown in Fig. 3 (a) vs. Fig. 3 (b) and Fig. 4 (a) vs. Fig. 4
+(b), the in-domain perplexity of L O RAM-S EMI and L O RAM-U NST is notably lower, while their
+out-of-domain performance shows less pronounced differences. This advantage likely arises from
+the more selective weight pruning in the non-structured variants, which preserves information capture capabilities similar to the original model, thus enhancing in-domain performance.
+
+
+**Non-Random** **L** **O** **RAM** **Benefits from Scaling.** The performance gains of the non-random L O RAM become more evident as the model size grows. As shown in (a,b) of Figs. 3 and 4 vs. (c,d)
+of Figs. 3 and 4, L O RAM-S TRU outperforms L O RAM-R AND considerably on the 70B model,
+while the difference is marginal on the 13B model. This indicates that larger models exhibit greater
+differences in the redundancy of individual weights, making selective pruning more effective [4] .
+
+
+3.3 D OWNSTREAM T ASK P ERFORMANCE
+
+
+We evaluate the performance of various models trained with L O RAM on different instruction data
+across three downstream tasks: mathematical reasoning, common sense reasoning (CSR), and code
+generation. Results are summarized in Tables 1 to 3. We highlight the _core_ _competition_ _scenario_
+with a gray background, which includes the untrained original model and a smaller sibling model
+trained with LoRA. For instance, for L O RAM-trained LLaMA-2-13B, we report the scores of the
+13B without fine-tuning and the LoRA-trained 7B model. Blue backgrounds of varying intensity
+indicate the degree of improvement for each L O RAM variant relative to the _core competition sce-_
+_nario_ : darker shades indicate greater improvements, while lighter shades signify smaller gains.
+
+
+Overall, we observe that most L O RAM variants outperform the core competitive baseline across
+all downstream tasks, particularly in mathematical and common sense reasoning. This improvement is further amplified by increasing the model scale. Specifically, as shown in Table 1, the 70B
+L O RAM-R AND and L O RAM-S TRU models achieve a 12.84 _×_ reduction in parameters compared
+to the original 70B model (70B w/o FT), exceeding the 5.30 _×_ reduction of the LoRA-trained 13B
+model. In terms of performance, L O RAM improves the original 70B model’s score on GSM8K
+from 52% to 57%, significantly outperforming the LoRA-trained 13B model, which only achieved
+37%. These results demonstrate that updating low-rank matrices on pruned models effectively re
+
+4 The trained low-rank matrices are visualized in Appendix D, and the update patterns they exhibit somewhat
+align with these insights.
+
+
+7
+
+
+Published as a conference paper at ICLR 2025
+
+
+Table 1: Accuracy (%) of the MathQA (1-shot) & GSM8K (8-shots) in the mathematical domain
+under LLaMA-2. - indicates the theoretical parameters reduction of non-structured pruning. However, these parameters are filled with zeros in actual training, so the memory footprint is not reduced.
+
+
+O PEN H ERMES O PEN O RCA
+M ETHOD P ARAMETER
+M ATH QA GSM8K M ATH QA GSM8K R EDU . R ATIO
+
+
+Table 2: Average accuracy (%) of the CSR in the common sense reasoning domain (1-shot) under
+the LLaMA-2. Baseline results for each subtask of CSR are detailed in Appendix E.
+
+
+O PEN H ERMES O PEN O RCA
+M ETHOD P ARAMETER
+M EAN _±_ S TD M EAN _±_ S TD R EDU . R ATIO
+
+
+Table 3: P ASS @1(%) and P ASS @10(%) of HumanEval in the code generation domain under
+LLaMA-2. The best results for all baselines are reported, selected from TEMPERATURE settings
+in _{_ 0.0, 0.2, 0.4, 0.6, 0.8 _}_ with TOP P fixed at 0.95.
+
+
+O PEN H ERMES O PEN O RCA
+M ETHOD P ARAMETER
+P ASS @1 P ASS @10 P ASS @1 P ASS @10 R EDU . R ATIO
+
+
+duces memory requirements during training. Merging the recovered low-rank matrices into the
+original model yields substantial performance gains during inference.
+
+
+3.4 A DAPTION TO LL A MA-3.1
+
+
+Here, we extend LoRAM-Stru to LLaMA-3.1 herds and investigate two key questions: (1) How does
+LoRAM perform in terms of perplexity and downstream tasks within this model series? (2) What is
+the effect of continued pre-training iteration steps (proportional to corpus size) on performance?
+
+
+As shown in Fig. 5 (a,b), QL O RAM-S TRU for the LLaMA-3.1-70B model exhibits consistent
+trends across both out-of-domain and in-domain test sets. It achieves a 15.81 _×_ parameters reduction while its perplexity falls between that of the smaller LoRA-trained 8B and LoRA-trained 70B.
+
+
+8
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+|6.0 )<br>5.5 Alpaca (<br>5.0<br>4.5<br>on<br>4.0<br>erplexity<br>3.5<br>3.0<br>25|Col2|w/o Recovery & w/o Alignment|Col4|Col5|Col6|Col7|Col8|w/ Recovery & w/o Alignment|Col10|Col11|Col12|Col13|Col14|Col15|w/o Recovery & w/ Alignment w/ Recovery & w/ Alignment|Col17|Col18|Col19|Col20|Col21|Col22|Col23|Col24|Col25|Col26|Col27|Col28|Col29|Col30|Col31|Col32|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||(a) LoRAM-Rand<br>25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)|(a) LoRAM-Rand<br>25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)|(a) LoRAM-Rand<br>25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)|(a) LoRAM-Rand<br>25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)|(a) LoRAM-Rand<br>25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)|(a) LoRAM-Rand<br>25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)|(b) LoRAM-Stru<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(b) LoRAM-Stru<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(b) LoRAM-Stru<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(b) LoRAM-Stru<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(b) LoRAM-Stru<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(b) LoRAM-Stru<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(b) LoRAM-Stru<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(c) LoRAM-Semi<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(c) LoRAM-Semi<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(c) LoRAM-Semi<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(c) LoRAM-Semi<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(c) LoRAM-Semi<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(c) LoRAM-Semi<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(c) LoRAM-Semi<br>2.6<br>2.8<br>3.0<br>3.2<br>3.4<br>erplexity on Alpaca (<br>)|(d) LoRAM-Unst|(d) LoRAM-Unst|(d) LoRAM-Unst|(d) LoRAM-Unst|(d) LoRAM-Unst|(d) LoRAM-Unst|(d) LoRAM-Unst|(d) LoRAM-Unst|(d) LoRAM-Unst|(d) LoRAM-Unst|
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+|25<br>3.0<br>3.5<br>4.0<br>4.5<br>5.0<br>5.5<br>6.0<br>erplexity on Alpaca (<br>)<br>||||||||||||||||||||||||||||||||
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+50 100 150 200 250 300 350 400
+Training Iterations
+
+
+
+Figure 6: Necessity of Recovery & Alignment across different pruning strategies on LLaMA-2-13B.
+
+
+
+In downstream tasks (Fig. 5
+(c)), QL O RAM-S TRU significantly exceeds the 8B
+w/o FT, 8B LoRA, and 70B
+w/o FT, even surpassing
+the LoRA-trained 70B on
+MathQA and HumanEval
+(Pass@10). Moreover,
+we observe that a minimal pre-training corpus
+can yield substantial performance gains. For instance, QL O RAM-S TRU
+200, with just 200 updates
+(about 13 million tokens), Figure 5: The test perplexity & downstream performance of training
+achieves a 15.81 _×_ parame- LLaMA-3.1-70B on OpenHermes.
+ter reduction alongside performance improvements. This one-time, low-cost alignment allows publishers to offer aligned pruned models for low-resource users to customize tasks.
+
+
+3.5 N ECESSITY OF R ECOVERY & A LIGNMENT
+
+
+We conduct an ablation study on two critical phases of L O RAM: recovery and alignment. To assess
+their necessity, we analyze the convergence trends of various pruning variants on the Alpaca test set
+using LLaMA-2-13B.
+
+
+**Impact** **of** **Recovery.** we compare the standard approach with an alternative setup where the
+pruned low-rank matrices are directly combined with the pruned full-rank model weights (w/o
+Recovery) and track perplexity changes over iterations. As shown in Fig. 6, for all four pruning
+strategies, models without the recovery phase (solid lines, w/o Recovery & *) consistently exhibit
+higher perplexity compared to those with recovery (dashed lines, w/ Recovery & *), particularly in
+structured L O RAM (see in Fig. 6 (a) and (b)). This highlights that the recovery phase leverages
+relatively redundant neurons during training to enhance inference performance significantly.
+
+
+**Impact** **of** **Alignment.** We also introduce a variant of L O RAM without continual pre-training
+for alignment (w/o Alignment). As shown in Fig. 6, aligned pruned models (yellow lines, - & w/
+Alignment) consistently achieve lower perplexity than unaligned counterparts (blue lines, * & w/o
+Alignment), irrespective of the pruning strategy or recovery phase. This highlights that even lowcost continual pre-training on a small general corpus effectively narrows the knowledge gap between
+pruned and original models, enhancing the overall performance of L O RAM.
+
+
+3.6 S CALING L AWS FOR P ARAMETER R EDUCTION ON L O RAM
+
+
+We explore the impact of scaling the parameter reduction ratios in Fig. 7. The LoRA-trained
+LLaMA-2-13B (triangles) achieves a 5.30 _×_ parameter reduction, while QL O RAM-S TRU maintains
+superior perplexity on the Alpaca and further reduces parameters across both instruction datasets.
+In contrast, naive pruning leads to a significant increase in perplexity with minimal pruning. When
+the parameter reduction ratio reaches 28.56 _×_, QL O RAM-S TRU sustains an effective perplexity of
+approximately 2.5, whereas naive pruning escalates to 621.98. These highlight L O RAM’s ability to
+
+
+9
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+drastically reduce memory of the base model by updating LoRA weights in the pruned model, while
+seamlessly integrating with the full model to preserve inference performance.
+
+
+We then evaluate the performance of models trained with L O RAM on OpenHermes across various downstream tasks under different pruning ratios. As shown in Fig. 8, overall performance
+improves as the parameter reduction ratio increases from 9.82 _×_ to 16.95 _×_, before declining.
+
+Notably, tasks achieve optimal performance between 600 ~~13B LoRA OpenOrca~~
+
+of 12.84 _×_ and 16.95 _×_, 70B QLoRAM-Stru OpenHermes
+
+FT. However, at a pa
+memory capacity available 2.4 ~~2.33~~ 2.31 2.32
+
+performance does not al- 2.2 ~~2.27~~ 2.30
+
+|Col1|Col2|Col3|Col4|Col5|Col6|Col7|Col8|
+|---|---|---|---|---|---|---|---|
+||~~13B LoRA~~<br>13B LoRA<br>~~70B LR~~|~~ OpenOrca~~<br> OpenHermes<br>~~ MSt OO~~|||||621.98|
+||~~ Qo~~<br>70B QLoR<br>~~70B (NF4)~~|~~ -ru penr~~<br> AM-Stru OpenHe<br>~~ w/o FT (Naive P~~|~~ ca~~<br> rmes<br>~~   runin)~~|||||
+||||~~   g~~|~~   g~~|~~92.20~~|||
+|||10.|10.|10.|10.|10.|10.|
+|||||||||
+||2.58<br>2.<br>2.<br>|50<br>40|||2.37||2.50<br>2.49|
+||~~2.33~~<br>2.22|2.3<br>~~22~~|1<br>2.32<br>~~7~~<br>2.30|1<br>2.32<br>~~7~~<br>2.30|2.38|||
+|||~~.~~||||||
+
+ways exceed that of higher 0 5 10 15 20 25
+
+Parameter Reduction Ratio ( )
+
+parameter reduction ratios.
+We attribute this to the fact Figure 7: Effect of scaling parameter reduction ratio.
+that lower parameter reduction ratios fine-tune more parameters, potentially degrading the pretrained model’s performance on certain tasks (e.g., Fig. 8 (a,c,e)). This effect is also reflected in
+MathQA, where a fully fine-tuned LoRA model underperforms the pre-trained model without finetuning (see Fig. 8 (b)). Moreover, excessive pruning at a ratio of 28.56 _×_ leaves too few neurons to
+capture the rich information needed for downstream improvements, particularly in tasks like code
+generation (see Fig. 8 (d,e)).
+
+
+
+600
+
+
+
+
+
+400
+
+
+
+200
+
+
+
+
+
+
+
+2.6
+
+
+
+
+
+
+
+2.4
+
+
+
+
+
+
+
+
+
+2.2
+
+
+
+
+
+0 5 10 15 20 25
+
+Parameter Reduction Ratio ( )
+
+
+
+Figure 7: Effect of scaling parameter reduction ratio.
+
+
+
+(a) GSM8K
+
+0.60
+
+
+
+(d) HumanEval (Pass@1)
+
+
+0.35
+
+
+0.30
+
+
+0.25
+
+
+0.20
+
+
+0 10 20 30
+
+Parameter Reduction Ratio
+
+
+
+(c) CSR
+
+
+0 10 20 30
+
+Parameter Reduction Ratio
+
+
+
+(e) HumanEval (Pass@10)
+
+
+0 10 20 30
+
+Parameter Reduction Ratio
+
+
+
+0.55
+
+
+0.50
+
+
+0.45
+
+
+0.40
+
+
+
+|13|B LoRA|Col3|
+|---|---|---|
+|7<br>70<br>~~70~~|B w/o FT<br>B LoRA<br>~~B QLoRA~~|~~ M-Stru~~|
+
+
+0 10 20 30
+
+Parameter Reduction Ratio
+
+
+
+(b) MathQA
+
+
+0.40
+
+
+0.38
+
+
+0.36
+
+
+0.34
+
+
+0.32
+
+
+0 10 20 30
+
+Parameter Reduction Ratio
+
+
+
+0.69
+
+
+0.68
+
+
+0.67
+
+
+0.66
+
+
+0.65
+
+
+
+0.55
+
+
+0.50
+
+
+0.45
+
+
+0.40
+
+
+
+Figure 8: Performance of downstream tasks across different parameter reduction ratios.
+
+
+4 C ONCLUSION
+
+
+We propose L O RAM, a memory-efficient LoRA training scheme for large language models. L O RAM significantly reduces the count of parameters of the original model by 16.95 _×_, while maintaining the performance of large-scale LLM fine-tuning. We identify several open questions for
+L O RAM, including the potential for reduced inference costs through context-aware computational
+graph recovery and its applicability to models like vision transformers (Dosovitskiy et al., 2021) and
+diffusion models (Ho et al., 2020). We hope our work inspires further research on memory-efficient
+LoRA training from a sparsity perspective and believe L O RAM will serve as a valuable tool for the
+community, enabling LoRA training of large-scale models on consumer-grade hardware.
+
+
+A CKNOWLEDGMENTS
+
+
+This work is supported by the Pioneer R&D Program of Zhejiang (No. 2024C01021), “Leading Talent of Technological Innovation Program” of Zhejiang Province (No. 2023R5214), OPPO
+Research Fund, the Major Research Program of Zhejiang Provincial Natural Science Foundation
+(No. LD24F020015), and NSFC Grant No. 62402420.
+
+
+10
+
+
+Published as a conference paper at ICLR 2025
+
+
+R EFERENCES
+
+
+Armen Aghajanyan, Sonal Gupta, and Luke Zettlemoyer. Intrinsic dimensionality explains the
+effectiveness of language model fine-tuning. In Chengqing Zong, Fei Xia, Wenjie Li, and
+Roberto Navigli (eds.), _Proceedings of the 59th Annual Meeting of the Association for Computa-_
+_tional Linguistics and the 11th International Joint Conference on Natural Language Processing,_
+_ACL/IJCNLP_ _2021,_ _(Volume_ _1:_ _Long Papers),_ _Virtual Event,_ _August 1-6,_ _2021_, pp. 7319–7328.
+Association for Computational Linguistics, 2021. doi: 10.18653/V1/2021.ACL-LONG.568. URL
+[https://doi.org/10.18653/v1/2021.acl-long.568.](https://doi.org/10.18653/v1/2021.acl-long.568)
+
+
+Aida Amini, Saadia Gabriel, Shanchuan Lin, Rik Koncel-Kedziorski, Yejin Choi, and Hannaneh
+
+Hajishirzi. MathQA: Towards interpretable math word problem solving with operation-based
+formalisms. In _Proceedings of the 2019 Conference of the North American Chapter of the Associ-_
+_ation for Computational Linguistics:_ _Human Language Technologies, Volume 1 (Long and Short_
+_Papers)_, pp. 2357–2367, Minneapolis, Minnesota, June 2019. Association for Computational Linguistics. doi: 10.18653/v1/N19-1245. [URL https://aclanthology.org/N19-1245.](https://aclanthology.org/N19-1245)
+
+
+Seyedarmin Azizi, Souvik Kundu, and Massoud Pedram. Lamda: Large model fine-tuning via
+[spectrally decomposed low-dimensional adaptation, 2024. URL https://arxiv.org/abs/](https://arxiv.org/abs/2406.12832)
+[2406.12832.](https://arxiv.org/abs/2406.12832)
+
+
+Gregor Bachmann and Vaishnavh Nagarajan. The pitfalls of next-token prediction. In _ICLR 2024_
+
+_Workshop:_ _How Far Are We From AGI_, 2024. [URL https://openreview.net/forum?](https://openreview.net/forum?id=v9L38gCohh)
+[id=v9L38gCohh.](https://openreview.net/forum?id=v9L38gCohh)
+
+
+Hritik Bansal, Karthik Gopalakrishnan, Saket Dingliwal, Sravan Bodapati, Katrin Kirchhoff, and
+
+Dan Roth. Rethinking the role of scale for in-context learning: An interpretability-based case
+study at 66 billion scale. _arXiv preprint arXiv:2212.09095_, 2022.
+
+
+Yonatan Bisk, Rowan Zellers, Ronan Le Bras, Jianfeng Gao, and Yejin Choi. Piqa: Reasoning
+
+about physical commonsense in natural language. In _Thirty-Fourth AAAI Conference on Artificial_
+_Intelligence_, 2020.
+
+
+Yuji Chai, John Gkountouras, Glenn G. Ko, David Brooks, and Gu-Yeon Wei. Int2.1: Towards
+
+fine-tunable quantized large language models with error correction through low-rank adaptation,
+2023. [URL https://arxiv.org/abs/2306.08162.](https://arxiv.org/abs/2306.08162)
+
+
+Mark Chen, Jerry Tworek, Heewoo Jun, Qiming Yuan, Henrique Ponde de Oliveira Pinto, Jared
+
+Kaplan, Harri Edwards, Yuri Burda, Nicholas Joseph, Greg Brockman, Alex Ray, Raul Puri,
+Gretchen Krueger, Michael Petrov, Heidy Khlaaf, Girish Sastry, Pamela Mishkin, Brooke Chan,
+Scott Gray, Nick Ryder, Mikhail Pavlov, Alethea Power, Lukasz Kaiser, Mohammad Bavarian,
+Clemens Winter, Philippe Tillet, Felipe Petroski Such, Dave Cummings, Matthias Plappert, Fotios Chantzis, Elizabeth Barnes, Ariel Herbert-Voss, William Hebgen Guss, Alex Nichol, Alex
+Paino, Nikolas Tezak, Jie Tang, Igor Babuschkin, Suchir Balaji, Shantanu Jain, William Saunders,
+Christopher Hesse, Andrew N. Carr, Jan Leike, Josh Achiam, Vedant Misra, Evan Morikawa, Alec
+Radford, Matthew Knight, Miles Brundage, Mira Murati, Katie Mayer, Peter Welinder, Bob McGrew, Dario Amodei, Sam McCandlish, Ilya Sutskever, and Wojciech Zaremba. Evaluating large
+language models trained on code, 2021.
+
+
+Tianyi Chen, Tianyu Ding, Badal Yadav, Ilya Zharkov, and Luming Liang. Lorashear: Efficient large
+
+language model structured pruning and knowledge recovery, 2023. URL [https://arxiv.](https://arxiv.org/abs/2310.18356)
+[org/abs/2310.18356.](https://arxiv.org/abs/2310.18356)
+
+
+Jang Hyun Cho and Bharath Hariharan. On the efficacy of knowledge distillation. In _Proceedings_
+
+_of the IEEE/CVF international conference on computer vision_, pp. 4794–4802, 2019.
+
+
+Aakanksha Chowdhery, Sharan Narang, Jacob Devlin, Maarten Bosma, Gaurav Mishra, Adam
+
+Roberts, Paul Barham, Hyung Won Chung, Charles Sutton, Sebastian Gehrmann, Parker Schuh,
+Kensen Shi, Sasha Tsvyashchenko, Joshua Maynez, Abhishek Rao, Parker Barnes, Yi Tay, Noam
+Shazeer, Vinodkumar Prabhakaran, Emily Reif, Nan Du, Ben Hutchinson, Reiner Pope, James
+Bradbury, Jacob Austin, Michael Isard, Guy Gur-Ari, Pengcheng Yin, Toju Duke, Anselm Levskaya, Sanjay Ghemawat, Sunipa Dev, Henryk Michalewski, Xavier Garcia, Vedant Misra, Kevin
+
+
+11
+
+
+Published as a conference paper at ICLR 2025
+
+
+Robinson, Liam Fedus, Denny Zhou, Daphne Ippolito, David Luan, Hyeontaek Lim, Barret
+Zoph, Alexander Spiridonov, Ryan Sepassi, David Dohan, Shivani Agrawal, Mark Omernick,
+Andrew M. Dai, Thanumalayan Sankaranarayana Pillai, Marie Pellat, Aitor Lewkowycz, Erica
+Moreira, Rewon Child, Oleksandr Polozov, Katherine Lee, Zongwei Zhou, Xuezhi Wang, Brennan Saeta, Mark Diaz, Orhan Firat, Michele Catasta, Jason Wei, Kathy Meier-Hellstern, Douglas
+Eck, Jeff Dean, Slav Petrov, and Noah Fiedel. Palm: Scaling language modeling with pathways.
+_J._ _Mach._ _Learn._ _Res._, 24:240:1–240:113, 2023. URL [http://jmlr.org/papers/v24/](http://jmlr.org/papers/v24/22-1144.html)
+[22-1144.html.](http://jmlr.org/papers/v24/22-1144.html)
+
+
+Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa Schoenick, and
+
+Oyvind Tafjord. Think you have solved question answering? try arc, the ai2 reasoning challenge,
+2018. [URL https://arxiv.org/abs/1803.05457.](https://arxiv.org/abs/1803.05457)
+
+
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser,
+
+Matthias Plappert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano, Christopher Hesse, and John
+Schulman. Training verifiers to solve math word problems. _arXiv_ _preprint_ _arXiv:2110.14168_,
+2021.
+
+
+Tim Dettmers, Mike Lewis, Younes Belkada, and Luke Zettlemoyer. Llm. int8 (): 8-bit matrix
+
+multiplication for transformers at scale. _arXiv preprint arXiv:2208.07339_, 2022.
+
+
+Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and Luke Zettlemoyer. Qlora: Efficient finetuning of quantized llms. In Alice Oh, Tristan Naumann, Amir Globerson, Kate Saenko, Moritz Hardt, and Sergey Levine (eds.), _Advances_ _in_ _Neural_ _In-_
+_formation_ _Processing_ _Systems_ _36:_ _Annual_ _Conference_ _on_ _Neural_ _Information_ _Pro-_
+_cessing_ _Systems_ _2023,_ _NeurIPS_ _2023,_ _New_ _Orleans,_ _LA,_ _USA,_ _December_ _10_ _-_ _16,_
+_2023_, 2023. URL [http://papers.nips.cc/paper_files/paper/2023/hash/](http://papers.nips.cc/paper_files/paper/2023/hash/1feb87871436031bdc0f2beaa62a049b-Abstract-Conference.html)
+[1feb87871436031bdc0f2beaa62a049b-Abstract-Conference.html.](http://papers.nips.cc/paper_files/paper/2023/hash/1feb87871436031bdc0f2beaa62a049b-Abstract-Conference.html)
+
+
+Ning Ding, Xingtai Lv, Qiaosen Wang, Yulin Chen, Bowen Zhou, Zhiyuan Liu, and Maosong Sun.
+
+Sparse low-rank adaptation of pre-trained language models, 2023.
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is worth 16x16 words: Transformers for image recognition at
+scale. In _9th International Conference on Learning Representations,_ _ICLR 2021,_ _Virtual Event,_
+_Austria, May 3-7, 2021_ [. OpenReview.net, 2021. URL https://openreview.net/forum?](https://openreview.net/forum?id=YicbFdNTTy)
+[id=YicbFdNTTy.](https://openreview.net/forum?id=YicbFdNTTy)
+
+
+Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad Al-Dahle, Aiesha
+
+Letman, Akhil Mathur, Alan Schelten, Amy Yang, Angela Fan, Anirudh Goyal, Anthony
+Hartshorn, Aobo Yang, Archi Mitra, Archie Sravankumar, Artem Korenev, Arthur Hinsvark,
+Arun Rao, Aston Zhang, Aurelien Rodriguez, and et al. The llama 3 herd of models, 2024.
+[URL https://arxiv.org/abs/2407.21783.](https://arxiv.org/abs/2407.21783)
+
+
+Elias Frantar and Dan Alistarh. Sparsegpt: Massive language models can be accurately pruned
+
+in one-shot. In Andreas Krause, Emma Brunskill, Kyunghyun Cho, Barbara Engelhardt, Sivan
+Sabato, and Jonathan Scarlett (eds.), _International Conference on Machine Learning, ICML 2023,_
+_23-29_ _July_ _2023,_ _Honolulu,_ _Hawaii,_ _USA_, volume 202 of _Proceedings_ _of_ _Machine_ _Learning_
+_Research_, pp. 10323–10337. PMLR, 2023a. URL [https://proceedings.mlr.press/](https://proceedings.mlr.press/v202/frantar23a.html)
+[v202/frantar23a.html.](https://proceedings.mlr.press/v202/frantar23a.html)
+
+
+Elias Frantar and Dan Alistarh. Massive language models can be accurately pruned in one-shot.
+
+_arXiv preprint arXiv:2301.00774_, 2023b.
+
+
+Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. Gptq: Accurate post-training
+
+quantization for generative pre-trained transformers. _arXiv preprint arXiv:2210.17323_, 2022.
+
+
+Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan Alistarh. OPTQ: accurate quantization
+
+for generative pre-trained transformers. In _The_ _Eleventh_ _International_ _Conference_ _on_ _Learn-_
+_ing Representations, ICLR 2023, Kigali, Rwanda, May 1-5, 2023_ . OpenReview.net, 2023. URL
+[https://openreview.net/forum?id=tcbBPnfwxS.](https://openreview.net/forum?id=tcbBPnfwxS)
+
+
+12
+
+
+Published as a conference paper at ICLR 2025
+
+
+Naibin Gu, Peng Fu, Xiyu Liu, Bowen Shen, Zheng Lin, and Weiping Wang. Light-PEFT: Light
+ening parameter-efficient fine-tuning via early pruning. In Lun-Wei Ku, Andre Martins, and
+Vivek Srikumar (eds.), _Findings_ _of_ _the_ _Association_ _for_ _Computational_ _Linguistics:_ _ACL_ _2024_,
+pp. 7528–7541, Bangkok, Thailand, August 2024a. Association for Computational Linguistics. doi: 10.18653/v1/2024.findings-acl.447. [URL https://aclanthology.org/2024.](https://aclanthology.org/2024.findings-acl.447/)
+[findings-acl.447/.](https://aclanthology.org/2024.findings-acl.447/)
+
+
+Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. MiniLLM: Knowledge distillation of large
+
+language models. In _The Twelfth International Conference on Learning Representations_, 2024b.
+[URL https://openreview.net/forum?id=5h0qf7IBZZ.](https://openreview.net/forum?id=5h0qf7IBZZ)
+
+
+Han Guo, Philip Greengard, Eric Xing, and Yoon Kim. LQ-loRA: Low-rank plus quantized matrix
+
+decomposition for efficient language model finetuning. In _The_ _Twelfth_ _International_ _Confer-_
+_ence_ _on_ _Learning_ _Representations_, 2024. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=xw29VvOMmU)
+[xw29VvOMmU.](https://openreview.net/forum?id=xw29VvOMmU)
+
+
+Song Han, Huizi Mao, and William J Dally. Deep compression: Compressing deep neural networks
+
+with pruning, trained quantization and huffman coding. _arXiv preprint arXiv:1510.00149_, 2015.
+
+
+Yang He, Ping Liu, Ziwei Wang, Zhilan Hu, and Yi Yang. Filter pruning via geometric median for
+
+deep convolutional neural networks acceleration. In _Proceedings of the IEEE/CVF conference on_
+_computer vision and pattern recognition_, pp. 4340–4349, 2019.
+
+
+Danny Hernandez, Jared Kaplan, Tom Henighan, and Sam McCandlish. Scaling laws for transfer.
+
+_CoRR_, abs/2102.01293, 2021. [URL https://arxiv.org/abs/2102.01293.](https://arxiv.org/abs/2102.01293)
+
+
+Geoffrey Hinton, Oriol Vinyals, Jeff Dean, et al. Distilling the knowledge in a neural network. _arXiv_
+
+_preprint arXiv:1503.02531_, 2(7), 2015.
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. In
+Hugo Larochelle, Marc’Aurelio Ranzato, Raia Hadsell, Maria-Florina Balcan, and HsuanTien Lin (eds.), _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_ _33:_ _Annual_ _Con-_
+_ference_ _on_ _Neural_ _Information_ _Processing_ _Systems_ _2020,_ _NeurIPS_ _2020,_ _December_ _6-12,_
+_2020, virtual_, 2020. [URL https://proceedings.neurips.cc/paper/2020/hash/](https://proceedings.neurips.cc/paper/2020/hash/4c5bcfec8584af0d967f1ab10179ca4b-Abstract.html)
+[4c5bcfec8584af0d967f1ab10179ca4b-Abstract.html.](https://proceedings.neurips.cc/paper/2020/hash/4c5bcfec8584af0d967f1ab10179ca4b-Abstract.html)
+
+
+Torsten Hoefler, Dan Alistarh, Tal Ben-Nun, Nikoli Dryden, and Alexandra Peste. Sparsity in deep
+
+learning: Pruning and growth for efficient inference and training in neural networks. _J._ _Mach._
+_Learn. Res._, 22(241):1–124, 2021.
+
+
+Jordan Hoffmann, Sebastian Borgeaud, Arthur Mensch, Elena Buchatskaya, Trevor Cai, Eliza
+
+Rutherford, Diego de Las Casas, Lisa Anne Hendricks, Johannes Welbl, Aidan Clark, Tom Hennigan, Eric Noland, Katie Millican, George van den Driessche, Bogdan Damoc, Aurelia Guy, Simon
+Osindero, Karen Simonyan, Erich Elsen, Oriol Vinyals, Jack W. Rae, and Laurent Sifre. Training
+compute-optimal large language models. In _Proceedings of the 36th International Conference on_
+_Neural Information Processing Systems_, 2022.
+
+
+Cheng-Yu Hsieh, Chun-Liang Li, Chih-Kuan Yeh, Hootan Nakhost, Yasuhisa Fujii, Alex Ratner,
+
+Ranjay Krishna, Chen-Yu Lee, and Tomas Pfister. Distilling step-by-step! outperforming larger
+language models with less training data and smaller model sizes. In Anna Rogers, Jordan L. BoydGraber, and Naoaki Okazaki (eds.), _Findings_ _of_ _the_ _Association_ _for_ _Computational_ _Linguistics:_
+_ACL_ _2023,_ _Toronto,_ _Canada,_ _July_ _9-14,_ _2023_, pp. 8003–8017. Association for Computational
+Linguistics, 2023. doi: 10.18653/V1/2023.FINDINGS-ACL.507. [URL https://doi.org/](https://doi.org/10.18653/v1/2023.findings-acl.507)
+[10.18653/v1/2023.findings-acl.507.](https://doi.org/10.18653/v1/2023.findings-acl.507)
+
+
+Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+
+and Weizhu Chen. Lora: Low-rank adaptation of large language models. In _The_ _Tenth_ _Inter-_
+_national Conference on Learning Representations, ICLR 2022, Virtual Event, April 25-29, 2022_ .
+OpenReview.net, 2022. [URL https://openreview.net/forum?id=nZeVKeeFYf9.](https://openreview.net/forum?id=nZeVKeeFYf9)
+
+
+Benoit Jacob, Skirmantas Kligys, Bo Chen, Menglong Zhu, Matthew Tang, Andrew Howard,
+
+Hartwig Adam, and Dmitry Kalenichenko. Quantization and training of neural networks for
+efficient integer-arithmetic-only inference. In _Proceedings of the IEEE conference on computer_
+_vision and pattern recognition_, pp. 2704–2713, 2018.
+
+
+13
+
+
+Published as a conference paper at ICLR 2025
+
+
+Damjan Kalajdzievski. A rank stabilization scaling factor for fine-tuning with lora, 2023. URL
+
+[https://arxiv.org/abs/2312.03732.](https://arxiv.org/abs/2312.03732)
+
+
+Jared Kaplan, Sam McCandlish, Tom Henighan, Tom B. Brown, Benjamin Chess, Rewon Child,
+
+Scott Gray, Alec Radford, Jeffrey Wu, and Dario Amodei. Scaling laws for neural language
+models. _CoRR_, abs/2001.08361, 2020. [URL https://arxiv.org/abs/2001.08361.](https://arxiv.org/abs/2001.08361)
+
+
+Dawid Jan Kopiczko, Tijmen Blankevoort, and Yuki M Asano. VeRA: Vector-based random matrix
+
+adaptation. In _The_ _Twelfth_ _International_ _Conference_ _on_ _Learning_ _Representations_, 2024. URL
+[https://openreview.net/forum?id=NjNfLdxr3A.](https://openreview.net/forum?id=NjNfLdxr3A)
+
+
+Sumith Kulal, Panupong Pasupat, Kartik Chandra, Mina Lee, Oded Padon, Alex Aiken, and Percy S
+
+Liang. Spoc: Search-based pseudocode to code. In _Advances in Neural Information Processing_
+_Systems_, 2019.
+
+
+Brian Lester, Rami Al-Rfou, and Noah Constant. The power of scale for parameter-efficient prompt
+
+tuning. In Marie-Francine Moens, Xuanjing Huang, Lucia Specia, and Scott Wen-tau Yih (eds.),
+_Proceedings_ _of_ _the_ _2021_ _Conference_ _on_ _Empirical_ _Methods_ _in_ _Natural_ _Language_ _Processing,_
+_EMNLP 2021, Virtual Event / Punta Cana, Dominican Republic, 7-11 November, 2021_, pp. 3045–
+3059. Association for Computational Linguistics, 2021. doi: 10.18653/V1/2021.EMNLP-MAIN.
+243. [URL https://doi.org/10.18653/v1/2021.emnlp-main.243.](https://doi.org/10.18653/v1/2021.emnlp-main.243)
+
+
+Guohao Li, Hasan Abed Al Kader Hammoud, Hani Itani, Dmitrii Khizbullin, and Bernard Ghanem.
+
+Camel: Communicative agents for ”mind” exploration of large scale language model society,
+2023a.
+
+
+Xiang Lisa Li and Percy Liang. Prefix-tuning: Optimizing continuous prompts for generation.
+In Chengqing Zong, Fei Xia, Wenjie Li, and Roberto Navigli (eds.), _Proceedings_ _of_ _the_ _59th_
+_Annual_ _Meeting_ _of_ _the_ _Association_ _for_ _Computational_ _Linguistics_ _and_ _the_ _11th_ _International_
+_Joint_ _Conference_ _on_ _Natural_ _Language_ _Processing,_ _ACL/IJCNLP_ _2021,_ _(Volume_ _1:_ _Long_ _Pa-_
+_pers),_ _Virtual_ _Event,_ _August_ _1-6,_ _2021_, pp. 4582–4597. Association for Computational Linguistics, 2021. doi: 10.18653/V1/2021.ACL-LONG.353. [URL https://doi.org/10.18653/](https://doi.org/10.18653/v1/2021.acl-long.353)
+[v1/2021.acl-long.353.](https://doi.org/10.18653/v1/2021.acl-long.353)
+
+
+Yixiao Li, Yifan Yu, Chen Liang, Nikos Karampatziakis, Pengcheng He, Weizhu Chen, and Tuo
+
+Zhao. Loftq: LoRA-fine-tuning-aware quantization for large language models. In _The_ _Twelfth_
+_International Conference on Learning Representations_, 2024. [URL https://openreview.](https://openreview.net/forum?id=LzPWWPAdY4)
+[net/forum?id=LzPWWPAdY4.](https://openreview.net/forum?id=LzPWWPAdY4)
+
+
+Zhikai Li, Xiaoxuan Liu, Banghua Zhu, Zhen Dong, Qingyi Gu, and Kurt Keutzer. Qft: Quantized
+
+full-parameter tuning of llms with affordable resources. _arXiv preprint arXiv:2310.07147_, 2023b.
+
+
+Wing Lian, Bleys Goodson, Eugene Pentland, Austin Cook, Chanvichet Vong, and ”Teknium”.
+
+Openorca: An open dataset of gpt augmented flan reasoning traces. [https://https://](https://https://huggingface.co/Open-Orca/OpenOrca)
+[huggingface.co/Open-Orca/OpenOrca, 2023.](https://https://huggingface.co/Open-Orca/OpenOrca)
+
+
+Wang Ling, Dani Yogatama, Chris Dyer, and Phil Blunsom. Program induction by rationale gener
+ation: Learning to solve and explain algebraic word problems. _ACL_, 2017.
+
+
+Haokun Liu, Derek Tam, Mohammed Muqeeth, Jay Mohta, Tenghao Huang, Mohit Bansal, and
+
+Colin Raffel. Few-shot parameter-efficient fine-tuning is better and cheaper than in-context learning. In Sanmi Koyejo, S. Mohamed, A. Agarwal, Danielle Belgrave, K. Cho, and A. Oh (eds.),
+_Advances in Neural Information Processing Systems 35:_ _Annual Conference on Neural Informa-_
+_tion Processing Systems 2022, NeurIPS 2022, New Orleans, LA, USA, November 28 - December_
+_9,_ _2022_, 2022. URL [http://papers.nips.cc/paper_files/paper/2022/hash/](http://papers.nips.cc/paper_files/paper/2022/hash/0cde695b83bd186c1fd456302888454c-Abstract-Conference.html)
+[0cde695b83bd186c1fd456302888454c-Abstract-Conference.html.](http://papers.nips.cc/paper_files/paper/2022/hash/0cde695b83bd186c1fd456302888454c-Abstract-Conference.html)
+
+
+Shih-Yang Liu, Chien-Yi Wang, Hongxu Yin, Pavlo Molchanov, Yu-Chiang Frank Wang, Kwang
+Ting Cheng, and Min-Hung Chen. Dora: Weight-decomposed low-rank adaptation. In _ICML_,
+2024a.
+
+
+Weiyang Liu, Zeju Qiu, Yao Feng, Yuliang Xiu, Yuxuan Xue, Longhui Yu, Haiwen Feng, Zhen
+
+Liu, Juyeon Heo, Songyou Peng, Yandong Wen, Michael J. Black, Adrian Weller, and Bernhard
+Sch¨olkopf. Parameter-efficient orthogonal finetuning via butterfly factorization. In _ICLR_, 2024b.
+
+
+14
+
+
+Published as a conference paper at ICLR 2025
+
+
+Xiao Liu, Yanan Zheng, Zhengxiao Du, Ming Ding, Yujie Qian, Zhilin Yang, and Jie Tang. GPT
+
+understands, too. _CoRR_, abs/2103.10385, 2021. URL [https://arxiv.org/abs/2103.](https://arxiv.org/abs/2103.10385)
+[10385.](https://arxiv.org/abs/2103.10385)
+
+
+Zhuang Liu, Mingjie Sun, Tinghui Zhou, Gao Huang, and Trevor Darrell. Rethinking the value of
+
+network pruning. _arXiv preprint arXiv:1810.05270_, 2018.
+
+
+Zichang Liu, Jue Wang, Tri Dao, Tianyi Zhou, Binhang Yuan, Zhao Song, Anshumali Shrivastava,
+
+Ce Zhang, Yuandong Tian, Christopher Re, et al. Deja vu: Contextual sparsity for efficient llms
+at inference time. In _International Conference on Machine Learning_, pp. 22137–22176. PMLR,
+2023.
+
+
+Shayne Longpre, Le Hou, Tu Vu, Albert Webson, Hyung Won Chung, Yi Tay, Denny Zhou, Quoc V.
+
+Le, Barret Zoph, Jason Wei, and Adam Roberts. The flan collection: Designing data and methods
+for effective instruction tuning, 2023.
+
+
+Xinyin Ma, Gongfan Fang, and Xinchao Wang. LLM-pruner: On the structural pruning of large
+
+language models. In _Thirty-seventh Conference on Neural Information Processing Systems_, 2023.
+[URL https://openreview.net/forum?id=J8Ajf9WfXP.](https://openreview.net/forum?id=J8Ajf9WfXP)
+
+
+Todor Mihaylov, Peter Clark, Tushar Khot, and Ashish Sabharwal. Can a suit of armor conduct
+
+electricity? a new dataset for open book question answering. In _EMNLP_, 2018.
+
+
+Pavlo Molchanov, Stephen Tyree, Tero Karras, Timo Aila, and Jan Kautz. Pruning convolutional
+
+neural networks for resource efficient inference. _arXiv preprint arXiv:1611.06440_, 2016.
+
+
+Markus Nagel, Mart van Baalen, Tijmen Blankevoort, and Max Welling. Data-free quantization
+
+through weight equalization and bias correction. In _Proceedings of the IEEE/CVF International_
+_Conference on Computer Vision_, pp. 1325–1334, 2019.
+
+
+OpenAI. GPT-4 technical report. _CoRR_, abs/2303.08774, 2023. doi: 10.48550/ARXIV.2303.08774.
+
+[URL https://doi.org/10.48550/arXiv.2303.08774.](https://doi.org/10.48550/arXiv.2303.08774)
+
+
+Gunho Park, Baeseong Park, Se Jung Kwon, Byeongwook Kim, Youngjoo Lee, and Dongsoo Lee.
+
+nuqmm: Quantized matmul for efficient inference of large-scale generative language models.
+_arXiv preprint arXiv:2206.09557_, 2022.
+
+
+Keiran Paster, Marco Dos Santos, Zhangir Azerbayev, and Jimmy Ba. Openwebmath: An open
+
+dataset of high-quality mathematical web text, 2023. URL [https://arxiv.org/abs/](https://arxiv.org/abs/2310.06786)
+[2310.06786.](https://arxiv.org/abs/2310.06786)
+
+
+Guilherme Penedo, Hynek Kydl´ıˇcek, Loubna Ben allal, Anton Lozhkov, Margaret Mitchell, Colin
+
+Raffel, Leandro Von Werra, and Thomas Wolf. The fineweb datasets: Decanting the web for the
+finest text data at scale, 2024. [URL https://arxiv.org/abs/2406.17557.](https://arxiv.org/abs/2406.17557)
+
+
+Xiangyu Qi, Yi Zeng, Tinghao Xie, Pin-Yu Chen, Ruoxi Jia, Prateek Mittal, and Peter Henderson.
+
+Fine-tuning aligned language models compromises safety, even when users do not intend to!
+In _The_ _Twelfth_ _International_ _Conference_ _on_ _Learning_ _Representations_, 2024. URL [https:](https://openreview.net/forum?id=hTEGyKf0dZ)
+[//openreview.net/forum?id=hTEGyKf0dZ.](https://openreview.net/forum?id=hTEGyKf0dZ)
+
+
+Zeju Qiu, Weiyang Liu, Haiwen Feng, Yuxuan Xue, Yao Feng, Zhen Liu, Dan Zhang, Adrian
+
+Weller, and Bernhard Sch¨olkopf. Controlling text-to-image diffusion by orthogonal finetuning.
+In Alice Oh, Tristan Naumann, Amir Globerson, Kate Saenko, Moritz Hardt, and Sergey Levine
+(eds.), _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_ _36:_ _Annual_ _Conference_ _on_ _Neural_
+_Information_ _Processing_ _Systems_ _2023,_ _NeurIPS_ _2023,_ _New_ _Orleans,_ _LA,_ _USA,_ _December_ _10_ _-_
+_16, 2023_, 2023. [URL http://papers.nips.cc/paper_files/paper/2023/hash/](http://papers.nips.cc/paper_files/paper/2023/hash/faacb7a4827b4d51e201666b93ab5fa7-Abstract-Conference.html)
+[faacb7a4827b4d51e201666b93ab5fa7-Abstract-Conference.html.](http://papers.nips.cc/paper_files/paper/2023/hash/faacb7a4827b4d51e201666b93ab5fa7-Abstract-Conference.html)
+
+
+Keisuke Sakaguchi, Ronan Le Bras, Chandra Bhagavatula, and Yejin Choi. Winogrande: an ad
+versarial winograd schema challenge at scale. _Commun._ _ACM_, 64(9):99–106, aug 2021. ISSN
+0001-0782. doi: 10.1145/3474381. [URL https://doi.org/10.1145/3474381.](https://doi.org/10.1145/3474381)
+
+
+Noam Shazeer. GLU variants improve transformer. _CoRR_, abs/2002.05202, 2020. [URL https:](https://arxiv.org/abs/2002.05202)
+
+[//arxiv.org/abs/2002.05202.](https://arxiv.org/abs/2002.05202)
+
+
+15
+
+
+Published as a conference paper at ICLR 2025
+
+
+Mingjie Sun, Zhuang Liu, Anna Bair, and J Zico Kolter. A simple and effective pruning approach
+
+for large language models. In _The Twelfth International Conference on Learning Representations_,
+2024. [URL https://openreview.net/forum?id=PxoFut3dWW.](https://openreview.net/forum?id=PxoFut3dWW)
+
+
+Raphael Tang, Yao Lu, Linqing Liu, Lili Mou, Olga Vechtomova, and Jimmy Lin. Distilling task
+specific knowledge from bert into simple neural networks. _arXiv_ _preprint_ _arXiv:1903.12136_,
+2019.
+
+
+Rohan Taori, Ishaan Gulrajani, Tianyi Zhang, Yann Dubois, Xuechen Li, Carlos Guestrin, Percy
+
+Liang, and Tatsunori B. Hashimoto. Stanford alpaca: An instruction-following llama model.
+[https://github.com/tatsu-lab/stanford_alpaca, 2023.](https://github.com/tatsu-lab/stanford_alpaca)
+
+
+Teknium. Openhermes 2.5: An open dataset of synthetic data for generalist llm assistants, 2023.
+
+[URL https://huggingface.co/datasets/teknium/OpenHermes-2.5.](https://huggingface.co/datasets/teknium/OpenHermes-2.5)
+
+
+Hugo Touvron, Matthieu Cord, Matthijs Douze, Francisco Massa, Alexandre Sablayrolles, and
+
+Herv´e J´egou. Training data-efficient image transformers & distillation through attention. In
+_International Conference on Machine Learning_, pp. 10347–10357. PMLR, 2021.
+
+
+Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne Lachaux, Timoth´ee
+
+Lacroix, Baptiste Rozi`ere, Naman Goyal, Eric Hambro, Faisal Azhar, Aur´elien Rodriguez, Armand Joulin, Edouard Grave, and Guillaume Lample. Llama: Open and efficient foundation
+language models. _CoRR_, abs/2302.13971, 2023a. doi: 10.48550/arXiv.2302.13971. URL
+[https://doi.org/10.48550/arXiv.2302.13971.](https://doi.org/10.48550/arXiv.2302.13971)
+
+
+Hugo Touvron, Louis Martin, Kevin Stone, Peter Albert, Amjad Almahairi, Yasmine Babaei, Niko
+lay Bashlykov, Soumya Batra, Prajjwal Bhargava, Shruti Bhosale, Dan Bikel, Lukas Blecher,
+Cristian Canton-Ferrer, Moya Chen, Guillem Cucurull, David Esiobu, Jude Fernandes, Jeremy
+Fu, Wenyin Fu, Brian Fuller, Cynthia Gao, Vedanuj Goswami, Naman Goyal, Anthony Hartshorn,
+Saghar Hosseini, Rui Hou, Hakan Inan, Marcin Kardas, Viktor Kerkez, Madian Khabsa, Isabel
+Kloumann, Artem Korenev, Punit Singh Koura, Marie-Anne Lachaux, Thibaut Lavril, Jenya
+Lee, Diana Liskovich, Yinghai Lu, Yuning Mao, Xavier Martinet, Todor Mihaylov, Pushkar
+Mishra, Igor Molybog, Yixin Nie, Andrew Poulton, Jeremy Reizenstein, Rashi Rungta, Kalyan
+Saladi, Alan Schelten, Ruan Silva, Eric Michael Smith, Ranjan Subramanian, Xiaoqing Ellen
+Tan, Binh Tang, Ross Taylor, Adina Williams, Jian Xiang Kuan, Puxin Xu, Zheng Yan, Iliyan
+Zarov, Yuchen Zhang, Angela Fan, Melanie Kambadur, Sharan Narang, Aur´elien Rodriguez,
+Robert Stojnic, Sergey Edunov, and Thomas Scialom. Llama 2: Open foundation and finetuned chat models. _CoRR_, abs/2307.09288, 2023b. doi: 10.48550/ARXIV.2307.09288. URL
+[https://doi.org/10.48550/arXiv.2307.09288.](https://doi.org/10.48550/arXiv.2307.09288)
+
+
+Sheng Wang, Boyang Xue, Jiacheng Ye, Jiyue Jiang, Liheng Chen, Lingpeng Kong, and Chuan Wu.
+
+Prolora: Partial rotation empowers more parameter-efficient lora. In _ACL_, 2024.
+
+
+Yizhong Wang, Yeganeh Kordi, Swaroop Mishra, Alisa Liu, Noah A. Smith, Daniel Khashabi, and
+
+Hannaneh Hajishirzi. Self-instruct: Aligning language models with self-generated instructions,
+2023. [URL https://arxiv.org/abs/2212.10560.](https://arxiv.org/abs/2212.10560)
+
+
+Mengzhou Xia, Tianyu Gao, Zhiyuan Zeng, and Danqi Chen. Sheared LLaMA: Accelerating language model pre-training via structured pruning. In _The_ _Twelfth_ _International_ _Confer-_
+_ence_ _on_ _Learning_ _Representations_, 2024. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=09iOdaeOzp)
+[09iOdaeOzp.](https://openreview.net/forum?id=09iOdaeOzp)
+
+
+Guangxuan Xiao, Ji Lin, Mickael Seznec, Julien Demouth, and Song Han. Smoothquant:
+Accurate and efficient post-training quantization for large language models. _arXiv_ _preprint_
+_arXiv:2211.10438_, 2022.
+
+
+Yuhui Xu, Lingxi Xie, Xiaotao Gu, Xin Chen, Heng Chang, Hengheng Zhang, Zhengsu Chen, Xi
+aopeng Zhang, and Qi Tian. Qa-lora: Quantization-aware low-rank adaptation of large language
+models. In _ICLR_, 2024.
+
+
+Suorong Yang, Peng Ye, Wanli Ouyang, Dongzhan Zhou, and Furao Shen. A clip-powered frame
+work for robust and generalizable data selection. _arXiv preprint arXiv:2410.11215_, 2024.
+
+
+16
+
+
+Published as a conference paper at ICLR 2025
+
+
+Zhewei Yao, Reza Yazdani Aminabadi, Minjia Zhang, Xiaoxia Wu, Conglong Li, and Yuxiong He.
+
+Zeroquant: Efficient and affordable post-training quantization for large-scale transformers. _arXiv_
+_preprint arXiv:2206.01861_, 2022.
+
+
+Rowan Zellers, Ari Holtzman, Yonatan Bisk, Ali Farhadi, and Yejin Choi. HellaSwag: Can a
+machine really finish your sentence? In Anna Korhonen, David Traum, and Llu´ıs M`arquez
+(eds.), _Proceedings of the 57th Annual Meeting of the Association for Computational Linguistics_,
+pp. 4791–4800, Florence, Italy, July 2019. Association for Computational Linguistics. doi: 10.
+18653/v1/P19-1472. [URL https://aclanthology.org/P19-1472.](https://aclanthology.org/P19-1472)
+
+
+Biao Zhang and Rico Sennrich. Root mean square layer normalization. In Hanna M. Wallach,
+
+Hugo Larochelle, Alina Beygelzimer, Florence d’Alch´e-Buc, Emily B. Fox, and Roman Garnett
+(eds.), _Advances_ _in_ _Neural_ _Information_ _Processing_ _Systems_ _32:_ _Annual_ _Conference_ _on_ _Neural_
+_Information_ _Processing_ _Systems_ _2019,_ _NeurIPS_ _2019,_ _December_ _8-14,_ _2019,_ _Vancouver,_ _BC,_
+_Canada_, pp. 12360–12371, 2019. URL [https://proceedings.neurips.cc/paper/](https://proceedings.neurips.cc/paper/2019/hash/1e8a19426224ca89e83cef47f1e7f53b-Abstract.html)
+[2019/hash/1e8a19426224ca89e83cef47f1e7f53b-Abstract.html.](https://proceedings.neurips.cc/paper/2019/hash/1e8a19426224ca89e83cef47f1e7f53b-Abstract.html)
+
+
+Longteng Zhang, Lin Zhang, Shaohuai Shi, Xiaowen Chu, and Bo Li. Lora-fa: Memory-efficient
+
+low-rank adaptation for large language models fine-tuning, 2023a. URL [https://arxiv.](https://arxiv.org/abs/2308.03303)
+[org/abs/2308.03303.](https://arxiv.org/abs/2308.03303)
+
+
+Mingyang Zhang, Hao Chen, Chunhua Shen, Zhen Yang, Linlin Ou, Xinyi Yu, and Bohan Zhuang.
+
+LoRAPrune: Structured pruning meets low-rank parameter-efficient fine-tuning. In Lun-Wei
+Ku, Andre Martins, and Vivek Srikumar (eds.), _Findings_ _of_ _the_ _Association_ _for_ _Computational_
+_Linguistics_ _ACL_ _2024_, pp. 3013–3026, Bangkok, Thailand and virtual meeting, August 2024a.
+Association for Computational Linguistics. URL [https://aclanthology.org/2024.](https://aclanthology.org/2024.findings-acl.178)
+[findings-acl.178.](https://aclanthology.org/2024.findings-acl.178)
+
+
+Qingru Zhang, Minshuo Chen, Alexander Bukharin, Pengcheng He, Yu Cheng, Weizhu Chen, and
+
+Tuo Zhao. Adaptive budget allocation for parameter-efficient fine-tuning. In _The Eleventh Inter-_
+_national Conference on Learning Representations, ICLR 2023, Kigali, Rwanda, May 1-5, 2023_ .
+OpenReview.net, 2023b. [URL https://openreview.net/forum?id=lq62uWRJjiY.](https://openreview.net/forum?id=lq62uWRJjiY)
+
+
+Yuxin Zhang, Lirui Zhao, Mingbao Lin, Sun Yunyun, Yiwu Yao, Xingjia Han, Jared Tanner, Shiwei
+
+Liu, and Rongrong Ji. Dynamic sparse no training: Training-free fine-tuning for sparse LLMs.
+In _The_ _Twelfth_ _International_ _Conference_ _on_ _Learning_ _Representations_, 2024b. URL [https:](https://openreview.net/forum?id=1ndDmZdT4g)
+[//openreview.net/forum?id=1ndDmZdT4g.](https://openreview.net/forum?id=1ndDmZdT4g)
+
+
+Jiawei Zhao, Florian Sch¨afer, and Anima Anandkumar. Zero initialization: Initializing neural
+networks with only zeros and ones. _Trans._ _Mach._ _Learn._ _Res._, 2022, 2022. URL [https:](https://openreview.net/forum?id=1AxQpKmiTc)
+[//openreview.net/forum?id=1AxQpKmiTc.](https://openreview.net/forum?id=1AxQpKmiTc)
+
+
+Ritchie Zhao, Yuwei Hu, Jordan Dotzel, Chris De Sa, and Zhiru Zhang. Improving neural network
+
+quantization without retraining using outlier channel splitting. In _International_ _conference_ _on_
+_machine learning_, pp. 7543–7552. PMLR, 2019.
+
+
+Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Tianle Li, Siyuan Zhuang, Zhanghao Wu, Yonghao
+
+Zhuang, Zhuohan Li, Zi Lin, Eric. P Xing, Joseph E. Gonzalez, Ion Stoica, and Hao Zhang.
+Lmsys-chat-1m: A large-scale real-world llm conversation dataset, 2023.
+
+
+Hongyun Zhou, Xiangyu Lu, Wang Xu, Conghui Zhu, and Tiejun Zhao. Lora-drop: Efficient lora
+
+parameter pruning based on output evaluation. _CoRR_, abs/2402.07721, 2024. doi: 10.48550/
+ARXIV.2402.07721. [URL https://doi.org/10.48550/arXiv.2402.07721.](https://doi.org/10.48550/arXiv.2402.07721)
+
+
+Bojia Zi, Xianbiao Qi, Lingzhi Wang, Jianan Wang, Kam-Fai Wong, and Lei Zhang. Delta-lora:
+
+Fine-tuning high-rank parameters with the delta of low-rank matrices, 2023. URL [https://](https://arxiv.org/abs/2309.02411)
+[arxiv.org/abs/2309.02411.](https://arxiv.org/abs/2309.02411)
+
+
+17
+
+
+Published as a conference paper at ICLR 2025
+
+
+A PPENDIX
+
+
+A R ELATED W ORK
+
+
+**Low-Rank Adaptation.** LoRA (Low-Rank Adaptation) (Hu et al., 2022) has emerged as a prominent technique for parameter-efficient fine-tuning (PEFT) (Li & Liang, 2021; Lester et al., 2021; Liu
+et al., 2021; Qiu et al., 2023; Liu et al., 2024b; 2022). By injecting lightweight, trainable low-rank
+decomposition matrices into frozen pre-trained weights, LoRA enables efficient task customization,
+especially in resource-constrained settings. Some LoRA variants (Liu et al., 2024a; Ding et al.,
+2023; Zi et al., 2023; Zhang et al., 2023b; Kalajdzievski, 2023) have been developed to enhance
+its generalization and robustness, while others (Zhou et al., 2024; Zhang et al., 2023a; Kopiczko
+et al., 2024; Azizi et al., 2024; Wang et al., 2024; Yang et al., 2024) address the increased memory
+overhead associated with scaling up model sizes. However, during training, these efficient LoRA
+variants still struggle with the substantial memory footprint of the original LLM parameters.
+
+
+**LoRA-related Compression.** Model compression techniques like quantization (Han et al., 2015;
+Jacob et al., 2018; Nagel et al., 2019; Zhao et al., 2019; Yao et al., 2022; Park et al., 2022; Dettmers
+et al., 2022; Xiao et al., 2022; Frantar et al., 2022), sparsification (Molchanov et al., 2016; Liu et al.,
+2018; He et al., 2019; Hoefler et al., 2021; Frantar & Alistarh, 2023b; Liu et al., 2023; Bansal et al.,
+2022), and distillation (Hinton et al., 2015; Cho & Hariharan, 2019; Tang et al., 2019; Touvron
+et al., 2021; Hsieh et al., 2023; Gu et al., 2024b) have proven effective in reducing the memory
+footprint of LLM during training and inference. Naturally, the concept of compression has been
+adapted to LoRA to alleviate the substantial memory consumption dominated by pre-trained model
+parameters. In particular, LoRA-related quantization schemes (Dettmers et al., 2023; Xu et al., 2024;
+Li et al., 2024; Guo et al., 2024; Frantar et al., 2023; Chai et al., 2023) have been widely explored,
+but they still face the limitations of 1-bit precision, typically quantize weights to 4-bit to balance
+training efficiency with performance. Our work aims to push the boundaries of memory-efficient
+LoRA training by leveraging sparsification to achieve cost-effective performance improvements.
+Notably, existing LoRA-related sparsification works (Chen et al., 2023; Zhang et al., 2024a) focus
+on designing pruning algorithms to slim down models and use LoRA to recover the knowledge of
+pruned models, thereby producing compact but high-quality models. In contrast, L O RAM enables
+effective general pruning under high base-model sparsity, whereas (Gu et al., 2024a) focuses on
+task-specific LoRA sparsification with limited impact on base model memory reduction.
+
+
+B E XPERIMENTAL D ETAILS
+
+
+**Pre-train Corpus.** To align the inconsistent knowledge between the pruned model during training
+and the original model during inference, we apply L O RAM to continual pre-training LLMs in a
+teacher-forcing manner (Bachmann & Nagarajan, 2024) on a mixed corpus of FineWeb (Penedo
+et al., 2024) and OpenWebMath (Paster et al., 2023). FineWeb, containing over 15TB of cleaned
+and deduplicated English web data from Common Crawl. OpenWebMath, extracted from over
+200 billion HTML files on Common Crawl, provides high-quality mathematical text. Mixing these
+datasets enhances the pruned model’s capabilities in both general and mathematical domains.
+
+
+Unless specified otherwise, we randomly sample 102,400 instances from both FineWeb and OpenWebMath to construct a mixed dataset with a sequence length of 512, yielding approximately 105
+million tokens. The default training batch size is 128, allowing up to 1,600 update steps. We train
+without data repetition over a sufficiently large corpus to simulate a realistic pre-training scenario.
+Notably, this alignment process is a one-time, offline operation that model publishers can execute.
+
+
+**Fine-tuning** **Data.** Following the fine-tuning scenario of LoRA (Hu et al., 2022), we primarily
+conduct supervised fine-tuning (SFT) on the OpenHermes-2.5 (Teknium, 2023) (referred to as OpenHermes). OpenHermes is a large-scale dataset constructed from synthetically generated instructions
+and chat samples, encompassing diverse sources such as Airoboros 2.2 (Wang et al., 2023), CamelAI Domain Expert Dataset (Li et al., 2023a), ChatBot Arena (GPT-4 Only) (Zheng et al., 2023),
+and more. To further demonstrate the general effectiveness of the L O RAM alignment process, we
+also evaluate L O RAM on the OpenOrca (Lian et al., 2023) dataset. OpenOrca is a widely used
+
+
+18
+
+
+Published as a conference paper at ICLR 2025
+
+
+instruction fine-tuning dataset where each data instance represents entries from the FLAN collection (Longpre et al., 2023), augmented by submitting the listed questions to either GPT-4 or GPT-3.5.
+
+
+By default, we train SFT on the instruction dataset with a batch size of 128 and a sequence length
+of 512 for 400 steps, totaling approximately 26.2 million tokens. To effectively evaluate the overall
+fine-tuning performance, we assess the perplexity of the fine-tuned model on an out-of-domain test
+set. This out-of-domain test set is constructed by randomly sampling 2,000 instances from the
+Alpaca (Taori et al., 2023) test set, truncated to a sequence length of 512.
+
+
+**Downstream** **Task.** We focus on the performance of L O RAM in various downstream tasks, including mathematical reasoning, common sense reasoning, and code generation. All our downstream task evaluations are performed on lm-evaluation-harness [5] and code-eval [6] with VLLM [7] .
+
+
+For mathematical reasoning, we benchmark the accuracy of baseline models using greedy decoding
+on MathQA (Amini et al., 2019) with a 1-shot setting and GSM8K (Grade School Math 8K) (Cobbe
+et al., 2021) with 8-shots, Chain of Thought (CoT) prompting and strict match MathQA is a largescale dataset comprising 37k English multiple-choice math word problems, covering diverse math
+domains. It extends the AQuA-RAT dataset (Ling et al., 2017) by annotating problems with fully
+specified operational programs using a new representation language, building on the questions, options, rationale, and correct answers provided by AQuA-RAT. The GSM8K is a dataset of 8.5K
+high-quality, linguistically diverse grade school math word problems, designed to evaluate multistep reasoning in basic arithmetic operations (+-×÷). We conduct evaluations on its 1.3K test set
+with _strict-match_ to assess logical and mathematical reasoning in language models.
+
+
+For commonsense reasoning (CSR), we report the average accuracy across six tasks—Arc Challenge
+& Easy (Clark et al., 2018), HellaSwag (Zellers et al., 2019), OpenBookQA (Mihaylov et al., 2018),
+PIQA (Bisk et al., 2020), and WinoGrande (Sakaguchi et al., 2021)—under 1-shot and greedy decoding settings. These benchmarks comprehensively assess the model’s ability to apply “commonsense” or world knowledge for reasoning, rather than relying on pattern recognition.
+
+
+For code generation, we compare two pass rates, P ASS @1 and P ASS @10 (Kulal et al., 2019), on
+HumanEval (Chen et al., 2021) of each baseline in a zero-shot setting with sampling parameters of
+TEMPERATURE = _{_ 0 _._ 0 _,_ 0 _._ 2 _,_ 0 _._ 4 _,_ 0 _._ 6 _,_ 0 _._ 8 _}_, and TOP P = 0 _._ 95. The HumanEval dataset released by
+OpenAI consists of 164 handwritten Python programming problems, each with a function signature,
+docstring, body, and unit tests. Serving as a benchmark, HumanEval assesses models on a range
+of Python coding skills, from basic syntax to complex problem-solving, offering insights into their
+programming capabilities alongside language-focused tasks.
+
+
+**Sparsification & Quantization.** L O RAM incorporates two model compression techniques: sparsification, which generates a pruned model for low-rank matrix updates, and quantization, which
+forms QL O RAM further to reduce the memory footprint of the pruned model. For sparsification,
+to validate the general effectiveness of L O RAM, we benchmark its performance across various
+pruning strategies `P` ( _·_ ). Specifically, we first establish a variant using randomly structured pruning
+and adapt L O RAM to another three variants based on leading approaches: the structured pruning
+LLM-Pruner [8] (Ma et al., 2023) and the non-structured (semi-structured & unstructured) pruning
+SparseGPT [9] (Frantar & Alistarh, 2023a). These baselines are summarized below, with the corresponding configurations presented in Tables 4 to 6.
+
+
+  - **L** **O** **RAM-R** **AND** : We adhere to the pruning settings of L O RAM-S TRU, modifying only by
+randomly removing weights instead of the original gradient-based pruning criterion.
+
+
+  - **L** **O** **RAM-S** **TRU** : We follow LLM-Pruner and employ a block-wise strategy for local structured
+pruning. Attention and MLP layers are treated as separate blocks, with non-critical coupling
+weights pruned based on gradient information at a uniform ratio. We retain the first four and
+last two layers of both blocks, focusing pruning on the intermediate layers.
+
+
+5 [https://github.com/EleutherAI/lm-evaluation-harness (MIT License).](https://github.com/EleutherAI/lm-evaluation-harness)
+6 [https://github.com/abacaj/code-eval (MIT License).](https://github.com/abacaj/code-eval)
+7 [https://github.com/vllm-project/vllm (Apache-2.0 license).](https://github.com/vllm-project/vllm)
+8 [https://github.com/horseee/LLM-Pruner (Apache-2.0 license)](https://github.com/horseee/LLM-Pruner)
+9 [https://github.com/IST-DASLab/sparsegpt (Apache-2.0 license)](https://github.com/IST-DASLab/sparsegpt)
+
+
+19
+
+
+Published as a conference paper at ICLR 2025
+
+
+  - **L** **O** **RAM-S** **EMI** : We utilize SparseGPT with a 4:8 semi-structured sparsity pattern to prune
+pre-trained weights across all model layers.
+
+
+  - **L** **O** **RAM-U** **NST** : We prune individual weights uniformly across layers using a predefined
+pruning ratio based on an unstructured version of SparseGPT.
+
+
+_·_
+For quantization `Q` ( ), to further reduce memory usage during training, especially when dealing with
+models exceeding 70 billion parameters, we achieve QL O RAM by combining L O RAM with the
+LoRA-tailored quantization algorithm QLoRA (Dettmers et al., 2023). While L O RAM is compatible with the quantization of other customized LoRA methods (Xu et al., 2024; Li et al., 2024; Guo
+et al., 2024; Frantar et al., 2023; Chai et al., 2023), this falls outside the scope of this article.
+
+
+**Architecture & Hyperparameters.** We adopt a LLaMA architecture with RMSNorm (Zhang &
+Sennrich, 2019) and SwiGLU activations (Shazeer, 2020; Zhao et al., 2022). We run all experiments
+with BF16 format to reduce memory usage. For all configurations, we default to a learning rate of 1e3. However, the downstream performance of models fine-tuned on OpenOrca is relatively sensitive
+to the learning rate. Therefore, in this evaluation, we tune the learning rates for each baseline within
+the range of [1e-5, 1e-3] and report their respective optimal downstream scores. Specifically, we use
+1e-5 for the 7B LoRA and 13B & 70B LoRAM models, and 1e-4 for the 13B LoRA model. All
+experiments run on NVIDIA A100-80GB GPUs with environments of CUDA 12.2, PyTorch 2.4.0,
+and Transformer 4.45.1. For LLaMA-2 herds, we set low-rank matrices **B** and **A** of rank _r_ = 8
+for **W** q, **W** k, **W** v, and **W** o in the attention layer, **W** up, **W** gate, and **W** down in the MLP layer, and
+the head embedding matrix **W** lm ~~h~~ ead ; for LLaMA-3 herds, we exclude the injection of the low-rank
+matrix of **W** lm ~~h~~ ead .
+
+
+Table 4: LoRAM configures on LLaMA-2-13B. Comparison of different pruning methods in terms
+of parameter reduction ratio (Reduction) and HBM footprint (GB) of pruned parameters (HBM),
+ignoring low-rank matrix overhead.
+
+
+Method #Orig. Params Pruning Ratio #Pruned Params Reduction HBM
+
+
+LoRAM-Semi 13015864320 0.50 6738415616 1.93 _×_ 12.55
+
+LoRAM-Unst 13015864320 0.55 6037628912 2.16 _×_ 11.25
+
+LoRAM-Rand & Stru 13015864320 0.65 6005662720 2.17 _×_ 11.19
+
+
+Table 5: LoRAM configures on LLaMA-2-70B and LLaMA-3.1-70B with different pruning ratios.
+
+
+Method #Orig. Params Pruning Ratio #Pruned Params Reduction HBM
+
+
+LoRAM-Rand & Stru 68976648192 0.65 28099436544 2.45 _×_ 52.34
+
+LoRAM-Rand & Stru 68976648192 0.75 21488738304 3.21 _×_ 40.03
+
+LoRAM-Rand & Stru 68976648192 0.85 16272924672 4.24 _×_ 30.31
+
+LoRAM-Rand & Stru 68976648192 0.95 9662226432 7.14 _×_ 18.00
+
+LoRAM-Rand & Stru 70553706496 0.85 17849982976 3.95 _×_ 33.25
+
+
+Table 6: QLoRAM configures on LLaMA-2-70B and LLaMA-3.1-70B with, demonstrating more
+aggressive parameter compression.
+
+
+Method #Orig. Params Pruning Ratio #Pruned Params Reduction HBM
+
+
+QLoRAM-Rand & Stru 68976648192 0.65 7024859136 9.82 _×_ 13.08
+QLoRAM-Rand & Stru 68976648192 0.75 5372184576 12.84 _×_ 10.01
+QLoRAM-Rand & Stru 68976648192 0.85 4068231168 16.95 _×_ 7.58
+QLoRAM-Rand & Stru 68976648192 0.95 2415556608 28.56 _×_ 4.50
+QLoRAM-Rand & Stru 70553706496 0.85 4462495744 15.81 _×_ 8.31
+
+
+20
+
+
+Published as a conference paper at ICLR 2025
+
+
+C V ISUALIZATION OF D IMENSION E VOLUTION
+
+
+
+To clearly illustrate the evolution of weight matrix dimensions across the multiple stages in the
+proposed scheme, we take LLM-Pruner (Ma et al., 2023) as an example in (e.g., L O RAM-S TRU )
+in Fig. 9, visualizing the transformation from **W** 0 _⇒_ **W** 0 `[P]` [,] **[W]** [∆] _[⇒]_ **[W]** ∆ `[P]` [,] [and] **[W]** ∆ `[P]` _[⋆]_ _[⇒]_ **[W]** ∆ `[R]` _[⋆]_
+
+under L O RAM with structured pruning. For L O RAM variants employing non-structured pruning,
+the parameter dimensionality remains unchanged during training due to the use of a mask matrix.
+Therefore, these visualizations are omitted.
+
+
+
+0 `[P]` [,] **[W]** [∆] _[⇒]_ **[W]** ∆ `[P]` [,] [and] **[W]** ∆ `[P]` _[⋆]_
+
+
+
+∆ `[P]` _[⋆]_ _[⇒]_ **[W]** ∆ `[R]` _[⋆]_
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 9: Dimensional evolution of the weight matrices: **W** 0 _⇒_ **W** 0 `[P]`
+
+
+
+Figure 9: Dimensional evolution of the weight matrices: **W** 0 _⇒_ **W** 0 `[P]` [(a),] **[W]** [∆] _[⇒]_ **[W]** ∆ `[P]` [(b),] [and]
+
+**W** ∆ `[P]` _[⋆]_ _[⇒]_ **[W]** ∆ `[R]` _[⋆]_ [(c)] [during] [L] [O] [RAM-S] [TRU] [training.] [This] [includes] [updates] [for] **[W]** [q] [,] **[W]** [k] [,] **[W]** [v] [,] [and]
+
+**W** o in the attention layer, as well as **W** up, **W** gate, and **W** down in the MLP layer.
+
+
+
+∆ `[P]` _[⋆]_ _[⇒]_ **[W]** ∆ `[R]` _[⋆]_
+
+
+
+21
+
+
+Published as a conference paper at ICLR 2025
+
+
+D V ISUALIZATION OF L OW - RANK M ATRICES
+
+
+In this section, we utilize the _L_ 2 -norm to evaluate variations in low-rank matrices trained with
+different L O RAM variants. This metric facilitates the visualization of captured features and allows
+for an analysis of L O RAM’s effectiveness. Specifically, we examine the updated low-rank matrices
+in the self-attention and MLP layers of LLaMA-2-13B and LLaMA-2-70B, trained with L O RAM
+variants on OpenHermes.
+
+
+D.1 H EAD - WISE N ORM OF A TTENTION
+
+
+For the low-rank matrices in the attention layer, denoted as **W** ∆ _∗_ where _∗∈{_ q _,_ k _,_ v _,_ o _}_, we compute
+the _L_ 2 norms for each attention head. Let H _[∗]_ represent the number of heads. The _L_ 2 norms for each
+head h (where h = 0 _,_ 1 _, . . .,_ H _[∗]_ _−_ 1) are defined as follows:
+
+
+_[̸]_
+
+
+_[̸]_
+
+
+
+_∥_ **W** ∆ [(] _[h]_ _[∗]_ [)] _[∥]_ [2] [=]
+
+
+_[̸]_
+
+
+_[̸]_
+
+
+
+_∥_ **W** ∆ _∗_ [ _h,_ :] _∥_ 2 if _∗∈{_ q _,_ k _,_ v _}_
+_._ (10)
+� _∥_ **W** ∆ _[∗]_ [: _, h_ ] _∥_ 2 if _∗_ = o
+
+
+_[̸]_
+
+
+_[̸]_
+
+
+
+The results are visualized through heatmaps in Figs. 10 and 12, effectively illustrating the distribution of features captured by different attention heads.
+
+
+D.2 L AYER - WISE N ORM OF MLP
+
+
+For the low-rank matrices in the MLP layers, denoted as **W** ∆ _∗_ where ∆ _[∗]_ _∈{_ up _,_ gate _,_ down _}_,
+we denote the number of layers as L. The average _L_ 2 norm for a specific layer _l_ (where _l_ =
+0 _,_ 1 _, . . .,_ L _−_ 1) is computed as follows, excluding elements equal to zero using a mask, ensuring
+that only active parameters contribute to the average:
+
+
+_[̸]_
+
+
+_[̸]_
+
+
+
+
+_[̸]_
+
+_._ (11)
+
+_[̸]_
+
+
+
+( _l_ )
+**W** ∆ _[∗]_ [[] _[i,]_ [ :]] _[̸]_
+���
+
+_[̸]_
+
+
+
+� _mi_ =0 _−_ 1 _[̸]_
+
+
+_[̸]_
+
+
+
+
+_[̸]_
+
+_∥_ **W** ∆ [(] _[l]_ [)] _[∗]_ _[∥]_ [2] [=]
+
+_[̸]_
+
+
+
+
+
+_[̸]_
+
+
+
+_[̸]_
+
+
+
+
+
+_m_ 1 _[̸]_
+
+
+_n_ 1 _[̸]_
+
+
+
+
+_[̸]_
+
+� _nj_ =0 _−_ 1 _[̸]_
+
+
+
+∆ _[∗]_ [[] _[i,]_ [ :]] _[̸]_ [ = 0)] if ∆ _[∗]_ _∈{_ up _,_ gate _}_
+��� 2 _[·]_ [ I][(] **[W]** [(] _[l]_ [)]
+
+_[̸]_
+
+
+
+
+_[̸]_
+
+
+( _l_ )
+**W** ∆ _[∗]_ [[:] _[, j]_ []] _[̸]_
+���
+
+
+
+
+_[̸]_
+
+
+∆ _[∗]_ [[:] _[, j]_ []] _[̸]_ [ = 0)] if ∆ _[∗]_ = down
+��� 2 _[·]_ [ I][(] **[W]** [(] _[l]_ [)]
+
+
+
+
+_[̸]_
+
+
+_[̸]_
+
+
+Here, I( _·_ ) denotes the indicator function, which returns 1 only when the corresponding element is
+non-zero, effectively excluding zero elements from the average calculation. The average norms for
+the MLP layers are visualized in Figs. 11 and 13, clearly depicting the trends in updating amplitudes
+across the various projections.
+
+
+D.3 A TTENTION U PDATE P ATTERNS
+
+
+**Layer Update Patterns in L** **O** **RAM and LoRA.** Figs. 10 and 12 reveal that both LoRA and L O RAM display similar layer update behaviors. In any low-rank matrix **W** ∆ _∗_ where _∗∈{_ q _,_ k _,_ v _,_ o _}_,
+deeper colors predominantly concentrate in either shallow or deep layers, while middle layers receive relatively few updates. This suggests that training primarily focuses on optimizing the shallow
+layers to capture semantic information, with deeper layers refining this knowledge, rendering middle
+layers somewhat redundant.
+
+
+**More** **Uniform** **Projection** **Updates** **in** **L** **O** **RAM.** Figs. 10 and 12 further indicates that updates
+in the LoRA-trained low-rank matrices, particularly for **W** ∆ v, are relatively uniform, exhibiting
+substantial deep colors across multiple heads. In contrast, other matrices emphasize specific rows
+and heads. For instance, in the 70B model’s **W** ∆ k, only the heads in the uppermost layers experience
+significant updates, while lower layers show minimal changes. This suggests that the unpruned
+model retains rich knowledge, requiring only minor adjustments to a few heads in certain layers
+for task adaptation. Conversely, L O RAM demonstrates a more uniform distribution of deep colors
+across each low-rank matrix, indicating that the pruned model must effectively utilize every limited
+neuron to capture knowledge, thereby enhancing downstream performance.
+
+
+22
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+(a) LoRA W q
+
+
+Head Index
+
+
+(b) LoRAM-Rand W [R] q
+
+
+Head Index
+
+
+
+(a) LoRA W k
+
+
+Head Index
+
+
+(b) LoRAM-Rand W [R] k
+
+
+Head Index
+
+
+
+(e) LoRAM-Unst W [R] k
+
+
+Head Index
+
+
+
+(a) LoRA W o
+
+
+Head Index
+
+
+(b) LoRAM-Rand W [R] o
+
+
+Head Index
+
+
+
+(e) LoRAM-Unst W [R] o
+
+
+Head Index
+
+
+
+(a) LoRA W v
+
+
+Head Index
+
+
+(b) LoRAM-Rand W [R] v
+
+
+Head Index
+
+
+
+(e) LoRAM-Unst W [R] v
+
+
+Head Index
+
+
+
+(c) LoRAM-Stru W [R] v
+
+
+Head Index
+
+
+
+(c) LoRAM-Stru W [R] q
+
+
+Head Index
+
+
+
+(c) LoRAM-Stru W [R] k
+
+
+Head Index
+
+
+
+(c) LoRAM-Stru W [R] o
+
+
+Head Index
+
+
+
+(d) LoRAM-Semi W [R] v
+
+
+Head Index
+
+
+
+(d) LoRAM-Semi W [R] q
+
+
+Head Index
+
+
+
+0.9
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+
+(d) LoRAM-Semi W [R] k
+
+
+Head Index
+
+
+
+(d) LoRAM-Semi W [R] o
+
+
+Head Index
+
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+1.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+
+(e) LoRAM-Unst W [R] q
+
+
+Head Index
+
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+0.9
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+1.0
+
+
+0.9
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+
+0.9
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+0.9
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.9
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+
+Figure 10: Visualization of low-rank matrices in the attention layers of LLaMA-2-13B.
+
+
+
+(a) W [R] up
+
+
+
+(b) W [R]
+
+
+
+
+
+(c) W [R]
+
+
+
+
+
+0.06
+
+
+0.05
+
+
+0.04
+
+
+0.03
+
+
+
+0.06
+
+
+0.05
+
+
+0.04
+
+
+
+
+
+0.08
+
+
+0.07
+
+
+0.06
+
+
+0.05
+
+
+
+0 5 10 15 20 25 30 35 40
+Layer Index
+
+
+
+0 5 10 15 20 25 30 35 40
+Layer Index
+
+
+
+0 5 10 15 20 25 30 35 40
+Layer Index
+
+
+
+Figure 11: Average _L_ 2 norms of low-rank matrices in the MLP layers of LLaMA-2-70B.
+
+
+23
+
+
+Published as a conference paper at ICLR 2025
+
+
+
+(a) LoRA W q
+
+
+
+0
+
+5
+
+10
+
+15
+
+20
+
+25
+
+30
+
+35
+
+40
+
+45
+
+50
+
+55
+
+60
+
+65
+
+70
+
+75
+
+
+
+(a) LoRA W o
+
+
+Head Index
+
+
+(b) LoRAM-Rand W [R] o
+
+
+Head Index
+
+
+
+(c) LoRAM-Stru W [R] o
+
+
+Head Index
+
+
+
+(a) LoRA W k
+
+
+0 1 2 3 4 5 6 7
+Head Index
+
+
+(b) LoRAM-Rand W [R] k
+
+
+0 1 2 3 4 5 6 7
+Head Index
+
+
+
+(c) LoRAM-Stru W [R] k
+
+
+0 1 2 3 4 5 6 7
+Head Index
+
+
+
+(a) LoRA W v
+
+
+0 1 2 3 4 5 6 7
+Head Index
+
+
+(b) LoRAM-Rand W [R] v
+
+
+0 1 2 3 4 5 6 7
+Head Index
+
+
+
+(c) LoRAM-Stru W [R] v
+
+
+0 1 2 3 4 5 6 7
+Head Index
+
+
+
+Head Index
+
+
+(b) LoRAM-Rand W [R] q
+
+0
+
+5
+
+10
+
+15
+
+20
+
+25
+
+30
+
+35
+
+40
+
+45
+
+50
+
+55
+
+60
+
+65
+
+70
+
+75
+
+
+Head Index
+
+
+
+4.0
+
+
+3.5
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+1.6
+
+
+1.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+(c) LoRAM-Stru W [R] q
+
+0
+
+5
+
+10
+
+15
+
+20
+
+25
+
+30
+
+35
+
+40
+
+45
+
+50
+
+55
+
+60
+
+65
+
+70
+
+75
+
+
+Head Index
+
+
+
+3.5
+
+
+3.0
+
+
+2.5
+
+
+2.0
+
+
+1.5
+
+
+1.0
+
+
+0.5
+
+
+1.6
+
+
+1.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.75
+
+
+1.50
+
+
+1.25
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+0.25
+
+
+0.00
+
+
+
+1.0
+
+
+0.9
+
+
+0.8
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.7
+
+
+0.6
+
+
+0.5
+
+
+0.4
+
+
+0.3
+
+
+0.2
+
+
+0.1
+
+
+0.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+2.00
+
+
+1.75
+
+
+1.50
+
+
+1.25
+
+
+1.00
+
+
+0.75
+
+
+0.50
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+1.4
+
+
+1.2
+
+
+1.0
+
+
+0.8
+
+
+0.6
+
+
+0.4
+
+
+0.2
+
+
+0.0
+
+
+
+Figure 12: Visualization of low-rank matrices in the attention layers of LLaMA-2-70B.
+
+
+
+(a) W [R] up
+
+
+
+(b) W [R]
+
+
+
+
+
+(c) W [R]
+
+
+
+
+
+0.10
+
+
+0.09
+
+
+0.08
+
+
+0.07
+
+
+0.06
+
+
+0.05
+
+
+
+
+
+0.10
+
+
+0.08
+
+
+0.06
+
+
+
+0.10
+
+
+0.08
+
+
+0.06
+
+
+0.04
+
+
+
+0 10 20 30 40 50 60 70 80
+Layer Index
+
+
+
+0 10 20 30 40 50 60 70 80
+Layer Index
+
+
+
+0 10 20 30 40 50 60 70 80
+Layer Index
+
+
+
+Figure 13: Average _L_ 2 norms of low-rank matrices in the MLP layers of LLaMA-2-70B.
+
+
+D.4 MLP U PDATE P ATTERNS
+
+
+**L** **O** **RAM Exhibits Greater Update Amplitude than LoRA.** For both the 13B and 70B models,
+L O RAM consistently exhibits a greater update amplitude across each layer compared to LoRA, as
+shown in Figs. 11 and 13. This increased amplitude indicates that L O RAM is more effective in
+adjusting the weights in all layers, thus enhancing the adaptability and overall performance.
+
+
+**Distinct** **Update** **Trends** **in** **Layer** **Amplitudes.** The amplitude changes reveal a distinct pattern
+in Figs. 11 and 13: first decreasing, then increasing, and finally decreasing again. Shallow layers
+(0-3) and deeper layers (25-35 for the 13B model and 50–75 for the 70B model) undergo intensive
+updates. This behavior indicates that model prioritizes foundational feature extraction in shallow
+layers and the refinement of complex representations in deeper layers. Such a strategic update distribution optimizes the learning process, ensuring effective capture of basic and advanced features.
+
+
+D.5 A NALYSIS OF U NCHANGED W EIGHTS
+
+
+Here, we try to analyze the unchanged weights to support the motivation of LoRAM.
+
+
+24
+
+
+Published as a conference paper at ICLR 2025
+
+
+**Fine-Grained** **Visualizations.** As the above visualization, we conducted detailed visualizations
+comparing the updated magnitudes of pruned and unpruned weights across layers. The results
+demonstrate that unpruned weights in both attention and MLP layers exhibit consistently smaller
+updates during fine-tuning as shown in Fig. 12, indicating their critical role in preserving the model’s
+capacity for inference.
+
+
+**Theoretical** **Perspective.** The phenomenon can be explained by the gradient-based importance
+of these weights, which prioritize parameters with minimal updates but high sensitivity during recovery. These weights stabilize inference outputs, making them indispensable despite their limited
+fine-tuning updates.
+
+
+**Quantitative** **Evidence** Our analysis reveals a strong correlation between weight update magnitudes and downstream performance. Pruning weights with smaller updates significantly degrades
+performance, highlighting their importance for inference and validating our intuition.
+
+
+**Impact on Large Models** The selective pruning strategy shows notable benefits in larger models
+such as LLaMA-2-70B, where it outperforms random pruning by a substantial margin. Retaining
+critical parameters ensures effective task adaptation and generalization across diverse domains.
+
+
+25
+
+
+Published as a conference paper at ICLR 2025
+
+
+E P ERFORMANCE OF S UB -T ASKS IN CSR
+
+
+We report the performance of six sub-tasks in CSR, with Figs. 14 and 15 showcasing the results
+for L O RAM-trained LLaMA-2-13B and LLaMA-2-70B, respectively. Our findings indicate that
+various L O RAM variants outperform core competitive benchmarks: for the 13B model, L O RAM
+surpasses both the untrained 13B and the LoRA-trained 7B, while for the 70B model, it exceeds the
+untrained 70B and the LoRA-trained 13B. This demonstrates that L O RAM consistently achieves
+performance gains across models of different scales while effectively reducing memory usage. Furthermore, selective weight contributions in the 70B model significantly enhance performance, as
+evidenced by L O RAM-S TRU ’s marked improvement, particularly in the challenging Arc Challenge
+multi-choice question-answering task. This suggests that L O RAM-S TRU effectively identifies and
+leverages weight differences, focusing on the most trainable weights compared to L O RAM-R AND .
+
+
+
+(a) LLaMA-2-13B / OpenHermes
+
+
+
+(b) LLaMA-2-13B / OpenOrca
+
+
+
+
+
+
+
+
+
+
+
+OpenBoo ~~kQA~~
+
+
+
+
+
+OpenBoo ~~kQA~~
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 14: Performance of six CSR sub-tasks on the trained LLaMA-2-13B using L O RAM.
+
+
+
+(a) LLaMA-2-70B / OpenHermes
+
+
+
+(b) LLaMA-2-70B / OpenOrca
+
+
+
+
+
+
+
+
+
+
+
+
+
+OpenBoo ~~kQA~~
+
+
+
+
+
+OpenBoo ~~kQA~~
+
+
+
+
+
+
+
+
+
+
+
+
+
+Figure 15: Performance of six CSR sub-tasks on the trained LLaMA-2-70B using L O RAM.
+
+
+26
+
+
+Published as a conference paper at ICLR 2025
+
+
+F A LGORITHM OF L O RAM
+
+
+Here, we present the complete algorithm of L O RAM in Algorithm 1.
+
+
+**Algorithm 1** L O RAM (Memory-Efficient LoRA Training)
+
+
+**Require:** original full-rank pre-trained weight **W** 0, alignment corpus _D_ `A`, and flags _F_ `[P]` _, F_ `[A]`, _F_ `[Q]` _, F_ `[R]` .
+
+
+
+1: **Offline W** 0 _[∗]_ **[Process Stage:]**
+2: **if** _F_ `[P]` **then**
+3: **W** `[P]` [=] `[ P]` **[W]** **[ W]** _[◦]_
+
+
+
+3: **W** 0 `[P]` [=] `[ P]` [(] **[W]** 0 [) =] **[ W]** 0 _[◦]_ **[M]** `[P]` _▷_ Pruned Full-Rank Weight Generation.
+
+4: **if** _F_ `[A]` **then**
+5: **W** 0 `[P]` _[,]_ `[A]` _←_ argmin _L_ `A` ( _D_ `A` ; **W** 0 `[P]` [)] _▷_ Pruned Full-Rank Weight Alignment.
+
+6: **if** _F_ `[Q]` **then**
+7: **W** `[P]` _[,]_ `[A]` _[,]_ `[Q]` = `Q` **W** `[P]` _[,]_ `[A]` _▷_
+
+
+
+0 `[P]` _[,]_ `[A]` _←_ argmin _L_ `A` ( _D_ `A` ; **W** 0 `[P]`
+
+
+
+0 `[P]` _[,]_ `[A]` _[,]_ `[Q]` = `Q` ( **W** 0 `[P]` _[,]_ `[A]`
+
+
+
+7: **W** 0 _[,]_ _[,]_ = `Q` ( **W** 0 _[,]_ [)] _▷_ Pruned Full-Rank Weight Quantization.
+
+8: **end if**
+9: **else if** _F_ `[Q]` **then**
+10: **W** `[P]` _[,]_ `[Q]` = `Q` **W** `[P]`
+
+
+
+0 `[P]` _[,]_ `[Q]` = `Q` ( **W** 0 `[P]`
+
+
+
+10: **W** 0 _[,]_ = `Q` ( **W** 0 [)]
+
+11: **end if**
+12: **else if** _F_ `[Q]` **then**
+13: **W** `[Q]` [=] `[ Q]` **[W]**
+
+
+
+13: **W** 0 `[Q]` [=] `[ Q]` [(] **[W]** [0] [)] _▷_ Standard Quantization for LoRA
+
+14: **end if**
+15: Record the processing result of **W** 0 as **W** 0 _[∗]_ [,] _[ ∗∈{]_ `[NULL]` _[,]_ `[ P]` _[,]_ `[ Q]` _[,]_ [ (] `[P]` _[,]_ `[ Q]` [)] _[,]_ [ (] `[P]` _[,]_ `[ A]` [)] _[,]_ [ (] `[P]` _[,]_ `[ A]` _[,]_ `[ Q]` [)] _[}]_ [.]
+16:
+17: **Online W** ∆ _[∗]_ **[Training Stage:]**
+18: **if** _F_ `[P]` **then** _▷_ Pruned Low-Rank Matrix Generation.
+19: **W** ∆ `[P]` [=] **[B]** `[P]` **[A]** `[P]` [=] `[P]` [(] **[W]** [∆] [) =] **[W]** [∆] _[◦]_ **[M]** `[P]` [=] **[BA]** _[ ◦]_ **[M]** `[P]`
+
+20: **while** T RAINING **do** _▷_ Pruned Low-Rank Matrix Training.
+21: Update low-rank matrix via objective _L_ `SFT` with the forward pass **h** = **xW** 0 _[∗]_ [+] **[ xW]** ∆ `[P]` [.]
+
+
+
+∆ `[P]` [=] **[B]** `[P]` **[A]** `[P]` [=] `[P]` [(] **[W]** [∆] [) =] **[W]** [∆] _[◦]_ **[M]** `[P]` [=] **[BA]** _[ ◦]_ **[M]** `[P]`
+
+
+
+21: Update low-rank matrix via objective _L_ `SFT` with the forward pass **h** = **xW** 0 _[∗]_ [+] **[ xW]** ∆ `[P]` [.]
+
+22: Return trained low-rank matrix **W** `[P]` _[⋆]_ [=] **[ B]** `[P]` _[⋆]_ **[A]** `[P]` _[⋆]_ [.]
+
+
+
+22: Return trained low-rank matrix **W** ∆ `[P]` _[⋆]_ [=] **[ B]** `[P]` _[⋆]_ **[A]** `[P]` _[⋆]_ [.]
+
+23: **end while**
+24: **if** _F_ `[R]` **then** _▷_ Recovered Low-Rank Matrix Generation.
+25: **W** ∆ `[R]` _[⋆]_ [=] **[B]** `[R]` _[⋆]_ **[A]** `[R]` _[⋆]_ [=] `[R]` [(] **[W]** ∆ `[P]` _[⋆]_ [) =] **[W]** ∆ `[P]` _[⋆]_ _[◦]_ [(1] _[ −]_ **[M]** `[P]` [)] _▷_ Structured L O RAM
+
+26: **else**
+27: **W** ∆ `[R]` _[⋆]_ [=] **[B]** `[R]` _[⋆]_ **[A]** `[R]` _[⋆]_ [=] **[B]** `[P]` _[⋆]_ **[A]** `[P]` _[⋆]_ _▷_ Non-structured L O RAM
+
+28: **end if**
+
+29: **else**
+30: **while** T RAINING **do** _▷_ Standard LoRA Training.
+31: Update low-rank matrix via objective _L_ `SFT` with the forward pass **h** = **xW** 0 _[∗]_ [+] **[ xW]** ∆ [.]
+
+
+
+∆ `[R]` _[⋆]_ [=] **[B]** `[R]` _[⋆]_ **[A]** `[R]` _[⋆]_ [=] `[R]` [(] **[W]** ∆ `[P]` _[⋆]_
+
+
+
+∆ `[P]` _[⋆]_ [) =] **[W]** ∆ `[P]` _[⋆]_
+
+
+
+31: Update low-rank matrix via objective _L_ `SFT` with the forward pass **h** = **xW** 0 _[∗]_ [+] **[ xW]** ∆ [.]
+
+32: Return trained low-rank matrix **W** _[⋆]_ [=] **[ B]** _[⋆]_ **[A]** _[⋆]_ [.]
+
+
+
+32: Return trained low-rank matrix **W** ∆ _[⋆]_ [=] **[ B]** _[⋆]_ **[A]** _[⋆]_ [.]
+
+33: **end while**
+
+34: **end if**
+35: Record the trained low-rank matrix as **W** ∆ _[∗]_ [,] _[ ∗∈{]_ `[R]` _[⋆]_ _[, ⋆][}]_ [.]
+36:
+37: **Online W** 0 _,_ **W** ∆ _[∗]_ **[Inference Stage:]**
+38: **while** I NFERENCE with _∗_ is `R` _[⋆]_ **do** _▷_ Recovered Low-Rank Matrix Inference.
+39: Perform inference with the forward pass **h** = **x** ( **W** 0 + **W** ∆ `[R]` _[⋆]_ [) =] **[ x]** [(] **[W]** [0] [+] **[ B]** `[R]` _[⋆]_ **[A]** `[R]` _[⋆]_ [)][.]
+
+
+
+39: Perform inference with the forward pass **h** = **x** ( **W** 0 + **W** ∆ `[R]` _[⋆]_ [) =] **[ x]** [(] **[W]** [0] [+] **[ B]** `[R]` _[⋆]_ **[A]** `[R]` _[⋆]_ [)][.]
+
+40: **end while**
+
+41: **while** I NFERENCE with _∗_ is _⋆_ **do** _▷_ Standard LoRA Inference.
+42: Perform Inference with the forward pass **h** = **x** ( **W** 0 + **W** ∆ _[⋆]_ [) =] **[ x]** [(] **[W]** [0] [+] **[ B]** _[⋆]_ **[A]** _[⋆]_ [)][.]
+
+
+
+42: Perform Inference with the forward pass **h** = **x** ( **W** 0 + **W** ∆ _[⋆]_ [) =] **[ x]** [(] **[W]** [0] [+] **[ B]** _[⋆]_ **[A]** _[⋆]_ [)][.]
+
+43: **end while**
+
+
+
+27
+
+
+Published as a conference paper at ICLR 2025
+
+
+G T UNING OF L EARNING R ATE
+
+
+We provide additional details on the learning rate tuning process for full LoRA applied to LLaMA2-7B and LLaMA-2-13B models, trained on the OpenHermes dataset. These experiments in Fig. 16
+demonstrate that a learning rate of 1e-3 consistently achieves the best perplexity across both indomain and out-of-domain datasets, further validating the reliability of our comparison.
+
+
+Figure 16: Learning rate tuning for LLaMA-2-7B and LLaMA-2-13B on OpenHermes using LoRA.
+
+
+H P ERFORMANCE OF D OMAIN -S PECIFIC T ASK
+
+
+To assess the effectiveness of LoRAM in domain-specific tasks, we conducted experiments on
+GSM8K (using the training set for tuning and the test set for evaluation), a mathematical reasoning benchmark known for its sensitivity to sparsification. Specifically, we trained LLaMA-3.1-70B
+using QLoRAM under various configurations.
+
+
+The results, summarized in Table 7, highlight that LoRAM achieves excellent performance in this
+domain-specific setting. Notably, LoRAM-based models maintain high accuracy with substantial
+parameter reduction ratios, showcasing their robustness and efficiency in domain-specific tasks.
+These findings emphasize LoRAM’s broad applicability beyond general-purpose instruction finetuning.
+
+
+Table 7: Evaluation of LoRAM on the GSM8K dataset for domain-specific fine-tuning. Results
+show accuracy (%) and parameter reduction ratios for different configurations.
+
+
+**LLaMA-3.1** **GSM8K** **Parameter Reduction Ratio**
+
+
+8B w/o Fine-Tuning 55.27 8.79×
+8B LoRA (OpenHermes 400) 55.80 8.79×
+70B w/o Fine-Tuning 75.28 1.00×
+70B QLoRAM-Stru 400 (OpenHermes 400) 80.36 **15.81×**
+70B QLoRAM-Stru 400 (GSM8K 100) 77.18 **15.81×**
+70B QLoRAM-Stru 400 (GSM8K 200) 79.15 **15.81×**
+70B LoRA (OpenHermes 400) **80.74** 1.00×
+
+
+28
+
+
+Published as a conference paper at ICLR 2025
+
+
+I A NALYSIS OF L O RAM C OST
+
+
+Identifying the costs of LoRAM is indeed important, which is why we report both the number of
+training tokens used during the alignment phase and the parameter reduction ratios in the low-rank
+training phase. Below, we clarify the two stages of LoRAM:
+
+
+**Offline** **Knowledge** **Alignment** **Phase.** The offline phase is task-agnostic and can be conducted
+by the model publisher prior to deployment, making its cost negligible for end users. To quantify
+the offline cost, we measured the number of training tokens (as in Xia et al. (2024)) rather than endto-end latency, which can vary based on hardware configurations. As shown in Figure 5, LoRAM
+achieves significant performance gains using only 13 million tokens, demonstrating the efficiency
+of the alignment phase.
+
+
+**Online Low-Rank Matrix Training Phase.** For the online phase, the memory and latency costs
+are primarily determined by the size of the base model parameters, which dominate resource consumption during training. To avoid redundancy in reporting, we focused on parameter reduction
+ratios instead of absolute time or memory usage.
+
+
+**Comparative Metrics for Online Training.** Here, we provide additional metrics, including memory and latency comparisons for the online training phase. We conducted experiments using a workload of 1024 samples (batch size 128, micro-batch size 4, sequence length 512) randomly selected
+from OpenHermes. The results in Table 8 demonstrate that LoRAM with a structured pruning ratio
+of 2 _._ 17 _×_ (13B _→_ 6B) achieves comparable peak memory, latency, and throughput to 7B LoRA,
+with only minor trade-offs. These differences arise due to the larger layer count in 13B LoRAM,
+introducing more non-GEMM operations, slightly affecting latency and throughput.
+
+
+These results underscore the advantages of LoRAM’s design in achieving substantial resource efficiency without significant trade-offs in memory or latency.
+
+
+Table 8: Comparison of peak memory (MiB), latency (s), and throughput (samples/s) during the
+online training phase for LoRAM and LoRA models. Results are based on a workload of 1024
+samples (batch size 128, micro-batch size 4, sequence length 512).
+
+
+**LLaMA-2** **#Model Params** **Reduction Ratio** **Memory** **Latency** **Throughput**
+
+
+7B LoRA 6.73B 1.93 _×_ 30,517 **134.27** **7.626**
+13B LoRA 13.02B 1.00 _×_ 51,661 206.07 4.969
+13B LoRAM-Stru **6.01B** **2.17** _×_ **29,799** 147.86 6.925
+
+
+29
+
+
+Published as a conference paper at ICLR 2025
+
+
+J A NALYSIS OF C HANGES IN P ERFORMANCE T RENDS
+
+
+We analyze performance at two stages: after fine-tuning but before recovery, and after both finetuning and recovery.
+
+
+**After** **Fine-Tuning** **but** **Before** **Recovery.** At this stage, the results of LoRAM align with prior
+work (e.g., SparseGPT, Wanda, and LLM-Pruner). Unstructured and semi-structured pruning consistently outperform structured pruning (see Fig. 6, solid lines). This trend holds true across
+both aligned and unaligned settings, with the performance order as follows: L O RAM-S EMI _<_
+L O RAM-U NST _<_ L O RAM-S TRU _<_ L O RAM-R AND The slight advantage of L O RAM-S EMI
+over L O RAM-U NST can be attributed to its smaller pruning ratio, which retains more parameters
+and mitigates performance degradation.
+
+
+**After Fine-Tuning and Recovery.** Post-recovery results show that structured pruning outperforms
+unstructured pruning. This can be explained by two factors:
+
+
+    - **Preserved Structure for Recovery:** Structured pruning maintains the organization of the
+pruned weights into coherent structures (e.g., rows and columns in MLP layers, attention
+heads in attention layers), ensuring that activations after recovery are aligned with those of
+the original model. This alignment improves the recovery process.
+
+
+    - **Pruned Weight Quality:** The quality of pruned weights influences the recovery effectiveness. Structured pruning tends to remove less critical weights, leaving more recoverable
+parameters. In contrast, unstructured pruning can remove weights that are more difficult to
+recover, which negatively impacts performance post-recovery.
+
+
+These results highlight the interplay between pruning and recovery, suggesting that structured pruning, despite initial performance disadvantages, facilitates more effective recovery.
+
+
+30
+
+

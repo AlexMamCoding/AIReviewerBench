@@ -1,0 +1,4486 @@
+**000**
+
+**001**
+
+
+**002**
+
+**003**
+
+**004**
+
+**005**
+
+**006**
+
+**007**
+
+
+**008**
+
+**009**
+
+**010**
+
+**011**
+
+**012**
+
+**013**
+
+
+**014**
+
+**015**
+
+**016**
+
+**017**
+
+**018**
+
+
+**019**
+
+**020**
+
+**021**
+
+**022**
+
+**023**
+
+**024**
+
+
+**025**
+
+**026**
+
+**027**
+
+**028**
+
+**029**
+
+**030**
+
+
+**031**
+
+**032**
+
+**033**
+
+**034**
+
+**035**
+
+**036**
+
+
+**037**
+
+**038**
+
+**039**
+
+**040**
+
+**041**
+
+
+**042**
+
+**043**
+
+**044**
+
+**045**
+
+**046**
+
+**047**
+
+
+**048**
+
+**049**
+
+**050**
+
+**051**
+
+**052**
+
+**053**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+# P ROMPT D IFFUSION R OBUSTIFIES A NY -M ODALITY P ROMPT L EARNING
+
+
+**Anonymous authors**
+Paper under double-blind review
+
+
+A BSTRACT
+
+
+Foundation models enable prompt-based classifiers for zero-shot and few-shot
+learning. Nonetheless, the conventional method of employing fixed prompts suffers
+from distributional shifts that negatively impact generalizability to unseen samples.
+This paper introduces _prompt diffusion_, which uses a diffusion model to gradually
+refine the prompts to obtain a customized prompt for each sample. Specifically, we
+first optimize a collection of prompts to obtain over-fitted prompts per sample. Then,
+we propose a prompt diffusion model within the prompt space, enabling the training
+of a generative transition process from a random prompt to its overfitted prompt.
+As we cannot access the label of a test image during inference, our model gradually
+generates customized prompts solely from random prompts using our trained,
+prompt diffusion. Our prompt diffusion is generic, flexible, and modality-agnostic,
+making it a simple plug-and-play module seamlessly embedded into existing
+prompt learning methods for textual, visual, or multi-modal prompt learning.
+Our diffusion model uses a fast ODE-based sampling strategy to optimize test
+sample prompts in just five steps, offering a good trade-off between performance
+improvement and computational efficiency. For all prompt learning methods tested,
+adding prompt diffusion yields more robust results for base-to-new generalization,
+cross-dataset generalization, and domain generalization in classification tasks tested
+over 15 diverse datasets.
+
+
+1 I NTRODUCTION
+
+
+Foundation models trained on a diverse set of image-text pairs that encapsulate a virtually limitless
+vocabulary of real-world concepts (Radford et al., 2021b; Jia et al., 2021; Li et al., 2022a), have
+demonstrated remarkable adaptability across various downstream tasks (Lin et al., 2014; Li et al.,
+2022b; 2023a; Zhang et al., 2022b; 2024). These models perform zero-shot image classification
+by filling in a predefined prompt template ( _e.g._, “ a photo of a [CLASS] ”) with specific class
+names for the text encoder. Despite their effectiveness in generalizing to new tasks, performance
+can be affected by minor alterations in the wording of prompt templates, (Zhou et al., 2021). Rather
+than manually creating hand-made prompts, several new prompt learning techniques in natural
+language processing (Lester et al., 2021; Liu et al., 2021) and computer vision (Zhou et al., 2021;
+2022a; Jia et al., 2022; Khattak et al., 2023a; Roy & Etemad, 2024; Li et al., 2024e) have been
+suggested, which focus on learning a set of soft prompts with the aid of a small amount of labeled
+data. However, training a model with such deterministic prompts often results in overfitting, causing
+the model to focus too much on the training data, which affects its ability to generalize. These
+methods usually fail when a considerable distribution shift between training and test data leads to
+suboptimal generalization performance. We propose generating a distribution of prompts for each
+sample, employing a probabilistic approach that effectively incorporates visual (domain) information
+in a manner capable of learning and adaptation.
+
+
+We are inspired by diffusion models (Song et al., 2020; Zhou et al., 2024) that have
+emerged as a powerful generative technique with broad applicability for tasks as diverse as
+image generation (Ho et al., 2020), video processing (Ho et al., 2022), and text generation (Gong et al., 2022). The core principle behind diffusion involves an iterative refinement of the data distributions, transitioning from a simple initial distribution to the desired
+target distribution. This iterative improvement process transforms the simple initial distribution into a series of sub-transformations, making it a versatile tool suitable for various tasks.
+
+
+1
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**054**
+
+**055**
+
+
+**056**
+
+**057**
+
+**058**
+
+**059**
+
+**060**
+
+**061**
+
+
+**062**
+
+**063**
+
+**064**
+
+**065**
+
+**066**
+
+**067**
+
+
+**068**
+
+**069**
+
+**070**
+
+**071**
+
+**072**
+
+
+**073**
+
+**074**
+
+**075**
+
+**076**
+
+**077**
+
+**078**
+
+
+**079**
+
+**080**
+
+**081**
+
+**082**
+
+**083**
+
+**084**
+
+
+**085**
+
+**086**
+
+**087**
+
+**088**
+
+**089**
+
+**090**
+
+
+**091**
+
+**092**
+
+**093**
+
+**094**
+
+**095**
+
+
+**096**
+
+**097**
+
+**098**
+
+**099**
+
+**100**
+
+**101**
+
+
+**102**
+
+**103**
+
+**104**
+
+**105**
+
+**106**
+
+**107**
+
+
+
+2 R ELATED W ORK
+
+
+**Foundation models.** Foundation models developed through training on a wide and varied collection
+of image-text pairs, capture a nearly boundless array of concepts from the real world (Radford et al.,
+2021b; Jia et al., 2021; Li et al., 2022a; Schneider et al., 2024; Xu et al., 2024), and have exhibited
+exceptional versatility in numerous downstream tasks (Lin et al., 2014; Li et al., 2022b; 2023a; Zhang
+et al., 2022b; 2024). Foundation models can be categorized into four types: 1) Masked language
+modeling, as investigated in studies such as (Kim et al., 2021; Lu et al., 2019), 2) Masked region
+prediction exemplified by (Tan & Bansal, 2019; Su et al., 2019), 3) Image-text matching addressed by
+works like (Tan & Bansal, 2019; Kim et al., 2021), and 4) Contrastive learning, with notable references
+including (Radford et al., 2021a; Jia et al., 2021; Li et al., 2021; Huo et al., 2021). Numerous studies
+have demonstrated improved performance in tasks such as few-shot image recognition (Gao et al.,
+2021; Zhang et al., 2022a; Kim et al., 2022), object detection (Li et al., 2024b; Maaz et al., 2022;
+
+
+2
+
+
+
+To the best of our knowledge, we are
+the first to introduce diffusion models into prompt learning. Our process
+of generating prompts through a diffusion model is depicted in Figure 1.
+Our prompt diffusion involves gradually refining the prompts with a diffusion transformer, which leads to the
+development of custom prompts tailored to each sample, thereby enhancing the accuracy of predictions and robustifying their generalization across
+downstream tasks.
+
+
+
+Prompts
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+In this paper, we make three contributions. _First_, we propose a prompt
+diffusion method based on the trans- Meta-Net
+former within the prompt space, enabling the learning of a generative img
+pathway that seamlessly transitions encoder
+from a random prompt to its personalized prompt. Rather than relying
+on a single static prompt acquired for
+
+**Figure 1:** **Prompt diffusion** enhances traditional prompt learning
+
+the entire dataset, our prompt diffu- methods such as CoCoOp (Zhou et al., 2022a) by introducing a
+sion can learn and evolve from noise diffusion process within the prompt space (colored arrows). Unlike
+to the example prompt throughout the deterministic prompt learning methods (black arrows), we employ a
+training process. These personalized diffusion transformer to refine the prompts gradually. This process
+prompts are adept at generalizing the creates tailored prompts for each sample, complementing and augunique domain characteristics inher- menting existing prompting methods to achieve higher prediction
+ent in each sample, thus enhancing accuracy through stronger generalization.
+the model’s ability to generalize. _Second_, to better deploy prompt diffusion, we propose a per-sample
+overfitting strategy to obtain “optima” prompts for each data sample, allowing our diffusion transformer to effectively navigate the transition from general to highly personalized prompts within the
+training phase. _Third_, our prompt diffusion approach is versatile, adaptable, and modality-agnostic,
+which makes it easily integrated as a plug-and-play module within existing prompt learning techniques. This includes methods specialized for text-based prompts ( _e.g._, CoCoOP (Zhou et al., 2022a)),
+visual prompts ( _e.g._, VPT (Jia et al., 2022)), as well as three approaches that combine both text
+and visual inputs ( _e.g._, MaPLe (Khattak et al., 2023a), PromptSRC (Khattak et al., 2023b), and
+CoPrompt (Roy & Etemad, 2024)). Our diffusion model leverages a state-of-the-art fast ODE-based
+sampling strategy (Zhou et al., 2024) that optimizes test sample prompts in just five steps, achieving
+an effective balance between performance enhancement and computational efficiency. To validate
+the effectiveness of our method, we conduct extensive testing across three common prompt learning
+experimental setups over 15 datasets: base-to-new generalization, cross-dataset generalization, and
+domain generalization. Adding prompt diffusion yields more robust results for all prompt learning
+methods tested.
+
+
+
+
+
+
+
+**Figure 1:** **Prompt diffusion** enhances traditional prompt learning
+methods such as CoCoOp (Zhou et al., 2022a) by introducing a
+diffusion process within the prompt space (colored arrows). Unlike
+deterministic prompt learning methods (black arrows), we employ a
+diffusion transformer to refine the prompts gradually. This process
+creates tailored prompts for each sample, complementing and augmenting existing prompting methods to achieve higher prediction
+accuracy through stronger generalization.
+
+
+**108**
+
+**109**
+
+
+**110**
+
+**111**
+
+**112**
+
+**113**
+
+**114**
+
+**115**
+
+
+**116**
+
+**117**
+
+**118**
+
+**119**
+
+**120**
+
+**121**
+
+
+**122**
+
+**123**
+
+**124**
+
+**125**
+
+**126**
+
+
+**127**
+
+**128**
+
+**129**
+
+**130**
+
+**131**
+
+**132**
+
+
+**133**
+
+**134**
+
+**135**
+
+**136**
+
+**137**
+
+**138**
+
+
+**139**
+
+**140**
+
+**141**
+
+**142**
+
+**143**
+
+**144**
+
+
+**145**
+
+**146**
+
+**147**
+
+**148**
+
+**149**
+
+
+**150**
+
+**151**
+
+**152**
+
+**153**
+
+**154**
+
+**155**
+
+
+**156**
+
+**157**
+
+**158**
+
+**159**
+
+**160**
+
+**161**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Zhou et al., 2022b; Gu et al., 2021; Zang et al., 2022; Cheng et al., 2024), and segmentation (Li et al.,
+2024d; Rao et al., 2022; Li et al., 2024c; Luddecke & Ecker ¨, 2022) using tailored methods. In this
+paper, we introduce a novel plugin designed to unify different prompt-learning approaches to address
+the issues of prompt engineering in traditional foundation models, aimed at solving the base-to-new,
+cross-dataset, and domain generalization of visual recognition problems.
+
+
+**Prompt learning.** Prompt learning, originally introduced in the natural language processing community (Shin et al., 2020; Jiang et al., 2020; Liu et al., 2023a), involves applying a fixed function to input
+tokens to provide task instructions to the model. In the computer vision community, prompt learning
+has been explored in various forms, including textual prompts (Zhou et al., 2021; 2022a; Derakhshani
+et al., 2023; Lu et al., 2022b; Zhu et al., 2023; Liu et al., 2023b), visual prompts (Jia et al., 2022; Ge
+et al., 2022; Wang et al., 2022; Bahng et al., 2022; Li et al., 2024a; Yang et al., 2024), and multi-modal
+prompts (Khattak et al., 2023a; Lee et al., 2023; Li et al., 2023b; Roy & Etemad, 2024; Li et al.,
+2024e). 1) Textual prompt learning, as pioneered by CoOp (Zhou et al., 2021) and CoCoOp (Zhou
+et al., 2022a), fine-tunes a CLIP vision-language model (Radford et al., 2021a) for few-shot transfer
+by optimizing a continuous set of prompt vectors within its language branch. Bayesian prompt
+learning (Derakhshani et al., 2023) formulated prompt learning as a variational inference problem and
+demonstrated its ability to generalize unseen classes at the expense of base class accuracy. 2) Visual
+prompt tuning (Jia et al., 2022) introduces task-specific learnable prompts in the input visual space
+while keeping the pre-trained backbone fixed, optimizing them using the downstream task’s label.
+3) Multi-modal prompt learning (Khattak et al., 2023a;b; Li et al., 2024e; Xiao et al., 2024) applied
+prompt learning in both vision and language branches to improve the alignment between the vision
+and language representations. In contrast to previous prompt learning methods, this paper introduces
+modality-agnostic prompt diffusion, which leverages a diffusion model to generate prompts gradually.
+Our method serves as a simple plug-and-play module that seamlessly integrates with existing prompt
+learning methods, whether textual, visual, or multi-modal.
+
+
+3 P RELIMINARIES
+
+
+Before detailing our prompt diffusion, we first present the technical background on the CLIP
+foundation model, prompt-based learning, and diffusion models.
+
+
+**Contrastive Language-Image Pre-Training (CLIP).** The objective of CLIP (Radford et al., 2021a)
+is to train an image encoder _f_ _I_ and a text encoder _g_ _T_ through contrastive pre-training using a large set
+of paired images and texts. This encourages the encoders to align corresponding image-text pairs in a
+shared semantic space. After pre-training, CLIP exhibits the capacity for zero-shot visual recognition
+by casting classification as an image-text matching task. Specifically, the term “ [CLASS] ” is utilized
+as a placeholder within a prompt template ( _e.g._, “ a photo of a [CLASS] ”) for the text encoder
+_g_ _T_ . If we let _g_ _T_ ( **T** _i_ ) represent text features extended for class _i_, the classification probability for
+class _i_ given an image **I** is:
+
+
+
+Here, _**y**_ _i_ denotes the one-hot ground-truth label for class _i_ . In downstream tasks, the pre-trained
+model parameters remain frozen, allowing the learnable prompt vectors _**V**_ to be efficiently optimized
+through the minimization of the cross-entropy loss with only a limited number of samples.
+
+
+3
+
+
+
+_p_ ( _y_ **{** =} _\_ i | _\_ _m_ a **t** _h_ b _f_ _{_ I **}** ) _{=_ }
+
+_f_ ra [c {\] _[e][x]_ _[p]_ **[(]** _[\]_ [l] _[a n]_ _[g]_ [l] **[e]** _[g][_T]_ [(]
+
+
+
+_\mathbf {T}_i), f_I(\mathbf {I}) \rangle / \tau )}{\sum _{j{=}1}^{K} \exp (\langle g_T(\mathbf {T}_j), f_I(\mathbf {I}) \rangle / \tau )}, \label {eq:predictions}_ (1)
+
+
+
+where _⟨g_ _T_ ( **T** _i_ ) _, f_ _I_ ( **I** ) _⟩_ denotes the cosine similarity between the image feature _f_ _I_ ( **I** ) and the classspecific text feature _g_ _T_ ( **T** _i_ ) for the _i_ -th class, _K_ the total number of classes, and _τ_ the temperature
+parameter optimized during training.
+
+
+**Prompt-based learning** enhances the transferability of the CLIP model by avoiding the need for
+prompt engineering. Instead, it enables automatic learning of prompts with a few samples from a
+downstream task. CoOp (Zhou et al., 2021) introduces and refines a set of _M_ continuous context
+vectors _**V**_ = _{_ _**v**_ 1 _,_ _**v**_ 2 _, . . .,_ _**v**_ _M_ _}_ as the learnable prompt. The prompt _**T**_ _i_ = _{_ _**v**_ 1 _,_ _**v**_ 2 _, . . .,_ _**v**_ _M_ _,_ _**c**_ _i_ _}_ is a
+concatenation of the learnable context vectors _**V**_ and the class token embedding _**c**_ _i_, which is then
+inputted to the text encoder _g_ _T_ ( _·_ ) . CoOp tailors the static context vectors _**V**_ by minimizing the
+negative log-likelihood for the correct class token:
+
+
+
+\ m _**a**_ th _c_
+
+
+
+a
+
+
+_l_
+
+
+
+_{_ L}_ _{_ \ _**t**_ _e_ _x_ _**t**_ _{CE}}(\bm {V}){{=}}-\sum _i \bm {y}_i \log p(\bm {T}_i | \bm {I}), \label {eq:ce}_ (2)
+
+
+**162**
+
+**163**
+
+
+**164**
+
+**165**
+
+**166**
+
+**167**
+
+**168**
+
+**169**
+
+
+**170**
+
+**171**
+
+**172**
+
+**173**
+
+**174**
+
+**175**
+
+
+**176**
+
+**177**
+
+**178**
+
+**179**
+
+**180**
+
+
+**181**
+
+**182**
+
+**183**
+
+**184**
+
+**185**
+
+**186**
+
+
+**187**
+
+**188**
+
+**189**
+
+**190**
+
+**191**
+
+**192**
+
+
+**193**
+
+**194**
+
+**195**
+
+**196**
+
+**197**
+
+**198**
+
+
+**199**
+
+**200**
+
+**201**
+
+**202**
+
+**203**
+
+
+**204**
+
+**205**
+
+**206**
+
+**207**
+
+**208**
+
+**209**
+
+
+**210**
+
+**211**
+
+**212**
+
+**213**
+
+**214**
+
+**215**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Diffusion** **model.** In denoising diffusion probabilistic models (Ho et al., 2020), _q_ ( **x** _t_ _|_ **x** _t−_ 1 ), is
+characterized as a Markov chain that progressively introduces Gaussian noise at each time step _t_,
+beginning with a clean image **x** 0 _∼_ _q_ ( **x** 0 ). The _forward_ diffusion process is formulated as:
+
+
+_f_
+
+
+
+Based on the geometric property that each sampling trajectory approximately resides within a twodimensional subspace embedded in a high-dimensional space, Zhou et al. (2024) introduce the
+Approximate MEan-Direction Solver (AMED-Solver), a single-step ODE solver that predicts the
+mean direction at each sampling step. By appropriately selecting _s_ _n_ and _c_ _n_, the AMED-Solver
+achieves an approximation given by:
+
+
+_\_ _l_ **a** _b_ _e_ l { _e_ _q_ : _a_ _p_ _p r_ _o_ x2 } _\_ m **a** _t_ _h_ _b f_ { _x}_{t_n} \approx \mathbf {x}_{t_{n+1}} + c_n (t_n - t_{n+1}) \mathbf {\epsilon }_{\theta }(\mathbf {x}_{s_n}, s_n)._ (6)
+
+
+This formulation provides a single-step ODE solver, and the DPM-Solver-2 (Lu et al., 2022a) can be
+derived by setting _s_ _n_ = _[√]_ _t_ _n_ _t_ _n_ +1 and _c_ _n_ = 1 . Unlike typical approaches that operate on images, our
+prompt diffusion model directly optimizes prompts. Given that prompt learning in vision-language
+tasks aims for faster and more accurate image classification, our proposed prompt diffusion, built
+upon the AMED-Solver, enables more rapid image classification during inference time.
+
+
+4 M ETHODOLOGY
+
+
+This section outlines our approach to training prompt learning via our proposed prompt diffusion
+model. Our prompt diffusion model is an end-to-end framework that integrates the generation of
+sample-specific overfitted prompts with the diffusion process for prompt refinement. We begin by
+explaining how to generate sample-specific overfitted prompts in Section 4.1. Next, we introduce
+prompt diffusion during both the training and testing phases to obtain diffused prompts in Section 4.2.
+
+
+4.1 P ER - SAMPLE PROMPT OVERFITTING
+
+
+Our approach begins by fine-tuning various prompts to achieve individualized overfitting for each
+data sample. This ensures the precise generation of prompts that are tailored to specific instances.
+Specifically, when dealing with an image represented as _**x**_, we aim to obtain a set of prompts, denoted
+as _**V**_ _[∗]_, which have been explicitly overfitted to that sample. We feed both the image _**x**_ and the
+initial prompts _**V**_ = _{v_ 1 _, v_ 2 _, . . ., v_ _M_ _}_ into various prompt learning models and then employ iterative
+gradient descent on Eq. (2) to optimize the set of prompts, resulting in _**V**_ _[∗]_ = _{v_ 1 _[∗]_ _[, v]_ 2 _[∗]_ _[, . . ., v]_ _M_ _[∗]_ _[}]_ [.] [These]
+
+optimized prompts can be considered as the “optima” prompts for each sample. Note that the
+intermediate loss is solely adjusted to achieve overfitted prompts in this process. Afterward, the
+gradient information for the learnable prompts will be discarded without optimization incorporated
+into the final loss. We illustrate this per-sample prompt overfitting for textual prompt learning with
+CoCoOp (Zhou et al., 2022a) in Figure 2.
+
+
+Once we obtain the overfitted prompts, our objective is to train the model using random prompts
+about these overfitted prompts. This is necessary because we cannot access the overfitted prompts
+
+
+4
+
+
+
+**q** _(_ _\_ **m** a t h b
+
+
+
+___ { **T** _}_ _|_ **\** _ma_ t hbf {x}_0):{=}\prod _{t{=}1}^{T}q(\mathbf {x}_t|\mathbf {x}_{t-1}) _,_ (3)
+
+
+
+_{_ x}
+
+
+where _q_ ( **x** _t_ _|_ **x** _t−_ 1 ) : = _N_ ( **x** _t_ ; _[√]_ 1 _−_ _β_ _t_ **x** _t−_ 1 _, β_ _t_ _**I**_ ), _{β}_ _[T]_ _t_ =0 [is] [a] [variance] [schedule.] By defining
+
+
+¯
+_α_ _t_ : =1 _−β_ _t_ and _α_ _t_ : = [�] _[t]_ _s_ =1 _[α]_ _[s]_ [,] [the] [forward] [diffused] [sample] [at] [time] [step] _[t]_ [,] [denoted] [as] _**[x]**_ _[t]_ [,] [can]
+
+be generated in a single step as **x** _t_ = _[√]_ _α_ ¯ _t_ **x** 0 + _[√]_ 1 _−_ _α_ ¯ _t_ _**ϵ**_ .
+
+
+The _reverse_ process of the diffusion model learns to maximize the variational lower bound using
+parameterized Gaussian transitions, _p_ _θ_ ( **x** _t−_ 1 _|_ **x** _t_ ) . Consequently, the reverse process is approximated
+as a Markov chain with the learned mean and fixed variance, starting from random noise **x** _T_ _∼_
+_N_ ( **x** _T_ ; **0** _,_ _**I**_ ). The diffusion model is trained by optimizing the following objective function:
+
+
+
+~~_\_~~ m _a_ _h_ t _c_ _**a**_ _l_ { _L_ [}] [_{\theta }{=}\mathbb {E}_{t,\mathbf {x}_0,\boldsymbol {\epsilon }}\Big {[}\|\boldsymbol {\epsilon }-\boldsymbol {\epsilon }_\theta (\sqrt {\bar {\alpha }_t}\mathbf {x}_0+\sqrt {1-\bar {\alpha }_t}\boldsymbol {\epsilon },t)\|^2\Big {]}]
+
+
+
+\l _ab_ **e** l _**{**_
+
+
+
+e _q_ _**:**_ _o_ _**b**_ _j_ e ~~_[c]_~~ _i_ t _v_ **e** }
+
+
+
+_._ (4)
+
+
+
+In the _sampling_ phase of diffusion, to sample from _p_ _θ_ ( **x** _t−_ 1 _|_ **x** _t_ ), one can perform the following:
+
+
+
+_\l_ a b [e]
+~~_l_~~ _{_ e
+
+
+
+**q** _:_ _r_ [e] _[ v][ e]_ _[r]_
+~~_s_~~ e _}_ _\_ _m_
+
+
+
+_**a**_ _t_ h **b** _f_ _{_ x
+
+}
+
+
+
+_ _{_ _t_ _**-1} {=}\frac {1}{\sqrt {\alpha _t}}\Big {(}\mathbf {x}_t-\frac {1-\alpha _t}{\sqrt {1-\bar {\alpha }_t}}\boldsymbol {\epsilon }_\theta (\mathbf {x}_t,t)\Big {)}+\sigma _t\boldsymbol {\epsilon }**_ _._ (5)
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**216**
+
+**217**
+
+
+**218**
+
+**219**
+
+**220**
+
+**221**
+
+**222**
+
+**223**
+
+
+**224**
+
+**225**
+
+**226**
+
+**227**
+
+**228**
+
+**229**
+
+
+**230**
+
+**231**
+
+**232**
+
+**233**
+
+**234**
+
+
+**235**
+
+**236**
+
+**237**
+
+**238**
+
+**239**
+
+**240**
+
+
+**241**
+
+**242**
+
+**243**
+
+**244**
+
+**245**
+
+**246**
+
+
+**247**
+
+**248**
+
+**249**
+
+**250**
+
+**251**
+
+**252**
+
+
+**253**
+
+**254**
+
+**255**
+
+**256**
+
+**257**
+
+
+**258**
+
+**259**
+
+**260**
+
+**261**
+
+**262**
+
+**263**
+
+
+**264**
+
+**265**
+
+**266**
+
+**267**
+
+**268**
+
+**269**
+
+
+
+
+
+
+
+
+
+
+
+
+
+**Figure 2** **:** **Per-sample prompt overfitting** for textual
+prompt learning. Through a minimal number of iterations _I_ using gradient descent, we successfully derive overfitted prompts for each sample in the dataset.
+These overfitted prompts act as a “ground truth” for the
+prompts of each sample, enabling our proposed diffusion
+transformer to grasp the transition from generic prompts
+to highly personalized overfitted prompts.
+
+
+
+during the testing stage. Therefore, in the following section, we use the diffusion model to learn the
+generative process of sample-specific prompts, thus robustifying the generalizability of the prompts
+for each sample.
+
+
+4.2 P ROMPT DIFFUSION
+
+
+We leverage the diffusion model (Song et al., 2020) to model textual, visual, or multi-modal prompts.
+In our implementation, we adapt the diffusion process to incrementally denoise and refine overfitted
+prompts, thereby enhancing the generative quality and coherence of the prompts. Consequently,
+we introduce the concept of modality-agnostic prompt diffusion, a novel method that incrementally
+crafts sample-specific prompts for each instance. This methodical generation of prompts enhances
+their overall quality, ensuring that each prompt is optimally tuned to the nuances of its corresponding
+sample. This adaptive approach is designed to fine-tune the diffusion process, allowing for a more
+targeted and effective prompt generation that elevates the efficacy of the model’s performance.
+
+
+**Training phase.** During the initial training stage, we obtain the overfitted prompts _**V**_ _[∗]_ of individual
+samples via our proposed per-sample prompt overfitting. Then, the diffusion model is used to
+progressively approximate the overfitted prompts, from a Gaussian noise vector _**V**_ [˜] _T_ _∼N_ (0 _,_ _**I**_ ),
+which possesses the exact dimensions as _**V**_ _[∗]_ . The approximation process iterates through the noise
+vectors _**V**_ [˜] _t_ _[∗]_ [, with] _[ t]_ [ representing the diffusion step from] _[ T]_ [to 0. This process leads to the reconstruction]
+
+of _**protect \tilde {\bm {V}}_**_ [\] 0 [, which is expected to closely mirror the overfitted prompt associated with the particular sample]
+being analyzed.
+
+
+Specifically, throughout the forward diffusion phase at an increment in time _t_, we derive the overfitted
+prompts _**V**_ _t_ _[∗]_ [.] [Subsequently, the noised prompts, denoted as] _**[V]**_ [˜] _[t]_ [, and the training image feature] _[ π]_ [-]
+
+extracted through a lightweight neural network, Meta-Net _π_ ( _θ_ ) (Zhou et al., 2022a) - are utilized to
+create a conditional token for each input and the temporal timestep _t_ . These are then inputted into the
+diffusion transformer. This process yields the interim diffused prompts _**V**_ [˜] _t_ . These prompts then, the
+token [CLASS] is synergized and integrated into the text encoder to generate the corresponding text
+features. The prediction of the final classification outcome for the training image is then conducted by
+Eq. (1). For each sample, our diffusion model encapsulates a dual-component objective comprising
+the variational lower bound _L_ diff for the diffusion model and the cross-entropy loss _L_ CE . The
+overarching schema of our training scheme is depicted at the top of Figure 3.
+
+
+The objective function, the simplified variational lower bound, aims to predict the denoised overfitted
+prompts accurately. Formally, the loss function is given by:
+
+
+
+\
+
+
+
+e [f]
+t
+
+
+
+\ma t
+
+
+
+L
+_**l**_ _{_ _**}**_ ___
+hca
+
+
+
+{ _\e_ t _x_ _**t**_ {
+
+
+
+_d_
+
+
+
+i _f_ _}_ f _}_ _= \ l_
+
+
+
+_lVert {\bm {V}}^* - \tilde {\bm {V}}_\theta \left (\sqrt {\bar {\alpha }_t}{\bm {V}}^* + \sqrt {1-\bar {\alpha }_t}\boldsymbol {\epsilon }, \pi, t\right ) \right \rVert ^2, \label {eq:velbo}_ (7)
+
+
+
+where _**V**_ [˜] _θ_ ( _·, ·, ·_ ) denotes the function parameterized by the transformer architecture (Vaswani et al.,
+2017). This function processes the input comprising the original overfitted prompts _**V**_ _[∗]_, image feature
+_π_, and the diffusion time step _t_ . The efficacy of our model is measured by its ability to minimize
+this loss, thus accurately reconstructing the overfitted prompts from their noised counterparts. By
+utilizing Eq. (2), we derive the final prediction **y** ˆ using diffused prompts _**V**_ [˜] _t_ . The final objective is:
+
+
+
+f
+
+
+
+(8)
+
+
+
+{a _l_ i **g** _n_ **e** _d_ [}] _\_ ma
+
+
+
+\lab e
+
+
+
+l
+
+_{eq_ :
+
+
+
+_i_ n _a_ l _ _**l**_ _o_ _s_ _**}**_ [s] \b _eg_ i
+
+
+
+n
+
+
+
+\ _r_ m _{_ _**f**_ _i_ n
+
+
+5
+
+
+
+(
+
+
+
+l _}_ } _&_ _**=**_ _\s u_
+
+
+
+m_{
+
+
+
+t _h_
+
+
+
+_{_ }
+_L_ _**_**_ _{_
+cal
+
+
+
+_a_
+
+
+
+_x, y)} \Big [ - \mathbb {E}{q_{(\tilde {\bm {V}}_t|\tilde {\bm {V}}_{t+1}, \pi )}}\big [\log p(\mathbf {y}|\mathbf {x},\tilde {\bm {V}}_t)\big ] \\ &+ \beta \left \lVert {\bm {V}}^* - \tilde {\bm {V}}_\theta \left (\sqrt {\bar {\alpha }_t}{\bm {V}}^* + \sqrt {1-\bar {\alpha }_t}\boldsymbol {\epsilon }, \pi, t\right ) \right \rVert ^2, \end {aligned}_
+
+
+
+where _β_ represents a hyperparameter.
+
+
+**270**
+
+**271**
+
+
+**272**
+
+**273**
+
+**274**
+
+**275**
+
+**276**
+
+**277**
+
+
+**278**
+
+**279**
+
+**280**
+
+**281**
+
+**282**
+
+**283**
+
+
+**284**
+
+**285**
+
+**286**
+
+**287**
+
+**288**
+
+
+**289**
+
+**290**
+
+**291**
+
+**292**
+
+**293**
+
+**294**
+
+
+**295**
+
+**296**
+
+**297**
+
+**298**
+
+**299**
+
+**300**
+
+
+**301**
+
+**302**
+
+**303**
+
+**304**
+
+**305**
+
+**306**
+
+
+**307**
+
+**308**
+
+**309**
+
+**310**
+
+**311**
+
+
+**312**
+
+**313**
+
+**314**
+
+**315**
+
+**316**
+
+**317**
+
+
+**318**
+
+**319**
+
+**320**
+
+**321**
+
+**322**
+
+**323**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Figure 3:** **Prompt diffusion.** (1) Training by generating prompts that are initially overfitted using per-sample
+overfitting. These prompts are then subjected to a noise injection before entering the forward diffusion process.
+The inputs for diffusion include noisy prompts _**V**_ [˜] _t_ _[∗]_ [,] [the image features] _[ π]_ [,] [and a randomly chosen time step]
+
+_t_, which leads to the generation of diffused prompts _**V**_ [˜] _t_ . After training, the diffusion transformer can convert
+generic prompts into their overfitted counterparts for each sample. (2) During testing, the sampling process
+begins with an initial random noise _**V**_ [˜] _T_, which is gradually refined into diffused prompts _**V**_ [˜] _t_ . At each time step
+_t_, the sampling process incorporates the previous state _**V**_ [˜] _t−_ 1, test image features _π_, and current time step _t_ as
+inputs. The resulting diffused prompts _**V**_ [˜] 0 are then employed to make test sample predictions. Throughout
+_T_ with our diffusion transformer, the vanilla prompts are adapted into customized prompts that contain more
+specific information about the test sample, thereby enhancing prediction accuracy.
+
+
+In the supplemental materials, we provide the computational graph, which showcases the sequential
+steps of the forward and inverse diffusion processes on the prompts. Our method balances adaptability
+and informativeness by incorporating probabilistic prompts with the diffusion model. Our model has
+also been applied to visual prompt tuning (VPT) (Jia et al., 2022) and multi-modal prompt learning
+(MaPLe, PromptSRC, and CoPrompt) (Khattak et al., 2023a;b; Roy & Etemad, 2024), generating
+visual prompts through a process identical to that used for generating text prompts.
+
+
+**Testing** **phase.** During the testing phase, the generation of overfitted prompts is infeasible due
+to the unavailability of test sample labels. Consequently, the diffusion sampling process begins
+with the introduction of Gaussian noise _**\**_ _tilde {\bm {V}}_T_ alongside the computed image feature set _\pi_, followed
+by a systematic denoising procedure. To address an unseen test instance _x_, initial image feature
+computations _\pi_ are performed. After this, the noise vector _\epsilon_ is drawn from a standard normal
+distribution \ **m** _a_ **t** hcal {N}(\textbf {0}, \textbf {I}) for each model and data/set. This ensures a diverse starting point for each prompt
+without using multiple models, training multiple times, or employing different checkpoints. These
+elements, comprising _**\**_ _tilde {\bm {V}}_T_, _\pi_, and _\epsilon_, are then supplied to the trained prompt diffusion model to derive
+intermediate diffused prompts _**\**_ _t i_ lde {\bm {V}}_{T-1}, represented by _**\**_ _t_ i _**d**_ [l] _e_ _{\ b_ m {V}}_{\theta }(\tilde {\bm {V}}_T, \pi, T) . This iterative process unfolds
+over _T_ steps, culminating in the acquisition of the terminal diffused prompts _**\**_ t i _**d**_ [l] _e_ _**\**_ [{] b _m { V_ } }_0 {=} \tilde {\bm {V}}_{\theta }(\tilde {\bm {V}}_{1}, \pi, t_0) .
+Upon retrieval of _**\**_ tilde {\bm {V}}_0, integration with the text encoder occurs, facilitating the generation of relevant
+text features. The final stage involves the deployment of these features to predict the classification
+result for the test image, as delineated by Eq. (1). The diffusion sampling framework throughout the
+testing phase is shown at the bottom of Figure 3.
+
+
+5 E XPERIMENTS
+
+
+We validate the effectiveness of our approach across three widely adopted scenarios for evaluating prompt learning in vision-language models: (1) base-to-new generalization, (2) cross-dataset
+generalization, and (3) domain generalization.
+
+
+6
+
+
+**324**
+
+**325**
+
+
+**326**
+
+**327**
+
+**328**
+
+**329**
+
+**330**
+
+**331**
+
+
+**332**
+
+**333**
+
+**334**
+
+**335**
+
+**336**
+
+**337**
+
+
+**338**
+
+**339**
+
+**340**
+
+**341**
+
+**342**
+
+
+**343**
+
+**344**
+
+**345**
+
+**346**
+
+**347**
+
+**348**
+
+
+**349**
+
+**350**
+
+**351**
+
+**352**
+
+**353**
+
+**354**
+
+
+**355**
+
+**356**
+
+**357**
+
+**358**
+
+**359**
+
+**360**
+
+
+**361**
+
+**362**
+
+**363**
+
+**364**
+
+**365**
+
+
+**366**
+
+**367**
+
+**368**
+
+**369**
+
+**370**
+
+**371**
+
+
+**372**
+
+**373**
+
+**374**
+
+**375**
+
+**376**
+
+**377**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Table 1:** **Base-to-new generalization.** Prompts are derived from base class examples. The harmonic mean (H)
+underscores the trade-off in generalization. Top-performing results are emphasized in blue. By integrating our
+plugin within five different prompt learning methods, we consistently improve their average accuracy across 11
+datasets, demonstrating enhanced performance over approaches without our plugin.
+
+
+|Base New|H|
+|---|---|
+|VPT (Jia et al., 2022)<br>72.53 72.34 <br>+ Prompt Diffusion<br>74.98 74.97|72.43<br> 74.97|
+|CoCoOp (Zhou et al., 2022a)<br>80.47 71.69 <br>+ Prompt Diffusion<br>81.35 74.97|75.83<br> 78.02|
+|MaPLe (Khattak et al., 2023a)<br>82.28 75.14 <br>+ Prompt Diffusion<br>83.39 77.32 <br>PromptSRC (Khattak et al., 2023b) 84.26 76.10 <br>+ Prompt Diffusion<br>85.74 78.97 <br>CoPrompt (Roy & Etemad, 2024)<br>84.00 77.23 <br>+ Prompt Diffusion<br>86.14 80.01|78.55<br> 80.24<br> 79.97<br> 82.22<br> 80.48<br> 82.96|
+
+
+|(b) ImageNet.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>74.45 69.22 <br>+ Prompt Diffusion<br>74.97 69.99|71.74<br> 72.39|
+|CoCoOp (Zhou et al., 2022a)<br>75.98 70.43 <br>+ Prompt Diffusion<br>76.46 70.97|73.10<br> 73.61|
+|MaPLe (Khattak et al., 2023a)<br>76.66 70.54 <br>+ Prompt Diffusion<br>77.01 71.03 <br>PromptSRC (Khattak et al., 2023b) 77.60 70.73 <br>+ Prompt Diffusion<br>79.13 72.46 <br>CoPrompt (Roy & Etemad, 2024)<br>77.67 71.27 <br>+ Prompt Diffusion<br>80.73 73.25|73.47<br> 73.89<br> 74.01<br> 75.65<br> 74.33<br> 76.81|
+
+
+|(c) Caltech101.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>96.92 93.44 <br>+ Prompt Diffusion<br>97.43 94.23|95.15<br> 95.80|
+|CoCoOp (Zhou et al., 2022a)<br>97.96 93.81 <br>+ Prompt Diffusion<br>98.12 94.97|95.84<br> 96.52|
+|MaPLe (Khattak et al., 2023a)<br>97.74 94.36 <br>+ Prompt Diffusion<br>97.25 95.98 <br>PromptSRC (Khattak et al., 2023b) 98.10 94.03 <br>+ Prompt Diffusion<br>98.08 96.86 <br>CoPrompt (Roy & Etemad, 2024)<br>98.27 94.90 <br>+ Prompt Diffusion<br>98.73 95.75|96.02<br> 96.61<br> 96.02<br> 97.47<br> 96.55<br> 97.22|
+
+
+|(d) OxfordPets.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>92.63 94.96 <br>+ Prompt Diffusion<br>93.17 97.18|93.78<br> 95.14|
+|CoCoOp (Zhou et al., 2022a)<br>95.20 97.69 <br>+ Prompt Diffusion<br>94.97 97.98|96.43<br> 96.45|
+|MaPLe (Khattak et al., 2023a)<br>95.43 97.76 <br>+ Prompt Diffusion<br>95.96 98.11 <br>PromptSRC (Khattak et al., 2023b) 95.33 97.30 <br>+ Prompt Diffusion<br>95.44 98.05 <br>CoPrompt (Roy & Etemad, 2024)<br>95.67 98.10 <br>+ Prompt Diffusion<br>96.74 98.91|96.58<br> 97.02<br> 96.30<br> 96.73<br> 96.87<br> 97.81|
+
+
+|(e) StanfordCars.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>65.06 74.68 <br>+ Prompt Diffusion<br>65.75 75.23|69.54<br> 70.17|
+|CoCoOp (Zhou et al., 2022a)<br>70.49 73.59 <br>+ Prompt Diffusion<br>70.98 75.32|72.01<br> 73.08|
+|MaPLe (Khattak et al., 2023a)<br>72.94 74.00 <br>+ Prompt Diffusion<br>73.11 75.03 <br>PromptSRC (Khattak et al., 2023b) 78.27 74.97 <br>+ Prompt Diffusion<br>80.14 76.15 <br>CoPrompt (Roy & Etemad, 2024)<br>76.97 74.40 <br>+ Prompt Diffusion<br>79.13 75.83|73.47<br> 74.06<br> 76.58<br> 78.09<br> 75.66<br> 77.44|
+
+
+|(f) Flowers102.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>76.23 71.55 <br>+ Prompt Diffusion<br>77.29 72.33|73.82<br> 74.73|
+|CoCoOp (Zhou et al., 2022a)<br>94.87 71.75 <br>+ Prompt Diffusion<br>94.17 75.73|81.71<br> 83.95|
+|MaPLe (Khattak et al., 2023a)<br>95.92 72.46 <br>+ Prompt Diffusion<br>95.90 73.14 <br>PromptSRC (Khattak et al., 2023b) 98.07 76.50 <br>+ Prompt Diffusion<br>98.96 78.27 <br>CoPrompt (Roy & Etemad, 2024)<br>97.27 76.60 <br>+ Prompt Diffusion<br>98.73 78.49|82.56<br> 82.99<br> 85.95<br> 87.41<br> 85.71<br> 87.45|
+
+
+|(g) Food101.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>89.27 90.50 <br>+ Prompt Diffusion<br>89.97 92.12|89.88<br> 91.03|
+|CoCoOp (Zhou et al., 2022a)<br>90.70 91.29 <br>+ Prompt Diffusion<br>90.21 92.01|90.99<br> 91.10|
+|MaPLe (Khattak et al., 2023a)<br>90.71 92.05 <br>+ Prompt Diffusion<br>91.26 93.11 <br>PromptSRC (Khattak et al., 2023b) 90.67 91.53 <br>+ Prompt Diffusion<br>90.74 92.58 <br>CoPrompt (Roy & Etemad, 2024)<br>90.73 92.07 <br>+ Prompt Diffusion<br>91.34 92.98|91.38<br> 92.18<br> 91.10<br> 91.65<br> 91.40<br> 91.25|
+
+
+|(h) FGVCAircraft.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>28.23 32.21 <br>+ Prompt Diffusion<br>28.82 35.07|30.09<br> 31.64|
+|CoCoOp (Zhou et al., 2022a)<br>33.41 23.71 <br>+ Prompt Diffusion<br>34.21 35.27|27.74<br> 34.73|
+|MaPLe (Khattak et al., 2023a)<br>37.44 35.61 <br>+ Prompt Diffusion<br>37.11 36.15 <br>PromptSRC (Khattak et al., 2023b) 42.73 37.87 <br>+ Prompt Diffusion<br>44.81 39.98 <br>CoPrompt (Roy & Etemad, 2024)<br>40.20 39.33 <br>+ Prompt Diffusion<br>42.35 41.27|36.50<br> 36.62<br> 40.15<br> 42.26<br> 39.76<br> 41.80|
+
+
+|(i) SUN397.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>75.14 76.89 <br>+ Prompt Diffusion<br>75.74 77.82|76.00<br> 76.77|
+|CoCoOp (Zhou et al., 2022a)<br>79.74 76.86 <br>+ Prompt Diffusion<br>80.14 77.53|78.27<br> 78.81|
+|MaPLe (Khattak et al., 2023a)<br>80.82 78.70 <br>+ Prompt Diffusion<br>81.03 79.54 <br>PromptSRC (Khattak et al., 2023b) 82.67 78.47 <br>+ Prompt Diffusion<br>84.15 80.27 <br>CoPrompt (Roy & Etemad, 2024)<br>82.63 80.03 <br>+ Prompt Diffusion<br>84.71 81.97|79.75<br> 80.28<br> 80.52<br> 82.16<br> 81.31<br> 83.32|
+
+
+|(j) DTD.|Col2|
+|---|---|
+|Base<br>New|H|
+|VPT (Jia et al., 2022)<br>56.71 57.25 <br>+ Prompt Diffusion<br>58.43 58.13|56.98<br> 58.28|
+|CoCoOp (Zhou et al., 2022a)<br>77.01 56.00 <br>+ Prompt Diffusion<br>73.43 60.19|64.85<br> 66.15|
+|MaPLe (Khattak et al., 2023a)<br>80.36 59.18 <br>+ Prompt Diffusion<br>80.25 59.94 <br>PromptSRC (Khattak et al., 2023b) 83.37 62.97 <br>+ Prompt Diffusion<br>85.71 65.07 <br>CoPrompt (Roy & Etemad, 2024)<br>83.13 64.73 <br>+ Prompt Diffusion<br>85.14 65.96|68.16<br> 68.62<br> 71.75<br> 73.98<br> 72.79<br> 74.33|
+
+
+|Base New|H|
+|---|---|
+|VPT (Jia et al., 2022)<br>67.57 59.69 <br>+ Prompt Diffusion<br>67.26 69.01|63.39<br> 68.13|
+|CoCoOp (Zhou et al., 2022a)<br>87.49 60.04 <br>+ Prompt Diffusion<br>88.13 70.22|71.21<br> 78.16|
+|MaPLe (Khattak et al., 2023a)<br>94.07 73.23 <br>+ Prompt Diffusion<br>94.76 73.34 <br>PromptSRC (Khattak et al., 2023b) 92.90 73.90 <br>+ Prompt Diffusion<br>93.94 76.07 <br>CoPrompt (Roy & Etemad, 2024)<br>94.60 78.57 <br>+ Prompt Diffusion<br>94.98 80.17|82.35<br> 82.69<br> 82.32<br> 84.07<br> 85.84<br> 86.95|
+
+
+|Base New|H|
+|---|---|
+|VPT (Jia et al., 2022)<br>75.65 75.31 <br>+ Prompt Diffusion<br>76.31 76.23|75.48<br> 76.27|
+|CoCoOp (Zhou et al., 2022a)<br>82.33 73.45 <br>+ Prompt Diffusion<br>81.97 77.03|77.64<br> 79.42|
+|MaPLe (Khattak et al., 2023a)<br>83.00 78.66 <br>+ Prompt Diffusion<br>82.86 79.64 <br>PromptSRC (Khattak et al., 2023b) 87.10 78.80 <br>+ Prompt Diffusion<br>88.21 79.91 <br>CoPrompt (Roy & Etemad, 2024)<br>86.90 79.57 <br>+ Prompt Diffusion<br>88.14 80.28|80.77<br> 81.22<br> 82.74<br> 83.86<br> 83.07<br> 84.03|
+
+
+
+**15** **diverse** **datasets.** For base-to-new generalization and cross-dataset gneralization, we follow
+CLIP (Radford et al., 2021a) and CoOp (Zhou et al., 2021) to use 11 image classification datasets, _i.e._,
+ImageNet (Deng et al., 2009) and Caltech101 (Fei-Fei et al., 2004) for generic object classification,
+OxfordPets (Parkhi et al., 2012), StanfordCars (Krause et al., 2013), Flowers102 (Nilsback & Zisserman, 2008), Food101 (Bossard et al., 2014) and FGVCAircraft (Maji et al., 2013) for fine-grained
+image recognition, EuroSAT (Helber et al., 2019) for satellite image classification, UCF101 (Soomro
+et al., 2012) for action classification, DTD (Cimpoi et al., 2014) for texture classification, and
+SUN397 (Xiao et al., 2010) for scene recognition. For domain generalization, we follow CoOp (Zhou
+et al., 2021) with ImageNet as the source dataset, and we select four variants of ImageNet: ImageNetV2 (Recht et al., 2019), ImageNet-Sketch (Wang et al., 2019), ImageNet-A (Hendrycks et al.,
+2021b) and ImageNet-R (Hendrycks et al., 2021a) as the target datasets.
+
+
+**5 prompt learning baselines.** For comparative evaluation, we employ several established baselines:
+(1) Textual prompt learning CoCoOp (Zhou et al., 2022a); (2) Visual prompt tuning (VPT) (Jia
+et al., 2022), representing the visual prompt learning method; (3) Multi-modal prompt learning
+(MaPLe (Khattak et al., 2023a), PromptSRC (Khattak et al., 2023b)), and CoPrompt (Roy & Etemad,
+2024) employing prompt learning in both the visual and textual domains. Note that our method acts
+as a plugin that is easily integrated into each of these methods.
+
+
+**Training details.** To ensure a fair comparison, we utilize the CLIP-ViT-B/16 as the base pre-training
+model for CoCoOp (Zhou et al., 2022a), and VPT (Jia et al., 2022), setting the prompt token
+count to 4. This configuration is based on recommendations in (Zhou et al., 2022a), indicating
+
+
+7
+
+
+
+**(a)** Average over 11 datasets.
+
+
+
+
+
+
+
+, 2023a) 82.28 75.14 78.55 MaPLe (Khattak et al., 2023a) 76.66 70.54 73.47 MaPLe (Khattak et al., 2023a) 97.74 94.36 96.02
+83.39 77.32 80.24 + Prompt Diffusion 77.01 71.03 73.89 + Prompt Diffusion 97.25 95.98 96.61
+Khattak et al., 2023b) 84.26 76.10 79.97 PromptSRC (Khattak et al., 2023b) 77.60 70.73 74.01 PromptSRC (Khattak et al., 2023b) 98.10 94.03 96.02
+85.74 78.97 82.22 + Prompt Diffusion 79.13 72.46 75.65 + Prompt Diffusion 98.08 96.86 97.47
+Roy & Etemad, 2024) 84.00 77.23 80.48 CoPrompt (Roy & Etemad, 2024) 77.67 71.27 74.33 CoPrompt (Roy & Etemad, 2024) 98.27 94.90 96.55
+86.14 80.01 82.96 + Prompt Diffusion 80.73 73.25 76.81 + Prompt Diffusion 98.73 95.75 97.22
+
+**(d)** OxfordPets. **(e)** StanfordCars. **(f)** Flowers102.
+
+
+
+
+
+
+
+
+
+
+
+
+
+, 2023a) 95.43 97.76 96.58 MaPLe (Khattak et al., 2023a) 72.94 74.00 73.47 MaPLe (Khattak et al., 2023a) 95.92 72.46 82.56
+95.96 98.11 97.02 + Prompt Diffusion 73.11 75.03 74.06 + Prompt Diffusion 95.90 73.14 82.99
+, 2023b) 95.33 97.30 96.30 PromptSRC (Khattak et al., 2023b) 78.27 74.97 76.58 PromptSRC (Khattak et al., 2023b) 98.07 76.50 85.95
+95.44 98.05 96.73 + Prompt Diffusion 80.14 76.15 78.09 + Prompt Diffusion 98.96 78.27 87.41
+, 2024) 95.67 98.10 96.87 CoPrompt (Roy & Etemad, 2024) 76.97 74.40 75.66 CoPrompt (Roy & Etemad, 2024) 97.27 76.60 85.71
+96.74 98.91 97.81 + Prompt Diffusion 79.13 75.83 77.44 + Prompt Diffusion 98.73 78.49 87.45
+
+**(g)** Food101. **(h)** FGVCAircraft. **(i)** SUN397.
+
+
+
+
+
+
+
+
+
+
+
+
+
+, 2023a) 90.71 92.05 91.38 MaPLe (Khattak et al., 2023a) 37.44 35.61 36.50 MaPLe (Khattak et al., 2023a) 80.82 78.70 79.75
+91.26 93.11 92.18 + Prompt Diffusion 37.11 36.15 36.62 + Prompt Diffusion 81.03 79.54 80.28
+, 2023b) 90.67 91.53 91.10 PromptSRC (Khattak et al., 2023b) 42.73 37.87 40.15 PromptSRC (Khattak et al., 2023b) 82.67 78.47 80.52
+90.74 92.58 91.65 + Prompt Diffusion 44.81 39.98 42.26 + Prompt Diffusion 84.15 80.27 82.16
+, 2024) 90.73 92.07 91.40 CoPrompt (Roy & Etemad, 2024) 40.20 39.33 39.76 CoPrompt (Roy & Etemad, 2024) 82.63 80.03 81.31
+91.34 92.98 91.25 + Prompt Diffusion 42.35 41.27 41.80 + Prompt Diffusion 84.71 81.97 83.32
+
+**(j)** DTD. **(k)** EuroSAT. **(l)** UCF101.
+
+
+
+**(k)** EuroSAT.
+
+
+
+**(l)** UCF101.
+
+
+
+5.1 E XPERIMENTAL SETUP
+
+
+
+
+
+
+**378**
+
+**379**
+
+
+**380**
+
+**381**
+
+**382**
+
+**383**
+
+**384**
+
+**385**
+
+
+**386**
+
+**387**
+
+**388**
+
+**389**
+
+**390**
+
+**391**
+
+
+**392**
+
+**393**
+
+**394**
+
+**395**
+
+**396**
+
+
+**397**
+
+**398**
+
+**399**
+
+**400**
+
+**401**
+
+**402**
+
+
+**403**
+
+**404**
+
+**405**
+
+**406**
+
+**407**
+
+**408**
+
+
+**409**
+
+**410**
+
+**411**
+
+**412**
+
+**413**
+
+**414**
+
+
+**415**
+
+**416**
+
+**417**
+
+**418**
+
+**419**
+
+
+**420**
+
+**421**
+
+**422**
+
+**423**
+
+**424**
+
+**425**
+
+
+**426**
+
+**427**
+
+**428**
+
+**429**
+
+**430**
+
+**431**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Table 2:** **Cross-dataset generalization.** Accuracy (%) evaluation for prompts learned from the source dataset.
+Our plugin consistently enhances existing prompt learning methods, whether textual, visual, or multi-modal.
+
+
+
+optimal performance with a more concise context length. For MaPLe (Khattak et al., 2023a),
+PromptSRC (Khattak et al., 2023b) and CoPrompt (Roy & Etemad, 2024), the prompt depth _M_ is
+adjusted to 9, and we configure the language and vision prompt lengths at two tokens each. In the
+diffusion preprocessing stage, we adapt the strategy of positional token assignment (Dosovitskiy
+et al., 2021) to the input prompts _**V**_ [˜] _[∗]_ and the image features _π_ . Furthermore, the diffusion time
+step _t_ is encoded as a series of individual tokens, adopting a frequency-based vector representation
+scheme (Mildenhall et al., 2021). We set the diffusion time step _t_ as 100 for our experiments. Our
+transformer-based model architecture is the same as the GPT-2 framework (Radford et al., 2019).
+This includes a 12-layer transformer, a linear transformation, and an attention mechanism with 16
+heads. The batch size is 32 for all prompt-based models, except for CoCoOp, which is trained with a
+batch size of 4. Each model leverages a learning rate 0.0035 applied through the SGD optimizer on a
+single NVIDIA A100 GPU for execution. Code will be made available.
+
+
+**Evaluation setting.** Across all experiments, we benchmark the models’ performance in a 16-shot
+setting, standardizing the number of training epochs to 50 for each baseline and dataset. The
+appendix presents a 4-shot experiment, compares outcomes across different epochs, and evaluates
+various parameter-efficient approaches. For consistency, all results from learning-based methods are
+computed as an average over three random seeds.
+
+
+5.2 C OMPARATIVE EXPERIMENTS
+
+
+**Base-to-new generalization.** Table 1 shows that various prompting methods, when combined with
+our prompt diffusion approach, consistently surpass the average performance across all datasets.
+Regarding base class accuracy averaged across 11 datasets, our approach advances VPT, CoCoOp,
+MaPle, PromptSRC, and CoPrompt by 2.54%, 1.08%, 1.11%, 2.25% and 2.48%, respectively,
+showcasing that our approach strengthens the adaptation of existing methods. When it comes to
+recognizing new classes, our approach also shows good improvement, with gains of 2.60% for VPT,
+1.26% for CoCoOp, 2.78% for MaPle 1.81% for PromptSRC, and 2.87% for CoPrompt, emphasizing
+its effectiveness in dealing with unseen samples. Regarding the harmonic mean, which considers
+both base and new classes, our method retains a superior few-shot generalization capacity across all
+datasets compared to baseline models. Notably, CoPrompt, with our prompt diffusion, consistently
+outperforms all other methods across most datasets, demonstrating the advantages of using both
+modalities in prompt learning. Our prompt diffusion, applied to different prompt learning models,
+consistently improves the outcomes by generating more informative and precise prompts.
+
+
+**Cross-dataset generalization.** Our study assesses how well models can adapt prompt learning from
+one dataset and apply it effectively to different datasets for cross-dataset generalization. We test the
+zero-shot transfer capabilities of the models on a wide range of 10 datasets. As shown in Table 2,
+our prompt diffusion substantially improves the average transfer performance of models like VPT,
+CoCoOp, MaPLe, PromptSRC and CoPrompt, with respective increases of1.15%, 1.02%, 1.79%,
+2.43%, and 2.47%. These results not only confirm the effectiveness of our method in enhancing
+cross-dataset generalization but also highlight its versatility across various prompt learning methods.
+
+
+**Domain** **generalization.** The performance of various ImageNet variants, which have a domain
+shift compared with the source dataset, is evaluated. Table 3 summarizes these findings, highlighting not only the improvement in performance across VPT, CoCoOp, MaPLe, PromptSRC,
+and CoPrompt but also the maintenance of performance on the source dataset itself. Interest
+
+8
+
+
+
+Source Target
+
+
+VPT (Jia et al., 2022) 68.92 93.07 89.44 64.77 67.79 84.91 23.72 66.16 45.02 37.74 67.00 63.96
++ Prompt diffusion 70.23 94.71 90.93 65.53 68.93 85.71 24.81 66.98 46.16 39.67 67.91 65.11
+
+
+CoCoOp (Zhou et al., 2022a) 71.02 94.43 90.14 65.32 71.88 86.06 22.94 67.36 45.73 45.37 68.21 65.74
++ Prompt diffusion 71.98 95.07 91.11 66.73 73.52 87.18 22.23 68.25 46.84 47.13 69.53 66.76
+
+
+MaPLe (Khattak et al., 2023a) 70.72 93.53 90.49 65.57 72.23 86.20 24.74 67.01 46.49 48.06 68.69 66.30
++ Prompt diffusion 71.23 95.98 92.49 67.17 74.13 88.24 26.23 69.43 47.95 49.73 69.53 68.09
+PromptSRC (Khattak et al., 2023b) 71.27 93.60 90.25 65.70 70.25 86.15 23.90 67.10 46.87 45.50 68.75 65.81
++ Prompt diffusion 71.73 96.01 93.13 68.12 73.71 88.31 26.14 70.21 48.35 48.15 70.24 68.23
+CoPrompt (Roy & Etemad, 2024) 70.80 94.50 90.73 65.67 72.30 86.43 24.00 67.57 47.07 51.90 69.73 67.00
++ Prompt diffusion 71.46 96.12 93.94 68.81 74.98 88.11 26.31 71.73 49.15 54.41 71.14 69.47
+
+
+**432**
+
+**433**
+
+
+**434**
+
+**435**
+
+**436**
+
+**437**
+
+**438**
+
+**439**
+
+
+**440**
+
+**441**
+
+**442**
+
+**443**
+
+**444**
+
+**445**
+
+
+**446**
+
+**447**
+
+**448**
+
+**449**
+
+**450**
+
+
+**451**
+
+**452**
+
+**453**
+
+**454**
+
+**455**
+
+**456**
+
+
+**457**
+
+**458**
+
+**459**
+
+**460**
+
+**461**
+
+**462**
+
+
+**463**
+
+**464**
+
+**465**
+
+**466**
+
+**467**
+
+**468**
+
+
+**469**
+
+**470**
+
+**471**
+
+**472**
+
+**473**
+
+
+**474**
+
+**475**
+
+**476**
+
+**477**
+
+**478**
+
+**479**
+
+
+**480**
+
+**481**
+
+**482**
+
+**483**
+
+**484**
+
+**485**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+ingly, using prompt diffusion with CoCoOp performs better than all multi-modal prompt learning methods on the ImageNet-A dataset. This could be due to CoCoOp’s emphasis on textual
+prompt learning, which may be more suited to these types of datasets. ImageNet-A images frequently display anomalies or atypical features, whereas visual prompts could highlight deceptive
+or overly intricate aspects, making classification less accurate. Thus, when addressing real-world
+datasets like ImageNet-A, it is advantageous to use textual prompting with our prompt diffusion.
+
+
+|Table 4: Benefit of diffusion mode base-to-new generalization.|el in the|
+|---|---|
+|Base<br>New|H|
+|CoCoOp (Zhou et al., 2022a)<br>80.47<br>71.69|75.83|
+|w/ MLP<br>79.18<br>71.98<br>w/ Transformer<br>80.17<br>72.03|75.41<br>75.88|
+|w/ GAN<br>81.15<br>71.44<br>w/ VAE<br>80.73<br>72.09<br>w/ Normalizing fows<br>80.65<br>72.43<br>**w/ Diffusion**<br>81.35<br>74.97|75.99<br>76.17<br>76.32<br>78.02|
+
+
+
+**Effect of the number of function evaluation.** Our prompt diffusion utilizes the fast ODE-based
+sampling strategy introduced by (Zhou et al., 2024) enabling efficient sampling with a reduced
+number of timesteps during testing. In Figure 4, we analyze the effect of different numbers of
+function evaluations (NFE) on both final performance and inference time. Our findings indicate
+that at an NFE of 5, our method achieves the best balance between performance and prediction
+time. In comparison to the original CoCoOp, our approach results in only a 0.045-second increase
+in prediction time while delivering a substantial performance improvement. This highlights the
+effectiveness of our method in balancing accuracy and computational efficiency.
+
+
+**Impact of iterations on per-sample prompt overfitting.** In our prompt diffusion method, per-sample
+prompt overfitting is crucial to generate optimal prompts during training. Figure 5 shows that as
+iterations increase, accuracy on novel classes improves for all methods, peaking at iteration 5. This
+shows that the quality of the optimal prompt directly influences the final performance. Moreover, our
+
+
+9
+
+
+
+Since such datasets often contain natural images, textual
+prompts can leverage the semantic context effectively. On
+the other hand, in scenarios
+involving a clear distribution
+shift ( _e.g._ _sketch_, _cartoon_ ),
+employing a multi-modality
+prompt with our prompt diffusion is more effective. From
+the results of these experiments, our method fosters a
+level of adaptability that allows models to maintain their
+initial generalizability even after being fine-tuned to limited
+datasets.
+
+
+
+**Table 3: Domain generalization.** Accuracy (%) evaluation on target datasets
+using prompts learned from a source dataset. Our method delivers consistent,
+prompt learning improvements across all datasets.
+
+
+Source Target
+
+
+ImageNet -V2 -S -A -R Average
+
+
+VPT (Jia et al., 2022) 68.92 61.84 47.64 46.50 75.86 57.96
++ Prompt diffusion 70.23 62.97 48.77 47.25 77.06 59.01
+
+
+CoCoOp (Zhou et al., 2022a) 71.02 64.07 48.75 50.63 76.18 59.91
++ Prompt diffusion 71.98 65.28 50.11 52.23 77.50 61.25
+
+
+MaPLe (Khattak et al., 2023a) 70.72 64.07 49.15 50.90 76.98 60.83
++ Prompt diffusion 71.23 65.49 50.46 52.18 78.31 62.36
+PromptSRC (Khattak et al., 2023b) 71.27 64.35 49.55 50.90 77.80 60.65
++ Prompt diffusion 71.73 66.33 51.21 52.02 79.86 62.88
+CoPrompt (Roy & Etemad, 2024) 70.80 64.25 49.43 50.50 77.51 60.42
++ Prompt diffusion 71.46 66.01 50.71 51.75 80.76 62.30
+
+
+
+5.3 A BLATION EXPERIMENTS
+
+
+**Benefit of the diffusion model.** To confirm that the performance gain of our model can be attributed
+to the diffusion model, we first conducted the experiments using MLP and transformers as nongenerative models, using overfitted prompts as supervision. We also compared it with three widely
+used generative models: generative adversarial networks (GAN) (Goodfellow et al., 2020), variational
+auto-encoders (VAE) (Kingma & Welling, 2013), and normalizing flows (Rezende & Mohamed,
+2015). First, we obtain the overfitted prompts with per-sample prompt overfitting. In the case of
+non-generative models, the process involves solely using image features _π_, and then employing
+overfitted prompts, _**V**_ _[∗]_, for supervising the training of MLP and transformer models. The input
+is extended for GANs, VAE and normalizing flows to include image features _π_ and a variable
+_ϵ_ sampled from a standard normal distribution _N_ (0 _, I_ ) . These inputs, along with the overfitted
+
+
+
+prompts _**V**_ _[∗]_, are used to supervise and train these three
+types of generative models. Table 4 shows the diffusion
+model outperforms all variants in accuracy. Specifically,
+our proposed per-sample overfitting integration with MLP
+and transformer architectures shows a slight harmonic
+mean improvement over the CoCoOp baseline, validating the effectiveness of our per-sample prompt overfitting.
+Notably, our diffusion model presents a good increase in
+accuracy, surpassing the GAN, VAE and normalizing flows
+models by 2.01%, 1.85% and 1.70%, respectively.
+
+
+
+
+**486**
+
+**487**
+
+
+**488**
+
+**489**
+
+**490**
+
+**491**
+
+**492**
+
+**493**
+
+
+**494**
+
+**495**
+
+**496**
+
+**497**
+
+**498**
+
+**499**
+
+
+**500**
+
+**501**
+
+**502**
+
+**503**
+
+**504**
+
+
+**505**
+
+**506**
+
+**507**
+
+**508**
+
+**509**
+
+**510**
+
+
+**511**
+
+**512**
+
+**513**
+
+**514**
+
+**515**
+
+**516**
+
+
+**517**
+
+**518**
+
+**519**
+
+**520**
+
+**521**
+
+**522**
+
+
+**523**
+
+**524**
+
+**525**
+
+**526**
+
+**527**
+
+
+**528**
+
+**529**
+
+**530**
+
+**531**
+
+**532**
+
+**533**
+
+
+**534**
+
+**535**
+
+**536**
+
+**537**
+
+**538**
+
+**539**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Figure 4:** **Effect of number of function evalua-**
+**tion** on base-to-new generalization.
+
+
+
+**Figure 6:** **Visualization of generated prompts** by ControlNet (Zhang et al., 2023). We generate diverse images
+by utilizing three distinct Monte Carlo prompt samples, each derived from our prompt distribution and based on
+varying random noise. When using ground truth names ( red names), images produced by CoCoOp, MaPLe,
+PromptSRC, and CoPrompt are more realistic, while prompt diffusion incorporates domain-specific details from
+the test image. Regarding the other classes ( blue names), CoCoOp, MaPLe, PromptSRC, and CoPrompt blend
+true class features with others, potentially leading to confusion, but our plugin using these methods can generate
+a stylized version of the specified class. This suggests that our plugin enables the distilling of unique domain
+details from the test image without conflating them with class labels.
+
+prompt diffusion effectively learns the transformation from a vanilla prompt to an optimal prompt
+throughout training using a diffusion transformer. As a result, during testing, our method can generate
+a sample-specific prompt for each test sample, thereby improving accuracy.
+
+
+**Visualization of generated prompts.** We also visualize the generated per-sample prompts during
+inference in Figure 6, demonstrating our diffusion prompting method effectively distills unique
+domain details from the test image without mixing them with class labels. This shows the better
+capability of the diffusion model in refining the prompt learning process for vision-language tasks.
+
+
+6 C ONCLUSION
+
+
+Our approach addresses the limitations of fixed prompts by introducing a method that crafts customized prompts for individual test samples, enhancing model robustness against distributional
+shifts. The diffusion model serves as the backbone of this method, enabling a generative process
+that refines prompts from a random initialization to an optimized state, tailored to each specific
+instance. The versatility and modality-agnostic nature of prompt diffusion mark it as an universally
+applicable solution that integrates smoothly with existing prompt learning methods, regardless of the
+data type. The empirical results across a wide range of datasets validate the efficacy of our method,
+demonstrating its increased robustness in generalization tasks.
+
+
+10
+
+
+
+**Figure** **5:** **Impact** **of** **iterations** on per-sample
+prompt overfitting for novel classes.
+
+
+**540**
+
+**541**
+
+
+**542**
+
+**543**
+
+**544**
+
+**545**
+
+**546**
+
+**547**
+
+
+**548**
+
+**549**
+
+**550**
+
+**551**
+
+**552**
+
+**553**
+
+
+**554**
+
+**555**
+
+**556**
+
+**557**
+
+**558**
+
+
+**559**
+
+**560**
+
+**561**
+
+**562**
+
+**563**
+
+**564**
+
+
+**565**
+
+**566**
+
+**567**
+
+**568**
+
+**569**
+
+**570**
+
+
+**571**
+
+**572**
+
+**573**
+
+**574**
+
+**575**
+
+**576**
+
+
+**577**
+
+**578**
+
+**579**
+
+**580**
+
+**581**
+
+
+**582**
+
+**583**
+
+**584**
+
+**585**
+
+**586**
+
+**587**
+
+
+**588**
+
+**589**
+
+**590**
+
+**591**
+
+**592**
+
+**593**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+R EFERENCES
+
+
+Hyojin Bahng, Ali Jahanian, Swami Sankaranarayanan, and Phillip Isola. Exploring visual prompts
+
+for adapting large-scale models. _arXiv preprint arXiv:2203.17274_, 2022.
+
+
+Lukas Bossard, Matthieu Guillaumin, and Luc Van Gool. Food-101–mining discriminative compo
+nents with random forests. In _ECCV_, 2014.
+
+
+Tianheng Cheng, Lin Song, Yixiao Ge, Wenyu Liu, Xinggang Wang, and Ying Shan. Yolo-world:
+
+Real-time open-vocabulary object detection. In _CVPR_, pp. 16901–16911, 2024.
+
+
+Mircea Cimpoi, Subhransu Maji, Iasonas Kokkinos, Sammy Mohamed, and Andrea Vedaldi. De
+scribing textures in the wild. In _CVPR_, 2014.
+
+
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li Fei-Fei. Imagenet: A large-scale
+
+hierarchical image database. In _CVPR_, pp. 248–255, 2009.
+
+
+Mohammad Mahdi Derakhshani, Enrique Sanchez, Adrian Bulat, Victor G Turrisi da Costa, Cees GM
+
+Snoek, Georgios Tzimiropoulos, and Brais Martinez. Bayesian prompt learning for image-language
+model generalization. In _ICCV_, pp. 15237–15246, 2023.
+
+
+Prafulla Dhariwal and Alexander Nichol. Diffusion models beat gans on image synthesis. _NeurIPS_,
+
+34:8780–8794, 2021.
+
+
+Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas
+
+Unterthiner, Mostafa Dehghani, Matthias Minderer, Georg Heigold, and Sylvain Gelly. An image
+is worth 16x16 words: Transformers for image recognition at scale. In _ICLR_, 2021.
+
+
+Ziya Erko c¸, Fangchang Ma, Qi Shan, Matthias Nießner, and Angela Dai. Hyperdiffusion: Generating
+
+implicit neural fields with weight-space diffusion. _arXiv preprint arXiv:2303.17015_, 2023.
+
+
+Li Fei-Fei, Rob Fergus, and Pietro Perona. Learning generative visual models from few training
+
+examples: An incremental bayesian approach tested on 101 object categories. In _CVPR_, 2004.
+
+
+Peng Gao, Shijie Geng, Renrui Zhang, Teli Ma, Rongyao Fang, Yongfeng Zhang, Hongsheng Li,
+
+and Yu Qiao. Clip-adapter: Better vision-language models with feature adapters. _arXiv preprint_
+_arXiv:2110.04544_, 2021.
+
+
+Peng Gao, Shijie Geng, Renrui Zhang, Teli Ma, Rongyao Fang, Yongfeng Zhang, Hongsheng Li,
+
+and Yu Qiao. Clip-adapter: Better vision-language models with feature adapters. _IJCV_, 132(2):
+581–595, 2024.
+
+
+Chunjiang Ge, Rui Huang, Mixue Xie, Zihang Lai, Shiji Song, Shuang Li, and Gao Huang. Domain
+
+adaptation via prompt learning. _arXiv preprint arXiv:2202.06687_, 2022.
+
+
+Shansan Gong, Mukai Li, Jiangtao Feng, Zhiyong Wu, and LingPeng Kong. Diffuseq: Sequence to
+
+sequence text generation with diffusion models. _arXiv preprint arXiv:2210.08933_, 2022.
+
+
+Ian Goodfellow, Jean Pouget-Abadie, Mehdi Mirza, Bing Xu, David Warde-Farley, Sherjil Ozair,
+
+Aaron Courville, and Yoshua Bengio. Generative adversarial networks. _Communications of the_
+_ACM_, 63(11):139–144, 2020.
+
+
+Xiuye Gu, Tsung-Yi Lin, Weicheng Kuo, and Yin Cui. Open-vocabulary object detection via vision
+
+and language knowledge distillation. _arXiv preprint arXiv:2104.13921_, 2021.
+
+
+Patrick Helber, Benjamin Bischke, Andreas Dengel, and Damian Borth. Eurosat: A novel dataset
+
+and deep learning benchmark for land use and land cover classification. _IEEE Journal of Selected_
+_Topics in Applied Earth Observations and Remote Sensing_, 2019.
+
+
+Dan Hendrycks, Steven Basart, Norman Mu, Saurav Kadavath, Frank Wang, Evan Dorundo, Rahul
+
+Desai, Tyler Zhu, Samyak Parajuli, and Mike Guo. The many faces of robustness: A critical
+analysis of out-of-distribution generalization. In _ICCV_, 2021a.
+
+
+Dan Hendrycks, Kevin Zhao, Steven Basart, Jacob Steinhardt, and Dawn Song. Natural adversarial
+
+examples. In _CVPR_, 2021b.
+
+
+11
+
+
+**594**
+
+**595**
+
+
+**596**
+
+**597**
+
+**598**
+
+**599**
+
+**600**
+
+**601**
+
+
+**602**
+
+**603**
+
+**604**
+
+**605**
+
+**606**
+
+**607**
+
+
+**608**
+
+**609**
+
+**610**
+
+**611**
+
+**612**
+
+
+**613**
+
+**614**
+
+**615**
+
+**616**
+
+**617**
+
+**618**
+
+
+**619**
+
+**620**
+
+**621**
+
+**622**
+
+**623**
+
+**624**
+
+
+**625**
+
+**626**
+
+**627**
+
+**628**
+
+**629**
+
+**630**
+
+
+**631**
+
+**632**
+
+**633**
+
+**634**
+
+**635**
+
+
+**636**
+
+**637**
+
+**638**
+
+**639**
+
+**640**
+
+**641**
+
+
+**642**
+
+**643**
+
+**644**
+
+**645**
+
+**646**
+
+**647**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Jonathan Ho and Tim Salimans. Classifier-free diffusion guidance. _arXiv preprint arXiv:2207.12598_,
+
+2022.
+
+
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffusion probabilistic models. In _NeurIPS_,
+
+pp. 6840–6851, 2020.
+
+
+Jonathan Ho, William Chan, Chitwan Saharia, Jay Whang, Ruiqi Gao, Alexey Gritsenko, Diederik P
+
+Kingma, Ben Poole, Mohammad Norouzi, and David J Fleet. Imagen video: High definition video
+generation with diffusion models. _arXiv preprint arXiv:2210.02303_, 2022.
+
+
+Vincent Tao Hu, David W Zhang, Yuki M Asano, Gertjan J Burghouts, and Cees G M Snoek.
+
+Self-guided diffusion models. In _CVPR_, 2023.
+
+
+Yuqi Huo, Manli Zhang, Guangzhen Liu, Haoyu Lu, Yizhao Gao, Guoxing Yang, Jingyuan Wen,
+
+Heng Zhang, Baogui Xu, and Weihao Zheng. Wenlan: Bridging vision and language by large-scale
+multi-modal pre-training. _arXiv preprint arXiv:2103.06561_, 2021.
+
+
+Moritz Ibing, Isaak Lim, and Leif Kobbelt. Localized latent updates for fine-tuning vision-language
+
+models. In _Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition_,
+pp. 4508–4517, 2023.
+
+
+Chao Jia, Yinfei Yang, Ye Xia, Yi-Ting Chen, Zarana Parekh, Hieu Pham, Quoc Le, Yun-Hsuan Sung,
+
+Zhen Li, and Tom Duerig. Scaling up visual and vision-language representation learning with
+noisy text supervision. In _ICML_, pp. 4904–4916. PMLR, 2021.
+
+
+Menglin Jia, Luming Tang, Bor-Chun Chen, Claire Cardie, Serge Belongie, Bharath Hariharan, and
+
+Ser-Nam Lim. Visual prompt tuning. _arXiv preprint arXiv:2203.12119_, 2022.
+
+
+Zhengbao Jiang, Frank F Xu, Jun Araki, and Graham Neubig. How can we know what language
+
+models know? _TACL_, 8:423–438, 2020.
+
+
+Chen Ju, Tengda Han, Kunhao Zheng, Ya Zhang, and Weidi Xie. Prompting visual-language models
+
+for efficient video understanding. In _European_ _Conference_ _on_ _Computer_ _Vision_, pp. 105–124.
+Springer, 2022.
+
+
+Muhammad Uzair Khattak, Hanoona Rasheed, Muhammad Maaz, Salman Khan, and Fahad Shahbaz
+
+Khan. Maple: Multi-modal prompt learning. In _CVPR_, pp. 19113–19122, 2023a.
+
+
+Muhammad Uzair Khattak, Syed Talal Wasim, Muzammal Naseer, Salman Khan, Ming-Hsuan
+
+Yang, and Fahad Shahbaz Khan. Self-regulating prompts: Foundational model adaptation without
+
+forgetting. In _ICCV_, pp. 15190–15200, 2023b.
+
+
+Konwoo Kim, Michael Laskin, Igor Mordatch, and Deepak Pathak. How to adapt your large
+scale vision-and-language model, 2022. URL [https://openreview.net/forum?id=](https://openreview.net/forum?id=EhwEUb2ynIa)
+[EhwEUb2ynIa.](https://openreview.net/forum?id=EhwEUb2ynIa)
+
+
+Wonjae Kim, Bokyung Son, and Ildoo Kim. Vilt: Vision-and-language transformer without convolu
+tion or region supervision. In _ICML_, 2021.
+
+
+Diederik P Kingma and Max Welling. Auto-encoding variational bayes. _arXiv_ _preprint_
+_arXiv:1312.6114_, 2013.
+
+
+Jonathan Krause, Michael Stark, Jia Deng, and Li Fei-Fei. 3d object representations for fine-grained
+
+categorization. In _ICCV_, 2013.
+
+
+Yi-Lun Lee, Yi-Hsuan Tsai, Wei-Chen Chiu, and Chen-Yu Lee. Multimodal prompting with missing
+
+modalities for visual recognition. In _CVPR_, pp. 14943–14952, 2023.
+
+
+Brian Lester, Rami Al-Rfou, and Noah Constant. The power of scale for parameter-efficient prompt
+
+tuning. In _EMNLP_, 2021.
+
+
+Feng Li, Qing Jiang, Hao Zhang, Tianhe Ren, Shilong Liu, Xueyan Zou, Huaizhe Xu, Hongyang
+
+Li, Jianwei Yang, Chunyuan Li, et al. Visual in-context prompting. In _CVPR_, pp. 12861–12871,
+2024a.
+
+
+12
+
+
+**648**
+
+**649**
+
+
+**650**
+
+**651**
+
+**652**
+
+**653**
+
+**654**
+
+**655**
+
+
+**656**
+
+**657**
+
+**658**
+
+**659**
+
+**660**
+
+**661**
+
+
+**662**
+
+**663**
+
+**664**
+
+**665**
+
+**666**
+
+
+**667**
+
+**668**
+
+**669**
+
+**670**
+
+**671**
+
+**672**
+
+
+**673**
+
+**674**
+
+**675**
+
+**676**
+
+**677**
+
+**678**
+
+
+**679**
+
+**680**
+
+**681**
+
+**682**
+
+**683**
+
+**684**
+
+
+**685**
+
+**686**
+
+**687**
+
+**688**
+
+**689**
+
+
+**690**
+
+**691**
+
+**692**
+
+**693**
+
+**694**
+
+**695**
+
+
+**696**
+
+**697**
+
+**698**
+
+**699**
+
+**700**
+
+**701**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Jiaming Li, Jiacheng Zhang, Jichang Li, Ge Li, Si Liu, Liang Lin, and Guanbin Li. Learning
+
+background prompts to discover implicit knowledge for open vocabulary object detection. In
+_CVPR_, pp. 16678–16687, 2024b.
+
+
+Juncheng Li, Xin He, Longhui Wei, Long Qian, Linchao Zhu, Lingxi Xie, Yueting Zhuang, Qi Tian,
+
+and Siliang Tang. Fine-grained semantically aligned vision-language pre-training. _NeurIPS_, 35:
+7290–7303, 2022a.
+
+
+Junnan Li, Ramprasaath Selvaraju, Akhilesh Gotmare, Shafiq Joty, Caiming Xiong, and Steven
+
+Chu Hong Hoi. Align before fuse: Vision and language representation learning with momentum
+distillation. _NeurIPS_, 2021.
+
+
+Mengze Li, Tianbao Wang, Haoyu Zhang, Shengyu Zhang, Zhou Zhao, Jiaxu Miao, Wenqiao Zhang,
+
+Wenming Tan, Jin Wang, and Peng Wang. End-to-end modeling via information tree for one-shot
+natural language spatial video grounding. In _ACL_, pp. 8707–8717, 2022b.
+
+
+Mengze Li, Han Wang, Wenqiao Zhang, Jiaxu Miao, Zhou Zhao, Shengyu Zhang, Wei Ji, and Fei
+
+Wu. Winner: Weakly-supervised hierarchical decomposition and alignment for spatio-temporal
+video grounding. In _CVPR_, pp. 23090–23099, 2023a.
+
+
+Xiangtai Li, Henghui Ding, Haobo Yuan, Wenwei Zhang, Jiangmiao Pang, Guangliang Cheng, Kai
+
+Chen, Ziwei Liu, and Chen Change Loy. Transformer-based visual segmentation: A survey. _IEEE_
+_TPAMI_, 2024c.
+
+
+Xiangtai Li, Haobo Yuan, Wei Li, Henghui Ding, Size Wu, Wenwei Zhang, Yining Li, Kai Chen,
+
+and Chen Change Loy. Omg-seg: Is one model good enough for all segmentation? In _CVPR_, pp.
+27948–27959, 2024d.
+
+
+Yaowei Li, Ruijie Quan, Linchao Zhu, and Yi Yang. Efficient multimodal fusion via interactive
+
+prompting. In _CVPR_, pp. 2604–2613, 2023b.
+
+
+Zheng Li, Xiang Li, Xinyi Fu, Xin Zhang, Weiqiang Wang, Shuo Chen, and Jian Yang. Promptkd:
+
+Unsupervised prompt distillation for vision-language models. In _CVPR_, pp. 26617–26626, 2024e.
+
+
+Tsung-Yi Lin, Michael Maire, Serge Belongie, James Hays, Pietro Perona, Deva Ramanan, Piotr
+
+Dollar, ´ and C Lawrence Zitnick. Microsoft coco: Common objects in context. In _ECCV_, pp.
+740–755. Springer, 2014.
+
+
+Pengfei Liu, Weizhe Yuan, Jinlan Fu, Zhengbao Jiang, Hiroaki Hayashi, and Graham Neubig.
+
+Pre-train, prompt, and predict: A systematic survey of prompting methods in natural language
+processing. _ACM Computing Surveys_, 55(9):1–35, 2023a.
+
+
+Xiao Liu, Yanan Zheng, Zhengxiao Du, Ming Ding, Yujie Qian, Zhilin Yang, and Jie Tang. Gpt
+
+understands, too. _arXiv preprint arXiv:2103.10385_, 2021.
+
+
+Xinyang Liu, Dongsheng Wang, Miaoge Li, Zhibin Duan, Yishi Xu, Bo Chen, and Mingyuan
+
+Zhou. Patch-token aligned bayesian prompt learning for vision-language models. _arXiv preprint_
+_arXiv:2303.09100_, 2023b.
+
+
+Cheng Lu, Yuhao Zhou, Fan Bao, Jianfei Chen, Chongxuan Li, and Jun Zhu. Dpm-solver: A fast
+
+ode solver for diffusion probabilistic model sampling in around 10 steps. _NeurIPS_, 35:5775–5787,
+2022a.
+
+
+Jiasen Lu, Dhruv Batra, Devi Parikh, and Stefan Lee. Vilbert: Pretraining task-agnostic visiolinguistic
+
+representations for vision-and-language tasks. In _NeurIPS_, 2019.
+
+
+Yuning Lu, Jianzhuang Liu, Yonggang Zhang, Yajing Liu, and Xinmei Tian. Prompt distribution
+
+learning. In _CVPR_, pp. 5206–5215, 2022b.
+
+
+Timo Luddecke and Alexander Ecker. ¨ Image segmentation using text and image prompts. In _CVPR_,
+
+pp. 7086–7096, 2022.
+
+
+Shahar Shlomo Lutati and Lior Wolf. Ocd: Learning to overfit with conditional diffusion models.
+
+_arXiv preprint arXiv:2210.00471_, 2022.
+
+
+13
+
+
+**702**
+
+**703**
+
+
+**704**
+
+**705**
+
+**706**
+
+**707**
+
+**708**
+
+**709**
+
+
+**710**
+
+**711**
+
+**712**
+
+**713**
+
+**714**
+
+**715**
+
+
+**716**
+
+**717**
+
+**718**
+
+**719**
+
+**720**
+
+
+**721**
+
+**722**
+
+**723**
+
+**724**
+
+**725**
+
+**726**
+
+
+**727**
+
+**728**
+
+**729**
+
+**730**
+
+**731**
+
+**732**
+
+
+**733**
+
+**734**
+
+**735**
+
+**736**
+
+**737**
+
+**738**
+
+
+**739**
+
+**740**
+
+**741**
+
+**742**
+
+**743**
+
+
+**744**
+
+**745**
+
+**746**
+
+**747**
+
+**748**
+
+**749**
+
+
+**750**
+
+**751**
+
+**752**
+
+**753**
+
+**754**
+
+**755**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Muhammad Maaz, Hanoona Rasheed, Salman Khan, Fahad Shahbaz Khan, Rao Muhammad Anwer,
+
+and Ming-Hsuan Yang. Class-agnostic object detection with multi-modal transformer. In _ECCV_ .
+Springer, 2022.
+
+
+Subhransu Maji, Esa Rahtu, Juho Kannala, Matthew Blaschko, and Andrea Vedaldi. Fine-grained
+
+visual classification of aircraft. _arXiv preprint arXiv:1306.5151_, 2013.
+
+
+Ben Mildenhall, Pratul P Srinivasan, Matthew Tancik, Jonathan T Barron, Ravi Ramamoorthi, and
+
+Ren Ng. Nerf: Representing scenes as neural radiance fields for view synthesis. _Communications_
+_of the ACM_, 65(1):99–106, 2021.
+
+
+Alex Nichol, Prafulla Dhariwal, Aditya Ramesh, Pranav Shyam, Pamela Mishkin, Bob McGrew,
+
+Ilya Sutskever, and Mark Chen. Glide: Towards photorealistic image generation and editing with
+text-guided diffusion models. _arXiv preprint arXiv:2112.10741_, 2021.
+
+
+Maria-Elena Nilsback and Andrew Zisserman. Automated flower classification over a large number
+
+of classes. In _ICVGIP_, 2008.
+
+
+Omkar M Parkhi, Andrea Vedaldi, Andrew Zisserman, and CV Jawahar. Cats and dogs. In _CVPR_,
+
+2012.
+
+
+Alec Radford, Jeffrey Wu, Rewon Child, David Luan, Dario Amodei, and Ilya Sutskever. Language
+
+models are unsupervised multitask learners. _OpenAI blog_, 1(8):9, 2019.
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, and Jack Clark. Learning transferable visual
+models from natural language supervision. In _ICML_, 2021a.
+
+
+Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal,
+
+Girish Sastry, Amanda Askell, Pamela Mishkin, and Jack Clark. Learning transferable visual
+models from natural language supervision. In _ICML_, pp. 8748–8763. PMLR, 2021b.
+
+
+Yongming Rao, Wenliang Zhao, Guangyi Chen, Yansong Tang, Zheng Zhu, Guan Huang, Jie Zhou,
+
+and Jiwen Lu. Denseclip: Language-guided dense prediction with context-aware prompting. In
+_CVPR_, pp. 18082–18091, 2022.
+
+
+Benjamin Recht, Rebecca Roelofs, Ludwig Schmidt, and Vaishaal Shankar. Do imagenet classifiers
+
+generalize to imagenet? In _ICML_, 2019.
+
+
+Danilo Rezende and Shakir Mohamed. Variational inference with normalizing flows. In _ICML_, pp.
+
+1530–1538. PMLR, 2015.
+
+
+Shuvendu Roy and Ali Etemad. Consistency-guided prompt learning for vision-language models. In
+
+_ICLR_, 2024.
+
+
+Johannes Schneider, Christian Meske, and Pauline Kuss. Foundation models: a new paradigm for
+
+artificial intelligence. _Business & Information Systems Engineering_, pp. 1–11, 2024.
+
+
+Taylor Shin, Yasaman Razeghi, Robert L Logan IV, Eric Wallace, and Sameer Singh. Autoprompt:
+
+Eliciting knowledge from language models with automatically generated prompts. _arXiv preprint_
+_arXiv:2010.15980_, 2020.
+
+
+Jascha Sohl-Dickstein, Eric Weiss, Niru Maheswaranathan, and Surya Ganguli. Deep unsupervised
+
+learning using nonequilibrium thermodynamics. In _ICML_, pp. 2256–2265. PMLR, 2015.
+
+
+Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising diffusion implicit models. _arXiv_
+
+_preprint arXiv:2010.02502_, 2020.
+
+
+Khurram Soomro, Amir Roshan Zamir, and Mubarak Shah. Ucf101: A dataset of 101 human actions
+
+classes from videos in the wild. _arXiv preprint arXiv:1212.0402_, 2012.
+
+
+Weijie Su, Xizhou Zhu, Yue Cao, Bin Li, Lewei Lu, Furu Wei, and Jifeng Dai. Vl-bert: Pre-training
+
+of generic visual-linguistic representations. In _ICLR_, 2019.
+
+
+14
+
+
+**756**
+
+**757**
+
+
+**758**
+
+**759**
+
+**760**
+
+**761**
+
+**762**
+
+**763**
+
+
+**764**
+
+**765**
+
+**766**
+
+**767**
+
+**768**
+
+**769**
+
+
+**770**
+
+**771**
+
+**772**
+
+**773**
+
+**774**
+
+
+**775**
+
+**776**
+
+**777**
+
+**778**
+
+**779**
+
+**780**
+
+
+**781**
+
+**782**
+
+**783**
+
+**784**
+
+**785**
+
+**786**
+
+
+**787**
+
+**788**
+
+**789**
+
+**790**
+
+**791**
+
+**792**
+
+
+**793**
+
+**794**
+
+**795**
+
+**796**
+
+**797**
+
+
+**798**
+
+**799**
+
+**800**
+
+**801**
+
+**802**
+
+**803**
+
+
+**804**
+
+**805**
+
+**806**
+
+**807**
+
+**808**
+
+**809**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+Hao Tan and Mohit Bansal. Lxmert: Learning cross-modality encoder representations from trans
+formers. In _EMNLP-IJCNLP_, 2019.
+
+
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N Gomez, Ł ukasz
+
+Kaiser, and Illia Polosukhin. Attention is all you need. In _NeurIPS_, pp. 6000–6010, 2017.
+
+
+Haohan Wang, Songwei Ge, Zachary Lipton, and Eric P Xing. Learning robust global representations
+
+by penalizing local predictive power. In _NeurIPS_, 2019.
+
+
+Zifeng Wang, Zizhao Zhang, Chen-Yu Lee, Han Zhang, Ruoxi Sun, Xiaoqi Ren, Guolong Su, Vincent
+
+Perot, Jennifer Dy, and Tomas Pfister. Learning to prompt for continual learning. In _CVPR_, pp.
+139–149, 2022.
+
+
+Jianxiong Xiao, James Hays, Krista A Ehinger, Aude Oliva, and Antonio Torralba. Sun database:
+
+Large-scale scene recognition from abbey to zoo. In _CVPR_, 2010.
+
+
+Zehao Xiao, Jiayi Shen, Mohammad Mahdi Derakhshani, Shengcai Liao, and Cees GM Snoek.
+
+Any-shift prompting for generalization over distributions. In _CVPR_, pp. 13849–13860, 2024.
+
+
+Mengwei Xu, Wangsong Yin, Dongqi Cai, Rongjie Yi, Daliang Xu, Qipeng Wang, Bingyang Wu,
+
+Yihao Zhao, Chen Yang, Shihe Wang, et al. A survey of resource-efficient llm and multimodal
+
+foundation models. _arXiv preprint arXiv:2401.08092_, 2024.
+
+
+Lingfeng Yang, Yueze Wang, Xiang Li, Xinlong Wang, and Jian Yang. Fine-grained visual prompting.
+
+_NeurIPS_, 36, 2024.
+
+
+Yuhang Zang, Wei Li, Kaiyang Zhou, Chen Huang, and Chen Change Loy. Open-vocabulary detr
+
+with conditional matching. In _ECCV_, 2022.
+
+
+Jingyi Zhang, Jiaxing Huang, Sheng Jin, and Shijian Lu. Vision-language models for vision tasks: A
+
+survey. _IEEE TPAMI_, 2024.
+
+
+Lvmin Zhang, Anyi Rao, and Maneesh Agrawala. Adding conditional control to text-to-image
+
+diffusion models. In _ICCV_, pp. 3836–3847, 2023.
+
+
+Renrui Zhang, Rongyao Fang, Peng Gao, Wei Zhang, Kunchang Li, Jifeng Dai, Yu Qiao, and
+
+Hongsheng Li. Tip-adapter: Training-free clip-adapter for better vision-language modeling. In
+_ECCV_, 2022a.
+
+
+Wenqiao Zhang, Haochen Shi, Jiannan Guo, Shengyu Zhang, Qingpeng Cai, Juncheng Li, Sihui Luo,
+
+and Yueting Zhuang. Magic: Multimodal relational graph adversarial inference for diverse and
+unpaired text-based image captioning. In _AAAI_, pp. 3335–3343, 2022b.
+
+
+Kaiyang Zhou, Jingkang Yang, Chen Change Loy, and Ziwei Liu. Learning to prompt for vision
+language models. _arXiv preprint arXiv:2109.01134_, 2021.
+
+
+Kaiyang Zhou, Jingkang Yang, Chen Change Loy, and Ziwei Liu. Conditional prompt learning for
+
+vision-language models. In _CVPR_, 2022a.
+
+
+Xingyi Zhou, Rohit Girdhar, Armand Joulin, Philipp Krahenb ¨ uhl, ¨ and Ishan Misra. Detecting
+
+twenty-thousand classes using image-level supervision. In _ECCV_, 2022b.
+
+
+Zhenyu Zhou, Defang Chen, Can Wang, and Chun Chen. Fast ode-based sampling for diffusion
+
+models in around 5 steps. In _CVPR_, pp. 7777–7786, 2024.
+
+
+Beier Zhu, Yulei Niu, Yucheng Han, Yue Wu, and Hanwang Zhang. Prompt-aligned gradient for
+
+prompt tuning. In _ICCV_, pp. 15659–15669, 2023.
+
+
+15
+
+
+Under review as a conference paper at ICLR 2025
+
+
+
+**810**
+
+**811**
+
+
+**812**
+
+**813**
+
+**814**
+
+**815**
+
+**816**
+
+**817**
+
+
+**818**
+
+**819**
+
+**820**
+
+**821**
+
+**822**
+
+**823**
+
+
+**824**
+
+**825**
+
+**826**
+
+**827**
+
+**828**
+
+
+**829**
+
+**830**
+
+**831**
+
+**832**
+
+**833**
+
+**834**
+
+
+**835**
+
+**836**
+
+**837**
+
+**838**
+
+**839**
+
+**840**
+
+
+**841**
+
+**842**
+
+**843**
+
+**844**
+
+**845**
+
+**846**
+
+
+**847**
+
+**848**
+
+**849**
+
+**850**
+
+**851**
+
+
+**852**
+
+**853**
+
+**854**
+
+**855**
+
+**856**
+
+**857**
+
+
+**858**
+
+**859**
+
+**860**
+
+**861**
+
+**862**
+
+**863**
+
+
+
+**Figure** **7:** **Computational** **Graph** **and** **Diffused** **Prompt** . The top diagram illustrates the computational
+structure of our method. On the bottom left, we showcase the graphical representation of our method’s diffused
+prompt. Through diffusion sampling techniques, the diffused prompt **V** _t−_ 1 emerges as a fusion of **V** _t_ and _x_ .
+The resultant prediction _y_ is then formed by leveraging the diffused prompt, expanded as ” [CLASS] ” label
+**c** : _{_ **V** 0 _,_ **c** _}_, and paired with the image descriptor _x_ . Within the shaded rectangle, dashed arrows denote the
+diffusion procedure, while solid arrows highlight the sampling steps.
+
+
+A C OMPUTATIONAL GRAPH OF DIFFUSION PROMPTING
+
+
+In this section, we illustrate the computational graph of diffusion prompting in Figure 7. The figure is
+divided into two parts: the top diagram displays the overall computational structure of the method,
+while the bottom left part presents a graphical representation of the method’s diffused prompt. In this
+process, the diffused prompt **\** _pr_ otect \mathbf {V}_{t-1} is created through a fusion of **\** _protect \mathbf {V}_{t}_ and the image descriptor _x_ using
+diffusion sampling techniques. This results in the prediction _y_, which is generated by combining the
+diffused prompt, expanded as the ” [CLASS] ” label **\protect \mathbf {c}** : _\_ **i** f _m_ **mode \lbrace \else \textbraceleft \fi \mathbf {V}_{0}, \mathbf {c}\** _}_, with the image descriptor _x_ . The
+shaded rectangle in the diagram helps to visually differentiate the components of the process, where
+dashed arrows indicate the diffusion steps, and solid arrows represent the sampling stages. This figure
+provides a clear and concise visual representation of the complex processes involved in diffused
+prompting, highlighting the intricate interactions between different components of the computational
+model.
+
+
+B A DDITIONAL RELATED WORKS
+
+
+**Diffusion models.** This class of neural generative models is characterized by the employment of
+stochastic diffusion processes akin to those observed in thermodynamic systems (Sohl-Dickstein
+et al., 2015; Song et al., 2020). The operational principle of these models involves a sequential
+noise addition to data samples, followed by a learned neural network’s effort to reverse this process.
+This is achieved by gradually denoising the noise-saturated sample to retrieve data reflecting the
+trained data distribution. Significant strides in the realm of image generation have been accredited
+to the works of Ho _et al._ (Ho et al., 2020) and Song _et al._ (Song et al., 2020), while Dhariwal and
+Nichol (Dhariwal & Nichol, 2021) have been pivotal in pioneering classifier-guided diffusion for
+generation under specific conditions. Building on this foundation, GLIDE (Nichol et al., 2021) has
+further refined the methodology by incorporating conditioning on textual representations derived
+from CLIP. The concept of classifier-free guidance introduced by Ho _et al._ (Ho & Salimans, 2022) has
+brought forward a method of conditioning that judiciously balances fidelity and diversity, leading to
+notable enhancements in model performance (Nichol et al., 2021). However, guided diffusion models
+typically necessitate an extensive corpus of image-annotation pairs for effective training, prompting
+Hu _et_ _al._ (Hu et al., 2023) to suggest the novel concept of self-guided diffusion models. More
+contemporary developments include Hyperdiffusion (Lutati & Wolf, 2022; Erko c¸ et al., 2023), which
+targets the generation of implicit neural representations and 3D reconstruction through diffusion
+in weight space. To the best of our knowledge, we are the first to introduce diffusion models into
+
+
+16
+
+
+
+
+
+
+
+
+
+
+
+
+**864**
+
+**865**
+
+
+**866**
+
+**867**
+
+**868**
+
+**869**
+
+**870**
+
+**871**
+
+
+**872**
+
+**873**
+
+**874**
+
+**875**
+
+**876**
+
+**877**
+
+
+**878**
+
+**879**
+
+**880**
+
+**881**
+
+**882**
+
+
+**883**
+
+**884**
+
+**885**
+
+**886**
+
+**887**
+
+**888**
+
+
+**889**
+
+**890**
+
+**891**
+
+**892**
+
+**893**
+
+**894**
+
+
+**895**
+
+**896**
+
+**897**
+
+**898**
+
+**899**
+
+**900**
+
+
+**901**
+
+**902**
+
+**903**
+
+**904**
+
+**905**
+
+
+**906**
+
+**907**
+
+**908**
+
+**909**
+
+**910**
+
+**911**
+
+
+**912**
+
+**913**
+
+**914**
+
+**915**
+
+**916**
+
+**917**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Table 5:** Comparison with CoOp for various epochs.
+
+
+Epochs Base New H
+
+
+10 80.29 73.51 76.26
+
+50 81.35 74.97 77.72
+
+100 81.47 74.88 77.70
+
+200 81.78 74.24 77.65
+
+
+**Table 6:** Comparison with 4-shots on domain generalization. Our results are competitive for all domains.
+
+
+Source Target
+
+
+ImageNet -V2 -S -A -R Average
+
+
+VPT (Jia et al., 2022) 69.24 62.13 45.78 48.16 72.91 57.37
++ Prompt Diffusion 70.27 63.83 48.15 50.97 76.15 60.12
+
+
+CoCoOp (Zhou et al., 2022a) 70.13 63.05 46.48 49.36 73.80 58.17
++ Prompt Diffusion 70.96 64.12 48.92 51.47 76.93 60.75
+
+
+MaPLe (Khattak et al., 2023a) 70.72 64.07 49.15 50.90 76.98 60.83
++ Prompt Diffusion 71.23 65.24 50.21 51.93 78.06 62.11
+
+
+the realm of prompt learning. Our diffusion prompting involves gradually refining prompts with a
+diffusion transformer, which leads to the development of custom prompts tailored to each sample,
+thereby enhancing the accuracy of predictions and their generalization across downstream tasks.
+
+
+C H YPERPARAMETER SENSITIVITY AND FEW - SHOT .
+
+
+Table 5 presents a comparison of our model’s performance over different epochs relative to CoOp’s
+training duration of 200 epochs. Our model reaches convergence around the 50-epoch mark and
+surpasses the performance of CoOp after 200 epochs. Additionally, we also conduct a few-shot
+learning experiment (4-shot) similar to those conducted with CoOp and CoCoOp, as shown in Table 6.
+In these comparisons, our model consistently achieves improved performance across a range of
+datasets.
+
+
+D P ARAMETER - EFFICIENT COMPARISON .
+
+
+Table 7 contrasts our approach with four other parameter-efficient fine-tuning techniques. Our
+integration with MaPLe (Khattak et al., 2023a) showcases superior average performance, underscoring
+its superior ability to generalize in comparison to other parameter-efficient fine-tuning approaches.
+Furthermore, we have applied our plugin in conjunction with LLU (Ibing et al., 2023) in a base-to-new
+setting, where it also exhibits enhanced performance relative to LLU alone.
+
+
+E E FFECT OF P ROMPT L ENGTH ON P ERFORMANCE
+
+
+The length of prompts plays a significant role in the final performance of prompt learning methods.
+To analyze the impact of prompt length, we conducted experiments with our prompt diffusion method
+using different prompt lengths across various baseline methods. It is worth noting that the prompt
+lengths used in our experiments align with the default prompt lengths adopted by the respective
+baseline methods: _L_ = 4 for VPT and CoCoOp, and _L_ = 9 for MaPLe. The results are summarized
+in Tables 8, 9, and 10. These results demonstrate that the optimal prompt length varies across different
+baselines, with moderate lengths generally leading to better performance. For our method, we use the
+respective default prompt lengths for fair comparisons: _L_ = 4 for VPT and CoCoOp, and _L_ = 9 for
+MaPLe. This ensures consistency and fairness in our evaluation.
+
+
+17
+
+
+**918**
+
+**919**
+
+
+**920**
+
+**921**
+
+**922**
+
+**923**
+
+**924**
+
+**925**
+
+
+**926**
+
+**927**
+
+**928**
+
+**929**
+
+**930**
+
+**931**
+
+
+**932**
+
+**933**
+
+**934**
+
+**935**
+
+**936**
+
+
+**937**
+
+**938**
+
+**939**
+
+**940**
+
+**941**
+
+**942**
+
+
+**943**
+
+**944**
+
+**945**
+
+**946**
+
+**947**
+
+**948**
+
+
+**949**
+
+**950**
+
+**951**
+
+**952**
+
+**953**
+
+**954**
+
+
+**955**
+
+**956**
+
+**957**
+
+**958**
+
+**959**
+
+
+**960**
+
+**961**
+
+**962**
+
+**963**
+
+**964**
+
+**965**
+
+
+**966**
+
+**967**
+
+**968**
+
+**969**
+
+**970**
+
+**971**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Table 7:** Comparison with parameter-efficient fine-tuning methods in the base-to-new setting across 11 datasets.
+
+
+Venues Base New H
+
+
+ProGrad (Zhu et al., 2023) ICCV 23 82.79 68.55 74.46
+CLIP Adapter (Gao et al., 2024) IJCV 82.62 70.97 76.02
+LLU (Ibing et al., 2023) CVPR 23 83.48 74.47 78.46
+MaPLe (Khattak et al., 2023a) CVPR 23 82.28 75.14 78.55
+
+
+**Table 8:** Effect of prompt length on VPT + Prompt Diffusion.
+
+|Length(L)|Base New H|
+|---|---|
+|4<br>8<br>16|74.98<br>74.97<br>74.97<br>75.73<br>75.26<br>75.49<br>72.97<br>72.65<br>72.80|
+
+
+
+**Table 9:** Effect of prompt length on CoCoOp + Prompt Diffusion.
+
+|Length(L)|Base New H|
+|---|---|
+|4<br>8<br>16|81.35<br>74.97<br>78.02<br>82.97<br>76.93<br>79.84<br>78.91<br>74.11<br>76.43|
+
+
+
+**Table 10:** Effect of prompt length on MaPLe + Prompt Diffusion.
+
+|Length(L)|Base New H|
+|---|---|
+|4<br>9<br>16|82.93<br>76.15<br>79.40<br>83.39<br>77.32<br>80.24<br>82.77<br>75.93<br>79.20|
+
+
+
+F C OMPUTATIONAL L OAD AND T RAINING E FFICIENCY
+
+
+To address concerns about the computational load introduced by our method, we conducted a
+comparative analysis of training time across baseline methods and our proposed approach. While
+our method introduces a slightly higher computational load due to the per-sample prompt overfitting
+step and the diffusion process, the increase is modest. Specifically, the per-sample prompt overfitting
+step requires only three iterations to generate the overfitted prompts, ensuring efficiency without
+compromising performance. The training times (in hours) and corresponding performance (Base,
+New, and Harmonic Mean) for each method are summarized in Table 11. The results demonstrate
+that while the training time increases slightly (approximately 1 _._ 1 _\times_ to 1 _._ 3 _\times_ that of baseline methods),
+our method consistently achieves better performance in terms of Base, New, and Harmonic Mean (H).
+This highlights a favorable trade-off between computational load and performance. The per-sample
+prompt overfitting step, coupled with the diffusion model, plays a critical role in enhancing the
+model’s adaptability to diverse samples.
+
+
+G A DDITIONAL E XPERIMENTS ON VPT-D EEP
+
+
+To demonstrate the versatility of our method, we conducted additional experiments with VPT-deep.
+The results, presented in Table 12, show that incorporating our prompt diffusion significantly improves
+the performance of VPT-deep across all metrics, including Base, New, and Harmonic Mean (H).
+These results confirm that our approach is not limited to VPT-shallow but can also effectively enhance
+
+
+18
+
+
+**972**
+
+**973**
+
+
+**974**
+
+**975**
+
+**976**
+
+**977**
+
+**978**
+
+**979**
+
+
+**980**
+
+**981**
+
+**982**
+
+**983**
+
+**984**
+
+**985**
+
+
+**986**
+
+**987**
+
+**988**
+
+**989**
+
+**990**
+
+
+**991**
+
+**992**
+
+**993**
+
+**994**
+
+**995**
+
+**996**
+
+
+**997**
+
+**998**
+
+**999**
+
+**1000**
+
+**1001**
+
+**1002**
+
+
+**1003**
+
+**1004**
+
+**1005**
+
+**1006**
+
+**1007**
+
+**1008**
+
+
+**1009**
+
+**1010**
+
+**1011**
+
+**1012**
+
+**1013**
+
+
+**1014**
+
+**1015**
+
+**1016**
+
+**1017**
+
+**1018**
+
+**1019**
+
+
+**1020**
+
+**1021**
+
+**1022**
+
+**1023**
+
+**1024**
+
+**1025**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Table 11:** Training time (in hours) and performance comparison across baseline methods and our approach.
+
+|Method|Base New H|TrainingTime(hours)|
+|---|---|---|
+|VPT Jia et al. (2022)<br>+ Prompt Diffusion|72.53<br>72.34<br>72.43<br>74.98<br>74.97<br>74.97|25<br>28|
+|CoCoOp Zhou et al. (2022a)<br>+ Prompt Diffusion|80.47<br>71.69<br>75.83<br>81.35<br>74.97<br>78.02|17<br>20|
+|MaPLe Khattak et al. (2023a)<br>+ Prompt Diffusion|82.28<br>75.14<br>78.55<br>83.39<br>77.32<br>80.24|21<br>27|
+|PromptSRC Khattak et al. (2023b)<br>+ Prompt Diffusion<br>CoPrompt Roy & Etemad (2024)|84.26<br>76.10<br>79.97<br>85.74<br>78.97<br>82.22<br>84.00<br>77.23<br>80.48|23<br>30<br>23|
+|+ Prompt Diffusion|86.14<br>80.01<br>82.96|30|
+
+
+
+the VPT-deep prompt learning paradigm. The consistent improvement across all metrics highlights
+the adaptability and effectiveness of our method in different prompt learning settings.
+
+
+**Table 12:** Performance comparison of VPT-deep with and without Prompt Diffusion.
+
+|Method|Base New H|
+|---|---|
+|VPT-deep<br>+ Prompt Diffusion|74.15<br>74.01<br>74.08<br>77.15<br>76.89<br>77.02|
+
+
+
+H P ROMPT D IFFUSION FOR V ARIOUS P ROMPT L EARNING M ETHODS
+
+
+While the proposed method leverages the meta-net _\pi_ in CoCoOp, it is fully adaptable to other prompt
+learning methods, such as VPT and MaPLe, which do not rely on _\pi_ . For these methods, during
+training, we perform **per-sample prompt overfitting** to generate the corresponding overfitted prompts
+or tokens. These overfitted prompts or tokens are then reconstructed using the diffusion process.
+Specifically, for multi-modal prompt learning methods, such as MaPLe, we generate overfitted
+prompts for both the textual and visual branches during the per-sample prompt overfitting stage.
+The diffusion process then reconstructs these overfitted prompts independently for each modality.
+This dual reconstruction ensures that both the textual and visual prompts are refined and aligned
+with their respective input modalities, contributing to improved performance in multi-modal tasks.
+Finally, the reconstructed prompts or tokens are embedded back into the original models, such as
+VPT and MaPLe, for prediction. This flexibility highlights that our method is not tied to any specific
+architecture. Instead, it serves as a **plug-and-play module** that can seamlessly integrate with various
+prompt learning paradigms, including visual prompt tuning and multi-modal prompt tuning. By
+adapting to the needs of different frameworks, our method enhances generalizability and improves
+performance across a wide range of tasks.
+
+
+I E FFECT OF L OSS W EIGHT _\beta_ ON P ERFORMANCE
+
+
+To analyze the impact of the loss weight _\beta_ in Equation (8), we conducted experiments with different
+values of _\beta_ across VPT, CoCoOp, and MaPLe. The results are summarized in Tables 13, 14, and 15.
+The results show that the best performance across all metrics (Base, New, and Harmonic Mean) is
+achieved when \ b _e_ ta = 0.01 . This indicates that a small weight for the diffusion loss term provides the
+optimal balance between the cross-entropy loss and the reconstruction objective. Setting _\beta_ too high
+( \ beta = 1 ) places excessive emphasis on the diffusion term, slightly degrading performance. Conversely,
+setting \ beta = 0 removes the benefits of the diffusion process entirely, leading to a significant drop in
+performance.
+
+
+19
+
+
+**1026**
+
+**1027**
+
+
+**1028**
+
+**1029**
+
+**1030**
+
+**1031**
+
+**1032**
+
+**1033**
+
+
+**1034**
+
+**1035**
+
+**1036**
+
+**1037**
+
+**1038**
+
+**1039**
+
+
+**1040**
+
+**1041**
+
+**1042**
+
+**1043**
+
+**1044**
+
+
+**1045**
+
+**1046**
+
+**1047**
+
+**1048**
+
+**1049**
+
+**1050**
+
+
+**1051**
+
+**1052**
+
+**1053**
+
+**1054**
+
+**1055**
+
+**1056**
+
+
+**1057**
+
+**1058**
+
+**1059**
+
+**1060**
+
+**1061**
+
+**1062**
+
+
+**1063**
+
+**1064**
+
+**1065**
+
+**1066**
+
+**1067**
+
+
+**1068**
+
+**1069**
+
+**1070**
+
+**1071**
+
+**1072**
+
+**1073**
+
+
+**1074**
+
+**1075**
+
+**1076**
+
+**1077**
+
+**1078**
+
+**1079**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Table 13:** Effect of _\beta_ on VPT + Prompt Diffusion.
+
+|Col1|Base New H|
+|---|---|
+|0<br>0.01<br>0.1<br>1|72.53<br>72.34<br>72.43<br>74.98<br>74.97<br>74.97<br>73.45<br>74.71<br>74.07<br>73.16<br>73.15<br>73.16|
+
+
+
+**Table 14:** Effect of _\beta_ on CoCoOp + Prompt Diffusion.
+
+|Col1|Base New H|
+|---|---|
+|0<br>0.01<br>0.1<br>1|80.47<br>71.69<br>75.83<br>81.35<br>74.97<br>78.02<br>80.93<br>73.88<br>77.24<br>80.75<br>71.82<br>76.02|
+
+
+
+**Table 15:** Effect of _\beta_ on MaPLe + Prompt Diffusion.
+
+|Col1|Base New H|
+|---|---|
+|0<br>0.01<br>0.1<br>1|82.28<br>75.14<br>78.02<br>83.39<br>77.32<br>80.24<br>83.03<br>76.81<br>79.80<br>82.74<br>75.97<br>79.21|
+
+
+
+J E VALUATION U NDER D ISTRIBUTIONAL S HIFTS
+
+
+To address the limitations of existing SOTA prompt methods under different distributional shifts, we
+conducted a comprehensive evaluation of our method in combination with Xiao et al.’s ”Any-Shift
+Prompting for Generalization over Distributions” (CVPR 2024). We evaluated performance across
+various types of shifts, including covariate, label, concept, conditional, and multiple shifts. The results
+are summarized in Tables 16, 17, 18, and 19. From these results, it is evident that our method improves
+performance across all types of shifts compared to Xiao et al.’s method alone. This comprehensive
+comparison highlights the limitations of existing SOTA methods in adapting to distributional shifts
+and underscores the critical importance of our contribution. Specifically, **Prompt Diffusion** enhances
+instance-level adaptability by refining prompts during inference, thereby addressing the instability
+and inefficiency caused by fixed prompts under shifting distributions.
+
+
+**Table 16:** Performance under covariate shifts.
+
+|Method|PACS VLCS Office-Home DomainNet ImageNet-v2 ImageNet-S ImageNet-A ImageNet-R|
+|---|---|
+|Xiao et al. (2024)<br>+ Prompt Diffusion|98.16<br>86.54<br>85.16<br>60.93<br>64.53<br>49.80<br>51.52<br>77.56<br>99.11<br>87.63<br>86.25<br>62.11<br>65.71<br>51.12<br>52.74<br>78.91|
+
+
+
+**Table 17:** Performance under label shifts.
+
+|Method|Base New H|
+|---|---|
+|Xiao et al. (2024)<br>+ Prompt Diffusion|82.36<br>76.30<br>79.21<br>83.71<br>78.21<br>80.87|
+
+
+
+**Table 18:** Performance under concept and conditional shifts.
+
+|Method|Concept Shift (ImageNet-superclass) Conditional Shift (Living-17) Conditional Shift (Entity-30)|
+|---|---|
+|Xiao et al. (2024)<br>+ Prompt Diffusion|71.12<br>88.41<br>81.74<br>73.24<br>90.17<br>83.25|
+
+
+
+20
+
+
+**1080**
+
+**1081**
+
+
+**1082**
+
+**1083**
+
+**1084**
+
+**1085**
+
+**1086**
+
+**1087**
+
+
+**1088**
+
+**1089**
+
+**1090**
+
+**1091**
+
+**1092**
+
+**1093**
+
+
+**1094**
+
+**1095**
+
+**1096**
+
+**1097**
+
+**1098**
+
+
+**1099**
+
+**1100**
+
+**1101**
+
+**1102**
+
+**1103**
+
+**1104**
+
+
+**1105**
+
+**1106**
+
+**1107**
+
+**1108**
+
+**1109**
+
+**1110**
+
+
+**1111**
+
+**1112**
+
+**1113**
+
+**1114**
+
+**1115**
+
+**1116**
+
+
+**1117**
+
+**1118**
+
+**1119**
+
+**1120**
+
+**1121**
+
+
+**1122**
+
+**1123**
+
+**1124**
+
+**1125**
+
+**1126**
+
+**1127**
+
+
+**1128**
+
+**1129**
+
+**1130**
+
+**1131**
+
+**1132**
+
+**1133**
+
+
+
+Under review as a conference paper at ICLR 2025
+
+
+**Table 19:** Performance under multiple shifts.
+
+
+Method Art Clipart Product Real Mean
+Xiao et al. (2024) 83.40 72.53 91.24 90.84 84.50
++ Prompt Diffusion 85.11 74.07 92.72 91.71 85.90
+
+
+K G ENERALIZABILITY TO V IDEO U NDERSTANDING T ASKS
+
+
+To explore the generalizability of our method beyond the image-text domain, we applied our approach
+to video understanding tasks, specifically using the setup from Ju et al. (”Prompting visual-language
+models for efficient video understanding,” ECCV 2022). We conducted experiments on closed-set
+action recognition datasets, including HMDB-51, UCF-101, Kinetics-400 (K-400), and Kinetics-700
+(K-700). The results, presented in Table 20, are reported in terms of Top-1 accuracy. Our method
+consistently improves performance across all datasets. This demonstrates that **Prompt Diffusion**
+can effectively adapt to video tasks, leveraging its ability to generate instance-specific prompts that
+capture temporal and contextual information unique to video data. However, we recognize that
+applying our method to other modalities, such as audio or multi-modal tasks, may introduce new
+challenges. For instance, the nature of sequential and hierarchical dependencies in audio signals may
+require further adaptations to the diffusion process, such as incorporating domain-specific priors or
+preconditioning steps for better feature alignment. These experimental results and a discussion of
+potential challenges and adaptations are included to highlight the versatility of our approach and to
+address suggestions regarding generalizability beyond image-text tasks.
+
+
+**Table 20:** Performance on closed-set action recognition datasets.
+
+|Method|HMDB 51 UCF 101 K 400 K 700<br>- - - -|
+|---|---|
+|Ju et al. (2022)<br>+ Prompt Diffusion|66.4<br>93.6<br>76.6<br>64.7<br>**67.3**<br>**95.1**<br>**77.8**<br>**66.3**|
+
+
+
+21
+
+
