@@ -197,6 +197,18 @@ def standardize_paper(
         for review in official_reviews
         if review["scores"]["rating"]["value"] is not None
     ]
+    authors = deepcopy(content.get("authors"))
+    author_ids = deepcopy(content.get("authorids"))
+    # Newer public forms may return explicit author profile objects. Keep the
+    # original objects in content and normalize only these schema fields.
+    if isinstance(authors, list) and any(isinstance(a, dict) for a in authors):
+        original_authors = authors
+        authors = [a["fullname"] if isinstance(a, dict) else a for a in authors]
+        if author_ids is None and all(
+            isinstance(a, dict) and isinstance(a.get("username"), str)
+            for a in original_authors
+        ):
+            author_ids = [a["username"] for a in original_authors]
     return {
         "schema_version": SCHEMA_VERSION,
         "forum_id": forum_id,
@@ -204,8 +216,8 @@ def standardize_paper(
         "venue_id": venue_id,
         "submission_number": submission_number,
         "title": deepcopy(content.get("title")),
-        "authors": deepcopy(content.get("authors")),
-        "author_ids": deepcopy(content.get("authorids")),
+        "authors": authors,
+        "author_ids": author_ids,
         "abstract": deepcopy(content.get("abstract")),
         "source_url": "https://openreview.net/forum?" + urlencode({"id": forum_id}),
         "content": content,

@@ -30,6 +30,20 @@ def submission():
     }
 
 
+def test_profile_authors_preserve_raw_objects_and_normalize_explicit_fields(submission):
+    author = {
+        "fullname": "Example Author",
+        "username": "~Example_Author1",
+        "institutions": [{"name": "Example"}],
+    }
+    submission["content"]["authors"] = {"value": [author]}
+    submission["content"].pop("authorids")
+    result = standardize_paper(submission, [], 2027)
+    assert result["authors"] == ["Example Author"]
+    assert result["author_ids"] == ["~Example_Author1"]
+    assert result["content"]["authors"] == [author]
+
+
 def note(note_id="r1", kind="Official_Review", year=2024, **changes):
     result = {
         "id": note_id,

@@ -1,5 +1,9 @@
 # ICLR 2024 / 2025 论文与官方审稿数据
 
+## 数据构建与人工审核入口
+
+已增加与采集解耦的 [processing PDF 构建管线](processing/README.md)：从已有的 2024/2025/2027 索引读取论文，按 S01–S07 策略修改 LaTeX，隔离编译配对 PDF，停在 AI Reviewer 前。运行入口为 `python datasets/process.py`，支持 `--year`、`--papers`、`--strategy` 和断点跳过。策略 txt 及编号见 [Prompt 索引](processing/prompts/README.md)，人工审核 HTML 位于 `datasets/index.html`（运行 `review` 后生成）。原项目 `ara` 的其他工作流保持原样。
+
 `prepare_iclr.py` 从 OpenReview 官方 API 下载每年 250 篇 PDF，提取全文，并保存对应的公开正式审稿分数、意见和决定。整个流程不调用语言模型。
 
 ## 运行
