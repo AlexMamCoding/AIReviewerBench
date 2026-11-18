@@ -17,7 +17,15 @@
 - **评分对照**：按基础论文汇总重复评分、均值、标准差、相对原稿的变化及官方原稿评分。
 - **可审计工件**：保存原始响应、逐次尝试、输入哈希及结构化结果，支持 Markdown 报告和 benchmark 导出。
 
-项目以命令行和本地文件为入口，不需要部署网页服务。不执行论文作者的脚本或 TeX 构建命令。
+项目以命令行和本地文件为入口，不需要部署网页服务。`ara` 不执行论文作者的脚本或 TeX 构建命令。
+
+## 从已有数据构建配对 PDF
+
+新增的 [datasets/processing 管线](datasets/processing/README.md) 读取现有 2024/2025/2027 数据索引，
+按 [S01–S07 策略](datasets/processing/prompts/README.md) 编辑 LaTeX，在隔离环境中编译 V00 与修改组 PDF，
+执行内容与未修改区域检查，停在 AI Reviewer 之前。入口为 `uv run python datasets/process.py`；
+支持年份/论文/策略选择、恢复跳过和数据主目录下按标题归组的人工审核 HTML。
+该模块不改变下述 `ara` 评分与实验协议；依赖及实测范围见 [处理管线说明](datasets/processing/README.md)。
 
 ## 快速开始：完全离线的演示
 
