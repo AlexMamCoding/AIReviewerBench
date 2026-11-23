@@ -152,3 +152,55 @@ PY
 - [OpenReview 获取投稿、审稿与论坛 notes](https://docs.openreview.net/how-to-guides/data-retrieval-and-modification/how-to-get-all-notes-for-submissions-reviews-rebuttals-etc)
 - [OpenReview 官方 Python 客户端分页实现](https://github.com/openreview/openreview-py/blob/master/openreview/tools.py)
 - [PyMuPDF4LLM 0.0.27](https://pypi.org/project/pymupdf4llm/0.0.27/)
+
+## ICLR 2026 人工抽样操作手册
+
+从仓库根目录运行。采集程序使用独立环境，抽样命令使用项目环境。首次安装：
+
+```bash
+uv sync --locked --dev
+test -x datasets/.venv/bin/python || uv venv datasets/.venv
+uv pip sync --python datasets/.venv/bin/python datasets/requirements.txt
+datasets/.venv/bin/python datasets/setup_ocr.py
+uv run python datasets/process.py sample --help
+```
+
+完整启动命令见[项目 README](../README.md#iclr-2026-人工在环抽样)。示例的 250 是采集的论文数。实际统计总体是本次指定索引内符合入池规则的全部论文；样本量或各层不足时，`init` 会输出缺口，并写 `pool-diagnostics.json`。可以扩大采集的 `--count` 后重新提取初始评分，再初始化新一批次。报告中的 `indexed`、`eligible`、`excluded` 分别给出原始索引数、可配对数和排除原因。
+
+### 初始评分和固定配对
+
+1. 采集器取得 `2026/papers.jsonl` 及对应的 `pdf/`、`records/`。它保留抓取时最新的公开官方评审。采集与评分提取均支持 `--login` 交互登录。
+2. `initial_ratings.py` 对未修改过的正式评审使用创建时评分（服务端 `tcdate == tmdate`）。对于修改过的评审，查公开的创建编辑，要求 note ID 和创建时间吻合、编辑自身未被改写且评分公开。输出每条已确认的评分、forum ID、review ID 及出处。接口错误可用原命令续跑；已查过的结果按索引哈希缓存于输出旁的 `.cache/` 目录。需要重新查询已判定不可见的历史时可换输出文件名。[OpenReview Edit 说明](https://docs.openreview.net/getting-started/objects-in-openreview/introduction-to-edits)
+3. 若已有经核实的初始评分归档，可作为 `--initial-ratings FILE` 输入，每行一条 JSON，例如下方格式。请把示意字段替换为实际值。每个评审只出现一次，`source` 填写可追溯的历史快照位置或创建编辑 ID。归档的出处由提供者核实。省略该参数时仅使用索引中可证明未改动的评分。
+4. 进入候选池要求至少两份不同的正式评审，年份、投稿编号、论坛和评审邀请均对应，具有稿件 PDF SHA-256，且全部正式评审均有初始分。层别依据全部初始分的算术平均值，默认高 ≥ 7，中 ≥ 5 且 < 7，低 < 5；可在初始化指定 `--high-cutoff`、`--mid-cutoff`。按种子、forum ID 和 review ID 的 SHA-256 排序选出两份，独立于分数高低、输入行顺序和人工结果。两份供核查的评审正文来自冻结索引，分层分数来自初始版本。表单绑定正文快照和 PDF 哈希。
+
+```json
+{"forum_id":"实际论坛ID","review_id":"实际评审ID","initial_rating":6,"source":"初始评审历史快照位置"}
+```
+
+### 先验、配额与核查
+
+设某层论文数为 `N_h`，可配对论文总数为 `N`。管线用 `s_h = N_h/N` 作该层的先验均值，以共同的先验权重 `k` 初始化 `Beta(k*s_h, k*(1-s_h))`。默认 `--prior-strength 5`，可以在启动前调整。这个设定将候选池占比作为核验产出率的初始估计；真实表现由逐轮人工记录更新。候选池占比在该批次内固定，变化的是后验估计和下一轮抽样配额。
+
+- 默认 6 轮，可选 `--rounds 5` 至 `10`，每轮 20 篇。前三轮高／中／低依次为 7/7/6、7/6/7、6/7/7。自第 4 轮，各层保底 4、上限 10；按上一轮后验均值降序分配剩余名额，同均值按高、中、低顺序。候选有限时会为后续轮次保留足够库存。
+- `draw` 在层内按种子和轮次随机排序、跨轮不放回。它输出 `round-01.json` 等核查表。重复 `draw` 返回尚未提交的同一轮，保留已填写内容。
+- 人工填写每个配对的 `checked_by`，在三个 `items` 中各填 `verdict` 与具体 `evidence`，其余字段保留原值。对论文核查核心研究，对评审核查核心判断。三项均为 `human_led` 才合格；任一项为 `not_human_led` 则不合格；剩余情况为 `unknown`，依据填已查来源和未能确认的原因。分数只用于分层。表单片段示意为 `"verdict": "unknown", "evidence": "已查……，尚缺……"`。
+- `submit --round N` 要求整轮填完，并核对样本、评审、PDF 版本和核查依据。相同提交可以重试；已接收的结果冻结在 `sampling.json`。中断后执行 `status` 查看已完成轮数、待填轮次及各层正式合格数缺口，再继续同一 `--root`。修改种子、阈值、索引、先验或轮数时使用新目录。
+- 各层累计核查 `n`、确认合格 `x`、未知 `u`，后验为 `Beta(k*s_h+x, k*(1-s_h)+n-x)`。未知单列，计入调度用的未确认数。已核查样本真实合格比例的上下界为 `[x/n, (x+u)/n]`。例如 12 合格、3 不合格、5 未知对应 60%–85%。
+- `status` 比较按原池占比和下一轮配额抽样的预期确认产出，给出每 20 对预计多确认的数量，以及按独立 Beta 后验模拟的比例差 95% 可信区间。该区间描述预期确认率之差；“未知”无法给出实测 AI 混入率。末轮后若剩余候选足够，可在报告中查看下一批的假设比较。
+
+### 导出与后续使用
+
+跑完计划轮次，且中、低层达到初始化指定的最低**已确认合格数**后，`export` 生成 `qualified.jsonl` 和 `report.json`。每条配对保留年份、forum ID、PDF 路径与哈希、层别、两份正式评审及其版本、初始评分出处、轮次、核查人与依据。完整候选池、排除明细、每轮预定配额、配对名单、三类计数及轮末后验都保存在 `sampling.json`。
+
+如需把已核验论文交给现有 PDF 解析器，可从正式导出的配对中提取 forum ID，传给 `direct`。下面沿用项目 README 设置的 `RUN`、`DATA`，用 Bash 执行：
+
+```bash
+mapfile -t FORUMS < <(python -c 'import json, sys; print("\n".join(json.loads(line)["forum_id"] for line in open(sys.argv[1], encoding="utf-8")))' "$RUN/qualified.jsonl")
+if (( ${#FORUMS[@]} )); then
+    uv run python datasets/process.py --dataset "$DATA" direct --year 2026 \
+      --papers "${FORUMS[@]}" --root "$RUN/direct"
+fi
+```
+
+评测时以 `qualified.jsonl` 内冻结的两份评审作为参考，按层报告表现。采集规模、分层边界和正式导出门槛均应与报告一起保存。

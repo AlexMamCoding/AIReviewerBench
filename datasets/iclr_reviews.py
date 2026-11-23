@@ -60,6 +60,20 @@ def parse_numeric_score(value: Any) -> int | float | None:
         return None
 
 
+def unchanged_initial_rating(review):
+    """Unedited public note, using OpenReview server timestamps."""
+    times = review["timestamps"]
+    created = times.get("tcdate")
+    if type(created) is int and created > 0 and created == times.get("tmdate"):
+        value = parse_numeric_score(review["scores"]["rating"]["value"])
+        if value is not None:
+            return {
+                "initial_rating": value,
+                "source": f"{review['source_url']} (tcdate=tmdate={created})",
+            }
+    return None
+
+
 def _invitations(note: dict[str, Any]) -> list[str]:
     values = note.get("invitations") or []
     if isinstance(values, str):
@@ -205,8 +219,7 @@ def standardize_paper(
         original_authors = authors
         authors = [a["fullname"] if isinstance(a, dict) else a for a in authors]
         if author_ids is None and all(
-            isinstance(a, dict) and isinstance(a.get("username"), str)
-            for a in original_authors
+            isinstance(a, dict) and isinstance(a.get("username"), str) for a in original_authors
         ):
             author_ids = [a["username"] for a in original_authors]
     return {

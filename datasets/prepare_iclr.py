@@ -383,7 +383,9 @@ def verify_year(directory, expected):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--years", type=int, nargs="+", choices=(2024, 2025), default=[2024, 2025])
+    parser.add_argument(
+        "--years", type=int, nargs="+", choices=(2024, 2025, 2026), default=[2024, 2025]
+    )
     parser.add_argument("--count", type=int, default=250)
     parser.add_argument("--seed", type=int, default=20261116)
     parser.add_argument(
