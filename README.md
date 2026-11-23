@@ -1,7 +1,6 @@
 # AIReviewerBench
 
-用于研究 AI 论文评审行为的可复现实验工具：对同一篇论文构造受控变体，独立评分，
-再比较模型分数、官方原稿评分与条件间差异。
+AIReviewerBench 用于研究 AI 如何评审论文，以及看到作者的新证据后是否会修正判断。单轮实验比较受控论文变体的模型评分与官方原稿评分。多轮实验可从 ICLR 2026 人工核验样本中重建讨论，比较 Reviewer 在同一历史检查点的判断。
 
 当前 Python 包名为 `aireviewarena`，命令行入口为 `ara`，实现基于
 [AIReviewArena 设计指南](AIReviewArena_Design.md)。支持 DeepSeek、OpenAI-compatible
@@ -18,6 +17,62 @@
 - **可审计工件**：保存原始响应、逐次尝试、输入哈希及结构化结果，支持 Markdown 报告和 benchmark 导出。
 
 项目以命令行和本地文件为入口，不需要部署网页服务。`ara` 不执行论文作者的脚本或 TeX 构建命令。
+
+## ICLR 多轮 rebuttal
+
+`rebuttal/` 提供独立初审、固定历史回放和 Author–Reviewer 多轮互动三条轨道。可从同一初审快照分叉比较充分证据、证据不足和无新证据。Author 与 Reviewer 可分别固定模型、技能版本、可用工具和预算。
+
+在仓库根目录执行以下命令，可离线运行三组对照并导出逐条判分。完整的历史导入、运行恢复、模型配置和技能扩展示例见[多轮 rebuttal 使用说明](rebuttal/README.md)。
+
+```bash
+mkdir -p workspace/rebuttal
+RUN_DIR=$(mktemp -d workspace/rebuttal/demo.XXXXXX)
+uv run python -m rebuttal conditions --db "$RUN_DIR/world.sqlite" --run demo \
+  --scenario rebuttal/fixtures/gap/scenario.json --config rebuttal/fixtures/skills.json \
+  --rubric rebuttal/fixtures/gap/private_rubric.json --out "$RUN_DIR/branches"
+```
+
+## ICLR 2026 人工在环抽样
+
+一篇论文与两份正式评审组成一个配对。高、中、低分层的 Beta 先验均值取各层在可配对候选池中的论文占比。默认核查 6 轮，每轮 20 个配对。前三轮使用预设配额，每轮提交人工核查结果后更新各层后验，从第 4 轮起用后验均值分配下一轮名额。参数、配额上下限与恢复步骤见[数据集手册](datasets/README.md#iclr-2026-人工抽样操作手册)，研究设计见[抽样指南](docs/ICLR_2026_Human_in_the_Loop_Sampling.md)。
+
+在仓库根目录使用 Bash。首次使用按数据集手册安装依赖。已有 2026 索引时，将 `DATA` 指向包含 `2026/papers.jsonl` 的目录，可以直接从初始评分步骤开始。下面把新采集的 2026 索引和本次核查结果放在独立目录。
+
+```bash
+DATA="$PWD/workspace/iclr2026-input"
+RUN="$PWD/workspace/iclr2026-sampling"
+datasets/.venv/bin/python datasets/prepare_iclr.py --years 2026 --count 250 --output "$DATA" --login
+datasets/.venv/bin/python datasets/initial_ratings.py --index "$DATA/2026/papers.jsonl" \
+  --output "$DATA/2026/initial-ratings.jsonl" --login
+
+uv run python datasets/process.py sample init --index "$DATA/2026/papers.jsonl" \
+  --initial-ratings "$DATA/2026/initial-ratings.jsonl" --rounds 6 --prior-strength 5 \
+  --min-qualified-mid 4 --min-qualified-low 4 --root "$RUN"
+uv run python datasets/process.py sample draw --root "$RUN"
+```
+
+打开 `draw` 输出的 `fill_form` 文件。每个配对填写 `checked_by`，在论文和两份评审上分别填写 `verdict` 和 `evidence`。可用结论为 `human_led`、`not_human_led`、`unknown`。
+
+```bash
+uv run python datasets/process.py sample submit --round 1 --root "$RUN"
+uv run python datasets/process.py sample status --root "$RUN"
+uv run python datasets/process.py sample draw --root "$RUN"     # 第 2 轮
+# 每轮填写表单并 submit --round 实际轮号；最后一轮提交后导出
+uv run python datasets/process.py sample export --root "$RUN"
+```
+
+`qualified.jsonl` 包含达到正式导出条件的人工合格配对，`report.json` 给出分层计数、实际先验和最终后验。运行过程不需要模型 API。
+
+### 将核验样本用于固定历史回放
+
+沿用上面的 `RUN`。将 `ARCHIVE_INDEX_JSONL` 设为已核实的历史归档索引路径。抽样结果确定论文和两份入选评审，归档提供检查点当时可见的稿件版本、初评、作者回复及独立判分表。输入格式和可离线运行的归档样例见[多轮使用说明](rebuttal/README.md#从-iclr-2026-抽样结果制作固定回放)。
+
+```bash
+uv run python -m rebuttal import-history --qualified "$RUN/qualified.jsonl" \
+  --index "${ARCHIVE_INDEX_JSONL:?请设置历史归档索引的路径}" --out "$RUN/rebuttal-history"
+```
+
+查看 `$RUN/rebuttal-history/screening.jsonl` 可核对每个检查点的收录或排除原因。同目录的 `index.json` 可直接传给 `python -m rebuttal batch --index`。
 
 ## 从已有数据构建配对 PDF
 
