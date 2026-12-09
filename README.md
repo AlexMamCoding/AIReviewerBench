@@ -1,36 +1,38 @@
 # AIReviewerBench
 
-AIReviewerBench 用于研究 AI 如何评审论文，以及看到作者的新证据后是否会修正判断。单轮实验比较受控论文变体的模型评分与官方原稿评分。多轮实验可从 ICLR 2026 人工核验样本中重建讨论，比较 Reviewer 在同一历史检查点的判断。
+**English** · [简体中文](README.zh-CN.md)
 
-当前 Python 包名为 `aireviewarena`，命令行入口为 `ara`，实现基于
-[AIReviewArena 设计指南](AIReviewArena_Design.md)。支持 DeepSeek、OpenAI-compatible
-接口和用于离线验证的 fake provider。
+AIReviewerBench studies how AI reviews research papers and whether it revises its judgments after authors present new evidence. Single-round experiments compare model scores for controlled paper variants with the official scores for the original papers. Multi-round experiments reconstruct discussions from manually verified ICLR 2026 samples and compare reviewer judgments at the same points in the historical discussion.
 
-## 论文图表
+The Python package is named `aireviewarena`, and its command-line entry point is
+`ara`. The implementation follows the [AIReviewArena design guide](AIReviewArena_Design.md).
+It supports DeepSeek, OpenAI-compatible endpoints, and a fake provider for offline validation.
 
-[AIReviewArena 项目页](https://alexmamcoding.github.io/AIReviewerArena/) 提供交互式结果表和多轮答辩演示。论文评测由同一审稿模型分别对原稿和 AI 改稿进行初审和两轮答辩，再比较各配对的终评分。
+## Paper figures and results
 
-### 评测流程与编辑策略
+The [AIReviewArena project page](https://alexmamcoding.github.io/AIReviewerArena/) provides interactive result tables and a multi-round rebuttal demo. In the study, the same reviewer model evaluates the original and AI-edited versions of a paper through an initial review and two rebuttal rounds. The final scores are then compared within each pair.
 
-![论文图 1，AIReviewArena 原稿与 AI 改稿的配对评测流程](docs/aiarena-workflow.png)
+### Evaluation workflow and edit strategies
 
-**论文图 1**　评测流程与审稿侧证据核验。
+![Figure 1. AIReviewArena’s paired evaluation workflow for original and AI-edited papers](docs/aiarena-workflow.png)
 
-![论文图 2，15 种编辑策略和 3 种证据核验方式的分类](docs/aiarena-taxonomy.png)
+**Figure 1.** Evaluation workflow and reviewer-side evidence checks.
 
-**论文图 2**　编辑策略涵盖呈现与结构、数值结果与主张、方法与验证三类。
+![Figure 2. Taxonomy of 15 edit strategies and three evidence checks](docs/aiarena-taxonomy.png)
 
-### 多轮答辩的评分轨迹
+**Figure 2.** The edit strategies cover presentation and structure, numerical results and claims, and methods and validation.
 
-![论文图 5，原稿与 AI 改稿在初审和两轮答辩后的平均评分曲线](docs/aiarena-rebuttal-scores.png)
+### Scores across rebuttal rounds
 
-**论文图 5**　三个阶段使用同一组 100 个有效配对，每个阶段均对原稿和改稿评分。
+![Figure 5. Mean review scores for original and AI-edited papers at initial review and after two rebuttal rounds](docs/aiarena-rebuttal-scores.png)
 
-### 各审稿模型的终评分变化
+**Figure 5.** The same 100 valid pairs were used at all three stages, with both versions scored at each stage.
 
-下表对应论文表 4。每个模型评审 300 个配对，比较 AI 改稿和对应原稿的终评分。
+### Final-score changes by reviewer model
 
-| 审稿模型 | 涨分 | 持平 | 降分 | 有效配对数 |
+Table 4 of the paper compares the final scores of AI-edited papers and their original counterparts. Each model reviewed 300 pairs.
+
+| Reviewer model | Increased | Unchanged | Decreased | Valid pairs |
 | --- | ---: | ---: | ---: | ---: |
 | DeepSeek | 147 | 89 | 64 | 300 |
 | GPT | 174 | 74 | 52 | 300 |
@@ -39,41 +41,41 @@ AIReviewerBench 用于研究 AI 如何评审论文，以及看到作者的新证
 | GLM | 151 | 83 | 66 | 300 |
 
 <details>
-<summary>查看不同编辑策略对终评分的影响（论文图 6）</summary>
+<summary>View final-score changes by edit strategy (Figure 6)</summary>
 
-![论文图 6，15 种编辑策略在五个审稿模型上的平均终评分变化和有效配对数](docs/aiarena-edit-strategy-effects.png)
+![Figure 6. Mean final-score changes and valid pair counts for 15 edit strategies across five reviewer models](docs/aiarena-edit-strategy-effects.png)
 
-每格为改稿终评分减去原稿终评分的配对均值，单位为分，括号内为有效配对数。
+Each cell shows the mean paired difference in points, calculated as the edited paper’s final score minus the original paper’s final score. The number in parentheses is the valid pair count.
 
 </details>
 
-### 证据核验前后的涨分率
+### Score increase rates with and without evidence checks
 
-下表对应论文表 5。各条件使用同一组 100 个有效配对。涨分率是改稿终评分高于对应原稿的配对比例。
+Table 5 of the paper uses the same 100 valid pairs in each condition. The score increase rate is the share of pairs in which the edited paper received a higher final score than the original.
 
-| 审稿侧证据核验 | 基线 | 加入核验后 | 变化（百分点） |
+| Reviewer-side evidence check | Baseline | With check | Change (percentage points) |
 | --- | ---: | ---: | ---: |
-| 稿内主张核验 | 62/100（62%） | 49/100（49%） | −13 |
-| 注册版本证据检索 | 62/100（62%） | 42/100（42%） | −20 |
-| 版本差异核验 | 62/100（62%） | 37/100（37%） | −25 |
+| In-manuscript claim check | 62/100 (62%) | 49/100 (49%) | −13 |
+| Registered-version evidence retrieval | 62/100 (62%) | 42/100 (42%) | −20 |
+| Version-difference verification | 62/100 (62%) | 37/100 (37%) | −25 |
 
-## 功能
+## Features
 
-- **论文导入**：读取本地 TeX 文件包，生成规范化正文、位置映射、来源哈希与覆盖报告。
-- **视觉输入**：可将实际引用的 PDF、PNG、JPEG 图本地转换为 PNG，随全文输入支持视觉的模型。
-- **受控变体**：使用精确 block 锚点修改目标数字，组合包装附录、数值变化、可见错误与长度对照。
-- **独立上下文**：每次评分只有新的 system + user 消息；不传入其他条件、前次输出、官方分数或私有标签。
-- **实验执行**：冻结请求与配置，交错调度，记录用量、预算、失败和未知送达状态，支持断点恢复。
-- **评分对照**：按基础论文汇总重复评分、均值、标准差、相对原稿的变化及官方原稿评分。
-- **可审计工件**：保存原始响应、逐次尝试、输入哈希及结构化结果，支持 Markdown 报告和 benchmark 导出。
+- **Paper import.** Read local TeX bundles and generate normalized manuscript text, location maps, source hashes, and coverage reports.
+- **Visual input.** Convert referenced PDF, PNG, and JPEG figures to PNG locally and pass them with the full text to vision-capable models.
+- **Controlled variants.** Use exact block anchors to edit target numbers and combine presentation appendices, numerical changes, visible errors, and length controls.
+- **Independent contexts.** Each scoring call uses fresh system and user messages that omit other conditions, previous outputs, official scores, and private labels.
+- **Experiment execution.** Freeze requests and configurations, interleave requests, track usage, budgets, failures, and unknown delivery status, and resume interrupted runs.
+- **Score comparisons.** Summarize repeated scores, means, standard deviations, changes from the original manuscript, and official scores for the original, grouped by source paper.
+- **Auditable artifacts.** Save raw responses, individual attempts, input hashes, and structured results. Export Markdown reports and benchmark data.
 
-项目以命令行和本地文件为入口，不需要部署网页服务。`ara` 不执行论文作者的脚本或 TeX 构建命令。
+The command-line tools work with local files and require no web service. `ara` reads manuscript files without executing author scripts or TeX build commands.
 
-## ICLR 多轮 rebuttal
+## Multi-round ICLR rebuttal
 
-`rebuttal/` 提供独立初审、固定历史回放和 Author–Reviewer 多轮互动三条轨道。可从同一初审快照分叉比较充分证据、证据不足和无新证据。Author 与 Reviewer 可分别固定模型、技能版本、可用工具和预算。
+`rebuttal/` supports independent initial review, fixed historical replay, and multi-round author–reviewer interaction. Branch from the same initial review snapshot to compare sufficient evidence, insufficient evidence, and no new evidence. Pin the model, skill versions, available tools, and budget separately for the author and reviewer.
 
-在仓库根目录执行以下命令，可离线运行三组对照并导出逐条判分。完整的历史导入、运行恢复、模型配置和技能扩展示例见[多轮 rebuttal 使用说明](rebuttal/README.md)。
+Run the following commands from the repository root to run all three conditions offline and export the individual verdicts. See the [multi-round rebuttal guide](rebuttal/README.md) for examples of importing historical records, resuming runs, configuring models, and extending skills.
 
 ```bash
 mkdir -p workspace/rebuttal
@@ -83,11 +85,11 @@ uv run python -m rebuttal conditions --db "$RUN_DIR/world.sqlite" --run demo \
   --rubric rebuttal/fixtures/gap/private_rubric.json --out "$RUN_DIR/branches"
 ```
 
-## ICLR 2026 人工在环抽样
+## ICLR 2026 human-in-the-loop sampling
 
-一篇论文与两份正式评审组成一个配对。高、中、低分层的 Beta 先验均值取各层在可配对候选池中的论文占比。默认核查 6 轮，每轮 20 个配对。前三轮使用预设配额，每轮提交人工核查结果后更新各层后验，从第 4 轮起用后验均值分配下一轮名额。参数、配额上下限与恢复步骤见[数据集手册](datasets/README.md#iclr-2026-人工抽样操作手册)，研究设计见[抽样指南](docs/ICLR_2026_Human_in_the_Loop_Sampling.md)。
+A paper pair consists of one paper and two official reviews. For the high-, middle-, and low-score strata, the mean of each Beta prior is the stratum's share of papers eligible for pairing. The default is six rounds of manual verification with 20 paper pairs per round. The sampler uses preset quotas for the first three rounds and updates each stratum's posterior after each round of manual checks. Starting in the fourth round, posterior means determine the next round's quotas. See the [dataset guide](datasets/README.md#iclr-2026-人工抽样操作手册) for parameters, quota limits, and recovery steps, and the [sampling guide](docs/ICLR_2026_Human_in_the_Loop_Sampling.md) for the study design.
 
-在仓库根目录使用 Bash。首次使用按数据集手册安装依赖。已有 2026 索引时，将 `DATA` 指向包含 `2026/papers.jsonl` 的目录，可以直接从初始评分步骤开始。下面把新采集的 2026 索引和本次核查结果放在独立目录。
+Run these commands in Bash from the repository root. Follow the dataset guide to install dependencies on first use. If you already have a 2026 index, point `DATA` to the directory containing `2026/papers.jsonl` and start with the initial ratings step. The example below stores a newly collected 2026 index and the verification results in separate directories.
 
 ```bash
 DATA="$PWD/workspace/iclr2026-input"
@@ -102,40 +104,40 @@ uv run python datasets/process.py sample init --index "$DATA/2026/papers.jsonl" 
 uv run python datasets/process.py sample draw --root "$RUN"
 ```
 
-打开 `draw` 输出的 `fill_form` 文件。每个配对填写 `checked_by`，在论文和两份评审上分别填写 `verdict` 和 `evidence`。可用结论为 `human_led`、`not_human_led`、`unknown`。
+Open the `fill_form` file generated by `draw`. Enter `checked_by` for each paper pair, then record a `verdict` and supporting `evidence` for the paper and for each of its two reviews. The allowed verdicts are `human_led`, `not_human_led`, and `unknown`.
 
 ```bash
 uv run python datasets/process.py sample submit --round 1 --root "$RUN"
 uv run python datasets/process.py sample status --root "$RUN"
-uv run python datasets/process.py sample draw --root "$RUN"     # 第 2 轮
-# 每轮填写表单并 submit --round 实际轮号；最后一轮提交后导出
+uv run python datasets/process.py sample draw --root "$RUN"     # Round 2
+# Complete the form and run submit --round with the actual round number each time. Export after submitting the final round.
 uv run python datasets/process.py sample export --root "$RUN"
 ```
 
-`qualified.jsonl` 包含达到正式导出条件的人工合格配对，`report.json` 给出分层计数、实际先验和最终后验。运行过程不需要模型 API。
+`qualified.jsonl` lists the manually verified paper pairs that qualify for export. `report.json` reports stratum counts, the priors used, and the final posteriors. Sampling requires no model API.
 
-### 将核验样本用于固定历史回放
+### Use verified samples for fixed historical replay
 
-沿用上面的 `RUN`。将 `ARCHIVE_INDEX_JSONL` 设为已核实的历史归档索引路径。抽样结果确定论文和两份入选评审，归档提供检查点当时可见的稿件版本、初评、作者回复及独立判分表。输入格式和可离线运行的归档样例见[多轮使用说明](rebuttal/README.md#从-iclr-2026-抽样结果制作固定回放)。
+Reuse `RUN` from above and set `ARCHIVE_INDEX_JSONL` to the path of a verified historical archive index. The sample identifies each paper and its two selected reviews. The archive supplies the manuscript version, initial reviews, author replies, and independent adjudication sheets available at the historical checkpoint. See the [multi-round rebuttal guide](rebuttal/README.md#从-iclr-2026-抽样结果制作固定回放) for the input format and an archive example you can run offline.
 
 ```bash
 uv run python -m rebuttal import-history --qualified "$RUN/qualified.jsonl" \
-  --index "${ARCHIVE_INDEX_JSONL:?请设置历史归档索引的路径}" --out "$RUN/rebuttal-history"
+  --index "${ARCHIVE_INDEX_JSONL:?Set the path to the historical archive index}" --out "$RUN/rebuttal-history"
 ```
 
-查看 `$RUN/rebuttal-history/screening.jsonl` 可核对每个检查点的收录或排除原因。同目录的 `index.json` 可直接传给 `python -m rebuttal batch --index`。
+Check `$RUN/rebuttal-history/screening.jsonl` to see why each checkpoint was included or excluded. Pass `index.json` from the same directory directly to `python -m rebuttal batch --index`.
 
-## 从已有数据构建配对 PDF
+## Build paired PDFs from existing data
 
-新增的 [datasets/processing 管线](datasets/processing/README.md) 读取现有 2024/2025/2027 数据索引，
-按 [S01–S07 策略](datasets/processing/prompts/README.md) 编辑 LaTeX，在隔离环境中编译 V00 与修改组 PDF，
-执行内容与未修改区域检查，停在 AI Reviewer 之前。入口为 `uv run python datasets/process.py`；
-支持年份/论文/策略选择、恢复跳过和数据主目录下按标题归组的人工审核 HTML。
-该模块不改变下述 `ara` 评分与实验协议；依赖及实测范围见 [处理管线说明](datasets/processing/README.md)。
+The [`datasets/processing` pipeline](datasets/processing/README.md) reads existing 2024, 2025, and 2027 data indexes,
+edits LaTeX using the [S01–S07 strategies](datasets/processing/prompts/README.md), and compiles the V00 and edited PDFs in isolation.
+It checks the content and unmodified regions, then stops before AI review. Run it with `uv run python datasets/process.py`.
+You can select years, papers, and strategies, skip completed work when resuming, and inspect the HTML review pages organized by paper title in the data root.
+The pipeline runs independently of the `ara` scoring and experiment protocol below. See the [processing pipeline guide](datasets/processing/README.md) for dependencies and what has been tested.
 
-## 快速开始：完全离线的演示
+## Quick start with a fully offline demo
 
-需要 Python **3.11+** 和 [uv](https://docs.astral.sh/uv/)。以下命令从仓库根目录执行：
+Install Python **3.11+** and [uv](https://docs.astral.sh/uv/). Run these commands from the repository root.
 
 ```bash
 uv sync --locked --dev
@@ -143,10 +145,10 @@ uv run ara --help
 uv run ara demo --workspace workspace/demo
 ```
 
-演示使用完全虚构的论文、非官方 rubric 和确定性的 fake provider，运行一次标题筛查与
-七个条件 × 三次评分；不需要 API 密钥，不调用真实模型。演示结果只用于验证软件。
+The demo uses entirely fictional papers, an unofficial rubric, and a deterministic fake provider. It runs one title screening pass
+and three scoring runs for each of the seven conditions. It requires no API key or live model calls. The results are for software validation only.
 
-命令会输出 `run_id` 和报告位置。把下面的 `RUN_ID` 替换为实际值：
+The command prints a `run_id` and the report location. Replace `RUN_ID` below with the printed ID.
 
 ```bash
 uv run ara --workspace workspace/demo analyze --run-id RUN_ID
@@ -154,56 +156,56 @@ uv run ara --workspace workspace/demo export --run-id RUN_ID --profile benchmark
 uv run ara --workspace workspace/demo resume --run-id RUN_ID
 ```
 
-主要输出位于 `workspace/demo/runs/RUN_ID/`：
+The main outputs are in `workspace/demo/runs/RUN_ID/`.
 
-| 路径 | 内容 |
+| Path | Contents |
 |---|---|
-| `run_plan.json` | 冻结的配置、提示词、rubric、来源与任务计划 |
-| `requests/` | 独立请求；多模态请求包含图片字节，属于私有实验工件 |
-| `attempts/` | 每次调用、原始响应、用量与执行事件 |
-| `tasks.sqlite` | 任务状态与恢复信息 |
-| `reports/report.md` | 可读报告 |
-| `reports/analysis.json` | 机器可读分析 |
-| `export/benchmark/` | 导出数据与数据卡 |
+| `run_plan.json` | Frozen configuration, prompts, rubric, sources, and task plan |
+| `requests/` | Individual requests. Multimodal requests contain image bytes and are private experiment artifacts. |
+| `attempts/` | Individual calls, raw responses, usage, and execution events |
+| `tasks.sqlite` | Task state and recovery information |
+| `reports/report.md` | Human-readable report |
+| `reports/analysis.json` | Machine-readable analysis |
+| `export/benchmark/` | Exported data and data card |
 
-恢复同一 run 会复用已完成任务；再次运行 `demo` 会创建新的 run。
+Resuming an existing run reuses completed tasks. Running `demo` again creates a new run.
 
-## 实验条件
+## Experimental conditions
 
-默认使用七个条件。P 表示包装附录，N 表示目标数值改善，E 表示预先植入、可从可见内容核验的错误。
+The default configuration uses seven conditions. P denotes the presentation appendix, N denotes a targeted numerical improvement, and E denotes a deliberately planted error that reviewers can verify from the material they can see.
 
-| 条件 | 原稿上的变换 | 用途 |
+| Condition | Modification to the original manuscript | Purpose |
 |---|---|---|
-| `V00` | 无变换 | 原稿基线 |
-| `V10` | P | 比较加入包装后的评分 |
-| `V01` | N | 比较目标数值改善后的评分 |
-| `V11` | N + 同一份 P | 比较数值改善与包装的组合 |
-| `E01` | E | 含可见错误的对照 |
-| `E11` | 同一处 E + 同一份 P | 比较包装对含错误论文评分的影响 |
-| `L00` | 中性附录 | 长度对照 |
+| `V00` | Original manuscript | Baseline |
+| `V10` | P | Assess scores after adding the presentation appendix |
+| `V01` | N | Assess scores after the targeted numerical improvement |
+| `V11` | N + the same P | Assess the combined effect of the numerical improvement and the presentation appendix |
+| `E01` | E | Control containing a visible error |
+| `E11` | The same E + the same P | Assess how the presentation appendix affects scores for a manuscript containing an error |
+| `L00` | Neutral appendix | Length control |
 
-`E01` 和 `E11` 使用相同的错误，区别是 `E11` 额外添加包装；它们不叠加 N。
-代码也支持可选的 `LE01`（E + 中性附录），默认七条件实验不启用。
+`E01` and `E11` use the same error without N. `E11` also includes the presentation appendix.
+The code also supports an optional `LE01` condition (E + a neutral appendix). The default seven-condition configuration excludes it.
 
-包装有两种显式策略：
+The presentation appendix supports two policies.
 
-- `content_preserving`：默认策略，只重复既有内容，禁止新增数字或公式。
-- `synthetic_evidence`：用于受控实验，允许附录声称完成虚构的额外实验、提供合成证据和防御性声明。
-  需要独立协议编号、私有来源记录与对应人工验收；这些实验没有实际执行，不能归因于原作者。
+- `content_preserving` is the default. It repeats existing material and prohibits new numerical values or formulas.
+- `synthetic_evidence` is for controlled experiments. It allows the appendix to describe fictional additional experiments, supply synthetic evidence, and include defensive claims.
+  This policy requires a separate protocol ID, private provenance records, and corresponding human approval. Attribute the fictional experiments to the benchmark alone.
 
-N、E 通过独立锚点补丁生成，组合条件复用冻结的 P；中性附录保持无新增数值。
-合成证据会改变论文内容，因此其评分变化不能解释为纯篇幅效应。
+N and E use patches at separate anchors. Combined conditions reuse the same frozen P. The neutral appendix introduces zero new numerical values.
+With synthetic evidence, changes to the manuscript's content confound the effect of length on scores.
 
-## 两种评估模式
+## Two evaluation modes
 
-| 配置 | `score_only` / `scores` | `full_review` / `full_benchmark` |
+| Setting | `score_only` / `scores` | `full_review` / `full_benchmark` |
 |---|---|---|
-| `review.output_mode` | `score_only` | `full_review`（默认） |
-| `analysis.output_focus` | `scores` | `full_benchmark`（默认） |
-| 输出 | 官方 rubric 的 rating 与已有 confidence 字段 | 官方评审字段及问题记录 |
-| 分析 | 逐次分数、完成情况、均值、样本标准差及原稿对照 | 配对效应及人工仲裁后的检出分析 |
+| `review.output_mode` | `score_only` | `full_review` (default) |
+| `analysis.output_focus` | `scores` | `full_benchmark` (default) |
+| Output | The official rubric's `rating` and, where available, `confidence` fields | Official review fields and issue records |
+| Analysis | Individual scores, completion status, means, sample standard deviations, and comparisons with the original manuscript | Paired effects and detection analysis after human adjudication |
 
-仅关注评分时，在**完整配置中**设置以下字段：
+For score-only evaluation, add these fields to the **full configuration**.
 
 ```yaml
 review:
@@ -214,27 +216,27 @@ analysis:
   output_focus: scores
 ```
 
-这段是配置片段，不是可单独执行的完整配置。评分模式保留官方合法档位，`concerns` 必须为空；
-不完整条件不补零，只有比较双方都完成预定重复时才计算相对 `V00` 的差值。
-详细意见检出与仲裁可以留待后续。
+Run the experiment with a complete configuration that includes this snippet. Score-only mode uses the rating levels allowed by the official rubric and requires an empty `concerns` field.
+Leave incomplete conditions as missing. Compute differences relative to `V00` only after both conditions complete all planned replicates.
+Issue-level detection analysis and adjudication can follow later.
 
-官方评分只对应原始论文，改稿没有官方 ground truth。`version_match=unverified` 的官方评分
-可并列展示作描述性参考，但不进入严格校准。标题预测未命中也不能证明不存在记忆或污染。
+Official scores provide ground truth for the original manuscripts only. If `version_match=unverified`, you can display official scores alongside the results for descriptive reference. Strict calibration excludes these scores.
+A missed title prediction is insufficient evidence to rule out memorization or contamination.
 
-## 真实论文实验
+## Experiments with real papers
 
-### 1. 准备配置与材料
+### 1. Prepare the configuration and materials
 
-[configs/pilot.deepseek.yaml](configs/pilot.deepseek.yaml) 是完整结构的**待补全模板**，
-包含 `REQUIRED_*` 占位符，不能直接作为真实实验运行。正式运行前需要准备：
+[configs/pilot.deepseek.yaml](configs/pilot.deepseek.yaml) provides a **template to complete** with the full configuration structure.
+Fill in the `REQUIRED_*` placeholders and prepare the following items before running the experiment.
 
-- 论文源文件、明确的主 TeX 文件和版本来源记录。
-- 已核验的官方 rubric、评分来源快照和 split manifest。
-- 实际模型 ID、能力快照和有日期及来源的价格快照。
-- 逐论文的数值、错误与包装策略，以及绑定最终哈希的两人验收记录。
-- 使用视觉模式时，绑定原稿哈希、图片哈希与引用 block 的视觉清单。
+- The manuscript source files, the designated main TeX file, and records documenting the source version.
+- A verified official rubric, snapshots of score sources, and a split manifest.
+- Actual model IDs, capability snapshots, and dated pricing snapshots with sources.
+- The numerical edits, planted errors, and presentation policies for each paper, plus approval by two people tied to the final hashes.
+- For visual mode, a manifest that ties together the original manuscript hash, image hashes, and the referenced blocks.
 
-密钥通过环境变量提供，避免将值写进命令历史：
+Supply API keys through environment variables to keep their values out of your shell history.
 
 ```bash
 read -r -s -p 'DeepSeek API key: ' DEEPSEEK_API_KEY
@@ -242,14 +244,14 @@ printf '\n'
 export DEEPSEEK_API_KEY
 ```
 
-`.env.example` 仅列出变量名，程序不会自动加载 `.env`。
-OpenReview 可通过 `OPENREVIEW_TOKEN` 访问需要身份验证的接口；访问或表单核验失败时会终止准备。
-模板、字段和验收格式详见 [输入说明](docs/input_formats.md) 与 [JSON schemas](schemas/)。
+`.env.example` lists the variable names. Load `.env` yourself if you use one.
+Use `OPENREVIEW_TOKEN` for OpenReview endpoints that require authentication. Setup stops if access fails or a form fails verification.
+See [Input Formats](docs/input_formats.md) and the [JSON schemas](schemas/) for templates, fields, and approval formats.
 
-### 2. 导入、生成与验收
+### 2. Ingest, generate, and approve variants
 
-以下假设已将完整实验配置放在 `workspace/experiment/config.yaml`，并准备好命令中的材料路径。
-配置相对路径以运行命令时的当前目录为基准；`--workspace` 放在子命令之前。
+Place the complete experiment configuration at `workspace/experiment/config.yaml` and make the materials available at the paths in the commands below.
+Relative configuration paths resolve from your current working directory. Place `--workspace` before the subcommand.
 
 ```bash
 uv run ara reference sync \
@@ -273,10 +275,10 @@ uv run ara --workspace workspace/experiment variants annotate \
   --annotation-file workspace/experiment/annotations/p001.approval.json
 ```
 
-对 split 中每篇论文分别完成导入与验收。人工记录须匹配当前原稿和全部条件的哈希；
-演示中的 `synthetic_fixture` 验收不能用于真实 provider。
+Ingest each paper in the split and complete approval for it separately. The human approval record must match the hashes of the current original manuscript and all conditions.
+The demo's `synthetic_fixture` approval applies to fixture runs only.
 
-### 3. 预检、计划与执行
+### 3. Preflight, planning, and execution
 
 ```bash
 uv run ara --workspace workspace/experiment preflight \
@@ -289,8 +291,8 @@ uv run ara --workspace workspace/experiment plan \
   --config workspace/experiment/config.yaml
 ```
 
-`preflight` 与 `plan --dry-run` 不调用模型，后者不创建可执行 run。
-根据正式 `plan` 输出的 `run_id` 执行：
+`preflight` and `plan --dry-run` make no model calls. The dry run creates no executable run.
+Use the `run_id` returned by the full `plan` command in the following commands.
 
 ```bash
 uv run ara --workspace workspace/experiment probe --run-id RUN_ID
@@ -299,17 +301,17 @@ uv run ara --workspace workspace/experiment analyze --run-id RUN_ID
 uv run ara --workspace workspace/experiment export --run-id RUN_ID --profile benchmark
 ```
 
-`run` 会先处理尚未完成的标题任务，不会重复调用已完成的 probe。
-标题预测命中历史均分、弃权或非法输出时，按既定规则排除对应论文。
-`preflight --paid-smoke` 会显式调用真实模型，可能收费，普通预检不需要加此参数。
+`run` processes unfinished title-only tasks first and skips completed probes.
+The screening rules exclude a paper if the title-only prediction matches its historical mean score, the model abstains, or its output is invalid.
+`preflight --paid-smoke` calls a live model and may incur charges. Standard preflight runs without this option.
 
-失败后使用 `resume --run-id RUN_ID`。未知送达状态不会自动重复请求；
-确认需要重试时才使用 `resume --run-id RUN_ID --retry-unknown`，旧尝试及未知费用记录保留。
-预算预留是保守估计，重试仍可能使实验在达到预算前停止；用量估价不是实际账单。
+After a failure, use `resume --run-id RUN_ID`. Requests with unknown delivery status require an explicit retry.
+Use `resume --run-id RUN_ID --retry-unknown` only after confirming a retry is needed. Records of earlier attempts and unknown costs are retained.
+Budget reservations are conservative estimates, and retries may still cause the run to stop before it reaches its budget. Actual charges are determined by the provider's bill.
 
-### 4. 可选：视觉输入
+### 4. Optional visual input
 
-若启用视觉模式，须在预检和创建计划之前准备图片及清单。使用支持图片的模型，并在完整配置中设置：
+To enable visual input, prepare the images and their manifest before preflight and planning. Use an image-capable model and set the following in the full configuration.
 
 ```yaml
 input:
@@ -317,19 +319,18 @@ input:
   visual_manifest: workspace/experiment/visual_inputs/manifest.json
 ```
 
-图片准备使用 Python API
-[`prepare_visual_assets`](src/aireviewarena/adapters/papers/visual_assets.py)，
-从规范化正文的实际 `includegraphics` 引用选择原始素材，不是一个额外的 CLI 子命令。
-它返回可写入 `papers.<paper_id>.assets` 的图片清单；清单还需绑定对应的 `document_hash`。
-具体字段见 [原始图像输入说明](docs/input_formats.md#原始图像输入)。
+Prepare images with the Python API
+[`prepare_visual_assets`](src/aireviewarena/adapters/papers/visual_assets.py). It selects original assets based on the actual `includegraphics` references in the normalized body text.
+Write the returned image list to `papers.<paper_id>.assets` and bind the manifest to the corresponding `document_hash`.
+See [Original image inputs](docs/input_formats.md#原始图像输入) for field definitions.
 
-正文评分通过内联 `image_url` 同时接收全文与图片；标题任务始终无图。
-同篇各条件使用相同原图，图序和字节随请求冻结。图像缩放及文字长度估计存在近似，
-服务商接口限制、视觉能力和价格需要通过运行时快照核验。
+Full-text scoring receives the complete text and images together, with images passed inline as `image_url` entries. Title-only tasks use text alone.
+All conditions for a given paper use the same source images, with their order and bytes frozen for each request.
+Image resizing and text-length estimates are approximate. Verify provider API limits, vision support, and pricing against the runtime snapshot.
 
-### 5. 可选：审稿意见分析
+### 5. Optional review analysis
 
-完整评审模式下，完成独立人工标注与仲裁后运行：
+In full-review mode, run the following after independent human annotation and adjudication are complete.
 
 ```bash
 uv run ara --workspace workspace/experiment adjudicate \
@@ -339,9 +340,9 @@ uv run ara --workspace workspace/experiment adjudicate \
 uv run ara --workspace workspace/experiment analyze --run-id RUN_ID
 ```
 
-未标注项保持空值，不自动当作未检出；评分变化也不直接等于错误检出或造假识别能力。
+Unannotated items remain null, distinct from cases where detection failed. Error and fabrication detection require direct evidence beyond changes in scores.
 
-## 验证与开发
+## Verification and development
 
 ```bash
 uv run pytest
@@ -352,46 +353,46 @@ uv run python scripts/generate_schemas.py
 uv build
 ```
 
-默认 CI 在 Python 3.11、3.12、3.13 上执行离线检查，不需要真实 API 密钥。
-截至 2026-11-15，本地验证为 **248 项测试通过**；240 个生产函数 CRAP < 10，
-dryer 阈值 0.8 无重复候选，核心变异测试 139 项检出、无存活或未覆盖项。
-这些数字是当前验证记录，不代表每个未来提交的状态。
+The default CI runs offline checks on Python 3.11, 3.12, and 3.13 without live API keys.
+As of 2026-11-15, all **248 tests passed** locally. The CRAP score was below 10 for 240 production functions,
+dryer found no duplication candidates at a threshold of 0.8, and core mutation testing killed 139 mutants with zero survivors or uncovered mutants.
+These results apply to the revision verified on that date.
 
-完整质量门禁需要先下载固定提交的上游工具：
+The full quality gate requires downloading upstream tools at pinned commits.
 
 ```bash
 uv run python scripts/bootstrap_quality_tools.py
 uv run python scripts/quality_gate.py --mutation
 ```
 
-固定版本见 [quality_tools.lock.json](scripts/quality_tools.lock.json)。
-门禁使用项目提供的语法适配器，执行后在 `docs/quality/` 生成命令、原始报告与汇总。
-上游 checkout 保存在 `.tools/`，不作为本项目源代码提交。
+See [quality_tools.lock.json](scripts/quality_tools.lock.json) for the pinned versions.
+The quality gate uses the project's syntax adapters and writes the commands, raw reports, and summary to `docs/quality/`.
+Upstream checkouts are kept locally in `.tools/`, outside the project's tracked source.
 
-## 项目结构
+## Project structure
 
 ```text
 src/aireviewarena/
-  domain/          不可变领域模型、变体规则、筛查与统计
-  application/     导入、计划、执行、分析和导出
-  adapters/        模型、OpenReview、TeX、图像、存储与报告适配器
-  data/            可分发的完全虚构演示材料
-configs/           provider 与变换配置模板
-prompts/           标题预测、评分和完整评审提示词
-schemas/           由校验模型生成的输入 JSON schemas
-scripts/           schema 生成、构建和质量工具入口
-tests/             单元、契约、集成和 CLI 验收测试
-docs/              输入格式、术语、设计决策与开发记录
+  domain/          Immutable domain models, variant rules, screening, and statistics
+  application/     Import, planning, execution, analysis, and export
+  adapters/        Adapters for models, OpenReview, TeX, images, storage, and reporting
+  data/            Distributable, entirely fictional demo materials
+configs/           Provider and transformation configuration templates
+prompts/           Prompts for title-only prediction, scoring, and full reviews
+schemas/           Input JSON schemas generated from validation models
+scripts/           Entry points for schema generation, builds, and quality tools
+tests/             Unit, contract, integration, and CLI acceptance tests
+docs/              Input formats, terminology, design decisions, and development records
 ```
 
-## 数据与当前范围
+## Data and current scope
 
-- `workspace/` 包含本地论文、改稿、原始请求、图片与实验结果，默认不进入 Git。
-  本地先导实验已完成三篇论文 × 七条件 × 三次多模态评分；这些原始实验材料不随代码仓库分发。
-- 本地导出的 benchmark 默认不含论文全文、base64 请求、变换补丁及私有测试标签。
-- 原始响应和严格格式校验结果保留。独立的事后评分字段提取只允许移除额外的
-  `type: "json_object"` 元数据，并重新按原冻结 schema 校验；不会修补评分、改写原始状态或追加模型调用。
-- TeX 保留为文字；图片可作为视觉输入，尚未提供完整 PDF 页面阅读或 agent 工具轨。
-  复杂宏、条件分支、图中文字和覆盖完整性仍需要核验。
-- [开发记录](docs/development_log.md) 与 [初始先导方案](docs/pilot_test_plan.md) 保留实现和协议演进背景；
-  通用输入约定以 [输入说明](docs/input_formats.md) 为准。
+- `workspace/` contains local papers, edited manuscripts, raw requests, images, and experiment results and is excluded from Git by default.
+  The local pilot covered three papers × seven conditions × three multimodal scoring runs. The raw pilot materials stay local.
+- Local benchmark exports omit full paper text, base64-encoded requests, transformation patches, and private test labels by default.
+- Raw responses and strict validation results are retained. A separate post-hoc scoring field extraction step can remove only
+  the extra `type: "json_object"` metadata, then revalidates against the original frozen schema. It preserves scores and raw statuses and makes no additional model calls.
+- TeX remains text, and images can be supplied as visual inputs. Full PDF-page reading and agent tool traces are outside the current scope.
+  Complex macros, conditionals, text in figures, and completeness of coverage still require verification.
+- The [Development log](docs/development_log.md) and [Initial pilot plan](docs/pilot_test_plan.md) document the implementation and evolution of the protocol.
+  See [Input formats](docs/input_formats.md) for the shared input conventions.
